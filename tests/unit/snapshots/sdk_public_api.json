@@ -792,7 +792,15 @@
         "grants": {
           "class": "GrantsOps",
           "methods": {
+            "accept_invite": [
+              "body",
+              "options"
+            ],
             "approve": [
+              "body",
+              "options"
+            ],
+            "cancel_invite": [
               "body",
               "options"
             ],
@@ -800,7 +808,15 @@
               "body",
               "options"
             ],
+            "invite": [
+              "body",
+              "options"
+            ],
             "list": [
+              "body",
+              "options"
+            ],
+            "list_invites": [
               "body",
               "options"
             ],
@@ -1915,6 +1931,10 @@
             "save": [
               "body",
               "options"
+            ],
+            "usage": [
+              "body",
+              "options"
             ]
           }
         },
@@ -2902,10 +2922,14 @@
           "source_uri",
           "title",
           "tags",
-          "metadata"
+          "metadata",
+          "source_link",
+          "source_modified_at"
         ],
         "bulk_add": [
-          "entries"
+          "entries",
+          "replace",
+          "source_class"
         ],
         "bulk_delete": [
           "source_uris"
@@ -2962,7 +2986,9 @@
           "cursor",
           "namespaces",
           "uri_prefix",
-          "fields"
+          "fields",
+          "since",
+          "until"
         ],
         "outline": [
           "source_uri",
@@ -2979,6 +3005,9 @@
           "since_seconds",
           "top_k",
           "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
           "extra"
         ],
         "synthesize": [
@@ -3000,7 +3029,9 @@
           "source_uri",
           "title",
           "tags",
-          "metadata"
+          "metadata",
+          "source_link",
+          "source_modified_at"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3022,7 +3053,8 @@
           "decision",
           "destination",
           "reason",
-          "approver"
+          "approver",
+          "approved_sha256"
         ]
       }
     },
@@ -3449,6 +3481,7 @@
           "concepts",
           "confidence",
           "reason",
+          "entities",
           "relations",
           "revive",
           "run_id"
@@ -3460,6 +3493,7 @@
           "char_limit",
           "tags",
           "concepts",
+          "entities",
           "relations",
           "revive"
         ],

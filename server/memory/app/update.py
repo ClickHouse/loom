@@ -38,13 +38,18 @@ from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
 from server.memory.app.edge_links import (
+    drop_redeclared_edges_beside,
     drop_undeclared_edges_beside,
     owes_undeclared_drop,
     project_revised_edges,
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
-from server.memory.app.set_entities import declared_entities
+from server.memory.app.set_entities import (
+    declared_entities,
+    revision_entities,
+    stored_entities,
+)
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
@@ -384,7 +389,7 @@ def _update_embedding_row(
         valid_to=getattr(existing, "valid_to", None),
         expires_at=getattr(existing, "expires_at", None),
         tags=memory_row["tags"],
-        entities=list(getattr(existing, "entities", []) or []),
+        entities=list(memory_row["entities"]),
         files=list(getattr(existing, "files", None) or []),
         concepts=memory_row["concepts"],
         temporal_anchor=getattr(existing, "temporal_anchor", None),
@@ -461,30 +466,57 @@ def _check_update_precondition(input: Any, existing: MemoryRow) -> None:
         )
 
 
+def _revision_entities(
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str, high: bool
+) -> list[str] | None:
+    """`revision_entities` for a revision of `existing` that sent the entities `sent`
+    and leaves the row 'high' or not."""
+    changed = new_sha != existing.content_sha256
+    return revision_entities(sent, existing.entities, new_value if changed else None, high=high)
+
+
 async def _revised_edges(
     existing: MemoryRow,
     memory_row: dict[str, Any],
     new_value: Any,
     new_sha: str,
     sensitivity: str,
+    entities: Sequence[str] | None,
+    declared: bool,
     *,
     op: str,
     ch: Any,
 ) -> None:
-    """The edges of a revision's new value; a 'high' row keeps only its declared
-    entities' edges, so what any value's text gave the graph goes, after the response."""
-    if new_sha != existing.content_sha256:
-        await project_revised_edges(memory_row, new_value, op=op, ch=ch)
-    declared = declared_entities(memory_row.get("entities"))
-    if sensitivity == "high" and owes_undeclared_drop(existing, declared):
-        scope = ProjectionScope(
-            org=existing.org,
-            namespace=existing.namespace,
-            agent=str(existing.agent),
-            user_id=str(existing.user_id),
+    """The edges of a revision's new value: the pairs of its `entities` (the list it
+    `declared`, or the row's that the value still names) and, unless it declared them,
+    of the names mined from the value. An unchanged value is observed once: entities
+    sent for it add only the pairs the row does not link at it yet. A 'high' row keeps
+    only its declared entities' edges, so what any value's text gave the graph goes,
+    after the response; so do the links of an unchanged value to the pairs the entities
+    declared for it do not make."""
+    revalued = new_sha != existing.content_sha256
+    if revalued or entities is not None:
+        await project_revised_edges(
+            memory_row,
+            new_value,
+            op=op,
+            ch=ch,
+            entities=entities,
+            declared=declared,
+            same_value=not revalued,
         )
-        memory_id = str(existing.memory_id)
-        await drop_undeclared_edges_beside(scope, {memory_id: int(memory_row["version"])}, op=op)
+    scope = ProjectionScope(
+        org=existing.org,
+        namespace=existing.namespace,
+        agent=str(existing.agent),
+        user_id=str(existing.user_id),
+    )
+    memory_id, version = str(existing.memory_id), int(memory_row["version"])
+    if sensitivity == "high":
+        if owes_undeclared_drop(existing, declared_entities(memory_row.get("entities"))):
+            await drop_undeclared_edges_beside(scope, {memory_id: version}, op=op)
+    elif declared and not revalued:
+        drop_redeclared_edges_beside(scope, memory_id, new_sha, version, op=op)
 
 
 async def _update_sensitivity(
@@ -992,6 +1024,41 @@ async def _refuse_blacklisted(
     return policy
 
 
+async def _embed_and_check(
+    input: Any,
+    existing: MemoryRow,
+    embedder: Any,
+    serialized_value: str,
+    cfg_task: Any,
+    *,
+    op: str,
+) -> tuple[list[float], list[float], str, Any]:
+    """(the revised value's vector, its key's vector, the key text embedded, the conflict
+    verdict) for a searchable row; empty ones and None for a row with no `embedder`."""
+    if embedder is None:
+        return [], [], "", None
+    # Same embed text as memory.set (topic-keying aside). Recompute the
+    # key embedding too (its vector lives only on the embeddings table)
+    # and mirror the prior ranking signals forward, else FINAL surfaces
+    # zeroed columns. Humanized key form must match memory.set's input or
+    # the same key embeds two different ways.
+    key_text = key_axis_text(existing.memory_key or "")
+    embedding, key_embedding = await _embed_value_and_key(
+        embedder,
+        _build_embed_text(serialized_value, memory_key=existing.memory_key),
+        key_text,
+    )
+    conflict_result = await _update_conflict_check(
+        input,
+        existing,
+        serialized_value=serialized_value,
+        embedding=embedding,
+        cfg_task=cfg_task,
+        op=op,
+    )
+    return embedding, key_embedding, key_text, conflict_result
+
+
 async def _write_revision(
     input: Any,
     existing: MemoryRow,
@@ -1004,8 +1071,8 @@ async def _write_revision(
     """The write half shared by memory.update_by_id and memory.update:
     lock, expiry/revive, hash precondition, char cap, blacklist, one new
     version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
-    if_match_sha256 / char_limit / revive (and, for memory.update, confidence). `pipeline`:
-    the revision is one nobody asked for (`revise_as_pipeline`), which may give the
+    entities / if_match_sha256 / char_limit / revive (and, for memory.update, confidence).
+    `pipeline`: the revision is one nobody asked for (`revise_as_pipeline`), which may give the
     row's `files`; a caller's keeps them."""
     import server.memory.store as memory_repo
 
@@ -1031,6 +1098,11 @@ async def _write_revision(
     # The new value is labelled as memory.set labels one, never below the row's own
     # label: a value that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await _update_sensitivity(existing, serialized_value, new_tags)
+    # The list the revision declares, or the row's entities its new value still names.
+    declared = input.entities is not None
+    entities = _revision_entities(
+        input.entities, existing, new_value, new_sha, sensitivity == "high"
+    )
     searchable = is_embedded(existing.memory_type, sensitivity)
     embedder = get_embedder() if searchable else None
     if embedder is not None:
@@ -1039,30 +1111,9 @@ async def _write_revision(
     # The namespace's write config in one round trip beside the embedding call, as memory.set
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    embedding: list[float] = []
-    key_embedding: list[float] = []
-    key_text = ""
-    conflict_result = None
-    if embedder is not None:
-        # Same embed text as memory.set (topic-keying aside). Recompute the
-        # key embedding too (its vector lives only on the embeddings table)
-        # and mirror the prior ranking signals forward, else FINAL surfaces
-        # zeroed columns. Humanized key form must match memory.set's input or
-        # the same key embeds two different ways.
-        key_text = key_axis_text(existing.memory_key or "")
-        embedding, key_embedding = await _embed_value_and_key(
-            embedder,
-            _build_embed_text(serialized_value, memory_key=existing.memory_key),
-            key_text,
-        )
-        conflict_result = await _update_conflict_check(
-            input,
-            existing,
-            serialized_value=serialized_value,
-            embedding=embedding,
-            cfg_task=cfg_task,
-            op=op,
-        )
+    embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
+        input, existing, embedder, serialized_value, cfg_task, op=op
+    )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
@@ -1094,6 +1145,7 @@ async def _write_revision(
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,
+        **({} if entities is None else {"entities": stored_entities(entities, declared=declared)}),
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
@@ -1168,7 +1220,9 @@ async def _write_revision(
             await _revision_supersession(
                 input.org, existing, serialized_value, ch, (await cfg_task).policy, follows
             )
-        await _revised_edges(existing, memory_row, new_value, new_sha, sensitivity, op=op, ch=ch)
+        await _revised_edges(
+            existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
+        )
         await project_stated_relations(
             memory_row, new_value, input.relations, revised=True, op=op, ch=ch
         )

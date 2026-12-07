@@ -1193,6 +1193,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           total: 3,
           next_cursor: "",
         });
+      case "/v1/skill.usage":
+        // The built-in skills are no namespace's: the report names none.
+        return json({ window_days: 30, statement: "", skills: [] });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
@@ -1575,6 +1578,9 @@ function memoryRowsFixture(
     memory_type: i % 3 ? "semantic" : "episodic",
     confidence: 0.9,
     version: 1,
+    version_text: "1",
+    user_id: "-",
+    session_id: "-",
     created_at: `2026-09-19T0${i % 10}:${String(i % 60).padStart(2, "0")}:00Z`,
     expires_at: null,
     pinned: i % 17 === 0,

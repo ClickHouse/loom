@@ -1,6 +1,6 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, URI prefix,
-session, class, format, block type), and their reciprocal-rank fusion.
+and the exact-key leg, each under the same filters (tags, recency, the document's
+date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from server.core import bm25
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_metadata import read_structure
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
 
 
@@ -34,7 +35,12 @@ class HybridSearchQuery:
     query_vec: list[float]
     top_k: int
     tags: list[str] = field(default_factory=list)
+    # Every one of `tags` must be on the chunk, not any one.
+    tags_every: bool = False
+    # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
+    # Only chunks of documents dated inside the range (`dated_at`); None = any date.
+    dated: DateRange | None = None
     # Directory scope: keep chunks whose source_uri starts with any of these prefixes.
     # `source_uri` is the sort-key column after embedding_model, so each prefix is a
     # primary-key range, not a scan.
@@ -52,6 +58,10 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # Only chunks of documents written for no one user (`user_id` is '-'). Set in
+    # process, by a read made for the namespace and not for a caller; no operation
+    # carries it.
+    shared_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,13 +261,24 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    if q.shared_only:
+        where.append("user_id = '-'")
     if q.tags:
-        where.append("hasAny(tags, {tags:Array(String)})")
+        match = "hasAll" if q.tags_every else "hasAny"
+        where.append(f"{match}(tags, {{tags:Array(String)}})")
         params["tags"] = q.tags
     if q.since_seconds is not None:
         cutoff = datetime.now(UTC) - timedelta(seconds=q.since_seconds)
         where.append("ingested_at >= {since:DateTime}")
         params["since"] = cutoff
+    # The source's date, under its own parameter names: `since` above is the write time,
+    # and a request may send both.
+    if q.dated is not None and q.dated.since is not None:
+        where.append("dated_at >= {dated_since:DateTime}")
+        params["dated_since"] = q.dated.since
+    if q.dated is not None and q.dated.until is not None:
+        where.append("dated_at <= {dated_until:DateTime}")
+        params["dated_until"] = q.dated.until
     if q.session_ids:
         where.append("session_id IN {sessions:Array(String)}")
         params["sessions"] = list(q.session_ids)

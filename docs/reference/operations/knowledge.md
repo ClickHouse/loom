@@ -24,6 +24,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |
@@ -54,10 +56,12 @@ Batched ingestion: many documents in one CH round-trip.
 | `agent` | `str` | `''` | The agent writing the documents, stored on each and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the documents were written in (a chat, an agent run): stored on each and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `replace` | `bool` | `False` | True replaces the document at each entry's `source_uri`: its earlier versions stop being searched, and an entry whose live document has the same title, description, content, tags and metadata is skipped and named in `unchanged`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -277,6 +281,8 @@ Fetch a single document by source_uri.
 | `parser` | `str \| None` | For an extracted file: the extractor's parser and version that read it. |
 | `coverage` | `dict[str, Any] \| None` | For an extracted file: what was extracted (unit, total, extracted, failed, lost). |
 | `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone. |
+| `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
+| `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
 
 ## `knowledge.ingest`
 
@@ -294,6 +300,8 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |
+| `source_link` | `str \| None` | `None` | As `knowledge.add`'s: an https link to where the document came from, stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an offset, stored in UTC in `metadata` as `source_modified_at`. |
 | `expected_revision` | `int \| None` | `None` | Publish only if the source's live revision is this one (0: no live document); unset publishes over whatever is live. |
 | `allow_partial` | `bool` | `False` | Publish an extraction that lost part of the source (coverage incomplete), marked `partial`; off fails it instead. |
 | `options` | `KnowledgeIngestOptions` | *(computed)* | Overrides for what the file cannot say about itself. |
@@ -403,6 +411,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
 | `tags` | `list[str]` | *(computed)* | Documents carrying any one of these tags, in any case. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `limit` | `int` | `50` | At most this many rows per page (1-500); `next_cursor` fetches the next page. |
@@ -642,7 +652,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | `''` | The run that hit the problem. |
+| `run_id` | `str` | `''` | The run that hit the problem; '-' and the empty string both mean no run. |
 | `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
 | `target_key` | `str` | `''` | The memory key, or the document's source URI. |
@@ -716,8 +726,11 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
-| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags; empty = no tag filter. |
-| `since_seconds` | `int \| None` | `None` | optional recency filter |
+| `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags, exact case; empty = no tag filter. |
+| `tags_every` | `bool` | `False` | Require every one of `tags` on the chunk's document instead of any one; default off. |
+| `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
+| `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `top_k` | `int` | `5` | At most this many hits are returned (1-100). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only; "all_mine" → also the caller's own namespaces, up to `knowledge_search_max_namespaces`. |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
@@ -759,6 +772,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
+| `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -832,6 +846,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
+| `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
+| `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 
 ## `knowledge.source.list`
@@ -1032,7 +1048,7 @@ Record a request to sync one document source in its sync state.
 
 ## `knowledge.source.update`
 
-Add items to a registered document source or remove them, or change a gdrive source's file kinds.
+Add items to a registered document source or remove them, change a gdrive source's file kinds, or turn a shared source's decision mining on or off (`mine_decisions`).
 
 `POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -1047,6 +1063,7 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `remove_links` | `list[str]` | *(computed)* | Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. |
+| `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1125,7 +1142,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
 | `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
-| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown. |
+| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. |
+| `tags` | `list[str]` | *(computed)* | The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. |
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 
@@ -1148,6 +1166,7 @@ Read one page of what a claimed source holds: for each copy the host's document 
 | `claim` | `str` | required | The claim the turn was answered with. |
 | `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
 | `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+| `document_ids` | `list[str]` | *(computed)* | The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1203,9 +1222,9 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
-| `namespace` | `str` | required | The worker subject's own namespace. |
+| `namespace` | `str` | required | The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. |
 | `name` | `str` | required | The source name, unique in the namespace. |
-| `worker_subject` | `str` | required | The agent's subject (sa:<trust>:<agent>) whose token syncs the source. |
+| `worker_subject` | `str` | required | The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. |
 | `reader` | `str` | required | The reader the worker runs: a lower-case letter, then letters, digits or _. |
 | `ref` | `str` | required | The host's id of the connection: lower-case letters, digits and -. |
 | `generation` | `int` | required | The connection's generation at the host, from 1. |
@@ -1583,6 +1602,8 @@ Same fields as knowledge.add.
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |

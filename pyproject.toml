@@ -69,6 +69,8 @@ dependencies = [
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
   "asyncpg>=0.30",
+  # The conflict resolver's sibling check and the Postgres memory authority's admission check.
+  "numpy>=1.26",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
   # core dep: it ships no wheel and compiles against Python.h, and a host
   # that only wants the `loom` CLI (`loom up`) may have no build toolchain.
@@ -137,10 +139,10 @@ aws = [
   # bucket client sets (put_object's IfNoneMatch came in 1.35.2)
   "boto3>=1.36",
 ]
-# Code intelligence plane: tree-sitter parses C++ for
-# the fast tier, numpy runs the weekly PageRank. Needed only when the code
-# workers / `loom code` CLI are used — all imports are lazy, the server
-# boots without these while the workers stay disabled.
+# Code intelligence plane: the tree-sitter parsers of the fast tier. Needed
+# only when the code workers / `loom code` CLI are used — all imports are
+# lazy, the server boots without these while the workers stay disabled. The
+# weekly PageRank runs on the base numpy.
 code = [
   "tree-sitter>=0.23",
   "tree-sitter-cpp>=0.23",
@@ -153,7 +155,6 @@ code = [
   # Go and Java (lane parsers + SQL islands)
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
-  "numpy>=1.26",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.
@@ -223,6 +224,8 @@ markers = [
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
+  "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
+  "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
 ]
 
 [tool.mypy]

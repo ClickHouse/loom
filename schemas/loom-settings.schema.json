@@ -1173,7 +1173,7 @@
         "code_extractor_rechunk_concurrency": {
           "default": 4,
           "type": "integer",
-          "description": "Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse reads and writes, so raising this shortens a heal roughly in proportion, at that much more concurrent load on the cluster."
+          "description": "Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster."
         },
         "code_extractor_rechunk_enabled": {
           "default": true,
@@ -1427,7 +1427,7 @@
         "code_ingest_max_file_bytes": {
           "default": 1000000,
           "type": "integer",
-          "description": "Files above this size are recorded (index_error) and not chunked. 0 = no cap."
+          "description": "Files above this size are recorded (index_error) and not chunked, and an open PR's overlay does not parse them. 0 = no cap."
         },
         "code_ingest_max_files_per_commit": {
           "default": 500,
@@ -2918,12 +2918,12 @@
         "embedding_worker_orphan_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass."
+          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join alone repairs when that window is at or below `orphan_vector_reconcile_grace_seconds`."
         },
         "embedding_worker_orphan_recent_seconds": {
           "default": 900,
           "type": "integer",
-          "description": "Age window, seconds, of the memories a non-full orphan pass checks."
+          "description": "Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing and the full scan does the repair."
         },
         "entity_communities_enabled": {
           "default": false,
@@ -3317,6 +3317,13 @@
           "minimum": 1.0,
           "type": "number",
           "description": "Seconds between this process's loom.instances heartbeats, each of which also compares it with the deployment's published configuration. A row not renewed for three intervals is not live."
+        },
+        "invite_ttl_seconds": {
+          "default": 604800,
+          "maximum": 2592000,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever opens it."
         },
         "jwt_audience": {
           "default": "loom-platform",
@@ -4127,6 +4134,11 @@
           ],
           "type": "string",
           "description": "Root log level. (Bind host/port are flags of `loom serve`, not settings.)"
+        },
+        "mail_from": {
+          "default": "",
+          "type": "string",
+          "description": "The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -5592,7 +5604,7 @@
         "memory_search_per_key_cap": {
           "default": 3,
           "type": "integer",
-          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch."
+          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch. Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key when rank alone leaves it out; top_k can end before that place."
         },
         "memory_search_pool_multiplier_deep": {
           "default": 5,
@@ -6252,7 +6264,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds before an unmatched embedding counts as orphaned, so a write whose two rows land apart is not taken for a deletion."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves a younger memory with no embedding row alone (not a failed write)."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,
@@ -6961,6 +6973,13 @@
           "minimum": 0,
           "type": "number",
           "description": "Seconds a process keeps serving after SIGTERM while /v1/health/ready answers 503, so the load balancer stops routing to it before its port closes. Size it to the LB's probe interval × failure threshold. 0 = stop at once."
+        },
+        "smtp_timeout_seconds": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 30,
+          "type": "number",
+          "description": "Seconds one email's whole send may take, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",

@@ -1,10 +1,13 @@
 """`loom skill list | show | diff | check | save | publish | reject | archive | delete |
-pull | status`: read the skills a server holds, check a folder, save one as a draft,
-decide a revision, delete a revision or a whole skill, and write a skill to a folder.
+pull | status | usage`: read the skills a server holds, check a folder, save one as a
+draft, decide a revision, delete a revision or a whole skill, write a skill to a folder,
+and report which revisions were fetched.
 
-`list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
-answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
-skill is printed, 1 when there is no such skill.
+`list` prints the catalog `skill.list` answers: it follows the op's cursor through every
+page, or stops after `--limit` rows, and reads no row it does not print. `show` prints
+one skill as `skill.get` answers it: the server's notice, where its text lives (built
+into the server, a declared repository, or Loom alone), `SKILL.md`, then the files
+beside it. Exit 0 when the skill is printed, 1 when there is no such skill.
 
 `diff` reads two revisions with their files, or one revision and a folder, compares
 them here and prints a unified diff a file, then the command that publishes the
@@ -46,6 +49,9 @@ the op answered, 1 when there is no such skill or revision to plan for, 2 when
 server answers it, and `list` names the namespaces whose skills no session of the
 caller is listed. A server that answers neither field prints neither.
 
+`usage` prints which revisions of a namespace's skills were fetched and which skills
+are stale, in the server's sentences (`loom.cli_skill_usage`).
+
 `pull` writes a revision to a folder beside a lock file and `status` compares such
 folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
 refuse a pulled folder whose namespace token was replaced, before any request: its text
@@ -62,10 +68,18 @@ import difflib
 import json
 import shlex
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import httpx
+
+from loom.errors import LoomError
 from loom.skills import FolderError, FolderFiles, read_folder
+
+if TYPE_CHECKING:
+    from loom.agent import Agent
 
 OP = "skill.check"
 LIST_OP = "skill.list"
@@ -81,10 +95,13 @@ INSPECT_CONSUMER = "loom-cli-inspect"
 # How many characters of a description the server puts on a listing line.
 # tests/unit/test_skill_listing.py holds it to the server's constant.
 LISTING_DESCRIPTION_CHARS = 96
+# The rows `list` asks a page: the most `skill.list` answers in one.
+LIST_PAGE_ROWS = 200
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
 its package rules, save one as a draft, publish, reject or archive it, delete a
-revision or a whole skill, and write a published skill to a folder.
+revision or a whole skill, write a published skill to a folder, and report which
+revisions were fetched.
 
   loom skill list
   loom skill show loom --builtin
@@ -95,6 +112,7 @@ revision or a whole skill, and write a published skill to a folder.
   loom skill delete team/deploy-notes --revision 2
   loom skill pull team/deploy-notes --to skills
   loom skill status skills
+  loom skill usage team
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -103,15 +121,25 @@ server.
   loom skill list
   loom skill list --kind builtin --query memory --json
   loom skill list --state all --open-drafts
+  loom skill list --limit 100
 
 A namespace's published skill is listed to every reader of the namespace; a skill with
 only drafts, and each open draft, to a caller who may write to it. The default lists
 published skills; --state all adds the others.
 
-Exit 0, or 2 when the server does not serve skill.list.
+The command reads every page of the list. --limit N stops after N rows, and the last
+line says how many remain. --json prints one object in the shape skill.list answers:
+skills holds the rows of every page read, and next_cursor is empty when the list ended.
+
+When a page after the first fails, the rows read are printed with a line that says so,
+and the exit code is 1.
+
+Exit 0, 1 when a request fails, or 2 when --limit is below 1 or the server does not
+serve skill.list.
 """
 
-_SHOW_HELP = """Print one skill: the server's notice, SKILL.md, then the files beside it.
+_SHOW_HELP = """Print one skill: the server's notice, its source, SKILL.md, then the files
+beside it.
 
   loom skill show loom --builtin
   loom skill show loom-memory --builtin --files
@@ -123,6 +151,10 @@ every act recorded on it.
 The notice says how the server serves the skill, not what a client has loaded. The
 text of a revision that is not published is printed under a line that says so: read it
 to review it, not to follow it.
+
+The source: line says where the text of the revision shown lives: built into this
+server, repository-backed with the repository, path and commit its save declared (Loom
+fetched none of them), or Loom-managed when the save declared none.
 
 Exit 0 when the skill is printed, 1 when there is no such skill, 2 when the server does
 not serve skill.get.
@@ -278,7 +310,8 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide, delete and pull",
+        help="list and read the server's skills, check a folder, save, decide, delete, pull "
+        "and report fetches",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -298,6 +331,9 @@ def add_parser(sub: Any) -> None:
     )
     listing.add_argument(
         "--open-drafts", action="store_true", help="keep only the skills with an open draft"
+    )
+    listing.add_argument(
+        "--limit", type=int, metavar="N", help="stop after N skills (default: list them all)"
     )
     _caller_flags(listing)
     show = _action(actions, "show", "print one skill: its notice, SKILL.md and files", _SHOW_HELP)
@@ -338,10 +374,11 @@ def add_parser(sub: Any) -> None:
     delete.add_argument("--apply", action="store_true", help="delete (default: only read)")
     _caller_flags(delete)
     _add_review_parsers(actions)
-    # Imported here: the module takes its helpers from this one.
-    from loom import cli_skill_pull
+    # Imported here: the modules take their helpers from this one.
+    from loom import cli_skill_pull, cli_skill_usage
 
     cli_skill_pull.add_parsers(actions)
+    cli_skill_usage.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -469,8 +506,22 @@ def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> s
     return "\n".join(_shown(line) for line in lines)
 
 
-def render_list(answer: dict[str, Any]) -> str:
-    """The catalog as text: one line a skill, then how many the query matches."""
+def _count_line(answer: dict[str, Any]) -> str:
+    """How many skills the answer holds and, when it holds a `next_cursor`, how many
+    follow them. A total that does not exceed the rows held (a skill deleted between
+    two pages) gives no count of the rest."""
+    held = len(answer.get("skills") or [])
+    if not answer.get("next_cursor"):
+        return f"{held:,} skills"
+    more = answer.get("total", 0) - held
+    if more <= 0:
+        return f"{held:,} skills; more remain (raise --limit)"
+    return f"{held:,} of {answer['total']:,} skills; {more:,} more (raise --limit)"
+
+
+def render_list(answer: dict[str, Any], count: str = "") -> str:
+    """The catalog as text: one line a skill, then `count`, or without one how many
+    skills are listed and how many follow them."""
     skills = answer.get("skills") or []
     lines = []
     for skill in skills:
@@ -483,8 +534,7 @@ def render_list(answer: dict[str, Any]) -> str:
             open_draft = f", draft revision {draft.get('revision')}" if draft else ""
             line += f"  [{skill.get('state')}{open_draft}]"
         lines.append(line)
-    total = answer.get("total", 0)
-    lines.append(f"{total} skills" if len(skills) == total else f"{len(skills)} of {total} skills")
+    lines.append(count or _count_line(answer))
     not_listed = answer.get("namespaces_not_listed") or []
     if not_listed:
         lines += [
@@ -511,14 +561,32 @@ def _history_line(entry: dict[str, Any]) -> str:
     return f"  {entry.get('at')}  {act!s:<8} revision {revision}  {who}{note}"
 
 
+def _source_line(answer: dict[str, Any]) -> str:
+    """Where the text of the answered revision lives; "" for an answer that holds no
+    revision to label. The kind is read first: a built-in answers a source too, its
+    tracked path at the serving build's commit."""
+    if answer.get("kind") == "builtin":
+        return "source: built into this server"
+    if answer.get("kind") != "team" or not answer.get("revision"):
+        return ""
+    source = (answer.get("origin") or {}).get("source") or {}
+    declared = [str(source[part]) for part in ("repo", "path", "commit") if source.get(part)]
+    return (
+        " ".join(["source: repository-backed", *declared]) if declared else "source: Loom-managed"
+    )
+
+
 def render_show(answer: dict[str, Any]) -> str:
-    """One skill as text: the notice, `SKILL.md`, then each file's path, size and digest,
-    and its text where the answer carries it. The text of a revision that is not
-    published follows a line that says so; a skill with nothing published and no
+    """One skill as text: the notice, the source, `SKILL.md`, then each file's path, size
+    and digest, and its text where the answer carries it. The text of a revision that is
+    not published follows a line that says so; a skill with nothing published and no
     revision named prints its state and its open draft."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
     if answer.get("kind") == "team" and answer.get("revision"):
         parts += [_shown(line) for line in _listing_lines(answer)]
+    source = _source_line(answer)
+    if source:
+        parts.append(_shown(source))
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
@@ -554,6 +622,18 @@ async def _call(
     namespace: str | None,
 ) -> tuple[Any, str]:
     """The op's answer and the serving build's commit; `None` when the op is not served."""
+    async with _session(args, server, namespace) as agent:
+        caps = await agent.capabilities()
+        if not caps.has(op):
+            return None, caps.build_commit
+        return await agent.call(op, **fields), caps.build_commit
+
+
+@asynccontextmanager
+async def _session(
+    args: argparse.Namespace, server: str | None, namespace: str | None
+) -> AsyncIterator[Agent]:
+    """One client session under the caller's identity, closed when the block ends."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -566,12 +646,13 @@ async def _call(
         agent.namespace = namespace or (
             claims.namespaces[0] if claims and claims.namespaces else "local"
         )
-        caps = await agent.capabilities()
-        if not caps.has(op):
-            return None, caps.build_commit
-        return await agent.call(op, **fields), caps.build_commit
+        yield agent
     finally:
         await agent.close()
+
+
+def _not_served(args: argparse.Namespace, op: str) -> None:
+    print(f"loom skill {args.action}: this server does not serve {op}", file=sys.stderr)
 
 
 def _ask(
@@ -584,7 +665,7 @@ def _ask(
     """`_call`, saying so on standard error when the server does not serve the op."""
     answer, build = asyncio.run(_call(args, server, op, fields, namespace))
     if answer is None:
-        print(f"loom skill {args.action}: this server does not serve {op}", file=sys.stderr)
+        _not_served(args, op)
     return answer, build
 
 
@@ -607,7 +688,47 @@ def _named(args: argparse.Namespace) -> tuple[str, str] | None:
     return namespace, name
 
 
+async def _listing(
+    args: argparse.Namespace, server: str | None, fields: dict[str, Any]
+) -> tuple[dict[str, Any] | None, Exception | None]:
+    """The pages of `skill.list` to the end of the list, or to `--limit` rows, as one
+    answer in the op's shape: `skills` holds the rows of every page read, in order, the
+    other fields are the last page's, and `next_cursor` follows the last row read. `None`
+    when the op is not served.
+
+    The capabilities are read once and every page is asked in the one session. A page
+    asks only the rows still wanted, so no row is read that is not printed. A page that
+    fails after another was read answers what was read, with the cursor that failed and
+    the failure; a first page that fails raises."""
+    async with _session(args, server, args.namespace) as agent:
+        caps = await agent.capabilities()
+        if not caps.has(LIST_OP):
+            return None, None
+        rows: list[Any] = []
+        last: dict[str, Any] = {}
+        cursor = ""
+        while True:
+            wanted = LIST_PAGE_ROWS if args.limit is None else args.limit - len(rows)
+            page = {**fields, "limit": min(LIST_PAGE_ROWS, wanted)}
+            if cursor:
+                page["cursor"] = cursor
+            try:
+                answer = await agent.call(LIST_OP, **page)
+            except (LoomError, httpx.HTTPError, OSError) as e:
+                if not last:
+                    raise
+                return {**last, "skills": rows, "next_cursor": cursor}, e
+            last = answer
+            rows += answer.get("skills") or []
+            cursor = answer.get("next_cursor") or ""
+            if not cursor or (args.limit is not None and len(rows) >= args.limit):
+                return {**last, "skills": rows}, None
+
+
 def _list(args: argparse.Namespace, server: str | None) -> int:
+    if args.limit is not None and args.limit < 1:
+        print("loom skill list: --limit takes a whole number from 1", file=sys.stderr)
+        return 2
     fields = {
         "kind": args.kind,
         "query": args.query,
@@ -615,10 +736,20 @@ def _list(args: argparse.Namespace, server: str | None) -> int:
         "open_draft_only": True if args.open_drafts else None,
     }
     sent = {name: value for name, value in fields.items() if value is not None}
-    answer, _ = _ask(args, server, LIST_OP, sent, args.namespace)
+    answer, failure = asyncio.run(_listing(args, server, sent))
     if answer is None:
+        _not_served(args, LIST_OP)
         return 2
-    print(json.dumps(answer, indent=2) if args.json else render_list(answer))
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    elif failure is None:
+        print(render_list(answer))
+    else:
+        read, total = len(answer["skills"]), answer.get("total", 0)
+        print(render_list(answer, f"{read:,} of {total:,} skills read before the failure"))
+    if failure is not None:
+        # Raised after what was read is printed: the caller prints the error and exits 1.
+        raise failure
     return 0
 
 
@@ -1141,7 +1272,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    from loom import cli_skill_pull
+    from loom import cli_skill_pull, cli_skill_usage
 
     actions = {
         "list": _list,
@@ -1155,5 +1286,6 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "delete": _delete,
         "pull": cli_skill_pull.pull,
         "status": cli_skill_pull.status,
+        "usage": cli_skill_usage.usage,
     }
     return actions[args.action](args, server)

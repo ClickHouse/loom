@@ -21,6 +21,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from email.message import EmailMessage
+from email.utils import getaddresses
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -145,6 +147,42 @@ class EndUserIssuer:
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
         return any(org_patterns.matches(o, org) for o in self.orgs)
+
+
+def _one_mailbox(raw: str) -> str:
+    """`raw` when an email's From header and its SMTP envelope both read it as the same
+    one address with a domain: an unquoted `,` or `;` in a display name makes two. The
+    address in ASCII, which a relay without SMTPUTF8 takes."""
+    if raw:
+        header = EmailMessage()
+        header["From"] = raw  # refuses a line break
+        boxes = [a.addr_spec for a in header["From"].addresses]
+        if (
+            len(boxes) != 1
+            or "@" not in boxes[0]
+            or not boxes[0].isascii()
+            or [a for _, a in getaddresses([raw])] != boxes
+        ):
+            raise ValueError(
+                "name one ASCII address, as `Loom <loom@example.com>` (an international "
+                "domain in its xn-- form); quote a display name that holds `,` or `;`"
+            )
+    return raw
+
+
+def _mail_server(raw: str) -> str:
+    """`raw` when a send can connect to it: `smtps://` or `smtp://`, a host and, if one is
+    given, a port from 1 to 65535."""
+    if raw:
+        try:
+            u = urlsplit(raw)
+            port_ok = u.port is None or u.port > 0
+            ok = u.scheme in ("smtp", "smtps") and bool(u.hostname) and port_ok
+        except ValueError:
+            ok = False  # urllib's message quotes the netloc, which can hold the password
+        if not ok:
+            raise ValueError("name a mail server, as `smtps://user:password@host:465`")
+    return raw
 
 
 class AuthSettings(BaseModel):
@@ -467,6 +505,19 @@ class AuthSettings(BaseModel):
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
+
+    # The mail server invitation and notice emails go through: `smtps://user:password@host:465`,
+    # or `smtp://` on 587 with STARTTLS. Empty: no email, and the inviter passes the link on.
+    smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
+    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII
+    # address (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
+    # Seconds one email's whole send may take, at most 30; past it the email is reported not
+    # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.
+    smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+    # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
+    # opens it.
+    invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
 
     # How callers authenticate: "single-user" (no auth, one anonymous identity),
     # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
@@ -1524,8 +1575,8 @@ class CodeSettings(BaseModel):
     # against it; rows unembedded by design (reference fixtures, `code_embed_exclude`) do not.
     code_ready_embed_coverage: float = 0.95
     # --- ingest limits and denylist -------------------------------------------
-    # Files above this size are recorded (index_error) and not chunked.
-    # 0 = no cap.
+    # Files above this size are recorded (index_error) and not chunked, and an open PR's
+    # overlay does not parse them. 0 = no cap.
     code_ingest_max_file_bytes: int = 1_000_000
     # True applies the built-in generated, minified and vendored ingest rules
     # (code/app/index/denylist.py), which match 0.19% of rows. The `exclude` globs
@@ -1561,9 +1612,9 @@ class CodeSettings(BaseModel):
     code_extractor_rechunk_enabled: bool = True
     # Live paths re-chunked per ingest pass while the stamp differs.
     code_extractor_rechunk_per_pass: int = 200
-    # Files a re-chunk re-derives at once. A re-derive waits mostly on its
-    # ClickHouse reads and writes, so raising this shortens a heal roughly in
-    # proportion, at that much more concurrent load on the cluster.
+    # Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one
+    # interpreter, so raising this barely shortens a heal (32 at once healed at
+    # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
@@ -3134,8 +3185,11 @@ class MemorySettings(BaseModel):
     orphan_vector_reconcile_interval_seconds: int = 600
     # Orphaned keys one pass re-emits tombstones for (at least 1).
     orphan_vector_reconcile_max_keys_per_pass: int = Field(default=500, ge=1)
-    # Seconds before an unmatched embedding counts as orphaned, so a write whose
-    # two rows land apart is not taken for a deletion.
+    # Seconds a write's memory row and embedding row may land apart before a repair
+    # takes one without the other for broken. Two workers read it: the orphan vector
+    # reconcile leaves a younger unmatched embedding alone (not a deletion), and the
+    # embedding worker's orphan scan leaves a younger memory with no embedding row
+    # alone (not a failed write).
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----
@@ -4095,6 +4149,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_key_match_mode: Annotated[Literal["always", "gated", "off"], LIVE] = "gated"
     # Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap;
     # the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch.
+    # Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key
+    # when rank alone leaves it out; top_k can end before that place.
     memory_search_per_key_cap: Annotated[int, LIVE] = 3
     # How many of a writer's served rows of one key, those with the newest vectors, a pooled
     # memory.set chunk is matched against, by value, to find the row it was cut from.
@@ -5592,9 +5648,12 @@ class ProviderSettings(ModelSettings):
     embedding_worker_idle_interval_seconds: int = 30
     # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
     # passes check only memories of the last `embedding_worker_orphan_recent_seconds`.
-    # 0 = full join every pass.
+    # 0 = full join every pass. The full join alone repairs when that window is at or
+    # below `orphan_vector_reconcile_grace_seconds`.
     embedding_worker_orphan_full_scan_seconds: int = 1800
-    # Age window, seconds, of the memories a non-full orphan pass checks.
+    # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
+    # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the
+    # window wider, or these passes find nothing and the full scan does the repair.
     embedding_worker_orphan_recent_seconds: int = 900
     # The table the LLM response cache reads and writes; an isolated server whose boot
     # migrations are off points this at its own scratch mirror.
@@ -6557,7 +6616,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one excerpt read, one grep count — gathered
     "code.setting_facts": 1200,
     "code.symbol": 250,
-    "code.edit_context": 250,
+    # The definition's body and its examples and lessons, then its owning type and test
+    # links side by side; each enrichment read stops at `code_enrich_timeout_s` (0.5 s).
+    # Measured in process on a large C++ repository with `include_lessons=false`, two runs
+    # of 77 calls naming one `path:line` as `name`: p50 359-407 ms, p99 938-972 ms. Calls
+    # with lessons, names that are not a `path:line`, `at_commit` calls and calls located
+    # by `clues` (the `declaration_batch` shape included) take this budget unmeasured.
+    "code.edit_context": 1000,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
     "code.symbol_history": 1800,
@@ -6652,9 +6717,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    "grants.accept_invite": 150,
     "grants.approve": 80,
+    "grants.cancel_invite": 80,
     "grants.create": 50,
+    # A mail server's round trip when an invitation or notice is emailed.
+    "grants.invite": 3000,
     "grants.list": 80,
+    "grants.list_invites": 80,
     "grants.pending_for_me": 150,
     "grants.revoke": 80,
     "grants.share_agent": 80,
@@ -7099,6 +7169,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
     "skill.save": 600,
+    # One read of the namespace's skill rows without text, one of its retention, and one
+    # grouped read of the request ledger's `skill.get` rows of the window, by the ledger's
+    # key prefix: it reads the namespace's ledger rows of the window, 3,000,000 of them in
+    # about 125 ms on a local ClickHouse.
+    "skill.usage": 1000,
     # The fleet read, the target's rows, then for an item put under stewardship the
     # namespace's state and one head, the steward's grant, one insert and the read back:
     # about ten statements.
@@ -7178,6 +7253,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "named_batch": up to eight `names` read side by side, names that reach the same
+    # definition the same way reading it once; four runs of 40 batches of a merged pull
+    # request's changed `path:line` lines, with `include_lessons=false`, measured p50
+    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take
+    # it unmeasured.
+    "code.edit_context": {"named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -7295,6 +7376,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "conversation_compact": 600,
     # the curator's `assist` pass: one proposal's verdict and reason, two codes as JSON.
     "curator_advice": 60,
+    # the curator's `assist` pass: one drafted answer as JSON, a value of at most 600
+    # characters and up to five quotes of at most 300 characters each.
+    "curator_answer": 900,
     # loom decisions extract: one window's decisions as JSON (a whole document's, up to
     # memory_decision_extract_window_chars), each claim with its quotes.
     "decision_extract": 12000,

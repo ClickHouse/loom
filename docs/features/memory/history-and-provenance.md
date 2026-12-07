@@ -16,6 +16,35 @@ person can attest that a row is true. How the version mirror works is in
 
 ## Operations
 
+### Using retrieved guidance
+
+On a maintained result, `use_guidance.next_step` tells the reader what it can do with
+the served revision. `reasons` lists every applicable reason in precedence order.
+Inspect `source_class`, `lifecycle`, `review`, `freshness.source`, `freshness.code`
+and `dispute` for the underlying facts. The first applicable rule selects the step.
+
+| Evidence                                                                                             | Next step              |
+| ---------------------------------------------------------------------------------------------------- | ---------------------- |
+| Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
+| Visible unresolved dispute                                                                           | `clarify_dispute`      |
+| Changed or missing source, or changed, unresolved or missing code                                    | `recheck_source`       |
+| Pending review or an attestation covering different content                                          | `obtain_review`        |
+| Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
+| Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
+| Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
+
+A person or process attests to a content hash. A missing hash gives `unknown`;
+a successful read showing no verifier gives `none`. Freshness measures the source
+or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
+A reported conflict calls for investigation. When dispute evidence is unavailable,
+`dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
+
+Hosts can validate leads against other sources and follow applicable instructions
+under their own policy. They choose the answer's audience before retrieval and enforce
+the permitted actions. Guidance adds no model call and changes neither publication nor
+procedure matching. Older servers and results without a maintained revision may omit
+the field.
+
 | Operation            | Role   | Answers                                                                                                   |
 | -------------------- | ------ | --------------------------------------------------------------------------------------------------------- |
 | `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                         |
@@ -204,12 +233,33 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                             | What happens                                                                                                                                                    |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `entities` and `concepts` are cleared.                                                                |
-| `loom.memory_embeddings`, `loom.memory_chunks`    | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                 |
-| The user's profile versions built from the memory | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                       |
-| `loom.shared`, a copy promoted from the key       | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it. |
+| Where                                             | What happens                                                                                                                                                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `entities` and `concepts` are cleared.                                                                                                                               |
+| `loom.memory_embeddings`, `loom.memory_chunks`    | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                |
+| The user's profile versions built from the memory | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                      |
+| `loom.shared`, a copy promoted from the key       | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                |
+| A decision's typed record                         | The record `decision.record` wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+
+A decision's record holds the fields its version's text was built from, so it is deleted
+with the version: `memory.record.history` of that record returns nothing, and
+`records_deleted` counts the records (0 for any other memory, and on a repeat). The
+redacted version row stays as the marker. A record that states the redacted text is
+deleted whichever version of the key it was written with, the live head's aside. The
+key's other records keep every field; a conflict row that named the deleted record goes
+with it.
+
+- When a decision's row was revised without a new record (`memory.update_by_id`), the
+  key's active record is the one written with the older version. Redacting that version
+  deletes it, and the decision reads as a row without a record (`decision.chain` shows no
+  decision for it, `decision.outcome` answers 404) until it is recorded again.
+- A record a caller wrote with `memory.record.write` under its own schema, or under the
+  `decision` schema with a `memory_id`, is the caller's content, not a copy of a memory
+  version: a redaction does not reach it. A record written under the `decision` schema
+  with the decision's key and writer and no `memory_id` is read as the version's.
+- A record `memory.set_from_messages` projected from a transcript is covered by
+  [erasure](./retention-and-erasure.md#erasure), as its source transcript is: a
+  redaction does not reach it.
 
 Out of scope: tags, files, `content_sha256`, `loom.memory_evidence` (owned by erasure), the
 lineage tables (ids and hashes only) and the entity graph. A shared copy is left as it is
@@ -239,6 +289,10 @@ Writes that race the redaction of a shared copy:
 - a demote that read the copy before the scrub writes its tombstone with the text, which
   stays until that version is redacted again.
 
+A write that races the redaction of a decision's record: a `decision.record` of the same
+key that lands while the purge runs can copy the record being deleted, as the superseded
+row it leaves behind. A repeat of the redaction deletes that copy.
+
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
 away, is no longer found: its search row, which `FINAL` no longer serves, stays until a
 later purge of the key, and cached answers under a key other than the redacted one stay
@@ -262,6 +316,8 @@ versions, so it can be undone the same way.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
   `truncated` says to call again.
 - The `embedding_worker` re-embeds reinstated heads.
+- The instant is inclusive to the microsecond: a rollback to the recorded time of a
+  version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
 
 ```bash

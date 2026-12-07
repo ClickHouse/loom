@@ -36,7 +36,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRevisionSuggestion,
     _ConflictRow,
 )
-from server.memory.app import webhooks
+from server.memory.app import definition_allow, webhooks
 from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
@@ -284,24 +284,82 @@ async def handle_conflicts_propose_revision(
     )
 
 
-async def _live_peers(input: ConflictsResolveInput, peers: list[str]) -> list[str] | None:
-    """The peers still live in the body's namespace, the only one a resolve reads or
-    writes: a conflict is surfaced within one namespace, whose ADMIN the transport
-    checked, and a namespace restored from another's snapshot keeps the memory ids.
-    None when the target is not live there either."""
+async def _head(input: ConflictsResolveInput, memory_id: str) -> Any:
+    """A row's live head in the body's namespace, the only one a resolve reads or writes:
+    a conflict is surfaced within one namespace, whose ADMIN or owning agent the transport
+    admitted (`agents.owns`), and a namespace restored from another's snapshot keeps the
+    memory ids. Read current, from the authority: the answer decides what is tombstoned,
+    and ClickHouse may not hold the Postgres authority's last write of the row yet."""
     import server.memory.store as memory_repo
 
-    async def live(memory_id: str) -> bool:
-        row = await memory_repo.get_by_id(
-            memory_id, org=input.org, namespace=input.namespace, fresh=True, scope=WHOLE_NAMESPACE
-        )
-        return row is not None
+    return await memory_repo.get_by_id(
+        memory_id,
+        org=input.org,
+        namespace=input.namespace,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+    )
 
-    # Read from the authority: `lookup_target` reads ClickHouse, which may not hold the
-    # Postgres authority's delete of the target yet.
-    if not await live(input.memory_id):
+
+def _awaits_decision(head: Any) -> bool:
+    """The row is one side of an unresolved conflict: flagged `conflicted`, and not held
+    for a proposal's review, which only `memory.proposal_decide` clears (the write fence
+    refuses it here). A resolve decides no other target and writes no other peer."""
+    from server.memory.domain.proposal_review import pending_review
+
+    return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
+
+
+def _judge(head: Any, *, losing: frozenset[str]) -> bool:
+    """`settle`'s `skip`, on the heads the write reads: a row that no longer awaits a
+    decision leaves the write unmade, and a lock on a row it would tombstone refuses it
+    (423), as it refuses `memory.delete`. An agent settles its own namespace with a
+    writer's token, and a resolve must not delete for it what `memory.delete` refuses it."""
+    from server.memory.domain import lock
+
+    if not _awaits_decision(head):
+        return True
+    if str(head.memory_id) in losing:
+        lock.assert_unlocked(head, "delete", op="conflicts.resolve")
+    return False
+
+
+def _named(target: Any) -> list[str]:
+    """The peers a row names in `conflict_with`, flagged now or settled earlier."""
+    return list(dict.fromkeys(str(p) for p in (target.conflict_with or []) if p))
+
+
+async def _sides(
+    input: ConflictsResolveInput, target: Any
+) -> tuple[Any, dict[str, Any], list[str]] | None:
+    """What a resolve acts on: `target`, the target's head as the handler read it (None
+    when it is gone), the heads of the live peers it fans out to (every peer the target
+    names, or the one in `peer_id`) and, of those peers, the ids that await a decision
+    too. None when there is nothing to decide: the target is gone or is outside an
+    unresolved conflict, or the peer in `peer_id` is not named by it, is gone, or is
+    settled. The peers are keyed by their heads' own ids, as the target's side is: a
+    request may spell the target's id another way, and the write knows a row by the id
+    it reads. A `peer_id` is matched as the target names it.
+
+    An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
+    not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
+    settled, so a target names peers settled earlier beside the ones flagged now: a
+    resolve writes the flagged ones and leaves the others as they are."""
+    if target is None or not _awaits_decision(target):
         return None
-    return [p for p in peers if await live(p)]
+    own = str(target.memory_id)
+    named = _named(target)
+    if input.peer_id and input.peer_id not in named:
+        # A stale or foreign peer id must not widen the resolve to every peer.
+        return None
+    heads = [await _head(input, p) for p in ([input.peer_id] if input.peer_id else named)]
+    # A row is not its own peer, whatever its `conflict_with` says.
+    peers = {str(h.memory_id): h for h in heads if h is not None and str(h.memory_id) != own}
+    flagged = [p for p, head in peers.items() if _awaits_decision(head)]
+    if input.peer_id and not flagged:
+        return None
+    return target, peers, flagged
 
 
 async def handle_conflicts_resolve(
@@ -316,82 +374,80 @@ async def handle_conflicts_resolve(
     contract: the chosen memory is wrong. It becomes tombstoned;
               peers restored to active.
     allow:    both are legitimately distinct. Flip ALL back to active.
+
+    Only rows that await a decision are written, in one write (`settle`): it reads
+    every head current, a row that no longer awaits a decision leaves it unmade, a lock
+    refuses the tombstone (423), and the rows are committed together, over those heads.
+    `allow` allowlists its pairs once that write is accepted.
+
+    An `allow` whose `peer_id` the target does not name as a peer settles nothing: it
+    is a decision that two definitions both apply (`definition_allow`), which checks
+    the admin role itself and writes one allowlist row and no memory.
     """
     from server.memory.store import conflicts as conflicts_repo
 
     now = naive_utc_now()
     reason = (input.reason or "")[:512]
-    by = (input.resolved_by or "")[:128]
+    # An allow is recorded under the token's actor, whatever name the body carries.
+    allow = input.decision == "allow"
+    by = definition_allow.allowed_by() if allow else (input.resolved_by or "")[:128]
     audit_note = f"resolve:{input.decision}:{reason}:{by}"
 
-    # Look up the target + its conflict_with set; the resolve fans
-    # out to either every peer or just the one named in `peer_id`.
     unresolved = ConflictsResolveOutput(
         resolved=False, decision=input.decision, affected_memory_ids=[]
     )
-    target = await conflicts_repo.lookup_target(input.org, input.namespace, input.memory_id)
-    if target is None:
+    target = await _head(input, input.memory_id)
+    if allow and input.peer_id and target is not None and input.peer_id not in _named(target):
+        # The live target does not name this peer, so no conflict marks the pair: an
+        # allow of it is a decision about two definitions, and settles nothing.
+        return await definition_allow.allow_definitions(input, input.peer_id, now=now) or unresolved
+    sides = await _sides(input, target)
+    if sides is None:
         return unresolved
-    all_peers = list(target.conflict_with)
-    if input.peer_id and input.peer_id not in all_peers:
-        # A stale or foreign peer id must not widen the resolve to every peer.
-        return unresolved
-    peers = await _live_peers(input, [input.peer_id] if input.peer_id else all_peers)
-    if peers is None:
-        return unresolved
-    if expected_sha256 is not None and not set(expected_sha256).issubset({input.memory_id, *peers}):
-        return unresolved
-    affected: list[str] = []
-
-    # The tombstones are announced as soon as they are in, before the kept side's status
-    # change: a retry finds the tombstoned side gone and would not announce it. The rows a
-    # resolve keeps live change only their status, as on memory.verify: no event.
-    ns = input.namespace
+    target, peers, flagged = sides
+    own = str(target.memory_id)  # as stored: the request may spell the id another way
     if input.decision == "revise":
-
-        def skip_locked(row: Any) -> bool:
-            locked = expected_sha256 is not None and _bulk_loser_is_locked(row, input.memory_id)
-            if locked and write_fence_locked is not None:
-                write_fence_locked.add(str(row.memory_id))
-            return locked
-
-        tombstoned = await conflicts_repo.tombstone_ids(
-            input.org,
-            peers,
-            audit_note,
-            now,
-            namespace=ns,
-            expected_sha256=expected_sha256,
-            skip=skip_locked if expected_sha256 is not None else None,
-        )
-        expected_peers = set(expected_sha256 or {}) & set(peers)
-        if expected_sha256 is not None and len(tombstoned) != len(expected_peers):
-            return unresolved
-        await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
-        affected.extend(peers)
-        await conflicts_repo.mark_active_by_ids(input.org, [input.memory_id], namespace=ns)
-        affected.append(input.memory_id)
-
+        losing, kept = flagged, [own]
     elif input.decision == "contract":
-        tombstoned = await conflicts_repo.tombstone_ids(
-            input.org, [input.memory_id], audit_note, now, namespace=ns
-        )
-        await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
-        affected.append(input.memory_id)
-        await conflicts_repo.mark_active_by_ids(input.org, peers, namespace=ns)
-        affected.extend(peers)
-
+        losing, kept = [own], flagged
     else:  # allow
-        # Record the pair in conflict_allowlist so check_on_commit skips
-        # them on future writes.
-        all_ids = [input.memory_id, *peers]
-        await conflicts_repo.mark_active_by_ids(input.org, all_ids, namespace=ns)
-        affected.extend(all_ids)
-        if peers:
-            await _allow_pairs(input, peers, now=now, by=by, reason=reason or audit_note)
+        losing, kept = [], [own, *flagged]
+
+    def skip(head: Any) -> bool:
+        if expected_sha256 is not None and str(head.memory_id) in losing:
+            if _bulk_loser_is_locked(head, own):
+                if write_fence_locked is not None:
+                    write_fence_locked.add(str(head.memory_id))
+                return True
+        return _judge(head, losing=frozenset(losing))
+
+    tombstoned = await conflicts_repo.settle(
+        input.org,
+        namespace=input.namespace,
+        tombstone=losing,
+        activate=kept,
+        audit_note=audit_note,
+        when=now,
+        skip=skip,
+        expected_sha256=expected_sha256,
+        unlink={mid: (set(flagged) if mid == own else {own}) for mid in kept},
+    )
+    if tombstoned is None:
+        return unresolved  # a row left the conflict before the write read it
+    # The rows a resolve keeps live change only their status, as on memory.verify: no
+    # event.
+    await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
+    affected = [*losing, *kept]
 
     # The badge's cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
+    if input.decision == "allow":
+        # Record the pair in conflict_allowlist so check_on_commit skips it on future
+        # writes; every live peer's, flagged or not. The pair follows the settlement: a
+        # resolve that is unmade, refused or failed allowlists nothing, since a pair
+        # hides the conflict from every later write. When this insert fails the rows are
+        # active with no pair, and the next write that conflicts flags them again.
+        await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
     total: int | None = None
     try:
         # fresh reads with sequential consistency, so the count sees the writes above
@@ -407,6 +463,7 @@ async def handle_conflicts_resolve(
         affected_memory_ids=affected,
         resolved_at=now,
         total=total,
+        ignored_args=definition_allow.unused_args(input),
     )
 
 
@@ -668,22 +725,23 @@ def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
 
 
 async def _allow_pairs(
-    input: ConflictsResolveInput, peers: list[str], *, now: datetime, by: str, reason: str
+    input: ConflictsResolveInput,
+    target: Any,
+    peers: dict[str, Any],
+    *,
+    now: datetime,
+    by: str,
+    reason: str,
 ) -> None:
-    """Allowlist the target's key against each peer's: the conflict check skips the pair
-    from now on."""
+    """Allowlist the target's key against each live peer's: the conflict check skips the
+    pair from now on. The keys are the ones on the heads the resolve read."""
     from server.memory.store import conflicts as conflicts_repo
 
-    key_by_id = await conflicts_repo.lookup_keys_for_ids(
-        input.org, [input.memory_id, *peers], namespace=input.namespace
-    )
-    target_key = key_by_id.get(input.memory_id)
-    if not target_key:
-        return
+    target_key = str(getattr(target, "memory_key", "") or "")
     rows = []
-    for peer_id in peers:
-        peer_key = key_by_id.get(peer_id)
-        if not peer_key or peer_key == target_key:
+    for head in peers.values():
+        peer_key = str(getattr(head, "memory_key", "") or "")
+        if not target_key or not peer_key or peer_key == target_key:
             continue
         a, b = (target_key, peer_key) if target_key < peer_key else (peer_key, target_key)
         rows.append(

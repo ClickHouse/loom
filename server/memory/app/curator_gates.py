@@ -3,11 +3,15 @@
 A scheduled pass needs the deployment's switch, a fleet on the mode's migration, a mode
 on the namespace and a classification the deployment's workers may read. The model step
 of an `assist` pass needs a model provider, the org's model calls, an unspent share of
-the namespace's daily cost cap and a guide. The worker's tick and pass, the model step
-and `curator.status` read each through the function here, so the `setup` list of the
-answer says what the worker reads. Each takes the namespace it is asked about, and one
-that reads the deployment alone ignores it. A prerequisite that cannot be read is not met
-(docs/architecture/curator.md).
+the namespace's daily cost cap and a guide. A repeated question of such a pass is
+counted as `draftable` only where knowledge gaps are on, the namespace keeps query text,
+holds a document written for no one user and mirrors no document source, and an answer
+to one is drafted only while fewer drafted answers than the cap wait for review. The
+worker's tick and pass, the model step, the question walk, the draft step and
+`curator.status` read each through the function here, so the `setup` list of the answer
+says what the worker reads. Each
+takes the namespace it is asked about, and one that reads the deployment alone ignores
+it. A prerequisite that cannot be read is not met (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -22,12 +26,14 @@ from server.core.ch import get_client
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_classification
 from server.identity.app.namespace_guide import current_guide
+from server.knowledge.app import document_reads, source_access
 from server.llm import customer
 from server.memory.api.models_curator import CuratorSetup
 from server.memory.app.decision_extract import no_model_error
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
-from server.observability import degradations
+from server.memory.store import learnings
+from server.observability import capture_consent, degradations
 from server.observability.budget import namespace_over_cap
 from server.settings import settings
 from server.workers.registry import enabled_worker_names
@@ -105,6 +111,34 @@ async def guide(org: str, namespace: str) -> NamespaceGuideGetOutput | None:
     return found if found.found else None
 
 
+async def gaps_on(org: str = "", namespace: str = "") -> bool:
+    """The deployment records the questions its searches could not answer."""
+    return bool(settings.knowledge_gaps_enabled)
+
+
+async def capture_on(org: str, namespace: str) -> bool:
+    """The namespace's capture level is not `off`, read past the cache as the gap
+    draft reads it. A consent that cannot be read raises."""
+    return await capture_consent.level_uncached(org, namespace) != "off"
+
+
+async def shared_documents(org: str, namespace: str) -> bool:
+    """The namespace holds a current document written for no one user."""
+    return await document_reads.has_shared_document(org, namespace)
+
+
+async def no_mirrored_source(org: str, namespace: str) -> bool:
+    """No active document source of the namespace is mirrored."""
+    return not await source_access.has_active_mirrored_sources(org, namespace)
+
+
+async def under_draft_cap(org: str, namespace: str) -> bool:
+    """Fewer than `DRAFT_OPEN_MAX` of the curator's drafted answers wait for review in
+    the namespace. A decided draft is not counted."""
+    limit = codes.DRAFT_OPEN_MAX + 1
+    return await learnings.open_curator_drafts(org, namespace, limit=limit) < codes.DRAFT_OPEN_MAX
+
+
 # The read of each prerequisite `codes.SETUP` lists: what it answers is true for one that
 # is met.
 GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
@@ -116,6 +150,11 @@ GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
     "model_on": model_on,
     "under_cap": under_cap,
     "guide": guide,
+    "gaps_on": gaps_on,
+    "capture_on": capture_on,
+    "shared_documents": shared_documents,
+    "no_mirrored_source": no_mirrored_source,
+    "under_draft_cap": under_draft_cap,
 }
 
 

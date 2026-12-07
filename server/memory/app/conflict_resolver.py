@@ -484,6 +484,11 @@ async def _settle_pair(
     # A settings edit that lands during the judge call therefore wins this fence.
     async with account_change(org, namespace):
         current = await conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
+        current_policy = current.get("default_conflict_policy")
+        if current_policy == "append_only":
+            return None
+        if current_policy == "manual_review" and action == cr.RETIRE:
+            action = cr.FLAG
         settled_why = dict(why) | {
             "captured_conflict_policy": str(
                 current.get("captured_conflict_policy") or "manual_review"

@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.naming import named
+
 ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
@@ -26,7 +28,11 @@ class KnowledgeReportsSubmitInput(BaseModel):
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
-    run_id: str = Field(default="", max_length=128, description="The run that hit the problem.")
+    run_id: str = Field(
+        default="",
+        max_length=128,
+        description="The run that hit the problem; '-' and the empty string both mean no run.",
+    )
     kind: ReportKindWire
     target_kind: TargetKindWire = Field(
         default="", description="memory or document; empty for a missing-knowledge report."
@@ -60,6 +66,12 @@ class KnowledgeReportsSubmitInput(BaseModel):
     related: list[str] = Field(
         default_factory=list, description="Other report ids about the same problem."
     )
+
+    @field_validator("run_id")
+    @classmethod
+    def _no_run(cls, v: str) -> str:
+        # The SDKs send "-" on a call that names no run: stored and checked as none.
+        return named(v) or ""
 
     @field_validator("target_version")
     @classmethod

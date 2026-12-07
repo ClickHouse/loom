@@ -555,6 +555,35 @@ async def count_active_by_uri(
     return {r["source_uri"]: int(r["n"]) for r in rows}
 
 
+async def live_versions_by_uri(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    embedding_model: str,
+    ch: _CHClient | None = None,
+) -> dict[str, set[int]]:
+    """The versions of each source that hold live chunks under `embedding_model`, in one
+    query; a source with none is absent."""
+    if not source_uris:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, groupUniqArray(doc_version) AS versions FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)} AND embedding_model = {em:String}"
+        f" AND {LIVE_CHUNK_SQL} GROUP BY source_uri LIMIT {{n:UInt32}}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": source_uris,
+            "em": embedding_model,
+            "n": len(source_uris),
+        },
+    )
+    return {str(r["source_uri"]): {int(v) for v in r["versions"]} for r in rows}
+
+
 async def delete_versions(
     org: str,
     namespace: str,

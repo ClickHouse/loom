@@ -15,8 +15,8 @@ A created namespace receives its memories as a restore does (every column,
 `memory.bulk_set`, with its admission. Either receives only keys the target namespace
 never held. Documents go through `knowledge.upsert` with their originals, so the
 target's embedder embeds them; `memory.bulk_set` embeds a merged namespace's memories as
-it writes them, and the embedding worker's next full pass a created one's. Every model
-call is made for the target org.
+it writes them, and a created one's are queued for the embedding worker as they are
+written. Every model call is made for the target org.
 """
 
 from __future__ import annotations
@@ -893,7 +893,9 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
         params={"org": org, "ns": namespace, "uri": uri},
     ):
         return True
-    return pg.enabled() and bool(await pg_documents.head_versions(org, namespace, [uri]))
+    return pg.enabled() and bool(
+        await pg_documents.heads(org, namespace, [uri], columns=("version",))
+    )
 
 
 async def _memories(run: _Run) -> None:

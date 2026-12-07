@@ -10,7 +10,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.api.models_query import (
@@ -21,7 +28,9 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -54,6 +63,14 @@ class KnowledgeAddInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # An https link to where the document came from, with a host and no user name, at
+    # most 2,048 characters: stored in `metadata` as `source_link` and never fetched.
+    # A write that omits it stores a document with none.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # When the document's source last changed: ISO 8601 with an offset, from 1970 up
+    # to 2100, stored in UTC in `metadata` as `source_modified_at`. A write that omits
+    # it stores a document with none, dated by its write time.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
     original_bytes_b64: str | None = None
@@ -122,11 +139,6 @@ class _SyncedFrom(BaseModel):
 
     # The source's name in the hit's namespace.
     name: str = ""
-    # The document's title.
-    title: str = ""
-    # The https link to the document at the host; '' when it has none or the stored
-    # link is not one a reader may be shown.
-    link: str = ""
     # The host's id of the document: what the host's own read tool takes (an MCP worker
     # copy's selected resource id).
     document_id: str = ""
@@ -141,6 +153,7 @@ class _SyncedFrom(BaseModel):
 
 
 class _SearchHit(BaseModel):
+    use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
     content: str
@@ -149,6 +162,14 @@ class _SearchHit(BaseModel):
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
     ingested_at: datetime | None = None  # when the document was written
+    # The document's title; '' when it has none or its row was not found.
+    title: str = ""
+    # The https link to the document at its source, as the document's `metadata` holds
+    # it under `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
     section_path: list[str] = Field(default_factory=list)
@@ -197,9 +218,9 @@ class _SearchHit(BaseModel):
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
-    # copied: the source, the document's title, link and id at the host, how old the
-    # copy's text is at most and who uploaded it (no one for an MCP worker copy). None
-    # for every other chunk.
+    # copied: the source, the document's id at the host, how old the copy's text is at
+    # most and who uploaded it (no one for an MCP worker copy). None for every other
+    # chunk.
     synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
@@ -212,9 +233,22 @@ class KnowledgeSearchInput(BaseModel):
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
-    # Keep only chunks carrying at least one of these tags; empty = no tag filter.
+    # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
+    # filter.
     tags: list[str] = Field(default_factory=list)
-    since_seconds: int | None = None  # optional recency filter
+    # Require every one of `tags` on the chunk's document instead of any one; default off.
+    tags_every: bool = False
+    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # the source's date. Unset = any age.
+    since_seconds: int | None = None
+    # Keep only chunks of documents dated at or after this time, ISO 8601 with an
+    # offset: a document's date is its `source_modified_at`, or its write time when it
+    # has none. Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only chunks of documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
+    # bound.
+    until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
@@ -327,6 +361,10 @@ class _KnowledgeBulkEntry(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, with an offset.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -334,7 +372,9 @@ class KnowledgeBulkAddInput(BaseModel):
 
     Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
     supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    Chunking still applies per-doc per the configured policy.
+    With `replace` each entry replaces the document at its `source_uri` under both
+    authorities, as `knowledge.upsert` does, and an entry its live document already
+    matches is not written. Chunking still applies per-doc per the configured policy.
     """
 
     org: str
@@ -352,6 +392,11 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # True replaces the document at each entry's `source_uri`: its earlier versions stop
+    # being searched, and an entry whose live document has the same title, description,
+    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
+    # adds each entry as `knowledge.add` does.
+    replace: bool = False
 
 
 class _KnowledgeBulkEntryResult(BaseModel):
@@ -361,8 +406,12 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class KnowledgeBulkAddOutput(BaseModel):
-    # One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
+    # chunk count.
     written: list[_KnowledgeBulkEntryResult]
+    # With `replace`: the `source_uri` of each entry skipped because its live document
+    # already matches it, in input order. Empty without `replace`.
+    unchanged: list[str] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -564,6 +613,12 @@ class KnowledgeGetOutput(BaseModel):
     # stewardship.review and compare it with no other hash. None on a row stored
     # without one.
     content_sha256: str | None = None
+    # The https link to where the document came from, as its `metadata` holds it under
+    # `source_link`; None when it holds none, or one that is not such a link.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
+    # it under `source_modified_at`; None when it holds none, or no such time.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -580,6 +635,13 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Documents dated at or after this time, ISO 8601 with an offset: a document's date
+    # is its `source_modified_at`, or its write time when it has none. Unset = no lower
+    # bound.
+    since: AwareDatetime | None = None
+    # Documents dated at or before this time, by the date `since` compares; one earlier
+    # than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
@@ -590,7 +652,8 @@ class KnowledgeListInput(BaseModel):
     cursor: str | None = None  # opaque keyset cursor
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride. The Library page names the
+    # every field. `namespace` and `source_uri` always ride, and so do the
+    # `source_link` and `source_modified_at` a document has. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
 
@@ -614,6 +677,11 @@ class _KnowledgeListEntry(ProjectedRow):
     original_filename: str = ""
     # First ~200 chars of extracted text, for list snippets.
     content_preview: str = ""
+    # The https link to where the document came from; None when it has none.
+    source_link: str | None = None
+    # When the document's source last changed, ISO 8601 in UTC; None when it has no
+    # source date.
+    source_modified_at: str | None = None
 
 
 class KnowledgeListOutput(BaseModel):
@@ -647,9 +715,10 @@ class KnowledgeDeleteOutput(BaseModel):
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
     # restored or written again before the delete took its claim. For a live document,
-    # those it held when the delete read it; with no document row, those older than the
-    # orphan age; already deleted, those up to its tombstone. A write committing beside
-    # the delete keeps its own chunks.
+    # those it held when the delete read it and, under the ClickHouse authority, those a
+    # write that stamped an older version stored while the delete ran; with no document
+    # row, those older than the orphan age; already deleted, those up to its tombstone.
+    # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
 
 
@@ -769,9 +838,11 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
     One tombstone per live document, each retiring its source's older chunk versions.
     Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks each
-    uri held when the delete read it (for one with no document row, only those older than
-    the orphan age; for one already deleted, only those up to its tombstone), 0 for one
-    restored or written again before the delete took its claim.
+    uri held when the delete read it and, under the ClickHouse authority, those a write
+    that stamped an older version stored while the delete ran (for one with no document
+    row, only those older than the orphan age; for one already deleted, only those up
+    to its tombstone), 0 for one restored or written again before the delete took its
+    claim. A write that stamped a later version keeps its own chunks.
     """
 
     org: str
@@ -910,6 +981,12 @@ class KnowledgeIngestInput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # As `knowledge.add`'s: an https link to where the document came from, stored in
+    # `metadata` as `source_link` and never fetched.
+    source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
+    # As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an
+    # offset, stored in UTC in `metadata` as `source_modified_at`.
+    source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
     # unset publishes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0)

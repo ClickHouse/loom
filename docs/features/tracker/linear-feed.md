@@ -11,9 +11,12 @@ backups and erasure. The job makes no model or embedding calls.
 Prepare and initialize the record as for the
 [GitHub feed](github-feed.md#prepare-the-record). A schema version 1 record holds only
 GitHub repositories; running the same `init` command again upgrades it: `init` creates
-the `feed_providers` table and then marks the record as schema version 2. A CLI build
-that reads only version 1 refuses an upgraded record, so upgrade every scheduled job
-before rerunning `init`.
+the `feed_providers` table and then marks the record as schema version 5, the current
+one. A CLI build that reads only an earlier version refuses an upgraded record, so
+upgrade every scheduled job before rerunning `init`.
+
+A Linear issue is also an [issue document](github-feed.md#issue-documents), always
+private. A trashed issue's document is marked deleted and holds no text.
 
 Every Linear row is private. Name the team only in
 [restricted namespaces](record-contract.md#public-and-private) of the registered source;
@@ -47,7 +50,9 @@ loom tracker-feed sync --org acme --source tracker --repo acme/ENG \
 Configuration seals the key in the record under its own secret purpose and records the
 repository's provider. A repository keeps its first provider: configuring it again with
 another provider is refused before any provider request. `sync` reads the provider from
-the record and takes no provider flag.
+the record and takes no provider flag. The GitHub feed's
+[application key](github-feed.md#with-an-application-key) values are refused for a
+Linear team, whether they come from flags or from their variables.
 
 Schedule `sync` as for the GitHub feed. Each turn has two streams, issues and comments,
 each reading at most `--max-pages` pages of 50 rows newest first, paced half a second

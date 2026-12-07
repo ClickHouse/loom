@@ -1,7 +1,7 @@
 // The test cost note: what a pytest run of one test file cost, read from the
 // head of the session's result file; the row a session's end hands to memory
-// for a slow whole run; and the line a later bug report carries under its
-// pointers.
+// for a slow whole run; and the line a later bug report carries, under its
+// pointers or alone.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -1224,10 +1224,10 @@ const row = (value = BOTH, agent = "claude-code") => ({ ...WIRE.responses["memor
 
 /** A stub Loom server. `get` is what memory.get answers, a function of the
  *  request's body that gives it, or a status for a failure; `getStall` holds
- *  that answer back. A search answers after 300 ms,
+ *  that answer back; `search` is what code.search answers, after 300 ms,
  *  as one that embeds its query does. Each request is kept with what
  *  `mark()` says of the moment it came. */
-async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}) } = {}) {
+async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}), search = SEARCH } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -1244,7 +1244,7 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
       const failed = op === "memory.get" && typeof get === "number";
       const row = typeof get === "function" ? get(body) : get;
       const answer =
-        op === "code.search" ? SEARCH : op === "memory.get" ? row : op === "run.begin" ? { run_id: body.run_id } : {};
+        op === "code.search" ? search : op === "memory.get" ? row : op === "run.begin" ? { run_id: body.run_id } : {};
       res.writeHead(failed ? get : 200, { "content-type": "application/json" });
       const wait = op === "code.search" ? 300 : op === "memory.get" ? getStall : 0;
       // Unreferenced: an answer still held back when the test ends does not keep the run open.
@@ -1256,7 +1256,8 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  const sent = (op) => requests.filter((r) => r.op === op);
+  // The requests of the command conventions row are another test's (command-flags.test.mjs).
+  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-flags\//.test(r.body.memory_key));
   return { url: `http://127.0.0.1:${server.address().port}`, requests, sent };
 }
 
@@ -1766,6 +1767,11 @@ test("a bug report carries the repository's cost line under its pointers, from o
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a bug report whose search gives no pointers carries the cost line alone", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t, { get: row(), search: { abstain: true, results: [] } });
+  assert.equal(context(await ask(sandbox(t, server))), LINE);
 });
 
 test("a row prints no line when its file is not in the checkout or its whole run is under 60 s", {

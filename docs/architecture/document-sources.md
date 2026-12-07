@@ -137,7 +137,9 @@ An agent that runs beside an account host has no person to own a source and no
 credential Loom may hold: the host's tool channel adds the credential to each call. So a
 namespace administrator assigns the source instead, with
 `knowledge.source.worker_assign`: the row names the worker subject whose own token syncs
-the source (`worker_subject`, an agent's subject `sa:<trust>:<agent>`), the reader that
+the source (`worker_subject`: an agent's subject `sa:<trust>:<agent>`, or a service
+account's that is no agent's, for
+[a shared namespace](#where-an-assigned-source-lives)), the reader that
 subject runs (`reader`), the host's id of the connection (`ref`) with its `generation`,
 the digest of the reader profile the administrator approved (`profile_digest`), and the
 documents: 1 to 1,000 ids (`selection: selected`) or one container the worker lists on
@@ -160,7 +162,10 @@ audience is the namespace's, the assignment fixes it where it is made:
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
 | The caller is not the namespace's administrator                                | 403, the op's role refusal                                                     |
 | The caller is the worker subject                                               | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                              |
-| `worker_subject` is not an agent's subject, or the namespace is not its own    | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| An agent's `worker_subject`, and the namespace is not that agent's own         | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| Any other `worker_subject`, and the namespace is an agent's own                | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| Any other `worker_subject`, and the namespace takes no shared source           | 422 `PERSONAL_NAMESPACE` or `NAMESPACE_INACTIVE`, as for `add`                 |
+| No `worker_subject`                                                            | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
 | The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
 | A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
@@ -173,14 +178,46 @@ audience is the namespace's, the assignment fixes it where it is made:
 | Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay            |
 | Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source, then assign the new one              |
 
-The namespace's own is the directory row the agent's trust made: active, tagged for the
-trust and owned by the agent. A share is a live grant the agent made to another subject:
-the admin grant the agent's namespace starts with is none, and a grant an administrator
-made on the namespace is that administrator's decision and refuses nothing. The other
-way round, `grants.share_agent` answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the
-namespace holds an active assignment, and both run under the namespace's source lease,
-so neither lands beside the other. An assigned source counts against the namespace's
-source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+An assigned source counts against the namespace's source quota
+(`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+### Where an assigned source lives
+
+The worker subject's kind decides the namespace, and the subject's form decides the
+kind: `sa:<trust>:<agent>` is an agent's subject, and any other subject is not.
+
+| Worker subject                                             | Namespace                | Who reads the copies                                            | What its claim reads                 |
+| ---------------------------------------------------------- | ------------------------ | --------------------------------------------------------------- | ------------------------------------ |
+| An agent's                                                 | That agent's own, only   | The agent, and whoever an administrator granted the namespace   | The agent's own namespace            |
+| Any other: a service account that runs a worker for a team | A shared namespace, only | Every reader of the namespace, as for a source `add` registered | The org's rows that name the subject |
+
+**An agent's own namespace** is the directory row the agent's trust made: active, tagged
+for the trust and owned by the agent. A share is a live grant the agent made to another
+subject: the admin grant the agent's namespace starts with is none, and a grant an
+administrator made on the namespace is that administrator's decision and refuses
+nothing. The other way round, `grants.share_agent` answers 409
+`NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the namespace holds an active assignment, and
+both run under the namespace's source lease, so neither lands beside the other.
+
+**A shared namespace** is one no workload trust made for an agent, which takes a shared
+source. Its directory row carries no trust's tag, the mark a trust sets on each agent's
+namespace and no caller can set; a released agent's namespace keeps the tag and is
+refused too. It passes the checks of `knowledge.source.add`: never a person's own place,
+never an inactive namespace. A namespace with no directory row is shared. The share rule
+does not apply: the namespace's readers are the audience, whoever granted them. So a
+source whose upstream not every reader of the namespace may read is not assigned to a
+shared namespace: it stays a source a person owns.
+
+The assignment does not prove what a subject string names. Only a service account
+calling as itself is answered a turn ([who is answered](#a-worker-subjects-turn)), so a
+source that names a person is stored, shown, and never synced. A source assigned in a
+shared namespace to a service account whose token does not hold the writer role there is
+stored and shown as well, and no turn of it starts: its row keeps the `sync.status` and
+`sync.last_synced_at` of its last turn, both empty when it ran none, and a copy it holds
+is served until the [copy age bound](#copies-of-a-connection-nobody-verified) passes. No
+row names a subject that is no agent's in an agent's namespace: the assignment refuses
+it, and a trust never makes an agent's namespace over a name that holds an active source,
+which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
@@ -200,13 +237,31 @@ ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one do
 and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
 Loom runs no reader and holds no credential: the worker lists and fetches.
 
-**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
-commit needs the writer role on the source's namespace and then the assignment. The
+**Who is answered.** A claim is answered by assignment, and across the org only where
+the caller's token holds the writer role on the source's namespace; a commit needs the
+writer role on the source's namespace and then the assignment. The
 caller is a worker subject when its verified token is a service account's own token,
-carries no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
-only the caller's home namespace, with one bounded statement over the registry on the
-sorting key prefix `(org, namespace)` and one over the sync states of that namespace,
-and keeps the active rows whose `worker_subject` is the caller. A caller that is no
+carries no impersonation and no read narrowing, and belongs to the body's `org`. An
+agent's claim reads only the agent's own namespace, with one bounded statement over the
+registry on the sorting key prefix `(org, namespace)` and one over the sync states of
+that namespace, and keeps the active rows whose `worker_subject` is the caller: a row
+that names the agent in another namespace is never offered. A subject that is no
+agent's has no namespace of its own, so its claim reads the org: one statement over the
+registry on the sorting key prefix `org` that answers only the active rows whose
+`worker_subject` is the caller, by namespace and name, 2,000 at most and without their
+items, and one statement over the sync states of those rows. Neither is repeated per
+namespace. Before a turn starts, that claim reads the due source's whole row and offers
+it only at the version the first read answered and while it still names the caller. It
+starts no turn its caller could not commit: a due source in a namespace where the
+caller's token does not hold the writer role is passed over before its row is read, with
+no lease taken, and the claim goes on to the caller's next due source. The gate that
+admits a commit decides the role, from the caller's grants read once a claim and not
+once a source, and grants that cannot be read refuse the claim with 503. An agent's
+claim is not checked so: it reads the agent's own namespace, where the agent holds its
+role. An agent whose grant on its own namespace an administrator revoked or lowered to
+viewer is still offered its sources, and the transport refuses its commits. A
+worker subject is offered at most 2,000 sources: a team with more runs another worker
+under another subject. A caller that is no
 worker subject, or one with no source, is answered `status: none` exactly as a worker
 with nothing due, so the answer never says whether a source exists. A commit names its
 namespace, so the transport first requires the writer role there and refuses a caller
@@ -250,20 +305,26 @@ error code.
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
 `text/markdown`), an optional `modified_at` (when the host last changed the document,
-ISO 8601 with an offset), the text as `payload` and the text's `text_sha256`. A payload
+ISO 8601 with an offset), optional `tags` (at most 32, each 1 to 64 characters), the
+text as `payload` and the text's `text_sha256`. A payload
 is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
 most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
 at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
 text over it. A stream that is cut short or followed by more data, a text that is not
-UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, and a
-link that is not an `https` address are refused with 422, and no refusal repeats the
-payload. The title loses its control characters and is cut at 512 characters.
+UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, a link
+that is not an `https` address, and a tag that starts with `source:`, `source-id:` or
+`source-kind:` in any case are refused with 422, and no refusal repeats the payload or
+a tag. The title loses its control characters and is cut at 512 characters. A
+`modified_at` before 1970 or from 2100 on is not stored, and the document is.
 
 The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
 upsert on the knowledge write path, as `source_class` `imported`, with the tags
-`source:<name>` and `source-id:<source id>`, and with the host's id, revision and link
-in its metadata, and `modified_at` as `source_modified_at`. The answer's `status` says
-what happened:
+`source-kind:design_doc`, `source:<name>` and `source-id:<source id>` and after them
+the upload's `tags`, and with the host's id, revision and link in its metadata, and
+`modified_at` in UTC as `source_modified_at`. The upload's tags are plain document
+tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A copy
+keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
+none. The answer's `status` says what happened:
 
 | `status`      | Meaning                                                                                        |
 | ------------- | ---------------------------------------------------------------------------------------------- |
@@ -293,9 +354,39 @@ source is removed is retired by the queue, which waits out a turn's bound
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
 1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
-reads its addresses first and then the chunks of that address range alone. The
-worker compares the pages with its listing to find what to upload and what to report
-removed.
+reads its addresses first and then the chunks of that address range alone.
+
+With `document_ids`, at most 500 host ids, `stored` answers the source's copies of those
+documents and no other. Each id is one address, built from the turn's own source id,
+so an id names a copy of this source or nothing. One statement reads the documents and
+their chunks with `source_uri IN` the addresses inside `(org, namespace)`. In
+`loom.documents` each address is a point of the sort key, so the documents read follow
+the ids a call names. `loom.chunks` sorts by embedding model before address, in
+granules of up to 8,192 rows, so each address selects the whole granules its chunks lie
+in: the chunks read are those granules, which is the source's whole chunk range once the
+addresses of a call reach every granule of it. The answer keeps the page bounds, and a
+`next` continues it among the same ids.
+
+The worker asks for the ids of each listing page before it decides what to upload and
+what to report removed, so a turn's `stored` calls follow what it lists: over a first
+import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
+turn that ends a full listing of a `listed` source, to find the copies the listing no
+longer names. That read stops 30 seconds before the claim ends: the turn then ends
+`partial` and reports no copy absent, so its last commit lands inside the claim. An
+answer that holds a copy the call did not name came from a build that does not read
+`document_ids`: the worker then pages every copy once and keeps the list for the rest of
+the turn.
+
+**What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
+start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
+every reader of the namespace: the copies are that namespace's own documents, whose
+addresses a reader already sees. The handler computes it with `assigned_prefix` from the
+registry row it read, and `put` builds a copy's address as that prefix and the hash
+(`assigned_uri`), so the range a caller passes as `uri_prefix` to `knowledge.search`,
+and the address it derives from a document id it stored, are the ones the worker
+writes. Nothing is stored and no statement is added. A row that is not an assignment
+answers `""`: a native source's documents keep the addresses their store gives them,
+and a sealed registration's copies live in the mirror.
 
 **What a turn reports as removed.** A commit's `observations` name documents the host
 no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
@@ -377,9 +468,11 @@ draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per secon
 namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets on the caller's home
-namespace before it reads anything; the other three are drawn by the transport, as for
-any op that names a namespace.
+names no namespace, so its handler draws the poll's buckets before it reads anything.
+An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
+a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
+a name no namespace can have, so one worker's polls spend no other's. The other three
+ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -535,11 +628,15 @@ Three bounds decide how an org with thousands of assigned sources behaves:
 - **A first import is paced by the org's write bucket.** A turn of a source that lists D
   documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
-  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
-  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
-  fleet that sends under those rates is never refused by the org. Every read of a
-  `claim` names its caller's home namespace; it still reads the whole index granule
-  those rows are in, which the org's other sources share.
+  defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
+  for each listing page of up to 500 documents, and in the turn that ends a full
+  listing of a `listed` source one more for each 500 copies it holds, draw
+  `source.worker.poll`: 200 at once and 40 a second. A
+  fleet that sends under those rates is never refused by the org. Every read of an
+  agent's `claim` names its caller's home namespace; it still reads the whole index
+  granule those rows are in, which the org's other sources share. The `claim` of a
+  subject that is no agent's reads the org's registry rows once and draws the
+  namespace tier on a slot of its own per subject.
 - **Sources that expire together are retired a page of the queue a pass.** The scan
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's
@@ -582,6 +679,28 @@ defaults until no copy is served. At the defaults a sync interval (900 s) is lon
 the age that clears an entry (660 s), so the pass that retires the copies of an entry an
 earlier pass queued also clears it. An entry the queue reaches in the pass that queued
 it is read a second time, by the next sweep.
+
+**A sync write reads its own source's copies, not the namespace.** A worker's `put` and
+the sync worker's write of an item it fetched store the document as `knowledge.upsert`
+does, without its two duplicate hints: those read the document hashes and the chunk
+hashes of the whole namespace, and no caller reads a sync write's answer. A caller's
+`knowledge.upsert` still runs both. In the same test file,
+`test_a_puts_read_rows_do_not_grow_with_the_namespace` uploads 40 documents of one source
+beside the documents another writer holds in its namespace and sums each upload's reads
+from `system.query_log`. The most one upload read:
+
+| Other writer's documents | Rows read by statements over `loom.documents` alone | Rows read by every statement |
+| ------------------------ | --------------------------------------------------- | ---------------------------- |
+| 2,000                    | 284                                                 | 3,489                        |
+| 10,000                   | 457                                                 | 5,728                        |
+
+The second row is `LOOM_LOAD_OTHERS=10000` on that test. The first figure sums the
+statements whose only table is `loom.documents`; a statement that also reads
+`loom.chunks`, such as the read of the copy at the upload's address, counts in the
+second figure alone. The test fails when the first figure is above the source's copies
+plus 1,000. It does not bound the second: an upload's two point reads of `loom.chunks`
+each read one index granule of a merged part, the chunks of its neighbours in the sort
+order included, so those rows follow the granule and not what the namespace holds.
 
 The run embeds with the fake embedder, so it does not cover embedding latency or an
 embedding budget that refuses (`over_budget`). Two legs of the test run on request and
@@ -1392,7 +1511,26 @@ lost row is repaired without waiting for a session-content call. Startup refuses
 unconfirmed write. The common gate runs after token verification. HTTP checks before
 reading the operation body; MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
-retryable without changing the client or completing the documented cleanup.
+retryable without changing the client or completing the documented cleanup. It answers
+a latch that was read as set, and a proof that failed in any way but the two below: one
+that distrusts what it read (a wrong engine, a changed Keeper identity, a nonce
+mismatch, a missing row), a connection failure, a lost coordination session, a
+statement that met its own memory limit, and a state of the latch's own store that may
+need an operator (Keeper unreachable or its session expired, a read-only table, an
+insert of unknown status).
+
+A proof that ran past its 5-second deadline, or one of whose statements the store was
+too busy to run (every pooled connection of the process in use, ClickHouse short of the
+memory its queries share, or ClickHouse at its limit of simultaneous queries), ended
+without a decision about the latch, whichever statement of the proof met it. The gate
+refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
+`Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
+code and class. The answers differ because their remedies do: a 409 resent unchanged
+cannot pass, while a busy store clears and the same request can then be admitted. The
+hint is the proof's own deadline, because a resend runs a whole new proof. Neither
+answer admits the request or caches an absence. Worker setup and a live source read,
+which require the same protection inside their handlers, answer the 503 for the same
+condition.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
@@ -1760,7 +1898,9 @@ requests. That design has to answer what this page found:
   request already prepared, after the titles; every other source and caller gets `""`,
   which confirms nothing. `knowledge.source.worker_assign` assigns
   a source to a worker subject
-  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
+  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
+  answer its `uri_prefix`, the start of its copies' addresses
+  ([a worker subject's turn](#a-worker-subjects-turn)). Python and TypeScript
   SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign`,
@@ -1796,15 +1936,15 @@ requests. That design has to answer what this page found:
 
 ClickHouse, additive migrations:
 
-| Table                              | Key                                                           | Holds                                                                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`), `secret_enc`                   |
-| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                             |
-| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It stays in ClickHouse and holds no memory content.                                                                    |
-| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration |
-| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                      |
-| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                     |
-| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                              |
+| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc` |
+| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                           |
+| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It stays in ClickHouse and holds no memory content.                                                                                                                  |
+| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                               |
+| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                    |
+| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                   |
+| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                            |
 
 This is an authentication control registry, keyed by canonical sign-in owner across
 namespaces, like the sign-in and revocation registries. It is not a memory-content row:
@@ -2095,6 +2235,10 @@ The redirect URI to register with each store is
   ([a worker subject's turn](#a-worker-subjects-turn)).
 - No copy of an assigned source is retired on the evidence of a listing that was
   partial, failed or empty.
+- An agent's token claims no source outside the agent's own namespace, and a subject
+  that is no agent's is assigned no source inside one
+  ([where an assigned source lives](#where-an-assigned-source-lives)). A claim that
+  reads the org answers only rows that name the caller's own subject.
 
 ## Source entry points
 
@@ -2362,10 +2506,33 @@ Each implementing pull request lists its own; these pin the model:
   and a disconnect stop the person's sources and retire their mirrored documents;
   `namespace.delete` and `collection.delete` retire the namespace's sources and clear
   their credentials.
+- Unit and integration: `tests/unit/test_assigned_source.py`,
+  `tests/unit/test_source_worker_ops.py`, `tests/integration/test_source_worker_turn_ch.py`
+  and `tests/integration/test_cross_principal_leakage.py`: a subject that is no agent's
+  is assigned a source only outside agents' namespaces and an agent's subject only in
+  its own; a service account claims its sources in two namespaces with one registry
+  read and one state read, and never another subject's; it is offered no source in a
+  namespace its token cannot write, takes no lease there and is offered its next due
+  source; a person named as worker subject claims nothing; a reader of the shared
+  namespace finds the copy, and a principal of another namespace or org sees neither
+  the source nor the copy.
+- Unit: `tests/unit/test_source_uri_prefix.py`: an assigned source's `uri_prefix` is the
+  start of every address `put` writes for it and selects no other source's copy; any
+  other source answers `""`; the address example of the knowledge page is the address
+  `put` writes for that source and document id.
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse
-  another org's sources.
+  another org's sources; the statements of an upload that read `loom.documents` alone
+  read at most its source's copies plus 1,000 rows beside 2,000 documents of another
+  writer.
+- Unit: `tests/unit/test_sync_write_hints.py`: a worker's `put` and the sync's own write
+  run neither duplicate hint, and a caller's `knowledge.upsert` runs both.
+- Unit: `tests/unit/test_source_worker_put_fields.py`: a `put`'s tags are stored after
+  the copy's own three; a tag with a reserved prefix, a 33rd tag and a tag over 64
+  characters are refused and write nothing; a source date outside 1970 to 2100 is left
+  out and the copy is written; eight uploads of one document sent at once leave one
+  live version whose tags are one upload's.
 
 ## Related
 

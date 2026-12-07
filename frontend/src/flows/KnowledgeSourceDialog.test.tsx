@@ -14,11 +14,20 @@ import {
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
+  updateKnowledgeSource,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody, type AccessRule, type SourceForm } from "../lib/knowledgeSources";
+import { listTimeTitle } from "../lib/format";
+import {
+  sourceAddBody,
+  type AccessRule,
+  type KnowledgeSource,
+  type KnowledgeSourceSyncNowResult,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import {
   AddSourceDialog,
   CheckSourceDialog,
@@ -36,6 +45,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
+    updateKnowledgeSource: vi.fn(),
   };
 });
 vi.mock("../components/Toast", async (importOriginal) => {
@@ -133,7 +143,8 @@ describe("AddSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-docs" } });
     expect(add).toBeEnabled();
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+    // The stored source's answer says everyone who can see the place reads the copies.
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -252,7 +263,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -310,7 +321,96 @@ describe("AddSourceDialog", () => {
     expect(screen.getByText(FORM_CHANGED)).toBeInTheDocument();
     expect(screen.queryByText(NO_RULE)).toBeNull();
   });
+
+  // A switch the request dropped would leave mining on; one shown for a source that is
+  // never mined would offer a choice the server refuses.
+  it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const mining = screen.getByRole("switch", { name: MINING });
+    expect(mining).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    // On is the server's default: the body names the switch only when it is off.
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(mining);
+    expect(mining).not.toBeChecked();
+    // The check answered for the form with mining on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ mine_decisions: false, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A connected account's copies are mirrored and never mined: no switch.
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+
+    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...addResult(false),
+      items: [],
+      include: [],
+      added: [],
+      removed: [],
+    });
+    const edit = (source: KnowledgeSource) =>
+      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
+    edit(shared);
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/decision mining turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", { mine_decisions: false });
+    cleanup();
+    // An assigned source, a mirrored one and an older server's answer have no switch.
+    edit({
+      ...shared,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:w",
+      managed_by: "sa:h",
+      mine_decisions: false,
+    });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, access: "mirrored", mine_decisions: false });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    cleanup();
+    edit({ ...shared, mine_decisions: undefined });
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+  });
 });
+
+const MINING = "Mine decisions from these documents";
+/** A source as the list answers it, for the item editor. */
+const EDITED: KnowledgeSource = {
+  name: "decks",
+  kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
+  items: [{ type: "folder", id: FOLDER, recursive: true }],
+  include: ["docs"],
+  config: {},
+  created_by: "",
+  created_at: "",
+  sync: {
+    requested_at: "",
+    last_synced_at: "",
+    status: "",
+    documents_seen: 0,
+    changed: 0,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+  },
+};
 
 /** The request body the dialog's `n`th add call sends. */
 function sentBody(n: number) {
@@ -619,7 +719,42 @@ describe("SyncNowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
     expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "design-docs", true);
-    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("sync is off");
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("Sync is off");
+  });
+
+  // Times as the server answers them: ISO, to the second, in UTC. One passed, one a day ahead.
+  const PAST = "2026-01-01T00:02:00+00:00";
+  const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
+  const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
+    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, false, NEXT_PASS],
+    // A server that does not answer the time yet: read as an empty one.
+    ["a server without the time", {}, false, NEXT_PASS],
+    // Nothing starts with sync off, whatever time the server answered.
+    [
+      "sync disabled",
+      { enabled: false, starts_after: PAST },
+      false,
+      "Requested. Sync is off on this deployment: nothing runs until it is on.",
+    ],
+    // A worker subject starts an assigned source's turn, not the sync worker.
+    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
+  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
+    render(
+      <SyncNowDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        assigned={assigned}
+        onRequested={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
   });
 });
 
@@ -638,6 +773,39 @@ describe("RetireSourceDialog", () => {
     );
     return onRetired;
   }
+
+  it.each([
+    { pending: 0, said: "Retired design-docs; its copies are removed" },
+    { pending: 1, said: "Retired design-docs; 1 copy is still being removed" },
+    { pending: 40, said: "Retired design-docs; 40 copies are still being removed" },
+  ])("retires an assigned source with its copies, $pending left", async ({ pending, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        assigned
+        onRetired={onRetired}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then.",
+      ),
+    ).toBeInTheDocument();
+    // The copies always go: there is nothing to choose.
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", true);
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
+  });
 
   it.each([true, false])("explains mandatory mirrored-copy retirement with sync enabled=%s", async (enabled) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: 0 });

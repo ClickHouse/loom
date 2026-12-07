@@ -611,7 +611,9 @@ async def _pair(ch: Any, org: str, old: str, new: str, axis: int, *, gap: bool =
     await _place(ch, org, "s2", new, _vec((axis, 0.8), (axis + 1, 0.6)), owed=True)
 
 
-async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any) -> None:
+async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
+    ch: Any, wired, monkeypatch
+) -> None:
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.api.models_conflicts import (
@@ -620,12 +622,14 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any
     )
     from server.memory.app import conflicts as conflict_app
     from server.memory.app.conflicts_ops import handle_conflicts_bulk_accept
-    from server.observability import audit
+    from server.memory.store.conflicts import latest_resolver_pair_audit
+    from server.memory.workers.conflict_resolver import run_pass
 
-    org = unique_org("resolver-bulk-accept")
-    await _pair(ch, org, "city_old", "city_new", 150, gap=False)
+    org, _ = wired
+    _policy(monkeypatch, "manual_review")
+    await _pair(ch, org, "office_city", "office_location", 150, gap=False)
     rows = await _rows(ch, org)
-    old, new = rows["city_old"], rows["city_new"]
+    old, new = rows["office_city"], rows["office_location"]
     old_row, new_row = await asyncio.gather(
         memory_repo.get_by_id(
             old["id"], org=org, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True
@@ -646,30 +650,12 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any
         )
         == "conflict"
     )
-    suggestion_hash = await audit.emit(
-        "memory.conflict_resolver",
-        org=org,
-        namespace=NS,
-        actor="process:loom",
-        subject={
-            "memory_id": new["id"],
-            "content_sha256": str(new_row.content_sha256),
-            "model": "scripted",
-            "prompt_version": PROMPT_VERSION,
-            "pairs": [
-                {
-                    "peer_id": old["id"],
-                    "action": "flag",
-                    "verdict": "update",
-                    "confidence": 0.99,
-                    "same_entity": True,
-                    "same_attribute": True,
-                    "memory_sha256": str(new_row.content_sha256),
-                    "peer_sha256": str(old_row.content_sha256),
-                }
-            ],
-        },
-    )
+    await run_pass()
+    event = await latest_resolver_pair_audit(org, NS, new["id"], old["id"], ch=ch)
+    assert event is not None
+    suggestion_hash = event["row_hash"]
+    if isinstance(suggestion_hash, bytes):
+        suggestion_hash = suggestion_hash.decode("ascii")
     request = ConflictsBulkAcceptInput(
         org=org,
         namespace=NS,
@@ -706,7 +692,7 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(ch: Any
     assert retry.results[0].status == "stale"
     assert tombstone and tombstone[0]["status"] == "tombstoned"
     assert tombstone[0]["tombstoned_at"] is not None
-    assert after["city_new"]["status"] == "active"
+    assert after["office_location"]["status"] == "active"
     audit_rows = await ch.query_all(
         "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String} "
         "AND namespace = {ns:String} AND event_type = 'memory.conflict_suggestion_accepted'",

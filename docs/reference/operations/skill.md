@@ -182,4 +182,24 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
 
+## `skill.usage`
+
+Report which revisions of a namespace's skills were fetched, and which skills are stale.
+
+`POST /v1/skill.usage` · MCP `loom_skill_usage` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | `''` | The skill to report; empty (the default) reports every skill of the namespace the caller can list. |
+| `days` | `int` | `30` | How many days back fetches are counted, 1 to 90; default 30. |
+| `by_subject` | `bool` | `False` | Fill `subjects` with who fetched each revision; needs admin on the namespace, else 403. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `window_days` | `int` | The days the counts cover: `days`, or the days the request ledger is kept when that is fewer. |
+| `statement` | `str` | What every count means and what the report cannot see: the counts are lower bounds, which sessions were shown a listing is not recorded, how many of the namespace's skills a listing can carry and in what order, and whether the window or… |
+| `skills` | `list[SkillUsage]` | The namespace's skills the caller can list, by name; with `name`, that skill alone, and none when the caller cannot list it. |
+
 <!-- prettier-ignore-end -->

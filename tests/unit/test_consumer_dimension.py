@@ -313,6 +313,54 @@ def test_effective_budget_ms_applies_the_deployment_multiplier_after_the_consume
 
 
 @pytest.mark.asyncio
+async def test_capabilities_publish_the_budget_the_callers_requests_are_held_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ops.capabilities` names each op's own p99 target and its shapes', and beside them
+    what this deployment holds the caller's requests to: its consumer's override, then
+    the multiplier, for the consumer the request is resolved to, as its requests are."""
+    from server.insights.api.models_ops import OpsCapabilitiesInput
+    from server.insights.app.ops import handle_ops_capabilities
+    from server.observability import budgets
+    from server.observability.budget_shape import budget_shape_var
+    from server.observability.budgets import effective_budget_ms
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    b = BudgetOverrides()
+    monkeypatch.setattr(budgets, "_overrides", b)
+    monkeypatch.setattr(settings, "latency_budget_overrides", "")
+    monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", "")
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 20.0)
+    b.set_for_consumer("bench", "*", "2x")
+
+    async def capability_for(consumer: str) -> Any:
+        # the handler reads the consumer the transport bound, not the body field
+        cons.set_current_consumer(consumer)
+        try:
+            out = await handle_ops_capabilities(OpsCapabilitiesInput(consumer="bench"))
+        finally:
+            cons.set_current_consumer("")
+        return next(o for o in out.ops if o.name == "code.edit_context")
+
+    declared = OPERATIONS_BY_NAME["code.edit_context"]
+    base, shapes = declared.budget_p99_ms, dict(declared.shape_budgets_p99_ms)
+    assert shapes  # the op prices a shape apart
+    plain, bench = await capability_for("plugin"), await capability_for("bench")
+    assert plain.budget_p99_ms == bench.budget_p99_ms == base
+    assert plain.shape_budgets_p99_ms == shapes
+    assert plain.held_budget_ms == 20 * base and bench.held_budget_ms == 40 * base
+    assert plain.held_shape_budgets_ms == {k: 20 * v for k, v in shapes.items()}
+    assert bench.held_shape_budgets_ms == {k: 40 * v for k, v in shapes.items()}
+    # what is published is what a request of that shape is held to
+    for shape, held in bench.held_shape_budgets_ms.items():
+        token = budget_shape_var.set(shape)
+        try:
+            assert effective_budget_ms("code.edit_context", base, consumer="bench") == held
+        finally:
+            budget_shape_var.reset(token)
+
+
+@pytest.mark.asyncio
 async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.MonkeyPatch) -> None:
     # The violation is a `budget_violation` event on loom.events;
     # the consumer rides the event's payload (the identity columns are typed).

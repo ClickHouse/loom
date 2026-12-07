@@ -656,10 +656,13 @@ settings:
 
   # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
   # passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 =
-  # full join every pass. [restart]
+  # full join every pass. The full join alone repairs when that window is at or below
+  # `orphan_vector_reconcile_grace_seconds`. [restart]
   # embedding_worker_orphan_full_scan_seconds: 1800
 
-  # Age window, seconds, of the memories a non-full orphan pass checks. [restart]
+  # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
+  # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window
+  # wider, or these passes find nothing and the full scan does the repair. [restart]
   # embedding_worker_orphan_recent_seconds: 900
 
   # The table the LLM response cache reads and writes; an isolated server whose boot
@@ -890,6 +893,20 @@ settings:
 
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
+
+  # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`:
+  # one ASCII address (quote a display name with `,` or `;`), else refused at load.
+  # Empty sends none. [restart]
+  # mail_from: ""
+
+  # Seconds one email's whole send may take, at most 30; past it the email is reported
+  # not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s
+  # request. [restart]
+  # smtp_timeout_seconds: 10.0
+
+  # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
+  # opens it. [restart]
+  # invite_ttl_seconds: 604800
 
   # How callers authenticate: "single-user" (no auth, one anonymous identity),
   # "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy
@@ -1815,8 +1832,8 @@ settings:
 
   # --- ingest limits and denylist ---
 
-  # Files above this size are recorded (index_error) and not chunked. 0 = no cap.
-  # [restart]
+  # Files above this size are recorded (index_error) and not chunked, and an open PR's
+  # overlay does not parse them. 0 = no cap. [restart]
   # code_ingest_max_file_bytes: 1000000
 
   # True applies the built-in generated, minified and vendored ingest rules
@@ -1866,9 +1883,9 @@ settings:
   # Live paths re-chunked per ingest pass while the stamp differs. [restart]
   # code_extractor_rechunk_per_pass: 200
 
-  # Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse
-  # reads and writes, so raising this shortens a heal roughly in proportion, at that
-  # much more concurrent load on the cluster. [restart]
+  # Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one
+  # interpreter, so raising this barely shortens a heal (32 at once healed at about the
+  # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
 
   # --- dependents, closure repair and call guards ---
@@ -3717,8 +3734,11 @@ settings:
   # Orphaned keys one pass re-emits tombstones for (at least 1). [restart]
   # orphan_vector_reconcile_max_keys_per_pass: 500
 
-  # Seconds before an unmatched embedding counts as orphaned, so a write whose two rows
-  # land apart is not taken for a deletion. [restart]
+  # Seconds a write's memory row and embedding row may land apart before a repair takes
+  # one without the other for broken. Two workers read it: the orphan vector reconcile
+  # leaves a younger unmatched embedding alone (not a deletion), and the embedding
+  # worker's orphan scan leaves a younger memory with no embedding row alone (not a
+  # failed write). [restart]
   # orphan_vector_reconcile_grace_seconds: 600
 
   # --- procedures ---
@@ -4858,7 +4878,9 @@ settings:
 
   # Rows of one memory_key kept by the final block, key-match and the entity follow (0 =
   # no cap; the first two keep all for aggregational/temporal_diff), and one-per-key
-  # callers' over-fetch. [live]
+  # callers' over-fetch. Above 1, the newest of a key's ranked rows takes the last place
+  # the block keeps for the key when rank alone leaves it out; top_k can end before that
+  # place. [live]
   # memory_search_per_key_cap: 3
 
   # How many of a writer's served rows of one key, those with the newest vectors, a

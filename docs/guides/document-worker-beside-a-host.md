@@ -7,7 +7,7 @@ run the job and read the status. It also says how old a copy can be and what eac
 asks of whom.
 
 The worker is `run_once` in the `loom-source-worker` package
-([source worker](../../source_worker/README.md#two-ways-to-run-the-package)). The host's
+([source worker](../../source_worker/README.md#three-ways-to-run-the-package)). The host's
 job calls it with two functions of its tool channel. The worker holds no credential,
 opens no listener, starts no model turn and raises no notice: what needs a person is in
 the summary it returns. The contract of the two functions and the trust of a host
@@ -34,6 +34,18 @@ Put the file in the directory the job passes as `mappings_dir`. The worker claim
 source whose `profile_digest` is the digest of a file there, so a mapping nobody put
 there reads nothing. The directory holds at most 64 mappings, and a file that is not a
 mapping stops the run with a `ValueError`.
+
+`source_worker/mappings/wiki.json` is the worked example: the reference mapping for an
+open-source wiki's protocol server, which a test reads on results recorded from that
+server. Its listing is the wiki's feed of changes, so a page changed twice is two items
+with one id: the worker fetches the page once more for each older change, and a fetched
+page carries the modified time of the item listed last for it. The worker reads the
+stored copies once a turn, so in a turn that uploads the page, each older change that is
+not at the stored copy's revision also sends one more `put` of the newest revision,
+counted in the 40 a turn. A deployment proves its own channel with the same
+[recorder](../architecture/source-mapping.md#recording-fixtures): its operators run it
+through the host's channel when the server or the host is upgraded, and replay the
+recording before they approve the mapping's digest.
 
 ## 2. Assign the source
 
@@ -107,9 +119,10 @@ Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed d
   ended, or `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (86,400) for a `listed`
   source that is not asked for changes. `knowledge.source.sync_now` makes it due at once.
   A change reaches Loom on the first run of the job after the source is due.
-- **Every hit says its age.** A search hit of a copy carries `synced_from`: the source,
-  the upstream's title, link and document id, the subject that uploaded it and
-  `synced_at`, the last time the worker read the source without an error.
+- **Every hit says its age.** A search hit of a copy carries the upstream's title and
+  link (`title`, `source_link`) and `synced_from`: the source, the upstream's document
+  id, the subject that uploaded it and `synced_at`, the last time the worker read the
+  source without an error.
 - **Copies are retired past the age bound.** When no turn ended without an error for
   `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` (seven days at the default), Loom
   retires the source's copies; the next turn imports them again

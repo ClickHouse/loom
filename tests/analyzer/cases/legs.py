@@ -449,13 +449,46 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
 
 
+# A live head that no embedding row mirrors, so the queue reaches its keyed read of the
+# key's embedding rows.
+_QUEUE_ROWS = rows_by_substring(
+    {
+        "FROM loom.memory AS m FINAL": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "memory_type": "semantic",
+                "content_excerpt": "a copied fact",
+                "content_sha256": "a" * 64,
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "version": 1,
+            }
+        ]
+    }
+)
+
+
+async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A writer's stub for a memory stored without its vector: the keys' live heads,
+    then the scope, model and hash of each key's live embedding rows."""
+    from server.memory import store as M
+
+    await M.queue_for_embedding([(ORG, NS, AGENT, "-", "-", "k1")], embedding_model=MODEL, ch=ch)
+
+
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
+    from server.memory.store import reads
 
     # memory.keys' one read of the namespace, and the write fence's read before an insert
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
+    await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     for user_id, scope in (("-", WHOLE_NAMESPACE), ("u1", pinned)):
@@ -736,6 +769,8 @@ def cases() -> list[Case]:
             f"{MS}.graph",
             _graph_legs,
             {"hops": (1, 2), "triples": (False, True), "accessible": (False, True)},
+            # A count above zero, so the aggregate goes on to its item list.
+            rows=rows_by_substring({"SELECT count() AS cnt, sum(numeric_value)": [{"cnt": 1}]}),
         ),
         Case(
             "summary_legs",
@@ -772,6 +807,13 @@ def cases() -> list[Case]:
             _embedding_stubs,
             {},
             rows=_STUB_ROWS,
+        ),
+        Case(
+            "memory_repo.queue_for_embedding",
+            MR,
+            _queue_for_embedding,
+            {},
+            rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
         Case(

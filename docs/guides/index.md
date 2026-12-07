@@ -13,6 +13,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
+- [Index an org's repositories for its members](code-index-for-an-org.md), so each
+  member's coding agent reads them with the token it already holds.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
 
@@ -32,11 +34,21 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retry a committed item and check that its result is stored once.
 - [Run a document worker beside an account host](document-worker-beside-a-host.md).
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
+- [Run a document worker as a service](document-worker-as-a-service.md).
+  Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 
 ## Evaluate a workflow
 
-- [Compare self-hosted memory tools for coding agents](compare-coding-agent-memory.md).
-  Try the same handoff, source change, and audit across three setups.
+- [Memory tools for coding agents compared](compare-coding-agent-memory.md).
+  What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
+  [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
+  [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
+  Differences, where the other tool fits, and the sources.
+- [Mem0 alternatives for coding agents](mem0-alternatives.md).
+  Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
+- The [measured fixture](self-hosted-memory-setups.md)
+  runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).

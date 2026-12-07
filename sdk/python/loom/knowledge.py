@@ -10,6 +10,7 @@ import builtins
 import hashlib
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,11 @@ class SearchHit:
     section: str = ""
     # The section is noise: unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # The document's title ('' for none), the https link to it at its source and when
+    # that source last changed, ISO 8601 in UTC; None when the document has none.
+    title: str = ""
+    source_link: str | None = None
+    source_modified_at: str | None = None
 
 
 def _hit(payload: dict[str, Any]) -> SearchHit:
@@ -46,11 +52,31 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         section_path=tuple(str(x) for x in (payload.get("section_path") or ())),
         section=str(payload.get("section") or ""),
         noise=bool(payload.get("noise")),
+        title=str(payload.get("title") or ""),
+        source_link=payload.get("source_link") or None,
+        source_modified_at=payload.get("source_modified_at") or None,
     )
 
 
 # The states a knowledge.ingest job ends in; any other is still running.
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
+
+
+def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
+    """The source link and source date of a write, each sent only when given."""
+    given = {"source_link": source_link, "source_modified_at": source_modified_at}
+    return {name: value for name, value in given.items() if value}
+
+
+def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
+    """The `since` and `until` of a search or a list, each sent only when given: a
+    datetime as its ISO 8601 text, a text as it is."""
+    given = {"since": since, "until": until}
+    return {
+        name: at.isoformat() if isinstance(at, datetime) else at
+        for name, at in given.items()
+        if at is not None
+    }
 
 
 class KnowledgeClient:
@@ -78,7 +104,11 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
+        """Add a document. `source_link` is an https link to where it came from;
+        `source_modified_at` is when its source last changed, ISO 8601 with an offset."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -89,6 +119,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -137,9 +168,13 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
-        soft-superseded; search returns the latest content by default."""
+        soft-superseded; search returns the latest content by default. The title,
+        tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
+        upsert that omits the link or the date stores a document with none."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -150,6 +185,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -171,12 +207,26 @@ class KnowledgeClient:
     async def bulk_add(
         self,
         entries: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+        source_class: str | None = None,
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
-        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`.
-        Returns {"written": [{source_uri, doc_id, chunks_created}, ...]}."""
+        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
+        `source_link`, `source_modified_at`.
+        `replace=True` reloads a corpus: each entry replaces the document at its
+        `source_uri`, and one its live document already matches is skipped.
+        `source_class` declares content that is not the writer's own (`derived`,
+        `external` or `imported`).
+        Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
+        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
+        came from a server that added the entries without replacing."""
         payload = self._scope()
         payload["entries"] = entries
+        if replace:
+            payload["replace"] = True
+        if source_class is not None:
+            payload["source_class"] = source_class
         return await self._agent.transport.post(
             "/v1/knowledge.bulk_add",
             payload,
@@ -364,6 +414,8 @@ class KnowledgeClient:
         namespaces: list[str] | None = None,
         uri_prefix: list[str] | None = None,
         fields: list[str] | None = None,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -372,7 +424,10 @@ class KnowledgeClient:
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
-        `fields` names the row fields to return."""
+        `fields` names the row fields to return. `since` and `until` keep the
+        documents dated inside them, both inclusive (a datetime with a zone, or ISO
+        8601 text with an offset): a document's date is its `source_modified_at`,
+        or its write time when it has none."""
         payload = self._scope()
         payload.update(
             {
@@ -391,6 +446,7 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if fields:
             payload["fields"] = list(fields)
+        payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
     async def delete(
@@ -434,12 +490,20 @@ class KnowledgeClient:
         since_seconds: int | None = None,
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
+        tags_every: bool = False,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
         source_uri starts with one of the prefixes (a
-        primary-key range, not a post-filter). `**extra` rides the body as-is:
-        any field the server accepts is reachable without an
+        primary-key range, not a post-filter). `tags` keeps the chunks carrying
+        any one of them, exact case; `tags_every=True` needs every one.
+        `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
+        keep the documents dated inside them, both inclusive (a datetime with a
+        zone, or ISO 8601 text with an offset): a document's date is its
+        `source_modified_at`, or its write time when it has none. `**extra` rides
+        the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
@@ -447,6 +511,9 @@ class KnowledgeClient:
             payload["since_seconds"] = since_seconds
         if uri_prefix:
             payload["uri_prefix"] = list(uri_prefix)
+        if tags_every:
+            payload["tags_every"] = True
+        payload.update(_date_range(since, until))
         payload.update(extra)
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
         return [_hit(r) for r in result.get("results", [])]

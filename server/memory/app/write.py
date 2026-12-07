@@ -613,6 +613,10 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
+    if input._grounding:
+        # The review that accepts a curator's draft names what the fact rests on.
+        memory_row["grounding"] = input._grounding
+        memory_row["evidence"] = input._evidence
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.

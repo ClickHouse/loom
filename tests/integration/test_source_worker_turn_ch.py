@@ -470,6 +470,46 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     listed = first["items"] + rest["items"]
     assert sorted(i["document_id"] for i in listed) == ["page-1", "page-2", "page-3"]
     assert all(i["searchable"] for i in listed) and rest["next"] == ""
+    # A call that names documents is answered the source's copies of them as the pages
+    # list them, and no other: `page-2` is not named, the source holds no `page-8`,
+    # and the document at the address of `page-7` is a member's.
+    named = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-3", "page-7", "page-1", "page-8", "page-1"]},
+    )
+    assert named.status_code == 200, named.text[:300]
+    assert named.json()["next"] == "" and "ignored_args" not in named.json()
+    assert sorted(named.json()["items"], key=lambda i: i["document_id"]) == sorted(
+        (i for i in listed if i["document_id"] in ("page-1", "page-3")),
+        key=lambda i: i["document_id"],
+    )
+    cut = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "limit": 2},
+    ).json()
+    following = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "after": cut["next"]},
+    ).json()
+    assert len(cut["items"]) == 2 and len(following["items"]) == 1 and following["next"] == ""
+    assert sorted(i["document_id"] for i in cut["items"] + following["items"]) == [
+        "page-1",
+        "page-2",
+        "page-3",
+    ]
+    too_many = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": [f"page-{n}" for n in range(501)]},
+    )
+    assert too_many.status_code == 422, too_many.text[:300]
     # The next claim counts the copies against the source's cap.
     done = _post(
         control_plane_url,
@@ -479,6 +519,135 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     )
     assert done.status_code == 200, done.text[:300]
     assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1997
+
+
+def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a service account that is no agent's is not offered its sources in two
+    shared namespaces, is offered another subject's, or is accepted in an agent's own
+    namespace; when a reader of the shared namespace does not find the copy, or a
+    reader of the other one does; or when the copy outlives the source's removal."""
+    service, other, docs, ops = "sa:docs-sync", "sa:wiki-sync", "team-docs", "team-ops"
+    org = worker_source_org(unique_org("worker-service"))
+    # A registered shared namespace with a tag of its own, one with no directory row,
+    # and an agent's home as its trust leaves it.
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, docs, "lead@example.com", ["team"]], [org, HOME, WORKER, ["machine:fleet"]]],
+        column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    host = mint_test_token(org=org, namespaces=[docs, ops, HOME], roles=["admin"], subject=HOST)
+    op = "knowledge.source.worker_assign"
+
+    def assignment(namespace: str, name: str, subject: str) -> dict[str, Any]:
+        return {
+            "org": org,
+            "namespace": namespace,
+            "name": name,
+            "worker_subject": subject,
+            "reader": "pages",
+            "ref": "docs-1",
+            "generation": 1,
+            "profile_digest": DIGEST,
+            "selection": "listed",
+            "items": [{"id": "space-1"}],
+        }
+
+    # Neither kind of subject is accepted in the other's place.
+    for refused in (assignment(HOME, "guide", service), assignment(docs, "guide", WORKER)):
+        answer = _post(control_plane_url, host, op, refused)
+        assert answer.status_code == 422, answer.text[:300]
+        assert answer.json()["detail"]["code"] == "SOURCE_WORKER_NAMESPACE"
+    for namespace, name, subject in (
+        (docs, "guide", service),
+        (ops, "manual", service),
+        (docs, "theirs", other),
+    ):
+        made = _post(control_plane_url, host, op, assignment(namespace, name, subject))
+        assert made.status_code == 200 and made.json()["created"], made.text[:300]
+
+    worker = mint_test_token(org=org, namespaces=[docs, ops], roles=["writer"], subject=service)
+    poll = {"org": org, **POLL}
+    text = "# Harbour rules\n\nThe quillfen lock is closed to barges after the dusk bell."
+    stored: dict[str, str] = {}
+    for _ in range(2):
+        turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll).json()
+        assert turn["status"] == "claimed", turn
+        source = turn["source"]
+        mine = {
+            "org": org,
+            "namespace": source["namespace"],
+            "name": source["name"],
+            "claim": turn["claim"],
+        }
+        put = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", text, title="Harbour rules")},
+        )
+        assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+        stored[f"{source['namespace']}/{source['name']}"] = put.json()["source_uri"]
+        done = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.commit",
+            {**mine, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}},
+        )
+        assert done.status_code == 200, done.text[:300]
+    # Both of its sources, one in each namespace, and never the other subject's.
+    assert sorted(stored) == [f"{docs}/guide", f"{ops}/manual"]
+    waits = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll).json()
+    assert (waits["status"], waits["attention"]) == ("none", [])
+    # The other subject is offered its own source, and an agent's token nothing here.
+    theirs = _post(
+        control_plane_url,
+        mint_test_token(org=org, namespaces=[docs], roles=["writer"], subject=other),
+        "knowledge.source.worker.claim",
+        poll,
+    ).json()
+    assert (theirs["source"]["namespace"], theirs["source"]["name"]) == (docs, "theirs")
+    agent = mint_test_token(org=org, namespaces=[HOME, docs], roles=["writer"], subject=WORKER)
+    assert (
+        _post(control_plane_url, agent, "knowledge.source.worker.claim", poll).json()["status"]
+        == "none"
+    )
+
+    # A reader of the shared namespace finds the copy and is shown who syncs the source.
+    reader = mint_test_token(org=org, namespaces=[docs], roles=["viewer"], subject="vera")
+    query = {"org": org, "query": "quillfen lock dusk bell", "top_k": 5}
+    found = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": docs})
+    assert found.status_code == 200, found.text[:300]
+    (hit,) = [h for h in found.json()["results"] if h["source_uri"] == stored[f"{docs}/guide"]]
+    assert (hit["synced_from"]["name"], hit["synced_from"]["uploaded_by"]) == ("guide", service)
+    listed = _post(
+        control_plane_url, reader, "knowledge.source.list", {"org": org, "namespace": docs}
+    ).json()["sources"]
+    shown = {row["name"]: (row["worker_subject"], row["managed_by"]) for row in listed}
+    assert shown == {"guide": (service, HOST), "theirs": (other, HOST)}
+    # A reader of the other namespace reads that namespace's copy and not this one.
+    elsewhere = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": ops})
+    assert elsewhere.status_code == 403, elsewhere.text[:300]
+
+    # The subject that assigned it removes it, and its copy goes with it.
+    removed = _post(
+        control_plane_url,
+        host,
+        "knowledge.source.remove",
+        {"org": org, "namespace": docs, "name": "guide", "confirm": "guide"},
+    )
+    assert removed.status_code == 200 and removed.json()["documents_pending"] == 0, removed.text
+    after = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": docs})
+    assert after.status_code == 200, after.text[:300]
+    assert stored[f"{docs}/guide"] not in [h["source_uri"] for h in after.json()["results"]]
+    left = _post(
+        control_plane_url,
+        mint_test_token(org=org, namespaces=[ops], roles=["viewer"], subject="otto"),
+        "knowledge.search",
+        {**query, "namespace": ops},
+    )
+    assert stored[f"{ops}/manual"] in [h["source_uri"] for h in left.json()["results"]]
 
 
 def _hit(base: str, token: str, org: str, query: str, uri: str) -> dict[str, Any]:
@@ -521,10 +690,9 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     # Uploaded, the turn not ended: the copy names its source, and no check has completed.
     hit = _hit(control_plane_url, member, org, query, uri)
     assert hit["source_class"] == "imported"
+    assert (hit["title"], hit["source_link"]) == ("Tide tables", link)
     assert hit["synced_from"] == {
         "name": "notes",
-        "title": "Tide tables",
-        "link": link,
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": WORKER,
@@ -567,9 +735,10 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert added.status_code == 200, added.text[:300]
     theirs = _hit(control_plane_url, member, org, query, own)
     assert theirs["source_class"] == "imported" and theirs["synced_from"] is None
-    # The source's copy keeps its own object beside it.
-    before = _hit(control_plane_url, member, org, query, uri)["synced_from"]
-    assert before["link"] == link
+    # The source's copy keeps its own object and its own link beside it.
+    copy = _hit(control_plane_url, member, org, query, uri)
+    before = copy["synced_from"]
+    assert before["document_id"] == "page-1" and copy["source_link"] == link
 
     # A writer's re-save of the copy's own text keeps the sync as its author, so it may
     # not change what the sync recorded: the write is refused and the hit says the same.
@@ -595,7 +764,8 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     )
     assert resaved.status_code == 422, resaved.text[:300]
     assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
-    assert _hit(control_plane_url, member, org, query, uri)["synced_from"] == before
+    after = _hit(control_plane_url, member, org, query, uri)
+    assert (after["synced_from"], after["source_link"]) == (before, link)
 
 
 @pytest.mark.parametrize(

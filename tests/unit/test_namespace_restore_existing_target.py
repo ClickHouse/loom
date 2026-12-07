@@ -553,23 +553,36 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_restore_of_authenticated_capture_waits_for_every_resolver(wire, monkeypatch) -> None:
+@pytest.mark.parametrize("scenario", ["legacy", "incompatible", "new"])
+async def test_restore_of_authenticated_capture_waits_for_every_resolver(
+    wire, monkeypatch, scenario
+) -> None:
     """A restore must not introduce a captured row while a legacy resolver is live."""
     from server.core import ch as core_ch
     from server.core import instances
-    from server.core.errors import BackendUnavailableError
+    from server.core.errors import BackendUnavailableError, ValidationError
     from server.core.hashing import sha256_value
     from server.identity.api.models import _SnapshotMemoryRow
     from server.settings import settings
 
     install, grants = wire
     grants[(ORG, NS, "owner@x")] = Role.ADMIN
-    ch = install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    target = (
+        None
+        if scenario == "new"
+        else _deleted_row(active=True, default_conflict_policy="auto_reinforce")
+    )
+    ch = install(target, "owner@x", Role.ADMIN)
     monkeypatch.setattr(settings, "deployment", "rolling-test")
     monkeypatch.setattr(core_ch, "get_client", lambda: ch)
 
     async def live_rows(_ch: Any) -> list[dict[str, Any]]:
-        return [{"instance_id": "legacy-resolver", "schema_version": 128}]
+        instance = (
+            "legacy-resolver"
+            if scenario == "legacy"
+            else instances.CAPTURED_CONFLICT_PROVENANCE_MARKER + "current"
+        )
+        return [{"instance_id": instance, "schema_version": 128}]
 
     monkeypatch.setattr(instances, "read_live", live_rows)
     memory_id = "33333333-3333-3333-3333-333333333333"
@@ -614,9 +627,23 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(wire, m
     )
     payload = inp.payload.model_copy(update={"memories": [memory], "memory_count": 1})
 
-    with pytest.raises(BackendUnavailableError, match="unsupported resolver"):
-        await namespace_snapshot.handle_namespace_restore(
-            inp.model_copy(update={"payload": payload})
-        )
+    request = inp.model_copy(update={"payload": payload})
+    if scenario == "new":
+
+        async def insert(rows, **kwargs):
+            assert ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
+            assert rows[0]["capture_origin"] == "codex"
+            return False
+
+        monkeypatch.setattr(namespace_snapshot.memory_snapshot, "insert_version_rows", insert)
+        assert (await namespace_snapshot.handle_namespace_restore(request)).restored
+        return
+    error, message = (
+        (BackendUnavailableError, "unsupported resolver")
+        if scenario == "legacy"
+        else (ValidationError, "manual_review")
+    )
+    with pytest.raises(error, match=message):
+        await namespace_snapshot.handle_namespace_restore(request)
 
     assert ch.inserts == []

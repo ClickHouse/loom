@@ -462,12 +462,24 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copies of the documents a turn names: at most 500 addresses, each a point of
+    # the documents' sort key inside (org, namespace) and a granule of the chunks',
+    # which sort by embedding model before address.
+    await sources.assigned_stored_at(
+        ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
+    )
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
     await sources.assigned_sources_page(("AB" * 32, NS, "decks"), ch=ch)
-    # The copies behind a page of search hits, by their addresses.
-    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
+    # A worker subject with no home of its own: the sources that name it in every
+    # namespace of its org, then the sync state of each in one read.
+    await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
+    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # Whether a namespace was made as an agent's home, by its directory tag.
+    await sources.trust_made(
+        ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
+    )
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:

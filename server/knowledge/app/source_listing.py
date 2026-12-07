@@ -16,6 +16,7 @@ from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain.access_list import candidate_keys
+from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.store import source_documents as store
 from server.observability import degradations
@@ -59,6 +60,9 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     uri = _family(item)[1]
     prefixes = [prefix for prefix in input.uri_prefix if prefix]
     if prefixes and not any(uri.startswith(prefix) for prefix in prefixes):
+        return False
+    dated = date_range(input.since, input.until)
+    if dated is not None and not dated.holds(item.document["dated_at"]):
         return False
     asked = {tag.lower() for tag in input.tags if tag}
     tags = {tag.lower() for tag in public_tags(item.document["tags"])}
@@ -289,6 +293,8 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "source_link": row.get("source_link") or "",
+        "source_modified_at": row.get("source_modified_at") or "",
     }
 
 

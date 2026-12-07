@@ -473,6 +473,16 @@ not know the code or the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 
+Some candidates of that queue are private: only an administrator of the namespace lists
+them, and everyone else gets neither the row nor a count of it. They are the definition
+drafts (`source_kind` `knowledge_gap` and `query_history`,
+[definition drafts](../../architecture/definition-drafts.md)) and a curator's drafted
+answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted-answers)).
+A drafted answer is not a proposal: `memory.proposals` does not list it and no read
+serves it. A person who administers the namespace accepts it with `learnings.review`
+and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
+becomes a fact with that reviewer as its `actor`.
+
 ### Deciding proposals from a script
 
 A decision is three calls: list the proposals, read each chosen text whole, decide with
@@ -545,13 +555,17 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot  3d  2 pass, 0 fail  <listed hash>
-1 pending
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  satisfied  <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       missing    <listed hash>
+2 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
   graded runs     2 pass, 0 fail
+  advice          accept
+    Meets the evidence thresholds
+  checks          refunds revision 3: satisfied; 4 passed, 0 failed, 0 unavailable; required
   content_sha256  <hash of the read>
 
 Deploys run on Tuesday mornings before ten
@@ -561,13 +575,41 @@ accept: 1 of 1 decided
   active: deploy_window
 ```
 
-`list` prints each pending proposal's key, proposer, age, graded runs and listed hash,
-and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints each
-pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
-answered for that read: the command computes no hash. `accept` and `reject` send the key
-with the hash given in `--sha256` and fill none from a read, so a key with no hash is
-not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
-`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+`list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
+`state` of its `checks` and listed hash, and takes `--key` (repeatable), `--order`,
+`--limit` and `--json`. The advice column is `-` for an empty `advice`, and the checks
+column is `-` where `checks` is null. `show` prints each pending proposal under the key
+whole, with the `content_sha256` that `memory.get_by_id` answered for that read: the
+command computes no hash. Above the hash it prints the `advice` with the `title` of each
+entry of `advice_reasons`, and the `checks`: the suite, its revision, the state, the
+cases by outcome, and `required` where the suite is required. For a proposal that
+recorded a contradiction while on trial it also prints how many rows `conflict_with`
+names, the first five ids and the command that reads one:
+
+```console
+$ loom proposals show standup_time --namespace platform-team
+standup_time
+  proposer        human:alice@example.com
+  proposed        2027-01-15 07:30:00.000 (4h ago)
+  graded runs     2 pass, 0 fail
+  advice          -
+    Meets the evidence thresholds
+    A conflict is recorded
+    Required checks not satisfied
+  contradicts     7 rows: <id>, <id>, <id>, <id>, <id> and 2 more
+    read one with: loom call memory.get_by_id memory_id=<id>
+  checks          refunds revision 3: missing; 0 passed, 0 failed, 0 unavailable; required
+  content_sha256  <hash of the read>
+
+Standup starts at half past nine
+```
+
+The advice, its reasons and the checks are the ones `memory.proposals` answered: the
+command derives none from the graded runs, and prints `-` for an advice or checks the
+server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+and fill none from a read, so a key with no hash is not sent.
+Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
+the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
 input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
 order as one call. The server refuses a file with more keys than
 `memory.proposal_decide` takes, and decides none of them. The file is read whole first,
@@ -743,9 +785,10 @@ revision of the guide, and `curator.status` serves the answers in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
 In this mode the curator sends content of this namespace to the deployment's model
-provider: the namespace's guide and the text of each pending proposal of its shared
-scope that is not marked `high`, cut to 2,000 characters. A namespace with no guide gets
-no opinion.
+provider: the namespace's guide, the text of each pending proposal of its shared scope
+that is not marked `high`, cut to 2,000 characters, the questions people keep asking
+that no search answered, and the passages of its shared documents that answer them. A
+namespace with no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
 and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
@@ -770,6 +813,26 @@ can change it ([what the curator needs](../../architecture/curator.md#what-the-c
 and its `budget` section says what the curator spent of its share. In the dashboard an
 admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
 and in its review.
+
+### A drafted answer to a repeated question
+
+A pass in `assist` mode also drafts an answer to a question several people asked and no
+search answered, when a shared document of the namespace answers it. The model is sent
+the question and passages of that document, and its answer is kept only when every quote
+it rests on stands in the document. A draft is not a fact: no search and no listing of
+memories serves it. It waits in the
+[learnings review queue](procedures-and-learnings.md#learnings-review-queue) as a
+candidate of `source_kind` `curator_draft`, which only the namespace's administrators
+read, until a person accepts it by its hash or rejects it
+([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
+namespace. `curator.status` says how each question ended in the `questions` of its
+`last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
+([the draft step](../../architecture/curator.md#the-draft-step)).
+
+The check proves that each quote stands in the document, not that the answer follows
+from the quotes. Read a draft against the document it cites before you accept it.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s

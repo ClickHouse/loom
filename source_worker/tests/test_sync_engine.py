@@ -40,6 +40,8 @@ from loom_source_worker.sync_types import (
 
 _OPS = "knowledge.source.worker."
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
+# What starts the tags a copy carries as its source's: the server refuses a put with one.
+_RESERVED = ("source:", "source-id:", "source-kind:")
 _NO_COUNTS = dict.fromkeys(
     ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
 )
@@ -124,6 +126,8 @@ class _Server:
         self.turn_ends_in_s = 600
         self.cap = 10_000
         self.stored_page = 500
+        # Whether `stored` reads `document_ids`; a build one release behind ignores them.
+        self.reads_ids = True
         self.serves = self.due = True
         # Whether the channel to the server fails before a request reaches it.
         self.unreachable = False
@@ -233,7 +237,8 @@ class _Server:
     def _stored(self, arguments: dict[str, Any]) -> ToolResult:
         if self._lost(arguments):
             return _refused("CLAIM_LOST")
-        order = sorted((_sha(held), held) for held in self.copies)
+        asked = arguments.get("document_ids") if self.reads_ids else None
+        order = sorted((_sha(held), held) for held in (asked or self.copies) if held in self.copies)
         rest = [(address, held) for address, held in order if address > arguments["after"]]
         page = rest[: self.stored_page]
         items = [
@@ -259,6 +264,8 @@ class _Server:
         same = held is not None and (held["revision"], held["sha"]) == (revision, _sha(text))
         if len(text.encode()) > 4_000_000:
             return _ok({"status": "too_large", "source_uri": ""})
+        if any(tag.casefold().startswith(_RESERVED) for tag in arguments["tags"]):
+            return _refused("VALIDATION_FAILED")
         if held is not None and held["searchable"] and same:
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
         if held is None and len(self.copies) >= self.cap:
@@ -267,6 +274,8 @@ class _Server:
             return _ok({"status": "over_budget", "source_uri": ""})
         self.hold(key, revision, text)
         self.copies[key]["text"] = text
+        self.copies[key]["tags"] = arguments["tags"]
+        self.copies[key]["mime_type"] = arguments["mime_type"]
         self.writes[key, revision] += 1
         return _ok({"status": "stored", "source_uri": "source://" + key})
 
@@ -310,9 +319,13 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The tags a document is fetched with, and what every fetched text is.
+        self.tags: dict[str, tuple[str, ...]] = {}
+        self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
-        # The code the listing raises instead of its second page.
+        # The code the listing raises instead of a page, and the pages it lists first.
         self.listing_fails = ""
+        self.pages_before_failing = 1
         self.fetched: list[str] = []
         self.asked: list[str] = []
         self.started: list[str | None] = []
@@ -336,7 +349,7 @@ class _Upstream:
         whole, pages = start == 0, 0
         while True:
             async with self.gate:
-                if self.listing_fails and start:
+                if self.listing_fails and start >= self.pages_before_failing * self.page_size:
                     raise ReaderError(self.listing_fails)
             chunk = ids[start : start + self.page_size]
             start += len(chunk)
@@ -365,6 +378,8 @@ class _Upstream:
                 link=self.link + document_id,
                 revision=self.revision(document_id) if self.fetched_revisions else "",
                 modified_at="2026-01-02T03:04:05+00:00",
+                tags=self.tags.get(document_id, ()),
+                mime_type=self.mime_type,
             )
 
     async def removed(
@@ -413,6 +428,7 @@ async def _turn(
 @pytest.fixture(autouse=True)
 def _no_unavailable_line_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync, "_unavailable_logged_at", None)
+    monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
 
 
 def _four() -> _Upstream:
@@ -433,15 +449,23 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
 
     assert upstream.fetched == ["b", "c", "d"]
     assert [put["document_id"] for put in server.sent("put")] == ["b", "c", "d"]
+    # Each page asks for its own documents; the listing's end reads every copy once.
     assert [name for name, _ in server.requests] == [
         "claim",
         "stored",
         "put",
         "commit",
+        "stored",
         "put",
         "put",
         "commit",
+        "stored",
         "commit",
+    ]
+    assert [asked.get("document_ids") for asked in server.sent("stored")] == [
+        ["a", "b"],
+        ["c", "d"],
+        None,
     ]
     counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "unchanged": 1}
     assert report == TurnReport("done", listing="complete", counts=counts)
@@ -477,17 +501,188 @@ async def test_a_listing_without_revisions_fetches_and_uploads_only_what_changed
     upstream, server = _four(), _Server(selection="selected")
     upstream.revisions = upstream.complete = False
     server.hold("a", upstream.revision("a"), "text a")
+    server.hold("b", "r-1", "an earlier text b")
     server.hold("z", "r-1", "text z")
-    server.stored_page = 1  # what the source holds is read page by page
+    server.stored_page = 1  # an answer is read page by page
 
     report = await _turn(server, upstream)
 
     assert upstream.fetched == ["a", "b", "c", "d"]
     assert [put["document_id"] for put in server.sent("put")] == ["b", "c", "d"]
     assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, "unchanged": 1}
-    assert [page["after"] for page in server.sent("stored")] == ["", min(_sha("a"), _sha("z"))]
+    assert [(page["document_ids"], page["after"]) for page in server.sent("stored")] == [
+        (["a", "b"], ""),
+        (["a", "b"], min(_sha("a"), _sha("b"))),
+        (["c", "d"], ""),
+    ]
     # A selected source's listing names its items: it ends, and proves no absence.
     assert report.listing == "complete" and "z" in server.copies
+
+
+def _hold_unlisted(server: _Server, count: int) -> None:
+    """`count` copies of documents no listing names."""
+    for n in range(count):
+        server.hold(f"held-{n:05d}", "r-1", "text")
+
+
+def _asked(server: _Server) -> list[tuple[list[str] | None, str]]:
+    """The ids and the cursor of each `stored` call; None for a call that named no id."""
+    return [(sent.get("document_ids"), sent["after"]) for sent in server.sent("stored")]
+
+
+async def test_a_cut_turn_asks_only_for_the_ids_it_lists() -> None:
+    """Fails when a turn that lists 40 documents of a source holding 10,000 copies sends
+    more than one `stored` call, or one that does not name those 40."""
+    upstream = _Upstream({f"doc-{n:03d}": "text" for n in range(80)}, page_size=40)
+    upstream.pages_per_call = 1  # the reader stops after one page
+    server = _Server()
+    server.cap = 20_000
+    _hold_unlisted(server, 10_000)
+    listed = sorted(upstream.documents)[:40]
+    for key in listed[:20]:
+        server.hold(key, upstream.revision(key), "text")
+
+    report = await _turn(server, upstream)
+
+    assert _asked(server) == [(listed, "")]
+    assert (report.outcome, report.listing) == ("done", "partial")
+    assert report.counts == {**_NO_COUNTS, "listed": 40, "uploaded": 20, "unchanged": 20}
+    assert upstream.fetched == listed[20:] and len(server.copies) == 10_040
+
+
+async def test_the_whole_list_is_read_once_in_the_turn_that_completes_a_full_listing() -> None:
+    """Fails when the turn that ends a full listing of a `listed` source reads every copy
+    more than once or before the listing's end, or when a turn that ends no such listing
+    reads every copy at all."""
+    upstream, server = _Upstream({key: "text " + key for key in "abcdef"}), _Server()
+    _hold_unlisted(server, 1_200)
+
+    report = await _turn(server, upstream)
+
+    asked = _asked(server)
+    assert [ids for ids, _ in asked] == [["a", "b"], ["c", "d"], ["e", "f"], None, None, None]
+    # One pass over the 1,206 copies, 500 a page, after the last page of the listing.
+    cursors = [after for _, after in asked[3:]]
+    assert cursors[0] == "" and cursors == sorted(cursors) and len(set(cursors)) == 3
+    names = [name for name, _ in server.requests]
+    first = len(names) - 1 - names[::-1].index("put") + 2  # past the last page's commit
+    assert names[first - 1 : first + 3] == ["commit", "stored", "stored", "stored"]
+    assert server.requests[first - 1][1]["checkpoint"] == "6"
+    assert set(names[first + 3 :]) == {"commit"}
+    assert report.listing == "complete" and report.retired == 1_200
+
+    # A listing the reader cut, one that is not full, and a `selected` source's: no
+    # turn reads every copy.
+    for cut, full, selection in (
+        (2, True, "listed"),
+        (None, False, "listed"),
+        (None, True, "selected"),
+    ):
+        upstream = _Upstream({key: "text " + key for key in "abcdef"})
+        upstream.pages_per_call = cut
+        server = _Server(full=full, selection=selection)
+        _hold_unlisted(server, 1_200)
+        await _turn(server, upstream)
+        assert all(ids is not None and after == "" for ids, after in _asked(server))
+        assert len(_asked(server)) == (cut or 3) and server.observed() == []
+
+
+async def test_absent_is_still_computed_from_the_whole_list() -> None:
+    """Fails when a copy no page asked about is not reported absent after a full listing
+    that ended, or when a copy the turn listed or uploaded is."""
+    upstream, server = _four(), _Server()
+    _hold_unlisted(server, 600)  # more than one page of the whole list
+    server.hold("a", upstream.revision("a"), "text a")
+
+    report = await _turn(server, upstream)
+
+    assert sorted(server.observed()) == [(f"held-{n:05d}", "absent") for n in range(600)]
+    assert sorted(server.copies) == ["a", "b", "c", "d"] and report.retired == 600
+    assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, "unchanged": 1}
+    # No page asked about a copy it did not list.
+    assert [ids for ids, _ in _asked(server)] == [["a", "b"], ["c", "d"], None, None]
+
+
+async def test_an_answer_that_ignored_the_ids_is_read_as_the_whole_list() -> None:
+    """Fails when, against a server that does not read `document_ids`, a document the
+    source holds is fetched or uploaded again, a removal of a held copy is not reported,
+    or every copy is read more than once in the turn."""
+    for unlisted, pages in ((1_200, 3), (3, 1)):
+        upstream = _Upstream({f"doc-{n:02d}": "text" for n in range(6)})
+        upstream.listed_gone = ["held-00001"]
+        server = _Server(full=False)
+        server.reads_ids = False
+        _hold_unlisted(server, unlisted)
+        for key in upstream.documents:
+            server.hold(key, upstream.revision(key), "text")
+
+        report = await _turn(server, upstream)
+
+        assert upstream.fetched == [] and server.sent("put") == []
+        assert report.counts == {**_NO_COUNTS, "listed": 6, "unchanged": 6}
+        assert server.observed() == [("held-00001", "gone")] and report.retired == 1
+        # The first answer held a copy the call did not name: every copy is read once,
+        # and the two pages that follow ask for nothing.
+        asked = _asked(server)
+        assert asked[0] == (["doc-00", "doc-01", "held-00001"], "")
+        assert [ids for ids, _ in asked[1:]] == [None] * pages
+        assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
+
+
+async def test_a_page_of_more_ids_than_a_call_takes_asks_in_calls_of_500() -> None:
+    """Fails when a listing page of more than 500 documents is asked for in one call the
+    op refuses, an id is asked for twice, or an id the op refuses is asked for."""
+    upstream = _Upstream({f"doc-{n:04d}": "text" for n in range(1_100)}, page_size=1_100)
+    upstream.listed_gone = ["doc-0000", "gone-1"]
+    server = _Server(selection="selected")
+    for key in upstream.documents:
+        server.hold(key, upstream.revision(key), "text")
+    # An id longer than a host id may be has no copy; its fetch is refused here.
+    upstream.documents["x" * 2_049] = "text"
+    upstream.fails = {"x" * 2_049: "denied"}
+
+    report = await _turn(server, upstream)
+
+    named = sorted(key for key in upstream.documents if len(key) <= 2_048)
+    assert [ids for ids, _ in _asked(server)] == [
+        named[:500],
+        named[500:1_000],
+        [*named[1_000:], "gone-1"],
+    ]
+    assert report.counts == {**_NO_COUNTS, "listed": 1_101, "unchanged": 1_100, "failed": 1}
+    assert server.observed() == [("doc-0000", "gone")]
+
+
+async def test_a_listing_cut_mid_page_resumes_without_reading_the_whole_source() -> None:
+    """Fails when a turn that resumes a listing, after a turn cut inside a page and
+    after the reader failed on the third page, pages every copy of the source or asks
+    for a document outside the pages it lists."""
+    upstream = _Upstream({f"doc-{n:02d}": "text" for n in range(8)})  # four pages of two
+    upstream.listing_fails, upstream.pages_before_failing = "timeout", 2
+    server = _Server()
+    _hold_unlisted(server, 1_200)
+
+    cut = await _turn(server, upstream, limits=SyncLimits(documents_per_turn=3))
+    assert (cut.error, cut.listing, server.checkpoint) == ("", "partial", "2")
+    failed = await _turn(server, upstream)
+    assert (failed.error, failed.listing, server.checkpoint) == ("timeout", "partial", "4")
+    upstream.listing_fails = ""
+    report = await _turn(server, upstream)
+
+    assert upstream.started == [None, "2", "4"]
+    assert (report.error, report.listing) == ("", "complete")
+    ids = sorted(upstream.documents)
+    # One call a page listed, each for that page's two documents: 1,200 copies are
+    # never paged.
+    assert _asked(server) == [
+        (ids[0:2], ""),
+        (ids[2:4], ""),
+        (ids[2:4], ""),
+        (ids[4:6], ""),
+        (ids[6:8], ""),
+    ]
+    assert set(server.writes.values()) == {1} and len(server.writes) == 8
+    assert server.observed() == [] and len(server.copies) == 1_208
 
 
 async def test_the_engine_sends_one_op_at_a_time() -> None:
@@ -572,6 +767,40 @@ async def test_a_turn_stops_reading_before_its_claim_ends() -> None:
 
     assert upstream.fetched == ["a", "b"]
     assert report.listing == "partial" and report.error == "" and server.commits[-1]["done"]
+
+
+@pytest.mark.parametrize("reads_ids", [True, False])
+async def test_a_read_of_every_copy_stops_before_the_claim_ends(reads_ids: bool) -> None:
+    """Fails when the read of every copy goes on past the turn's deadline, at the end of
+    a full listing or against a server that does not read `document_ids`: the claim
+    ends inside the read and the turn's last commit is refused."""
+    upstream, server, clock = _four(), _Server(), _Clock()
+    server.turn_ends_in_s = 100  # reading stops 30 s before that
+    server.reads_ids = reads_ids
+    _hold_unlisted(server, 1_200)  # three pages of every copy
+    for key in upstream.documents:
+        server.hold(key, upstream.revision(key), upstream.documents[key])
+
+    def spend(op: str, arguments: dict[str, Any]) -> None:
+        # A page of every copy costs 40 s, and a claim past its end is lost.
+        if op == "stored" and "document_ids" not in arguments:
+            clock.t += 40.0
+        if clock.t >= server.turn_ends_in_s:
+            server.claim = ""
+
+    server.seam = spend
+    report = await _turn(server, upstream, clock=clock)
+
+    # Two of the three pages: the second ends past the deadline and inside the claim.
+    assert [ids for ids, _ in _asked(server)].count(None) == 2
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert server.commits[-1]["done"] and server.observed() == []
+
+    # The next turn has the time to read every copy, and reports what no page listed.
+    server.seam = None
+    report = await _turn(server, upstream, clock=clock)
+    assert (report.outcome, report.listing, report.retired) == ("done", "complete", 1_200)
+    assert sorted(server.copies) == ["a", "b", "c", "d"]
 
 
 @pytest.mark.parametrize(
@@ -746,6 +975,44 @@ async def test_a_document_that_fails_every_turn_does_not_stop_the_others() -> No
     assert sorted(server.copies) == ["a", "c", "d"]
 
 
+async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
+    """Fails when a put declares another media type than the reader's document, drops
+    or reorders its tags, or a document without tags sends any."""
+    upstream, server = _four(), _Server()
+    upstream.mime_type = "text/markdown"
+    upstream.tags = {"a": ("label:tides", "state:open"), "c": ("state:closed",)}
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    assert [(put["document_id"], put["mime_type"], put["tags"]) for put in server.sent("put")] == [
+        ("a", "text/markdown", ["label:tides", "state:open"]),
+        ("b", "text/markdown", []),
+        ("c", "text/markdown", ["state:closed"]),
+        ("d", "text/markdown", []),
+    ]
+    assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
+    # A reader that says nothing of its text sends plain text.
+    plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
+    assert (sync._upload(plain)["mime_type"], sync._upload(plain)["tags"]) == ("text/plain", [])
+
+
+async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
+    """Fails when a put the server refuses for a tag ends the turn, is counted as
+    anything but one failed document, or keeps the documents after it from uploading."""
+    upstream, server = _four(), _Server()
+    upstream.tags = {"b": ("label:tides", "source:forged"), "c": ("label:tides",)}
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.error == "" and report.listing == "complete"
+    counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "failed": 1}
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert [put["document_id"] for put in server.sent("put")] == ["a", "b", "c", "d"]
+    assert sorted(server.copies) == ["a", "c", "d"]
+    assert server.copies["c"]["tags"] == ["label:tides"]
+
+
 async def test_a_document_over_the_channel_request_cap_is_counted_and_the_turn_goes_on() -> None:
     upstream, server = _four(), _Server()
     upstream.documents["b"] = "".join(_sha(str(n)) for n in range(100))  # 6,400 characters
@@ -785,22 +1052,26 @@ async def test_restart_resumes_from_the_committed_checkpoint() -> None:
     assert upstream.fetched == list("abcdef")  # nothing is read a second time
     assert set(server.writes.values()) == {1} and len(server.writes) == 6
     assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 2, "unchanged": 2}
-    # A copy the turn's page of `stored` did not show is put again and answers
+    # A copy the answer for its page did not show is put again and answers
     # `unchanged`: nothing is written twice.
     server.checkpoint = ""
-    shown = [
-        {
-            "document_id": key,
-            "revision": copy["revision"],
-            "content_sha256": copy["sha"],
-            "searchable": True,
-        }
-        for key, copy in server.copies.items()
-        if key != "f"
-    ]
-    server.scripted["stored"] = [_ok({"items": shown, "next": ""})]
+
+    def shown(*keys: str) -> ToolResult:
+        items = [
+            {
+                "document_id": key,
+                "revision": server.copies[key]["revision"],
+                "content_sha256": server.copies[key]["sha"],
+                "searchable": True,
+            }
+            for key in keys
+        ]
+        return _ok({"items": items, "next": ""})
+
+    server.scripted["stored"] = [shown("a", "b"), shown("c", "d"), shown("e")]
+    puts = len(server.sent("put"))
     late = await _turn(server, upstream)
-    assert server.sent("put")[-1]["document_id"] == "f"
+    assert [put["document_id"] for put in server.sent("put")[puts:]] == ["f"]
     assert late.counts == {**_NO_COUNTS, "listed": 6, "unchanged": 6}
     assert set(server.writes.values()) == {1}
 
@@ -976,16 +1247,50 @@ async def test_a_rate_limit_answer_is_waited_out_once_then_the_turn_ends(code: s
     upstream, server = _four(), _Server()
     server.scripted["put"] = [_refused(code, retry_after_s=2)] * 2
     report = await _turn(server, upstream)
-    # The second answer ends the turn without an error: the next one goes on.
+    # The second answer ends the turn without an error: the next one goes on, after
+    # the wait the answer asked.
     assert server.waits == [2] and server.copies == {}
     assert (report.outcome, report.error, report.listing) == ("done", "", "partial")
     assert server.commits[-1]["done"] and server.commits[-1]["checkpoint"] == ""
+    assert report.retry_after_s == 2
 
-    # A hint too long to wait out ends the turn at once.
-    upstream, server = _four(), _Server()
-    server.scripted["stored"] = [_refused("RATE_LIMITED", retry_after_s=3_600)]
-    report = await _turn(server, upstream)
-    assert server.waits == [] and (report.outcome, report.listing) == ("done", "partial")
+    # A hint too long to wait out ends the turn at once, and an answer that names no
+    # wait asks for the engine's own.
+    for hint, asked in (({"retry_after_s": 3_600}, 3_600), ({}, sync.POLL_INTERVAL_S)):
+        upstream, server = _four(), _Server()
+        server.scripted["stored"] = [_refused(code, **hint)]
+        report = await _turn(server, upstream)
+        assert server.waits == [] and (report.outcome, report.listing) == ("done", "partial")
+        assert report.retry_after_s == asked
+
+    # A turn the server did not pace asks for no wait.
+    assert (await _turn(_Server(), _four())).retry_after_s == 0
+
+
+async def test_a_claim_that_fails_is_logged_once_a_day_by_its_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server, clock = _four(), _Server(), _Clock()
+
+    def lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+
+    # A worker whose every claim fails is not an idle one: its log says so.
+    server.unreachable = True
+    for at, logged in ((0.0, 1), (60.0, 1), (86_399.0, 1), (86_400.0, 2)):
+        clock.t = at
+        report = await _turn(server, upstream, clock=clock)
+        assert report == TurnReport("none", retry_after_s=sync.POLL_INTERVAL_S)
+        assert lines() == ["source claim failed: code=UNAVAILABLE"] * logged
+
+    # Another code is another line, and the server's own words are in neither.
+    server.unreachable = False
+    for _ in range(2):
+        server.scripted["claim"] = [_refused("AUTH_INVALID", message="token expired at noon")]
+        await _turn(server, upstream, clock=clock)
+    assert lines()[2:] == ["source claim failed: code=AUTH_INVALID"]
+    assert server.sent("stored") == [] and upstream.started == []
 
 
 async def test_the_engine_is_quiet_against_a_server_without_the_ops(

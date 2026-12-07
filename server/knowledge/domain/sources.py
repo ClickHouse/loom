@@ -158,6 +158,9 @@ class KnowledgeSource:
     # The worker subject an administrator assigned the source to (`is_assigned`); '' on
     # every other row, and on one a build without the column rewrote.
     worker_subject: str = ""
+    # Whether the sync worker mines the source's documents for decisions (`mines`);
+    # stored only when off, so a row without the key reads on.
+    mine_decisions: bool = True
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -254,8 +257,9 @@ def source_tags(tags: list[str]) -> set[str]:
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """The `source_*` keys of a document's `metadata`: what a sync records about its
-    copy (the source, the revision, for an assigned source's upload or an MCP worker
-    copy the host's id and link, and for an upload the uploader)."""
+    copy (the source, the revision, the item's link and change time, for an assigned
+    source's upload or an MCP worker copy the host's id, and for an upload the
+    uploader)."""
     return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
@@ -648,6 +652,15 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def mines(src: KnowledgeSource) -> bool:
+    """Whether the sync worker mines `src`'s documents for decisions: a source this
+    build serves, with `mine_decisions` on. A mirrored document is shown only to the
+    readers its list admits and a decision row to every reader of the namespace, and a
+    source assigned to a worker subject is written by that subject's uploads: neither
+    is mined, whatever the row holds."""
+    return served(src) and src.mine_decisions
+
+
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source or a person's connected page/project source."""
@@ -820,14 +833,19 @@ def _aware(stored: Any) -> datetime | None:
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# What the extraction leg records about documents that wait. With mining off none
+# waits and the leg leaves the source out, so the stored values describe nothing.
+_WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`)."""
     shown = sync_of(detail)
-    if served(src):
-        return shown
-    return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    if not served(src):
+        return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    if not src.mine_decisions:
+        return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
+    return shown
 
 
 __all__ = [
@@ -878,6 +896,7 @@ __all__ = [
     "items_from_config",
     "json_object",
     "max_items",
+    "mines",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

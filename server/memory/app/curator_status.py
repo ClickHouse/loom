@@ -7,8 +7,9 @@ pinned facts against the startup context's budgets, and two more lists name the 
 served day after day (`memory.pin`) and the pins nobody labels as used
 (`memory.unpin`). The sections are read side by side, then one read cites the live
 revision of every fact they list. Every answer also says whether the curator's
-scheduled pass runs in the namespace, when its next pass is due and how its newest pass
-ended, from the namespace's registry row and its newest pass row, and lists what the
+scheduled pass runs in the namespace, when its next pass is due, how its newest pass
+ended and how many repeated questions it gave each code, from the namespace's registry
+row and its newest pass row, and lists what the
 curator needs there with whether each is met, read through the functions the worker
 reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
 lists what the model answered about each pending proposal, read back from the pass rows
@@ -39,6 +40,7 @@ from server.memory.api.models_curator import (
     CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
+    CuratorQuestionCount,
     CuratorSetup,
     CuratorStatusInput,
     CuratorStatusOutput,
@@ -231,8 +233,8 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
 
 def _last_pass(row: Any) -> CuratorLastPass:
     """A pass row as the answer shows it: the row's own columns, and of its metadata the
-    mode, the outcome, the counts and what its model work did. A metadata that is no
-    JSON object reads as empty."""
+    mode, the outcome, the counts, what its model work did and the repeated questions
+    it counted by code. A metadata that is no JSON object reads as empty."""
     metadata = run.pass_metadata(row)
     mode, outcome, counts = codes.pass_facts(metadata)
     model, llm_calls, spend_usd = codes.model_facts(metadata)
@@ -247,6 +249,10 @@ def _last_pass(row: Any) -> CuratorLastPass:
         model=model,
         llm_calls=llm_calls,
         spend_usd=spend_usd,
+        questions=[
+            CuratorQuestionCount(code=code, title=codes.QUESTION_TITLES[code], count=count)
+            for code, count in codes.question_facts(metadata).items()
+        ],
     )
 
 

@@ -143,6 +143,7 @@ _DATA_TABLES = frozenset(
         "loom.namespace_calibration_result",
         "loom.namespace_grants",
         "loom.namespace_guides",
+        "loom.namespace_invites",
         "loom.namespace_ontology",
         "loom.namespace_policies",
         "loom.namespace_snapshots",

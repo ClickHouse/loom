@@ -146,7 +146,7 @@ async def _no_async_claim() -> AsyncIterator[None]:
     yield
 
 
-async def _name_holder(org: str, name: str) -> str | None:
+async def _name_holder(org: str, name: str) -> tuple[str, bool] | None:
     """Who made a token that holds `name` in `org`; None when it is free.
 
     Capture credential names stay reserved so replacing their service-account
@@ -156,13 +156,14 @@ async def _name_holder(org: str, name: str) -> str | None:
     from server.core.ch import get_client
 
     row = await get_client().query_one(
-        "SELECT created_by FROM loom.service_accounts FINAL WHERE org = {org:String} "
+        "SELECT created_by, (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) "
+        "AS live FROM loom.service_accounts FINAL WHERE org = {org:String} "
         "AND name = {name:String} AND ("
         "(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) "
         "OR client IN ('claude-code', 'codex')) LIMIT 1",
         params={"org": org, "name": name},
     )
-    return str(row["created_by"]) if row is not None else None
+    return (str(row["created_by"]), bool(row["live"])) if row is not None else None
 
 
 def token_name(raw: object, default: str = "") -> str:
@@ -185,8 +186,13 @@ async def refuse_taken_name(org: str, name: str, subject: str) -> None:
     holder = await _name_holder(org, name)
     if holder is not None:
         # Names are one per org; whose token holds one is not the caller's to learn.
-        yours = await me_callers.made_by_caller(org, subject, holder)
-        taken = f"your token name {name!r} is unavailable" if yours else "that name is in use"
+        creator, live = holder
+        yours = await me_callers.made_by_caller(org, subject, creator)
+        taken = "that name is in use"
+        if yours:
+            taken = (
+                f"your token {name!r} is live" if live else f"your token name {name!r} is reserved"
+            )
         raise HTTPException(
             status_code=409,
             detail={"code": "TOKEN_NAME_TAKEN", "message": f"{taken}; choose another name"},
@@ -392,8 +398,6 @@ async def _create_token(
     requested_role = _requested_roles(payload)
     capture_origin = str(payload.get("capture_origin") or "").strip()
     if capture_origin:
-        from server.memory.app.provenance import require_capture_resolver_support
-
         if capture_origin not in {"claude-code", "codex"}:
             raise _invalid("capture_origin must be claude-code or codex")
         explicit_names = [ns for ns in requested_role if ns != "*"]

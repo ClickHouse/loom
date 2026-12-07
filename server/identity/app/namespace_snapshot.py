@@ -305,15 +305,22 @@ async def handle_namespace_restore(
             namespace_update: dict[str, Any] = {}
             if not bool(target_existing.get("active", False)):
                 namespace_update["active"] = True
-            if restores_captured_rows and target_existing.get("default_conflict_policy") != "manual_review":
-                raise ValidationError("Restoring captured rows requires default_conflict_policy=manual_review")
+            if (
+                restores_captured_rows
+                and target_existing.get("default_conflict_policy") != "manual_review"
+            ):
+                raise ValidationError(
+                    "Restoring captured rows requires default_conflict_policy=manual_review"
+                )
             if namespace_update:
                 with identity_write():
                     await ch.insert(
                         "loom.namespaces",
                         [{**target_existing, **namespace_update, "updated_at": now}],
                     )
-                await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
+                await grant_cache.changed(
+                    input.org
+                )  # the claim cap reads account ties from this table
         elif target_existing is None:
             with identity_write():
                 await ch.insert(
@@ -332,7 +339,11 @@ async def handle_namespace_restore(
                             "retention_days": 0,
                             "warm_days": 0,
                             "visibility": "private",
-                            **({"default_conflict_policy": "manual_review"} if restores_captured_rows else {}),
+                            **(
+                                {"default_conflict_policy": "manual_review"}
+                                if restores_captured_rows
+                                else {}
+                            ),
                             "created_at": now,
                             "updated_at": now,
                         }

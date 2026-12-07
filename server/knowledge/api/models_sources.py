@@ -237,6 +237,14 @@ class KnowledgeSourceEntry(BaseModel):
     managed_by: str = ""
     # The documents an assigned source keeps, at most; 0 for every other source.
     max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
+    # Whether the sync worker mines the source's documents for decisions; false for a
+    # shared source with mining turned off, and for a mirrored source and one assigned
+    # to a worker subject, which are never mined.
+    mine_decisions: bool = False
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -397,6 +405,12 @@ class KnowledgeSourceAddInput(BaseModel):
         "{account_id, client_id, client_secret} with read-only "
         "scopes); stored encrypted, never returned.",
     )
+    mine_decisions: bool = Field(
+        True,
+        description="Shared credential only: whether the sync worker mines the source's "
+        "documents for decisions; false writes the documents and mines none. Default true. "
+        "A connected or crawl source is mirrored and never mined.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -424,8 +438,9 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
-    """Add items to a registered document source or remove them, or change a gdrive
-    source's file kinds. A namespace admin may for a shared source, and its owner, with
+    """Add items to a registered document source or remove them, change a gdrive
+    source's file kinds, or turn a shared source's decision mining on or off
+    (`mine_decisions`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
@@ -479,6 +494,13 @@ class KnowledgeSourceUpdateInput(BaseModel):
         None,
         description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
         "default unchanged.",
+    )
+    mine_decisions: bool | None = Field(
+        None,
+        description="Shared source only: whether the sync worker mines the source's "
+        "documents for decisions; default unchanged. false stops mining from the next "
+        "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
+        "a mirrored source and for one assigned to a worker subject, which are never mined.",
     )
 
 
@@ -602,6 +624,14 @@ class KnowledgeSourceInspectOutput(BaseModel):
     managed_by: str = ""
     # The documents an assigned source keeps, at most; 0 for every other source.
     max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
+    # Whether the sync worker mines the source's documents for decisions; false for a
+    # shared source with mining turned off, and for a mirrored source and one assigned
+    # to a worker subject, which are never mined.
+    mine_decisions: bool = False
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -759,26 +789,35 @@ class KnowledgeSourceAssignedItem(BaseModel):
 class KnowledgeSourceWorkerAssignInput(BaseModel):
     """Assign a document source to a worker subject, or change that assignment: the
     subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies. The namespace must be the worker subject's own (an
-    agent's namespace), and a namespace administrator other than that subject assigns.
-    The assignment names a reader, the host's id of a connection and the documents; its
-    own fields hold no address, tool name or credential, which the host's tool channel
-    adds, and an item id is the host's opaque id, shown to every reader of the
-    namespace. A call that changes nothing writes nothing. Only the subject that
-    assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
-    subject, reader or connection is a remove and a new assignment (SOURCE_REPLACED),
-    under another name or, once the removed source's copies are retired, the same one:
-    until then the name answers SOURCE_RETIRING.
-    Refused while the agent has lent the namespace to another agent
+    the namespace reads its copies. A namespace administrator other than the worker
+    subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
+    any other subject, a service account that runs a worker for a team, syncs only a
+    shared namespace, one that is no agent's own and takes a shared source. Only a
+    service account calling as itself is ever answered a turn, so a source that names a
+    person is accepted and never synced. The assignment names a reader, the host's id
+    of a connection and the documents; its own fields hold no address, tool name or
+    credential, which the host's tool channel adds, and an item id is the host's opaque
+    id, shown to every reader of the namespace. A call that changes nothing writes
+    nothing. Only the subject that assigned the source changes it
+    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
+    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
+    removed source's copies are retired, the same one: until then the name answers
+    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
     (SOURCE_WORKER_NAMESPACE_SHARED)."""
 
     org: str = Field(..., description="The org.")
-    namespace: str = Field(..., description="The worker subject's own namespace.")
+    namespace: str = Field(
+        ...,
+        description="The namespace the copies live in: the agent's own, or a shared one "
+        "for a subject that is no agent's.",
+    )
     name: str = Field(..., max_length=64, description="The source name, unique in the namespace.")
     worker_subject: str = Field(
         ...,
         max_length=256,
-        description="The agent's subject (sa:<trust>:<agent>) whose token syncs the source.",
+        description="The subject whose token syncs the source: an agent's "
+        "(sa:<trust>:<agent>), or a service account's that is no agent's.",
     )
     reader: str = Field(
         ...,

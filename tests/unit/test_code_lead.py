@@ -2000,7 +2000,7 @@ def _grep_then_lessons(
         return ["n"]
 
     async def lessons(*a: Any, **k: Any) -> Any:
-        return result_lessons.path_lessons.Lessons([{"memory_id": "m1"}])
+        return result_lessons.path_lessons.Lessons([{"memory_key": "m1"}])
 
     monkeypatch.setattr(result_lessons.code_plane_reads, "lesson_namespaces", namespaces)
     monkeypatch.setattr(result_lessons.path_lessons, "lessons_for_paths", lessons)
@@ -2040,7 +2040,7 @@ def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(
     ops = _Ops()
     out, shape, took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
     assert ops.queries == {} and out.lead == [] and shape == ""
-    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3)
+    assert out.lessons == [{"memory_key": "m1"}] and took == pytest.approx(0.3)
 
 
 def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(monkeypatch):
@@ -2049,7 +2049,7 @@ def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(
     out, shape, took = _grep_then_lessons(monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=0.3)
     assert shape == lead.LEAD_SHAPE
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
-    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3 + 0.3)
+    assert out.lessons == [{"memory_key": "m1"}] and took == pytest.approx(0.3 + 0.3)
 
 
 def test_a_grep_leg_cut_by_the_callers_deadline_reads_deadline_and_is_not_listed(monkeypatch):
@@ -2061,7 +2061,7 @@ def test_a_grep_leg_cut_by_the_callers_deadline_reads_deadline_and_is_not_listed
     )
     assert shape == lead.LEAD_SHAPE and took == pytest.approx(0.2)
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
-    assert out.lessons == [{"memory_id": "m1"}] and notes == []
+    assert out.lessons == [{"memory_key": "m1"}] and notes == []
 
 
 @pytest.mark.parametrize("caller", ["include_lessons: false", "a narrowed token"])
@@ -2395,3 +2395,57 @@ def test_every_caller_inside_loom_says_whether_it_wants_the_block():
     assert missing == []
     # the presence fan-outs' copies and the callers' own inputs are all seen
     assert built >= 6
+
+
+def test_a_location_rows_ids_are_walked_from_its_location():
+    """A row the location read gave several ids, a twin of both tiers or an overload with
+    its file's compiler ids, is asked for by its location, which seeds them all; its symbol
+    id seeds one. Any other row is asked by its id: a row a read without revisions joined
+    (no `extent_commit`) can hold another definition's ids, a nested row's location also
+    seeds what encloses it, and a path with a space does not read back as a location."""
+    twin = {
+        "qualified_name": "A::f",
+        "path": "src/a.cpp",
+        "start_line": 30,
+        "end_line": 40,
+        "symbol_id": "c1",
+        "tier_ids": ["c1", "p1"],
+        "extent_commit": "new",
+    }
+    overload = {**twin, "symbol_id": "p2", "tier_ids": None, "overload_ids": ["c1", "c2"]}
+    joined = {k: v for k, v in twin.items() if k != "extent_commit"}
+    single = {**twin, "tier_ids": None}
+    outer = {**twin, "qualified_name": "A::g", "start_line": 1, "end_line": 50}
+    spaced = {**twin, "path": "src/my file.cpp"}
+    callers = lead.LEGS["callers"][1]
+    for row in (twin, overload):
+        picked = lead.lead_definition([row])
+        assert picked is not None and picked["location"] == "src/a.cpp:30"
+        assert callers(picked, None)["name"] == "src/a.cpp:30"
+    for rows in ([joined], [single], [twin, outer], [spaced]):
+        picked = lead.lead_definition(rows)
+        assert picked is not None and "location" not in picked
+        assert callers(picked, None)["symbol_id"] == rows[0]["symbol_id"]
+
+
+def test_a_location_that_now_holds_another_definition_answers_no_callers(monkeypatch) -> None:
+    """The callers leg asks a row by its location; a file re-read in between can put
+    another definition there, whose callers are not the picked row's."""
+    rows = [
+        {
+            "qualified_name": "A::f",
+            "path": "src/a.cpp",
+            "start_line": 3,
+            "end_line": 9,
+            "symbol_id": "c1",
+            "tier_ids": ["c1", "p1"],
+            "extent_commit": "head",
+        }
+    ]
+    moved = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=[], seed_symbols=["B::g"])})
+    entries, _ = _run_leads(monkeypatch, moved, rows=rows)
+    assert moved.queries["code.callers"].name == "src/a.cpp:3"
+    assert entries[0]["callers"] == {"unread": "unresolved"}
+    answer = CodeCallersOutput(edges=[], seed_symbols=["A::f"])
+    entries, _ = _run_leads(monkeypatch, _Ops(**{"code.callers": lambda q: answer}), rows=rows)
+    assert entries[0]["callers"] == lead.callers_entry(answer)

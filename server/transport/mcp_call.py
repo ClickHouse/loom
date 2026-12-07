@@ -67,6 +67,7 @@ from server.transport.lean_results import lean_result, search_reply_is_places
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
+    TOOL_EXEC_FAILED,
     _err,
     _ok,
 )
@@ -82,7 +83,7 @@ from server.transport.mcp_outcome import (
     _success_response,
 )
 from server.transport.mcp_primer import _render_primer_and_emit
-from server.transport.mcp_refusals import refusal_result
+from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
@@ -492,6 +493,18 @@ async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dic
         await gates.session_content(op, auth)
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
+    except BackendUnavailableError as error:
+        # A proof that was not read is the named error a 5xx gets. No handler ran, so it
+        # stays retryable on an op that is not idempotent.
+        failure = server_failure(error)
+        assert failure is not None  # a 503 that carries its code
+        return _err(
+            req_id,
+            TOOL_EXEC_FAILED,
+            f"{op.name} did not run. {refusal_text(failure)} "
+            f"(retry after {failure['retry_after_s']} s)",
+            data={**failure, "op": op.name},
+        )
     return None
 
 

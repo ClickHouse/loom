@@ -26,6 +26,7 @@ async def has_captured_credentials(
         WHERE org = {org:String}
           AND has(namespaces, {ns:String})
           AND client IN ('claude-code', 'codex')
+        SETTINGS select_sequential_consistency = 1
         """,
         params={"org": org, "ns": namespace},
     )

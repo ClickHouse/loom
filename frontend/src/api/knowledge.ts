@@ -29,6 +29,11 @@ export interface KnowledgeEntry {
   original_filename?: string;
   /** First ~200 chars of extracted text — UI snippet. */
   content_preview?: string;
+  /** The https link to where the document came from, and when its source last changed
+   *  (ISO 8601, UTC). One the document has comes with its row, named in `fields` or not;
+   *  absent or null for a document without one, and from a server that serves neither. */
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeListResponse {
@@ -318,6 +323,10 @@ export async function addKnowledge(
     description?: string;
     tags?: string[];
     upsert?: boolean;
+    /** The document's source link and source date. A write that leaves one out stores
+     *  the document without it, so a replace sends back what it read. */
+    source_link?: string;
+    source_modified_at?: string;
   },
 ): Promise<KnowledgeAddResponse> {
   const body: Record<string, unknown> = {
@@ -328,6 +337,8 @@ export async function addKnowledge(
     title: opts.title || "",
     description: opts.description || "",
     tags: opts.tags || [],
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
   };
   // knowledge.upsert replaces existing chunks for the same source_uri;
   // knowledge.add is add-only and 409s on duplicates. Default to upsert.
@@ -339,9 +350,6 @@ export async function addKnowledge(
 export interface SyncedFrom {
   /** The source's name in the passage's namespace. */
   name: string;
-  title: string;
-  /** The https link to the document at the host; "" for none. */
-  link: string;
   document_id: string;
   /**
    * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
@@ -369,6 +377,13 @@ export interface KnowledgeHit {
   namespace?: string;
   /** Set for a passage of an imported copy; a server older than the field sends none. */
   synced_from?: SyncedFrom | null;
+  // The passage's document; a server older than these fields sends none.
+  /** Its title; "" when it has none. */
+  title?: string;
+  /** The https link to it at its source; shown only through `displayLink`. */
+  source_link?: string | null;
+  /** When its source last changed, ISO 8601 in UTC. */
+  source_modified_at?: string | null;
 }
 
 /** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
@@ -462,6 +477,9 @@ export interface KnowledgeIngestFields {
   description?: string;
   tags?: string[];
   allow_partial?: boolean;
+  /** The document's source link and source date, as `addKnowledge` takes them. */
+  source_link?: string;
+  source_modified_at?: string;
   /** Publish only over this revision (0: only when none is live, else `revision_conflict`);
    *  unset publishes over any. */
   expected_revision?: number;
@@ -481,6 +499,8 @@ export async function ingestKnowledge(
     description: opts.description || "",
     tags: opts.tags || [],
     allow_partial: !!opts.allow_partial,
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.expected_revision === undefined ? {} : { expected_revision: opts.expected_revision }),
   });
 }

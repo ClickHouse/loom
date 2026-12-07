@@ -19,14 +19,14 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                        |
-| ---------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                       |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                     |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                        |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                        |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                   |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                          |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                        |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                           |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                           |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                                                                                      |
 
 ### Health and keys
 
@@ -38,6 +38,13 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 The health body, its problem codes and how to use it as a readiness check are
 in [Monitoring](../operations/monitoring.md).
+
+`?include=events` adds `events`, the answering process's own counts: `agent_events`
+(the ledger's queue depth and the rows it lost), `stream` (the same for the events
+stream) and `audit`, the rows of the
+[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
+whose insert raised since the process started, as `dropped` (the total) and
+`by_event_type` (a count per event type; `{}` while none raised).
 
 ### Streams and downloads
 
@@ -412,14 +419,22 @@ Read the catalogue once at start-up rather than probing routes and reading
 operation with its `name` and (`server/operations/capabilities.py`,
 `capability_snapshot`; `server/insights/api/models_ops.py`, `OpCapability`):
 
-| Field                               | Meaning                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `path`, `mcp_tool`                  | the HTTP path and the MCP tool name                                                                         |
-| `required_role`                     | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                  |
-| `budget_p99_ms`                     | the declared latency budget; per-shape budgets are on `GET /v1/operations` (`shape_budgets_p99_ms`)         |
-| `idempotent`, `audit`               | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                |
-| `request_fields`, `response_fields` | the input and output fields, sorted                                                                         |
-| `mcp_tier`, `toolsets`              | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op |
+| Field                                     | Meaning                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                 |
+| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                          |
+| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                      |
+| `held_budget_ms`, `held_shape_budgets_ms` | the p99 target this deployment holds your requests to, for the consumer this request resolves to: the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER` |
+| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                        |
+| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                 |
+| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
+
+Set a client timeout with headroom above `held_budget_ms`: a call may run past it. Send
+`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer they
+do. The held budgets follow the deployment's runtime overrides, which an administrator may
+change at any time: read them again after a run of timeouts. A held budget of `0` or less
+(an override of `0`, or a `LOOM_LATENCY_BUDGET_MULTIPLIER` of `0` or below), or none (an
+older build; the Rust SDK reads it as `0`), is not usable: read `budget_p99_ms`.
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may
@@ -528,8 +543,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
 - `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
-  calling agent's own namespace, and its 429 carries `Retry-After` and
-  `detail.retry_after_s` without the `X-RateLimit-*` headers.
+  calling agent's own namespace, or for a subject that is no agent's on a slot of its
+  own per subject, and its 429 carries `Retry-After` and `detail.retry_after_s` without
+  the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

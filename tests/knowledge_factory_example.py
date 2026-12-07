@@ -11,9 +11,9 @@ from typing import Any
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "sdk/python/examples/knowledge_factory.py"
 
-# The values that differ between two runs: ids, names, the address, hashes, versions and
-# waits. The hits of the review window are an observation of the ordinary legs, which
-# depend on the embedder.
+# The values that differ between two runs: ids, names, the address, hashes, versions,
+# the revision a report was resolved with and waits. The hits of the review window are
+# an observation of the ordinary legs, which depend on the embedder.
 VOLATILE = frozenset(
     {
         "id",
@@ -26,6 +26,8 @@ VOLATILE = frozenset(
         "version",
         "sha256",
         "run_id",
+        "report_id",
+        "resolution_revision",
         "doc_id",
         "promotion_event",
         "promotion_events",
@@ -37,10 +39,11 @@ VOLATILE = frozenset(
 )
 
 
-def load_example() -> ModuleType:
-    """The example as a module. It stays in `sys.modules`: its dataclass resolves its
-    annotations through it."""
-    spec = importlib.util.spec_from_file_location("knowledge_factory_example", EXAMPLE)
+def load_example(file_name: str = EXAMPLE.name) -> ModuleType:
+    """The module `file_name` beside the entry, by default the entry, under a name of its
+    own. It stays in `sys.modules`: a dataclass resolves its annotations through it."""
+    path = EXAMPLE.parent / file_name
+    spec = importlib.util.spec_from_file_location(f"{path.stem}_example", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

@@ -13,6 +13,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -420,6 +421,12 @@ class MemorySetInput(_Identity):
     # conflict-flags an established fact; a key that already holds one is
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = False
+    # Not on the wire: the row's `grounding` and `evidence` columns, which the review
+    # that accepts a curator's draft (`learnings.review`) sets and no `memory.set` body
+    # can. A private attribute is no field, so validation never reads either from a
+    # transport. A `memory.bulk_set` entry sets both columns, so neither proves a review.
+    _grounding: str = PrivateAttr(default="")
+    _evidence: str = PrivateAttr(default="")
 
     @field_validator("expire_reason")
     @classmethod
@@ -918,6 +925,9 @@ class MemoryListOutput(BaseModel):
     # The matching rows in the requested order; empty on an `unchanged` poll.
     entries: list[_MemoryListEntry]
     truncated: bool  # true if more entries exist beyond `limit`
+    # Rows this page read from `offset` before the authority dropped any: the next page's
+    # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.
+    rows_read: int = 0
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
     total: int = 0
@@ -927,7 +937,8 @@ class MemoryListOutput(BaseModel):
     # The namespace's newest memory version (any
     # agent, any status — every write moves it). Send it back as
     # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows or the read did not compute it.
+    # namespace has no rows, the read did not compute it, or a write landed while the
+    # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults.
@@ -1067,6 +1078,9 @@ class MemoryUpdateByIdInput(BaseModel):
     # An expired row answers 409 EXPIRED unless the caller says revive=True,
     # which also clears the expiry.
     revive: bool = False
+    # Entities the new value names: [] names none, and unset keeps the row's entities the
+    # new value still names.
+    entities: list[str] | None = None
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1139,6 +1153,9 @@ class MemoryUpdateInput(BaseModel):
     char_limit: int | None = None
     # Allow updating an expired row (else 409 EXPIRED); the update clears its expiry.
     revive: bool = False
+    # Entities the new value names: [] names none, and unset keeps the row's entities the
+    # new value still names.
+    entities: list[str] | None = None
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1226,6 +1243,9 @@ class MemoryRedactOutput(BaseModel):
     # redact reached or a shared copy's key, deleted with it, across the org for a
     # profile key.
     precedent_rows_deleted: int = 0
+    # The typed records of a decision deleted with the redacted versions they were
+    # written with: records, not rows. 0 for any other memory and on a repeat.
+    records_deleted: int = 0
 
 
 class MemorySweepExpiredInput(BaseModel):

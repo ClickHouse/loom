@@ -333,7 +333,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace.
 
 ## `namespace.mark_seen`
 
-Acknowledge a new-invitation indicator on a namespace.
+Record a visit to a namespace, clearing its new mark.
 
 `POST /v1/namespace.mark_seen` · MCP `loom_namespace_mark_seen` · role `viewer` · idempotent · not listed under the MCP `all` toolset
 
@@ -388,7 +388,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `captured_conflict_confidence` | `float \| None` | `None` | Minimum resolver confidence for an opted-in captured-to-captured update. |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
-| `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide and the text of each pending proposal of its shared scope that is not… |
+| `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

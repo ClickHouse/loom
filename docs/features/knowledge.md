@@ -83,6 +83,42 @@ document quotation spans to `memory.evidence`.
 A fixed window can cut a procedure in half and embed the second half without its heading. Chunking on headings keeps
 a section the unit of retrieval, and the breadcrumb tells a hit where it came from. Chunk sizes are uneven as a result.
 
+### Source link and source date
+
+`knowledge.add`, `knowledge.upsert`, each `knowledge.bulk_add` entry and
+`knowledge.ingest` take two optional fields that say where a document came from:
+
+| Field                | Value                                                                                   | Stored as                             |
+| -------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| `source_link`        | An https link with a host and no user name, at most 2,048 characters                    | `metadata.source_link`                |
+| `source_modified_at` | When the source last changed: ISO 8601 with an offset, from 1970-01-01 up to 2100-01-01 | `metadata.source_modified_at`, in UTC |
+
+Loom stores the link and never fetches it. Both values are kept in the document's
+`metadata`, which `knowledge.get` returns, and on each of its chunks. A link that is not
+https, a time with no offset or outside the range, or a `metadata` that names either key
+with another value than its field is refused (422) and nothing is written.
+
+`knowledge.get` and each `knowledge.list` row answer both, as `source_link` and
+`source_modified_at` (ISO 8601 in UTC), `null` for a document without one. A read checks
+what is stored again: a link that is not https with a host and no user name, or a text
+that is no such time, is answered as `null`, and `metadata` still shows what the document
+holds. On `knowledge.list` a link or a date the document has comes with its row
+whether `fields` names it or not; a row of a document without one carries its key only
+when `fields` is unset or names it.
+
+A write replaces a document's metadata whole, so an upsert that omits a field stores a
+document without it: send the link and the date with every upsert of a document that
+has them. `knowledge.update_metadata` has no field for either and keeps both, as do its
+`reindex=true`, `loom rechunk`, `knowledge.move` and `knowledge.restore`.
+
+A document a [source](#document-sources) syncs carries the same two keys: the item's
+link at the store, when the store reports one a reader may open, and the time the item
+last changed. They are `source_*` keys, so on a synced document they stay the sync's
+(`SOURCE_METADATA_LOCKED`).
+
+[The `dated_at` column](../architecture/clickhouse.md#the-final-write-rule) holds a
+document's date: its `source_modified_at`, or its write time when it has none.
+
 ## Operations
 
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
@@ -91,11 +127,11 @@ the operations reference.
 | Operation                    | Role   | Does                                                                                                           |
 | ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
 | `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
-| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.                               |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.         |
 | `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
 | `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
 | `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag, date and URI prefix.                   |
 | `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
 | `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
 | `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
@@ -348,9 +384,10 @@ The store's API hosts are fixed in the server, so a registered source cannot poi
 server at another host. The credential is sealed at rest under its own purpose
 (`loom secrets reseal` covers it), held in memory only for a probe, never returned by
 any op and never written to an audit row. `add` records the namespace, name, kind,
-items, `include`, config and `dry_run`; `update` the namespace, name, the items added
-and removed and the new `include`; `rotate` the namespace and name; `remove` and
-`sync_now` their input (namespace, name, `confirm` and `delete_documents`, or `full`).
+items, `include`, config, `mine_decisions` and `dry_run`; `update` the namespace, name,
+the items added and removed, the new `include` and `mine_decisions`; `rotate` the
+namespace and name; `remove` and `sync_now` their input (namespace, name, `confirm` and
+`delete_documents`, or `full`).
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
@@ -490,32 +527,32 @@ these ops on a running server as the token's principal, with repeatable `--link`
 credential from a file (`--credential-file`). The `worker-*` commands call the source
 worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
 
-| Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NAMESPACE_INACTIVE`     | `add`, `update`, `rotate` or `sync_now` names a namespace whose directory row is inactive, a collection the tree no longer holds, or a namespace deleted while the probe ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `PERSONAL_NAMESPACE`     | `add`, `update`, `rotate` or `sync_now` names a person's own collection, `personal-` namespace, single sign-on `u-` namespace or a namespace claimed at sign-up, which holds no document source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `ERASURE_RUNNING`        | `add` or `update` names a namespace an erasure that will still run may cover (409, retryable); retry once the erasure finishes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `BAD_NAME`               | The name is not 2-32 lower-case letters, digits, `-` or `_`, starting with a letter.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `BAD_KIND`               | The kind is not one the server serves, or `update` names a `recording` source, which has no items.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `BAD_CONFIG`             | The config or an item has an unknown key, a malformed folder, file, drive, project, page, database, space or meeting id or filter field, an unknown `include` value or an unknown `provider`; a `notion` config has no id or more than 20; a source has more items than its kind holds (300 for `gdrive`, 20 for `linear` and `notion`); `add` takes `config` with `items` or `links`, or none of them; `update` names no item, link or `include`, removes an item the source does not hold, adds and removes the same item, or removes every item; a `file` item is of a kind `include` does not name or of a type the sync does not read, or a `filter`'s `kinds` share none with it; or any other field that does not fit the kind or the source. The message names what to fix. |
-| `BAD_LINK`               | `add` or `update` was given a link that names no item, or one of another kind than the source's; the message names the first 10, each quoted to 40 characters, and counts the rest.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `SOURCE_EXISTS`          | The namespace has an active source of that name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `SOURCE_QUOTA`           | The namespace has `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` active sources (default 8).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `NO_ROOT_SECRET`         | The deployment has no `LOOM_JWT_SECRET`, so a credential cannot be stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `CREDENTIAL_REFUSED`     | The credential is empty or not of the kind's form, the store refused it, or (`update`) the stored credential no longer opens: rotate it first; nothing is stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `SOURCE_UNREACHABLE`     | A folder, file, shared drive, filter `in` folder, project (by id or short id), page, database, space or meeting is not visible to the account or integration, a page, database, file or folder is in the trash or an id is no folder, the store failed or rate-limited the probe, or the probe timed out; nothing is stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `CONNECTION_UNAVAILABLE` | A connected account cannot be used for the source: the person has no usable connection of the source's kind, the provider's OAuth client is not configured, permission-checked sources are off (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`), the connection was replaced or disconnected, or the source's owner is not named as writer or admin on the namespace or collection itself (a grant held through a group or through a collection above it does not count). The answer does not say which; nothing is stored.                                                                                                                                                                                                                                                              |
-| `SOURCE_DELETE_PENDING`  | `add` names a removed source whose documents are still waiting to be retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; retire them first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `SOURCE_WORKER_OWNED`    | `check`, `update`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `sync_now` names one that is not assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                           |
-| `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NAMESPACE_INACTIVE`     | `add`, `update`, `rotate` or `sync_now` names a namespace whose directory row is inactive, a collection the tree no longer holds, or a namespace deleted while the probe ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `PERSONAL_NAMESPACE`     | `add`, `update`, `rotate` or `sync_now` names a person's own collection, `personal-` namespace, single sign-on `u-` namespace or a namespace claimed at sign-up, which holds no document source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ERASURE_RUNNING`        | `add` or `update` names a namespace an erasure that will still run may cover (409, retryable); retry once the erasure finishes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `BAD_NAME`               | The name is not 2-32 lower-case letters, digits, `-` or `_`, starting with a letter.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `BAD_KIND`               | The kind is not one the server serves, or `update` names a `recording` source, which has no items, and does not name `mine_decisions` alone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `BAD_CONFIG`             | The config or an item has an unknown key, a malformed folder, file, drive, project, page, database, space or meeting id or filter field, an unknown `include` value or an unknown `provider`; a `notion` config has no id or more than 20; a source has more items than its kind holds (300 for `gdrive`, 20 for `linear` and `notion`); `add` takes `config` with `items` or `links`, or none of them; `update` names no item, link, `include` or `mine_decisions`, names `mine_decisions: true` for a source that is never mined, removes an item the source does not hold, adds and removes the same item, or removes every item; a `file` item is of a kind `include` does not name or of a type the sync does not read, or a `filter`'s `kinds` share none with it; or any other field that does not fit the kind or the source. The message names what to fix. |
+| `BAD_LINK`               | `add` or `update` was given a link that names no item, or one of another kind than the source's; the message names the first 10, each quoted to 40 characters, and counts the rest.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `SOURCE_EXISTS`          | The namespace has an active source of that name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `SOURCE_QUOTA`           | The namespace has `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` active sources (default 8).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `NO_ROOT_SECRET`         | The deployment has no `LOOM_JWT_SECRET`, so a credential cannot be stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `CREDENTIAL_REFUSED`     | The credential is empty or not of the kind's form, the store refused it, or (`update`) the stored credential no longer opens: rotate it first; nothing is stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `SOURCE_UNREACHABLE`     | A folder, file, shared drive, filter `in` folder, project (by id or short id), page, database, space or meeting is not visible to the account or integration, a page, database, file or folder is in the trash or an id is no folder, the store failed or rate-limited the probe, or the probe timed out; nothing is stored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `CONNECTION_UNAVAILABLE` | A connected account cannot be used for the source: the person has no usable connection of the source's kind, the provider's OAuth client is not configured, permission-checked sources are off (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`), the connection was replaced or disconnected, or the source's owner is not named as writer or admin on the namespace or collection itself (a grant held through a group or through a collection above it does not count). The answer does not say which; nothing is stored.                                                                                                                                                                                                                                                                                                                                               |
+| `SOURCE_DELETE_PENDING`  | `add` names a removed source whose documents are still waiting to be retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; retire them first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `SOURCE_WORKER_OWNED`    | `check`, `update`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `sync_now` names one that is not assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
@@ -524,8 +561,11 @@ A probe's error names the HTTP status (`http_403`), never the store's response t
 An agent that runs beside an account host reads its documents through the host's own
 tool channel, which holds the credential. A namespace administrator assigns such a
 source to the agent's worker subject with `knowledge.source.worker_assign`
-(experimental; `loom knowledge source assign`). The assignment names who syncs
-(`worker_subject`, the agent's subject `sa:<trust>:<agent>`), the reader that subject
+(experimental; `loom knowledge source assign`). A team's shared index is assigned the
+same way to a service account that runs the worker
+([a team's shared namespace](#a-service-accounts-source-in-a-shared-namespace)). The
+assignment names who syncs (`worker_subject`: an agent's subject `sa:<trust>:<agent>`,
+or a service account's), the reader that subject
 runs, the host's id of the connection (`ref`) and its `generation`, the digest of the
 approved reader profile, and what to read: 1 to 1,000 document ids with
 `selection: selected`, or one container id with `selection: listed`. Its own fields take
@@ -545,9 +585,10 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 `max_documents` (2,000 by default, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`) or
 `paused` writes one version of the same source.
 
-- The source lives only in the worker subject's own namespace, and every reader of that
-  namespace reads its copies (`access_rule` answers `collection_wide`). Any other
-  namespace answers `SOURCE_WORKER_NAMESPACE` (422).
+- An agent's source lives only in that agent's own namespace, and a source of any
+  other worker subject only in a shared namespace; every reader of the namespace reads
+  its copies (`access_rule` answers `collection_wide`). Any other pairing answers
+  `SOURCE_WORKER_NAMESPACE` (422).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -564,12 +605,46 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
-subject that assigned it) and its `sync`. The dashboard lists it with "Synced by",
+subject that assigned it), its `sync` and its `uri_prefix`
+([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
+The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace one action, Sync now:
 it is changed where it was assigned. `knowledge.source.sync_now` records a request, and
 the worker subject's next turn runs at once. The other source operations refuse the
 source with `SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
+
+#### A service account's source in a shared namespace
+
+A team's shared index, such as public documentation, has no agent: an operator runs the
+worker under a service account, and every reader of the shared namespace reads the
+copies. Assign the source in that namespace to the service account's subject:
+
+```bash
+loom knowledge source assign --namespace team-docs --name handbook \
+  --worker-subject sa:docs-sync --reader pages --ref docs-1 --generation 1 \
+  --profile-digest <64 hex digits> --selection listed --item space-1
+```
+
+- The namespace is a shared one: not an agent's own (`SOURCE_WORKER_NAMESPACE`, 422),
+  not a person's own (`PERSONAL_NAMESPACE`, 422) and active (`NAMESPACE_INACTIVE`, 422).
+- Every reader of the namespace reads every copy. Assign a source there only when all
+  of them may read all of its upstream; otherwise keep it a source a person owns.
+- Give the service account's token the `writer` role on each namespace it syncs: the
+  turn's `put`, `stored` and `commit` name the namespace. A claim offers no source in a
+  namespace the token does not write, so no turn of a source assigned there starts: its
+  row keeps the `sync.status` and `sync.last_synced_at` of its last turn, both empty
+  when it ran none.
+- Name a service account. Only a service account calling as itself is answered a turn,
+  and `worker_assign` cannot tell what a subject string names, so a source that names a
+  person is stored and never synced.
+- One claim offers the service account its sources in every namespace of the org that
+  its token writes, of 2,000 at most that name it. Run a second worker under another
+  subject for more.
+- The subject that assigned the source removes it, with `loom knowledge source remove`
+  or the dashboard's Retire, and its copies go with it.
+
+#### Turns
 
 The worker subject syncs the source in turns: `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, with a claim that is
@@ -581,6 +656,8 @@ was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): clai
 The worker package runs these turns for an agent beside an account host, through the
 host's tool channel alone:
 [a document worker beside an account host](../guides/document-worker-beside-a-host.md).
+It runs them for a service account as a process an operator deploys, over `POST /v1/{op}`:
+[a document worker as a service](../guides/document-worker-as-a-service.md).
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
@@ -618,6 +695,37 @@ An assigned source's `sync.status` says who acts next:
 `sync.verified_at` is when the worker subject last read the source without an error, and
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
 or is paused.
+
+#### Searching one source and reading a copy by its id
+
+A copy's `source_uri` is `source-doc:<source id>:<sha256 hex of the document id>`: the
+source's id, then the SHA-256 of the host's document id, taken over its UTF-8 bytes and
+written as 64 lower-case hex digits. `knowledge.source.list` and `inspect` answer the
+part before the hash as the source's `uri_prefix`, and `loom knowledge source list`
+prints it with the rest of the entry. Every other source answers `""`: its documents
+keep their own addresses.
+
+| Example                   | Value                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The source's `uri_prefix` | `source-doc:11111111-2222-4333-8444-555555555555:`                                                                 |
+| The host's document id    | `page-1`                                                                                                           |
+| The copy's `source_uri`   | `source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255` |
+
+A caller that stored a host's document id reads its copy with `knowledge.get` at that
+address, with no search and no listing. Passing the prefix as `uri_prefix` filters
+`knowledge.search` or `knowledge.list` to the source:
+
+```bash
+loom call knowledge.get --namespace fleet-scout \
+  source_uri=source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255
+loom call knowledge.search --namespace fleet-scout query="high water" \
+  uri_prefix:='["source-doc:11111111-2222-4333-8444-555555555555:"]'
+```
+
+The filter is a primary-key range, as every `uri_prefix` is ([searching](#searching)).
+The range holds the source's copies and none of another source's: a source assigned
+again under the same name takes a new id, so a new prefix. A document a member wrote at
+an address of that form is in the range too, and its hit's `synced_from` is `null`.
 
 #### How long an unverified source's copies are served
 
@@ -821,6 +929,32 @@ them, beside the same number the sync worker's pass handles, and a source they l
 part-way is finished by the sync worker's pass. They mine nothing: a document such a
 turn writes is [mined](#mining-decisions) by the sync worker's next pass, which also
 updates `sync.pending_extract`.
+
+`loom knowledge source sync-now` records the request from the command line (`--full`
+asks for every document) and prints the source, whether the server runs the sync worker,
+and when the turn starts:
+
+```bash
+loom knowledge source sync-now --namespace docs --name design-docs
+```
+
+```text
+source: design-docs
+sync enabled on the server: yes
+starts: after 2026-01-01T00:02:00+00:00
+```
+
+| `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
+| ------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `after <time>`                       | `starts_after` holds a time                                           | The request worker starts the turn within a minute of that time. A time that has passed is a turn about to start; a later one is the end of the gap described above. |
+| `at the sync worker's next pass`     | `starts_after` is empty, or an older server answers without the field | The sync worker's next pass starts the turn. For a source assigned to a worker subject, that subject's next claim does.                                              |
+| `once sync is enabled on the server` | `enabled` is `false`                                                  | The request is recorded, and nothing runs until `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` is on.                                                                          |
+
+The command exits 0 once the request is recorded. A refusal prints one line, as the
+other source commands print theirs, and exits 1. Sync now in the dashboard says the same
+after a request: that the sync starts within a minute, the time it starts at, that it
+starts at the next scheduled pass (for an assigned source, that its worker starts it at
+its next check), or that sync is off on the deployment.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
@@ -1074,6 +1208,25 @@ its document in `source_resource_id`, written through `decision.record` as agent
 `loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
 transport would write.
 
+A source added with a shared credential is mined unless its `mine_decisions` is off.
+`mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
+`loom knowledge source add`, or the **Mine decisions from these documents** switch of
+Add a source) registers a source whose documents are written and searched and never
+mined: one of reference pages or exported records that state no decision.
+`knowledge.source.update` takes `mine_decisions` alone or with an item change
+(`--mining` or `--no-mining` on `loom knowledge source update`, or the same switch in
+Edit items, which the dashboard offers for every kind but `recording`); the switch alone
+runs no probe and asks for no listing.
+Turning it off stops the pass before its next document and deletes nothing: the
+decisions already mined stay, and a later write of their document no longer revises
+them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
+Turned on again, the next pass mines each document whose stored revision is not the one
+last mined. `list` and `inspect` answer `mine_decisions` for every source. It is `false`
+for a mirrored source and for one assigned to a worker subject, which are never mined,
+and `knowledge.source.update` refuses `true` for those (`BAD_CONFIG`). On a source of
+the `crawl` credential mode it also refuses `false` named alone (`BAD_CONFIG`): the
+switch changes nothing there, and an update of such a source registers it again.
+
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A pinned or attested
 row, or one with a recorded outcome, is never rewritten: it is tagged `source-changed`
@@ -1304,9 +1457,11 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `search_mode`       | `hybrid`   | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
 | `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
-| `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter.                                                                                                                                                      |
-| `tags`              | `[]`       | Keep chunks carrying any of these tags.                                                                                                                                                                                                          |
-| `since_seconds`     | unset      | Only chunks ingested in the window.                                                                                                                                                                                                              |
+| `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
+| `tags`              | `[]`       | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`        | `false`    | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `since_seconds`     | unset      | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`    | unset      | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types`       | `[]`       | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections` | `true`     | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
@@ -1322,21 +1477,73 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+### Filtering by date
+
+`since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated
+inside the range. Each is an ISO 8601 time with an offset (`2024-03-01T00:00:00Z`,
+`2024-03-01T09:00:00+02:00`); a time without one is refused (422). Both bounds are
+inclusive, either may be sent alone, and a range that holds no document answers an empty
+page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap them.
+
+The date compared is the document's
+[`dated_at`](../architecture/clickhouse.md#the-final-write-rule): its
+[`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
+time Loom wrote the document. A namespace that mixes dated and undated documents is
+therefore filtered whole: an undated document is inside the range when it was written
+inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
+that sends it with `since` or `until` applies both.
+
+The date compared is not always the `source_modified_at` a read answers. A write that
+names `source_modified_at` only inside `metadata` is not checked, and `dated_at` also
+reads a time or a day there that has no offset (`2024-03-01T12:00:00`, `2024-03-01`), as
+UTC. That document is filtered by that date, while `knowledge.get` and `knowledge.list`
+answer its `source_modified_at` as `null`. Send the date in the `source_modified_at`
+field, which refuses a time without an offset.
+
+The range and `tags_every` are terms of the statements that select candidates, in every
+leg and in the pass over a [mirrored source's](#who-reads-a-sources-copies) copies, so a
+filtered search fills its page from the documents inside the filter. They read no
+index of their own: a search already reads its namespaces' range of the table's sort key,
+and the terms drop rows inside it. On `knowledge.list` the same two bounds filter the
+documents listed, mirrored copies included.
+
+```bash
+loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
+  tags_every:=true since=2024-03-01T00:00:00Z
+loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
+```
+
+**The hit's document.** Every hit also carries three fields of its document, so an agent
+cites where the passage came from and a person opens it:
+
+| Field                | Meaning                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `title`              | The document's title; `""` when it has none.                                                                                         |
+| `source_link`        | The https link to the document at its source ([source link and source date](#source-link-and-source-date)); `null` when it has none. |
+| `source_modified_at` | When the document's source last changed, ISO 8601 in UTC; `null` when it has none.                                                   |
+
+They are the values `knowledge.get` answers for the same document: a stored link that is
+not https with a host and no user name, or a stored date that is no time, is `null`. They
+come from one read of `loom.documents` for the page of hits, at the hits' own addresses in
+the caller's org (a point of the table's sort key each, at most `top_k` of them), after
+the search has ranked: the statements that rank chunks read no title. A search with no hit
+makes no such read, and a hit whose document was deleted between the two reads keeps `""`
+and `null`s.
+
 **Imported copies.** A hit of a document the worker of an
 [assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
 copy an MCP worker source's turn keeps for its owner
 ([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
 also carries `synced_from`; every other hit carries `null`:
 
-| Field         | Meaning                                                                                                                                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | The source's name in the hit's namespace.                                                                                              |
-| `title`       | The document's title.                                                                                                                  |
-| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
-| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
-| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.                                                                         |
-| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy.                                                                |
+| Field         | Meaning                                                                 |
+| ------------- | ----------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                               |
+| `document_id` | The host's id of the document: the host's own read tool takes it.       |
+| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.          |
+| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy. |
 
+The copy's title and its link at the host are the hit's own `title` and `source_link`.
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
 a turn last read that resource's text and the copy matched it (an access check reads no
 text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
@@ -1345,25 +1552,29 @@ reads the copy, and no worker subject uploads it.
 The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
 the last time the source's connection was verified, so every copy of the source is at most
 that old; for an MCP worker copy it is that copy's own last read that matched its text.
-`ingested_at` is when this copy was written. To read the document as it is now, open `link`
-or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
-the time of its last verified turn until they are retired. Only a document the sync wrote
-gets the object: a member's own document that carries the same metadata keys has `null`, and
-no other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
-object costs one read of the documents at the page's imported hits whose address is a copy's
-(`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
-`mcp-resource:<digest>#<source id>`) and one read of the sources' sync state per namespace
-(an MCP worker source's is under the mirror and the source's id), and nothing when the page
-holds no such hit; when that state cannot be read, `synced_at` is `""` and the response's
-`degraded` lists `knowledge: synced_at_unread`.
+`ingested_at` is when this copy was written. To read the document as it is now, open the
+hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned
+source's copies keep the time of its last verified turn until they are retired. Only a
+document the sync wrote gets the object: a member's own document that carries the same
+metadata keys has `null`, and no other writer's re-save changes the keys the sync recorded
+(`SOURCE_METADATA_LOCKED`). The object is filled from the page's document read above, at a
+hit whose address is a copy's (`source-doc:<source id>:…`, or for an MCP worker copy its
+mirror row at `mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync
+state per namespace (an MCP worker source's is under the mirror and the source's id), and
+none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
+and the response's `degraded` lists `knowledge: synced_at_unread`.
 
-`loom_search` prints one line under such a hit in its knowledge section,
-`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
-(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
-object and `source_class` `imported`: the text is a copy of what the host holds, to be
-read as data. In the Library, a passage of an imported copy is headed by the document's
-title, says which source it is from and when its text was last checked, and links to
-the document at the host.
+`loom_search` prints a knowledge hit as
+`- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
+UTC day and each part left out when the hit has none, and under a hit of an imported copy
+one more line, `imported from <name>, checked <age>; current document: id <document_id>`
+(`last check unknown` when `synced_at` is empty). Its structured hit keeps the fields,
+the object and `source_class` `imported`: the text is a copy of what the host holds, to
+be read as data. In the Library, a passage is headed by its document's title and shows
+the source's date as **Source date**; one whose document has a link has **Source link**
+beside the button that opens the document in Loom, in a new tab, and only for a link that
+passes the same check again in the browser. A passage of an imported copy also says which
+source it is from and when its text was last checked.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
@@ -1865,6 +2076,7 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | You want to                            | Use                                                     | What happens                                                                                          |
 | -------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Replace a changed document             | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.     |
+| Load a corpus again                    | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)). |
 | Change the title, tags or blurb        | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it. |
 | Rename a document                      | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                      |
 | Remove a document                      | `knowledge.delete`                                      | Chunks and the document row are superseded; searches stop returning them at once.                     |
@@ -1873,8 +2085,9 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | Erase a person's or a namespace's data | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.    |
 
 Under the ClickHouse authority `knowledge.add` does not retire an earlier version at
-the same `source_uri`; use `knowledge.upsert` to replace one (under the Postgres authority
-both retire it, see the limits below). `knowledge.upsert` also reports duplicates without
+the same `source_uri`; use `knowledge.upsert` to replace one, or `knowledge.bulk_add`
+with `replace` to replace many (under the Postgres authority an add retires it too,
+see the limits below). `knowledge.upsert` also reports duplicates without
 blocking: `duplicate_of_uri` names a live document under another URI with the same
 title and content hash, and `duplicate_chunk_count` counts new chunks whose hash
 already lives under another URI. The caller decides whether to keep both.
@@ -1884,7 +2097,18 @@ it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dro
 cannot supersede the wrong document.
 
 A delete is a soft delete: the rows stay, marked superseded, and `include_superseded`
-reads them. A delete of a source with no document row retires only its chunks older than
+reads them. Under the ClickHouse authority a write that finds, once its own row is
+stored, a newer delete's row at the same `source_uri` retires its own chunks: the
+address stays deleted and that write's text is not searched. A failure of that check
+answers a 503 that says the document is written. A repeated `knowledge.upsert` then
+finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
+`replace`, stores a further version beside the first, and both are searched until a
+`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+once its own row is stored, reads the address's live chunks again and retires those
+older than its row, so a write that read the address before the delete's row and stored
+its chunks after the delete's first retirement is not searched either; when that second
+look fails the delete answers 503, and repeating it retires them. A delete of a source
+with no document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes
@@ -1929,6 +2153,51 @@ which Loom's do not use, so a replica behind a write could call its object unnam
 the min age well above the floor there (the 3600 default leaves about 45 minutes), or send
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
+
+### Reloading a corpus
+
+A script that loads a corpus from another system runs again when a load was cut off or
+the source changed. It sends the same batches to `knowledge.bulk_add` with
+`replace: true`:
+
+```python
+out = await agent.knowledge.bulk_add(entries, replace=True, source_class="imported")
+out["written"]  # the entries stored, each with its new doc_id
+out["unchanged"]  # the source_uri of each entry skipped
+```
+
+For each entry the op does one of two things:
+
+- **Skips it** when the live document at its `source_uri` has the same title,
+  description, content, tags and metadata (`source_link` and `source_modified_at`
+  included) and the address serves that document's chunks alone. Nothing is embedded or
+  written for it, and its `source_uri` is listed in `unchanged`. A batch of only such
+  entries writes nothing and answers every address in `unchanged`.
+- **Replaces the document** otherwise, as `knowledge.upsert` does: the new version is
+  written, then the earlier versions at that address stop being searched, under both
+  storage authorities. A change to the title, a tag or the source link alone is a
+  replacement. So is an entry whose address still serves an earlier version beside the
+  current one, which a load without the flag or a cut-off replacement leaves.
+
+Only the addresses a batch names are touched: a document the reload no longer names
+stays until `knowledge.delete` or `knowledge.bulk_delete` removes it. The op refuses a
+change to the `source:*` tags or `source_*` metadata of a document a source's sync wrote,
+as every other write does, and then writes no entry of the batch.
+
+A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
+and the rest are written. A 503 that says the document is written means the new version
+is stored and a retirement of chunks at its address did not finish; the repeat finishes
+it. Under the ClickHouse authority, loads of one address that run at the same time
+leave the newest one's version live, and a load that finds, once its rows are stored, a
+newer delete's row at an address retires its own chunks there: the address stays
+deleted and the load's text is not searched. Under the Postgres authority the second of
+two such writes is refused (409 `PRECONDITION_FAILED`) and its script sends the batch
+again.
+
+Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
+empty. While a rollout serves two builds, a server that does not know the field adds
+the entries without replacing and names `replace` in `ignored_args`
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Restoring a deleted document
 
@@ -2548,11 +2817,21 @@ The reporter, the read checks, the states and their erasure are in
   (`loom rechunk --apply` re-chunks and re-embeds them).
 - **A cold namespace has no lexical leg** until its statistics exist; results are
   vector-only in the meantime.
-- **`bulk_add` does not supersede under the ClickHouse authority.** It behaves like
-  `add` per document, and an `add` again at a source keeps its earlier text searchable
-  beside the new one; use `upsert` per document to replace. A batch names each
-  `source_uri` at most once; one that repeats a source is refused (422) with nothing
-  written.
+- **Search time grows with the namespace.** The vector leg scans every live chunk of the
+  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  A search inside the sources named by `uri_prefix` scans only their chunks in the
+  vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
+  not sustain lexical or hybrid search at one search a second
+  ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
+  causes beside the size: the ranked lexical statement reads the text and the full
+  vector of every chunk a query word matches, and under load searches are refused by the
+  session-protection check each one runs, not by the vector statement.
+- **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
+  the flag it behaves like `add` per document, and an `add` again at a source keeps its
+  earlier text searchable beside the new one; send `replace: true` to
+  [reload a corpus](#reloading-a-corpus), or use `upsert` per document. A batch names
+  each `source_uri` at most once; one that repeats a source is refused (422) with
+  nothing written.
 - **Under the Postgres authority search serves each document's current version alone.**
   An `add` or a `bulk_add` again at a source retires its earlier text, as an `upsert`
   does. A version still being retired, a deleted document whose delete is not published

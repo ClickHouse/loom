@@ -45,6 +45,7 @@ import {
   sourceFormProblems,
   sourceFormTouched,
   sourceLinks,
+  syncRequestWords,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
@@ -148,8 +149,9 @@ type AddSourceProps = DialogProps & {
   label: string;
   /** What the copy calls the place the source is added to. */
   noun: PlaceNoun;
-  /** With a `destination`, also where the source was added. */
-  onAdded: (name: string, to?: { namespace: string; title: string }) => void;
+  /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
+   *  answer says everyone who can see that place reads the copies. */
+  onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
@@ -328,8 +330,8 @@ function SourceRegistration({
       }
       if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
-        if (destination) onAdded(out.name, { namespace, title: destination.title });
-        else onAdded(out.name);
+        const shared = out.access_rule?.reader_policy === "collection_wide";
+        onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         onOpenChange(false);
       }
     } catch (e) {
@@ -540,8 +542,14 @@ export function SyncNowDialog({
   org,
   namespace,
   name,
+  assigned = false,
   onRequested,
-}: DialogProps & { name: string; onRequested: () => void }) {
+}: DialogProps & {
+  name: string;
+  /** A worker subject syncs the source. */
+  assigned?: boolean;
+  onRequested: () => void;
+}) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -550,12 +558,7 @@ export function SyncNowDialog({
     setError(null);
     try {
       const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(
-        out.enabled
-          ? `Sync requested: ${name} is synced next`
-          : `Sync requested; sync is off on this deployment, so it waits until it is on`,
-        "ok",
-      );
+      toast(syncRequestWords(out, assigned), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {
@@ -657,15 +660,25 @@ export function RetireSourceDialog({
   name,
   enabled,
   access,
+  assigned = false,
   onRetired,
-}: DialogProps & { name: string; enabled: boolean; access: KnowledgeSource["access"]; onRetired: () => void }) {
+}: DialogProps & {
+  name: string;
+  enabled: boolean;
+  access: KnowledgeSource["access"];
+  /** A source assigned to a worker subject: its copies always go with it. */
+  assigned?: boolean;
+  onRetired: () => void;
+}) {
   const [typed, setTyped] = useState("");
   const [deleteDocuments, setDeleteDocuments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const retireDocuments = access === "mirrored" || deleteDocuments;
-  const description =
-    access === "mirrored"
+  const always = access === "mirrored" || assigned;
+  const retireDocuments = always || deleteDocuments;
+  const description = assigned
+    ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
+    : access === "mirrored"
       ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
       : access === "namespace"
         ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
@@ -675,7 +688,7 @@ export function RetireSourceDialog({
     setError(null);
     try {
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
-      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access), "ok");
+      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, assigned), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -706,7 +719,7 @@ export function RetireSourceDialog({
         </>
       }
     >
-      {access !== "mirrored" && (
+      {!always && (
         <Checkbox
           label={
             access === "namespace" ? "Also retire the documents it wrote" : "Request retirement of imported documents"

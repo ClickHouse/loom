@@ -458,6 +458,44 @@ export interface CodeCallersInput {
   edge_kinds?: string[];
 }
 
+export interface CodeLesson {
+  memory_key?: string;
+  namespace?: string;
+  excerpt?: string;
+  code_state?: string;
+  path?: string;
+  changed_since?: string;
+  code_moved?: Array<Record<string, unknown>>;
+  rev?: string;
+  first_written?: string;
+  supersedes_key?: string;
+  suggestion?: string;
+  owner_symbol?: string;
+  linked_symbols?: string[];
+  use_guidance?: UseGuidance;
+}
+
+export interface UseGuidance {
+  next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
+  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown">;
+  source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
+  lifecycle: GuidanceLifecycle;
+  review: "human" | "process" | "stale" | "none" | "unknown";
+  freshness: GuidanceFreshness;
+  dispute: "unresolved" | "none" | "unknown";
+}
+
+export interface GuidanceLifecycle {
+  status: string;
+  procedure_status: "candidate" | "exercised" | "authored" | "quarantined" | "template" | "not_applicable" | "unknown";
+  review_requirement: "pending" | "none" | "unknown";
+}
+
+export interface GuidanceFreshness {
+  source: "unchanged" | "changed" | "missing" | "not_applicable" | "unknown";
+  code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+}
+
 export interface CodeEdgeWire {
   edge_kind: string;
   from_symbol: string;
@@ -503,7 +541,7 @@ export interface CodeCandidateSiteWire {
 }
 
 export interface CodeCallersOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   edges: CodeEdgeWire[];
   seed_symbols: string[];
@@ -542,7 +580,7 @@ export interface CodeContextPackInput {
 }
 
 export interface CodeContextPackOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   context: string;
   tokens_used: number;
@@ -777,6 +815,8 @@ export interface CodeEditContextInput {
   names?: string[];
   /** Set false after reading extra bodies. */
   include_related_source?: boolean;
+  at_commit?: string;
+  diff?: string;
 }
 
 export interface CodeUnit {
@@ -797,7 +837,7 @@ export interface CodeUnit {
   examples?: Array<Record<string, unknown>>;
   tests?: Array<Record<string, unknown>>;
   test_link_state?: string;
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_unread?: boolean;
   churn?: number;
   amp?: number;
@@ -864,6 +904,9 @@ export interface CodeSymbolOutput {
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
   edit_targets?: CodeEditContextTarget[];
+  at_commit?: Record<string, unknown>;
+  names_not_read?: string[];
+  names_not_listed?: number;
   read_sources?: CodeEditReadSource[] | null;
 }
 
@@ -888,7 +931,7 @@ export interface CodeEnclosingInput {
 }
 
 export interface CodeEnclosingOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   results: Array<Record<string, unknown>>;
   resolved: number;
@@ -1046,7 +1089,7 @@ export interface GrepDependency {
 }
 
 export interface CodeGrepOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   lead?: Array<Record<string, unknown>>;
   matches: Array<Record<string, unknown>>;
@@ -1132,7 +1175,7 @@ export interface CodeImpactInput {
 }
 
 export interface CodeImpactOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   impacted_symbols: Array<Record<string, unknown>>;
   impacted_tests: Array<Record<string, unknown>>;
@@ -1326,7 +1369,7 @@ export interface CodeOutlineInput {
 }
 
 export interface CodeOutlineOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   path: string;
   entries: Array<Record<string, unknown>>;
@@ -1429,7 +1472,7 @@ export interface CodeReadWindow {
 }
 
 export interface CodeReadOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   results: CodeReadRange[];
   as_of: Record<string, unknown>;
@@ -1800,7 +1843,7 @@ export interface CodeSearchInput {
 }
 
 export interface CodeSearchOutput {
-  lessons?: Array<Record<string, unknown>>;
+  lessons?: CodeLesson[];
   lessons_left_out?: number;
   results: CodeUnit[];
   route: string;
@@ -2328,6 +2371,8 @@ export interface ConflictsResolveInput {
   peer_id?: string | null;
   reason?: string;
   resolved_by?: string;
+  approved_sha256?: string;
+  peer_approved_sha256?: string;
 }
 
 export interface ConflictsResolveOutput {
@@ -2336,6 +2381,7 @@ export interface ConflictsResolveOutput {
   affected_memory_ids: string[];
   resolved_at?: string | null;
   total?: number | null;
+  ignored_args?: string[];
 }
 
 export interface ConnectionDisconnectInput {
@@ -2495,10 +2541,20 @@ export interface ContextBlock {
   source_count?: number;
 }
 
+export interface ContextUseGuidance {
+  section: string;
+  citation: string;
+  /** Zero-based item index within the rendered section. */
+  item_index: number;
+  use_guidance: UseGuidance;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
   blocks?: ContextBlock[];
+  /** Guidance for the cited items retained in the rendered pack. */
+  use_guidance?: ContextUseGuidance[];
   section_meta?: Record<string, Record<string, unknown>>;
   section_count: number;
   truncated?: boolean;
@@ -2960,6 +3016,13 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
+  questions?: CuratorQuestionCount[];
+}
+
+export interface CuratorQuestionCount {
+  code: string;
+  title: string;
+  count: number;
 }
 
 export interface CuratorSetup {
@@ -3450,6 +3513,18 @@ export interface FactsTraverseOutput {
   hubs?: string[];
 }
 
+export interface GrantsAcceptInviteInput {
+  org: string;
+  namespace: string;
+  secret: string;
+}
+
+export interface GrantsAcceptInviteOutput {
+  namespace: string;
+  role: "viewer" | "writer" | "admin";
+  kind: string;
+}
+
 export interface GrantsApproveInput {
   org: string;
   namespace: string;
@@ -3464,6 +3539,16 @@ export interface GrantsApproveOutput {
   decision: "approve" | "reject";
   role?: "viewer" | "writer" | "admin" | null;
   decided_at: string; // date-time
+}
+
+export interface GrantsCancelInviteInput {
+  org: string;
+  namespace: string;
+  invite_id: string;
+}
+
+export interface GrantsCancelInviteOutput {
+  cancelled: boolean;
 }
 
 export interface GrantsCreateInput {
@@ -3481,6 +3566,24 @@ export interface GrantsCreateOutput {
   subject: string;
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
+}
+
+export interface GrantsInviteInput {
+  org: string;
+  namespace: string;
+  to: string;
+  role: "viewer" | "writer" | "admin";
+}
+
+export interface GrantsInviteOutput {
+  outcome: "granted" | "invited";
+  role: "viewer" | "writer" | "admin";
+  subject?: string;
+  invite_id?: string;
+  link_path?: string;
+  url?: string;
+  expires_at?: string | null;
+  emailed?: boolean;
 }
 
 export interface GrantsListInput {
@@ -3505,6 +3608,26 @@ export interface GrantEntry {
 export interface GrantsListOutput {
   rows: GrantEntry[];
   next_cursor?: string | null;
+  truncated?: boolean;
+}
+
+export interface GrantsListInvitesInput {
+  org: string;
+  namespace: string;
+}
+
+export interface InviteEntry {
+  invite_id: string;
+  email: string;
+  role: "viewer" | "writer" | "admin";
+  created_by: string;
+  created_at: string; // date-time
+  expires_at: string; // date-time
+  stopped?: boolean;
+}
+
+export interface GrantsListInvitesOutput {
+  rows: InviteEntry[];
   truncated?: boolean;
 }
 
@@ -3787,6 +3910,8 @@ export interface KnowledgeAddInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -3811,6 +3936,8 @@ export interface KnowledgeBulkEntry {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -3820,6 +3947,7 @@ export interface KnowledgeBulkAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  replace?: boolean;
 }
 
 export interface KnowledgeBulkEntryResult {
@@ -3830,6 +3958,7 @@ export interface KnowledgeBulkEntryResult {
 
 export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
+  unchanged?: string[];
   embedding_model: string;
   embedding_dim: number;
 }
@@ -4101,6 +4230,8 @@ export interface KnowledgeGetOutput {
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
   content_sha256?: string | null;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -4118,6 +4249,8 @@ export interface KnowledgeIngestInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
@@ -4414,6 +4547,8 @@ export interface KnowledgeListInput {
   namespaces?: string[];
   tags?: string[];
   tags_every?: boolean;
+  since?: string | null;
+  until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
   limit?: number;
@@ -4435,6 +4570,8 @@ export interface KnowledgeListEntry {
   blob_content_type?: string;
   original_filename?: string;
   content_preview?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeListOutput {
@@ -4725,7 +4862,7 @@ export interface KnowledgeReportsSubmitInput {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  /** The run that hit the problem. */
+  /** The run that hit the problem; '-' and the empty string both mean no run. */
   run_id?: string;
   kind: "missing" | "incorrect" | "outdated";
   /** memory or document; empty for a missing-knowledge report. */
@@ -4793,7 +4930,10 @@ export interface KnowledgeSearchInput {
   namespace: string;
   query: string;
   tags?: string[];
+  tags_every?: boolean;
   since_seconds?: number | null;
+  since?: string | null;
+  until?: string | null;
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
   namespaces?: string[];
@@ -4810,6 +4950,7 @@ export interface KnowledgeSearchInput {
 }
 
 export interface SearchHit {
+  use_guidance?: UseGuidance | null;
   source_uri: string;
   chunk_idx: number;
   content: string;
@@ -4818,6 +4959,9 @@ export interface SearchHit {
   similarity: number;
   namespace?: string;
   ingested_at?: string | null;
+  title?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   section_path?: string[];
   section?: string;
   lexical_score?: number;
@@ -4842,8 +4986,6 @@ export interface SearchHit {
 
 export interface SyncedFrom {
   name?: string;
-  title?: string;
-  link?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;
@@ -4894,6 +5036,8 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
   credential?: string;
+  /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true. A connected */
+  mine_decisions?: boolean;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -5028,6 +5172,8 @@ export interface KnowledgeSourceInspectOutput {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
+  mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5057,6 +5203,8 @@ export interface KnowledgeSourceEntry {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
+  mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5255,6 +5403,8 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. */
   include?: string[] | null;
+  /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
+  mine_decisions?: boolean | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -5389,8 +5539,10 @@ export interface KnowledgeSourceWorkerPutInput {
   source_link?: string;
   /** What the text is: text/plain or text/markdown. */
   mime_type: string;
-  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. */
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
+  /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
+  tags?: string[];
   /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
   payload: string;
   /** How `payload` carries the text. */
@@ -5415,6 +5567,8 @@ export interface KnowledgeSourceWorkerStoredInput {
   after?: string;
   /** Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. */
   limit?: number;
+  /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
+  document_ids?: string[];
 }
 
 export interface KnowledgeSourceWorkerStoredItem {
@@ -5506,11 +5660,11 @@ export interface KnowledgeSourceAssignedItem {
 export interface KnowledgeSourceWorkerAssignInput {
   /** The org. */
   org: string;
-  /** The worker subject's own namespace. */
+  /** The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. */
   namespace: string;
   /** The source name, unique in the namespace. */
   name: string;
-  /** The agent's subject (sa:<trust>:<agent>) whose token syncs the source. */
+  /** The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. */
   worker_subject: string;
   /** The reader the worker runs: a lower-case letter, then letters, digits or _. */
   reader: string;
@@ -5963,6 +6117,8 @@ export interface KnowledgeUpsertInput {
   description?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
+  source_link?: string | null;
+  source_modified_at?: string | null;
   original_bytes_b64?: string | null;
   original_filename?: string;
   blob_content_type?: string;
@@ -6004,6 +6160,8 @@ export interface LearningEntry {
   rationale: string;
   source_kind?: string;
   source_resource_id?: string;
+  content_sha256?: string;
+  evidence?: Record<string, unknown> | null;
   agent?: string;
   status: "pending" | "promoted" | "rejected";
   proposed_at: string; // date-time
@@ -6042,6 +6200,7 @@ export interface LearningsReviewInput {
   reason?: string;
   destination?: "memory" | "knowledge" | "both" | null;
   approver?: string;
+  approved_sha256?: string;
 }
 
 export interface LearningsReviewOutput {
@@ -6322,6 +6481,7 @@ export interface MemorySearchHit {
   superseded_by?: string | null;
   superseded_at?: string | null;
   version?: number;
+  version_text?: string;
   created_at?: string;
   namespace?: string;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unlinked" | "";
@@ -6333,6 +6493,7 @@ export interface MemorySearchHit {
   source_resource_id?: string;
   source_class?: string;
   verified?: boolean;
+  use_guidance?: UseGuidance | null;
   explanation?: string;
   session_id?: string;
   speaker?: string;
@@ -6937,6 +7098,8 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
+  state?: "suspected" | "alternatives" | "allowed";
+  exceptions?: DefinitionException[];
 }
 
 export interface DefinitionClaim {
@@ -6947,6 +7110,16 @@ export interface DefinitionClaim {
   term: string;
   aliases?: string[];
   body?: string | null;
+  applies_to?: Record<string, string>;
+}
+
+export interface DefinitionException {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string; // date-time
+  allowed_by: string;
+  reason: string;
+  current: boolean;
 }
 
 export interface MemoryDefinitionsDisputesOutput {
@@ -7297,6 +7470,7 @@ export interface MemoryForFileHit {
   source_resource_id?: string;
   verification?: "human" | "process" | "stale" | "none";
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  use_guidance?: UseGuidance | null;
   code_moved?: CodeLink[];
 }
 
@@ -7808,6 +7982,7 @@ export interface MemoryListEntry {
 export interface MemoryListOutput {
   entries: MemoryListEntry[];
   truncated: boolean;
+  rows_read?: number;
   total?: number;
   today?: number;
   namespace_version?: string;
@@ -8370,6 +8545,7 @@ export interface MemoryRedactOutput {
   redacted_at?: string | null;
   cache_rows_deleted?: number;
   precedent_rows_deleted?: number;
+  records_deleted?: number;
 }
 
 export interface MemoryReindexInput {
@@ -8829,6 +9005,7 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  use_guidance?: UseGuidance | null;
   section: "profile" | "pinned" | "recent_recall" | "procedure" | "knowledge";
   memory_key?: string;
   memory_type?: string;
@@ -8997,6 +9174,7 @@ export interface MemoryUpdateInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 
@@ -9031,6 +9209,7 @@ export interface MemoryUpdateByIdInput {
   if_match_sha256?: string;
   char_limit?: number | null;
   revive?: boolean;
+  entities?: string[] | null;
   relations?: Array<[string, string, string]>;
 }
 
@@ -10160,6 +10339,9 @@ export interface OpCapability {
   mcp_tier: "core" | "code" | "extended" | "hidden";
   required_role: string;
   budget_p99_ms: number;
+  shape_budgets_p99_ms?: Record<string, number>;
+  held_budget_ms?: number;
+  held_shape_budgets_ms?: Record<string, number>;
   idempotent: boolean;
   audit: boolean;
   request_fields?: string[];
@@ -10579,6 +10761,7 @@ export interface ProcedureMatchInput {
 }
 
 export interface ProcedureMatch {
+  use_guidance?: UseGuidance | null;
   name: string;
   situation: string;
   steps: string[];
@@ -11028,11 +11211,22 @@ export interface LiveSearchHit {
   live?: true;
 }
 
+export interface SearchSection {
+  results?: SearchSectionHit[];
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface SearchSectionHit {
+  use_guidance?: UseGuidance | null;
+  [key: string]: unknown;
+}
+
 export interface SearchQueryOutput {
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
-  memory?: Record<string, unknown>;
-  knowledge?: Record<string, unknown>;
+  memory?: SearchSection;
+  knowledge?: SearchSection;
   profile?: Record<string, unknown>;
   conversations?: Record<string, unknown>;
   withheld?: Record<string, unknown> | null;
@@ -11438,6 +11632,49 @@ export interface SkillSaveOutput {
   findings?: SkillNote[];
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
+}
+
+export interface SkillUsageInput {
+  org: string;
+  namespace: string;
+  name?: string;
+  days?: number;
+  by_subject?: boolean;
+}
+
+export interface SkillUsage {
+  namespace: string;
+  name: string;
+  published_revision?: number;
+  published_at?: string | null;
+  fetches?: SkillFetches[];
+  stale?: string[];
+  statement?: string;
+  subjects?: SkillFetchSubject[];
+}
+
+export interface SkillFetches {
+  revision: number;
+  content_sha256: string;
+  sessions?: number;
+  subjects?: number;
+  last_at?: string | null;
+  inspector_fetches?: number;
+}
+
+export interface SkillFetchSubject {
+  subject: string;
+  revision: number;
+  transport: string;
+  consumer: string;
+  first_at: string; // date-time
+  last_at: string; // date-time
+}
+
+export interface SkillUsageOutput {
+  window_days: number;
+  statement: string;
+  skills?: SkillUsage[];
 }
 
 export interface StewardshipAssignInput {
@@ -12567,9 +12804,13 @@ export type OpName =
   | "facts.path"
   | "facts.related"
   | "facts.traverse"
+  | "grants.accept_invite"
   | "grants.approve"
+  | "grants.cancel_invite"
   | "grants.create"
+  | "grants.invite"
   | "grants.list"
+  | "grants.list_invites"
   | "grants.pending_for_me"
   | "grants.revoke"
   | "grants.share_agent"
@@ -12823,6 +13064,7 @@ export type OpName =
   | "skill.get"
   | "skill.list"
   | "skill.save"
+  | "skill.usage"
   | "stewardship.assign"
   | "stewardship.get"
   | "stewardship.list"
@@ -12997,9 +13239,13 @@ export interface OpMap {
   "facts.path": { input: FactsPathInput; output: FactsPathOutput };
   "facts.related": { input: FactsRelatedInput; output: FactsRelatedOutput };
   "facts.traverse": { input: FactsTraverseInput; output: FactsTraverseOutput };
+  "grants.accept_invite": { input: GrantsAcceptInviteInput; output: GrantsAcceptInviteOutput };
   "grants.approve": { input: GrantsApproveInput; output: GrantsApproveOutput };
+  "grants.cancel_invite": { input: GrantsCancelInviteInput; output: GrantsCancelInviteOutput };
   "grants.create": { input: GrantsCreateInput; output: GrantsCreateOutput };
+  "grants.invite": { input: GrantsInviteInput; output: GrantsInviteOutput };
   "grants.list": { input: GrantsListInput; output: GrantsListOutput };
+  "grants.list_invites": { input: GrantsListInvitesInput; output: GrantsListInvitesOutput };
   "grants.pending_for_me": { input: GrantsPendingForMeInput; output: GrantsPendingForMeOutput };
   "grants.revoke": { input: GrantsRevokeInput; output: GrantsRevokeOutput };
   "grants.share_agent": { input: GrantsShareAgentInput; output: GrantsShareAgentOutput };
@@ -13253,6 +13499,7 @@ export interface OpMap {
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
   "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
+  "skill.usage": { input: SkillUsageInput; output: SkillUsageOutput };
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
   "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
   "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
@@ -13335,7 +13582,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage.unwatch", group: "code", method: "coverageUnwatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "code.coverage.watch", group: "code", method: "coverageWatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
-  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.files", group: "code", method: "files", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -13427,9 +13674,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false },
+  { name: "grants.invite", group: "grants", method: "invite", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -13683,6 +13934,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
+  { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -13744,4 +13996,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 427;
+export const GENERATED_OP_COUNT = 432;

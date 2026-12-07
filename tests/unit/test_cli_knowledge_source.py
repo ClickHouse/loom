@@ -31,6 +31,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
+    base |= {"no_mining": False, "mining": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -239,6 +240,28 @@ def _run(argv: list[str]) -> int:
     return int(args.func(args))
 
 
+def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flag that sent nothing would leave mining on; an update without a flag that sent
+    a value would change a switch nobody named."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*add, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*update, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    assert _run([*update, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        _run([*update, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with" in capsys.readouterr().err
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -258,3 +281,88 @@ def test_remove_without_confirm_sends_nothing(
     # A mismatch is the op's to refuse, and --delete-documents is sent as given.
     assert _run([*named, "--confirm", "other", "--delete-documents"]) == 0
     assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
+
+
+def _answers(
+    monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every call answers `answer`; what each sent is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append({"op": op, **body})
+        return status, answer
+
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+SYNC_NOW = ["sync-now", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+START = "2026-01-01T00:02:00+00:00"
+NEXT_PASS = (
+    "starts: at the sync worker's next pass (an assigned source: at its worker subject's "
+    "next claim)"
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "starts"),
+    [
+        # A set time is printed as the server sent it.
+        ({"name": "decks", "enabled": True, "starts_after": START}, f"starts: after {START}"),
+        # An empty one is no time: the request waits for the pass.
+        ({"name": "decks", "enabled": True, "starts_after": ""}, NEXT_PASS),
+        # With sync off no time is a start, though the server answered one.
+        (
+            {"name": "decks", "enabled": False, "starts_after": START},
+            "starts: once sync is enabled on the server; the request is recorded and nothing "
+            "runs until then",
+        ),
+    ],
+)
+def test_sync_now_prints_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    starts: str,
+) -> None:
+    sent = _answers(monkeypatch, 200, answer)
+    assert _run([*SYNC_NOW, "--full"]) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.sync_now",
+            "org": "acme",
+            "namespace": "docs",
+            "name": "decks",
+            "full": True,
+        }
+    ]
+    enabled = "yes" if answer["enabled"] else "no"
+    assert capsys.readouterr().out.splitlines() == [
+        "source: decks",
+        f"sync enabled on the server: {enabled}",
+        starts,
+    ]
+    # Without --full the request asks for the changed documents only.
+    assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
+
+
+def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run(SYNC_NOW) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NEXT_PASS
+
+
+def test_sync_now_prints_a_refusal_as_the_other_source_commands_do(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"detail": {"code": "SOURCE_NOT_FOUND", "message": "no document source 'decks'"}}
+    _answers(monkeypatch, 404, refusal)
+    assert _run(SYNC_NOW) == 1
+    printed = capsys.readouterr()
+    line = "knowledge.source.sync_now → HTTP 404 SOURCE_NOT_FOUND: no document source 'decks'"
+    assert printed.err.strip() == line and printed.out == ""

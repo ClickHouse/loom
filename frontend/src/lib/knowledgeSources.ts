@@ -85,6 +85,21 @@ export interface KnowledgeSource {
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  assigned source, which is never mined. Absent from an older server. */
+  mine_decisions?: boolean;
+}
+
+/** The mining switch's label, on the add form and the item editor. */
+export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
+/** What the switch does, under it. */
+export const MINE_DECISIONS_HELP =
+  "Off: the documents are still copied and searched, and no decision is saved from them. Decisions already saved stay.";
+
+/** Whether a source has a mining switch: a shared source its namespace reads, on a server
+ *  that states the value. A mirrored or assigned source is never mined. */
+export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -156,10 +171,30 @@ export interface KnowledgeSourceRemoveResult {
 
 export interface KnowledgeSourceSyncNowResult {
   name: string;
+  /** Whether this deployment runs the sync worker; always true for an assigned source. */
   enabled: boolean;
+  /** The earliest time the source's turn starts, which it does within a minute of it; ""
+   *  when the request waits for the sync worker's next pass. Absent from an older server. */
+  starts_after?: string;
 }
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+
+/** When the turn a recorded sync request asked for starts. `assigned`: a worker subject
+ *  syncs the source, so its next check starts the turn. No time, or one that does not
+ *  parse, is a request that waits for the sync worker's pass. */
+export function syncRequestWords(
+  out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
+  assigned = false,
+): string {
+  if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
+  if (assigned) return "Requested. Its worker starts it at its next check.";
+  const at = parseChTime(out.starts_after);
+  if (!at) return "Requested. It starts at the next scheduled pass.";
+  return at.getTime() <= Date.now()
+    ? "Sync starts within a minute"
+    : `Sync starts at ${listTimeTitle(out.starts_after)}`;
+}
 
 /** What the copy calls the place a source lives on; a collection is never a namespace. */
 export type PlaceNoun = "repository" | "namespace" | "collection";
@@ -571,6 +606,8 @@ export interface SourceForm {
   meetings: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** Shared credential only: whether decisions are mined from the documents. */
+  mineDecisions: boolean;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -594,6 +631,7 @@ export function emptySourceForm(): SourceForm {
     databases: "",
     meetings: "",
     credential: "",
+    mineDecisions: true,
   };
 }
 
@@ -809,7 +847,8 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : { credential: f.credential.trim() }),
+      : // On is the server's default, so only off is sent.
+        { credential: f.credential.trim(), ...(f.mineDecisions ? {} : { mine_decisions: false }) }),
     dry_run: dryRun,
   };
 }
@@ -827,7 +866,14 @@ export function retiredMessage(
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
+  assigned = false,
 ): string {
+  // An assigned source's removal retires its copies in the request; what its bound
+  // leaves, the retirement worker finishes.
+  if (assigned)
+    return pending === 0
+      ? `Retired ${name}; its copies are removed`
+      : `Retired ${name}; ${pending === 1 ? "1 copy is" : `${pending} copies are`} still being removed`;
   if (access === "mirrored")
     return enabled
       ? `Retired ${name}; its mirrored copies are queued for retirement over the next sync passes`

@@ -15,6 +15,7 @@ import pytest
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
 from server.code.app.index import commit_coverage, gitrepo
 from server.code.app.index import pr_overlay as po
+from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.settings import settings
 
@@ -162,6 +163,150 @@ def test_diff_paths_names_both_sides() -> None:
 def test_the_post_image_input_is_checked(kw: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         CodeImpactInput(**kw)
+
+
+# A file the ingest does not parse for its size (`code_ingest_max_file_bytes`), in a
+# language other than the PR's other file.
+BIG = "tools/settings_table.py"
+BIG_TEXT = "def first():\n    return 1\n" + "".join(f"S{i} = {i}\n" for i in range(200))
+BIG_DIFF = f"""\
+diff --git a/{BIG} b/{BIG}
+--- a/{BIG}
++++ b/{BIG}
+@@ -3,0 +4 @@
++S1 = 1
+"""
+OVER_CAP = "1 changed file(s) over code_ingest_max_file_bytes, not parsed"
+
+
+def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The input takes a file of any size; the overlay parses the others, counts it in the
+    note, and leaves it out of `parsed`, so the lines it adds are not placed."""
+    CodeImpactInput(pr_number=7, pr_files={BIG: "x" * 1_000_001})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.ok and ov.parsed == [PATH] and [s.name for s in ov.added] == ["checkPartsLimit"]
+    assert ov.disclosure()["overlay_note"] == OVER_CAP
+    assert not po.note_may_change(ov.note)  # the same file is over the cap again
+    assert "overlay:partial" in rb.brief_verdict({}, overlay_note=ov.note)[1]
+    # the cap counts bytes, as the ingest does: a text within it in characters is over it
+    wide = BIG_TEXT.replace("S1 ", "Σ1 ")
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(wide))
+    img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+    # nothing else parsed: the note is written on the early return
+    alone = po.PostImage(pr_number=7, files={BIG: wide}, diff=BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", alone))
+    assert ov.ok and ov.parsed == [] and ov.note == OVER_CAP
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
+
+
+def test_impact_reads_an_over_cap_files_new_side_as_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lines an over-cap file adds are placed nowhere: `impact._new_side` names it
+    unread, which keeps a brief `new_side_unread`."""
+    from server.code.app.symbol import impact
+    from server.code.app.symbol.diff import _parse_unified_diff_full
+
+    class _Rows:
+        async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    changes = _parse_unified_diff_full(DIFF + BIG_DIFF)[2]
+    side, unread, failed = asyncio.run(
+        impact._new_side(_Rows(), "acme", "code-ch", changes, [], ov, "")  # type: ignore[arg-type]
+    )
+    assert unread == [BIG] and not failed and side is not None and PATH in side
+
+
+def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file over the cap beside a small source change whose new side no brief places: a
+    lockfile, a test, a file in a language the call graph is not built for, a source file
+    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty and
+    the brief free to settle."""
+    text = "".join(f'name = "pkg{i}"\n' for i in range(200))
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
+    for big, hunk in (
+        ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
+        ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
+        ("web/src/app.ts", "@@ -1,0 +2 @@\n+export function f() {}\n"),
+        (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
+        (BIG, "@@ -2,4 +2,3 @@\n a\n-x\n b\n c\n"),  # deletion only, with context
+        (BIG, ""),
+    ):
+        po.reset_cache_for_tests()
+        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n{hunk}" if hunk else ""
+        img = po.PostImage(pr_number=7, files={PATH: POST, big: text}, diff=DIFF + big_diff)
+        ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+        assert ov.ok and ov.parsed == [PATH] and ov.note == "", (big, hunk)
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -5 +5 @@\n-\f\n+x\n",  # a form feed is no line end
+        "@@ -5 +5 @@\n-old\n\\ No newline at end of file\n+new\n",
+        "@@ -1,2 +1,3 @@\n a\n+++ c\n b\n",  # an added line that starts with `++`
+    ],
+)
+def test_an_over_cap_source_file_the_diff_adds_lines_to_is_counted(
+    monkeypatch: pytest.MonkeyPatch, hunk: str
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    big_diff = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n{hunk}"
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + big_diff)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+
+
+def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import history_bound
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF + BIG_DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH, BIG]
+
+    caps: list[int] = []
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        caps.append(max_bytes)
+        if path == BIG:
+            raise gitrepo.BlobTooLarge(path, max_bytes + 1, "d" * 40, max_bytes, b"def")
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 4096)
+    ov = asyncio.run(
+        po.load_pr_overlay(_Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master")
+    )
+    assert ov.ok and ov.parsed == [PATH] and ov.note == OVER_CAP
+    assert caps == [4096, 4096]
 
 
 # ---- code.review_brief, open PR ------------------------------------------------

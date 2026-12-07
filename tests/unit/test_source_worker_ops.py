@@ -25,7 +25,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import grant_cache, ratelimit, shielded
 from server.core.errors import LoomServerError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -59,7 +60,8 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
-from server.knowledge.store.sources import TurnHolder
+from server.knowledge.store import sources as source_store
+from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource, TurnHolder
 from server.memory.domain import trust
 from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -70,6 +72,10 @@ ORG = "acme"
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
 HOST = "sa:host-control"
+# A service account that is no agent's, and two namespaces no trust made.
+SERVICE = "sa:docs-sync"
+DOCS = "team-docs"
+OPS = "team-ops"
 DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
@@ -88,13 +94,24 @@ class _World:
         self.retiring: set[str] = set()
         # The retirement entries a commit queued, each with its `pending`.
         self.queued: list[tuple[Any, bool]] = []
+        # Each read of the registry (org, namespace or '' for the whole org, subject),
+        # and the sources each cross-namespace state read named.
         self.reads: list[tuple[str, str, str]] = []
+        self.state_reads: list[list[tuple[str, str]]] = []
         # The buckets a poll draws, refilled by the same clock.
         self.limiter = Limiter(clock=lambda: (self.now - START).total_seconds())
         self._version = 100
 
-    def assign(self, name: str = "notes", **changes: Any) -> KnowledgeSource:
-        """Write the assignment `name`, as `worker_assign` would: a new row version."""
+    def assign(
+        self,
+        name: str = "notes",
+        *,
+        namespace: str = HOME,
+        worker_subject: str = WORKER,
+        **changes: Any,
+    ) -> KnowledgeSource:
+        """Write the assignment `name`, as `worker_assign` would: a new row version. The
+        rows are kept by name, so a test names each source once across namespaces."""
         fields: dict[str, Any] = {
             "version": 1,
             "reader": "pages",
@@ -109,10 +126,10 @@ class _World:
         items = changes.pop("items", (AssignedItem(id="page-1"), AssignedItem(id="page-2")))
         row = encode_assigned_source(
             org=ORG,
-            namespace=HOME,
+            namespace=namespace,
             name=name,
             source_id=f"11111111-2222-4333-8444-{len(name):012d}",
-            worker_subject=WORKER,
+            worker_subject=worker_subject,
             registrant=HOST,
             config=AssignedSourceConfig(**{**fields, **changes}),
             items=items,
@@ -143,6 +160,24 @@ class _World:
             and row.active
         ]
         return sorted(found, key=lambda row: row.name)[:limit]
+
+    async def assigned_across(self, org: str, subject: str) -> list[SubjectSource]:
+        self.reads.append((org, "", subject))
+        found = [
+            row
+            for row in self.rows.values()
+            if (row.org, row.worker_subject) == (org, subject) and row.active
+        ]
+        return [
+            SubjectSource(row.namespace, row.name, row.version, row.worker_history.config_json)
+            for row in sorted(found, key=lambda row: (row.namespace, row.name))
+        ][:SUBJECT_SOURCES_MAX]
+
+    async def read_states_of(
+        self, org: str, sources: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], Any]:
+        self.state_reads.append(sources)
+        return {key: self.states[key[1]] for key in sources if key[1] in self.states}
 
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
         row = self.rows.get(name)
@@ -218,6 +253,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         held = await fake.turn_holder(name)
         return held is not None and not held.stale and held.holder == holder
 
+    async def no_creator(org: str, subject: str, **_: Any) -> None:
+        """No service account here reads through its creator's grants."""
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -308,6 +347,235 @@ def test_another_subject_sees_no_source(world: _World) -> None:
             _commit(claim, 2, auth=stranger, checkpoint="theirs")
         assert refused.value.to_detail()["code"] == "CLAIM_LOST"
     assert world.state_writes == writes and world.detail()["checkpoint"] == ""
+
+
+def _service(subject: str = SERVICE, **fields: Any) -> Any:
+    """A service account that is no agent's, a writer of the two shared namespaces."""
+    return principal("writer", subject=subject, namespaces=(DOCS, OPS), **fields)
+
+
+def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
+    """Fails when a source in a second namespace is never claimed, another subject's
+    source is, an agent's token claims outside its home, or a subject that is no
+    agent's is offered a source by a namespace's key range."""
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+    world.assign("theirs", namespace=DOCS, worker_subject="sa:wiki-sync")
+    world.assign("notes")  # the agent's own, in its home
+    # A row that names the agent outside its home: the op never writes one.
+    world.assign("stray", namespace=DOCS)
+    world.states["manual"] = {
+        "state_value": "",
+        "detail": json.dumps({"turn_ended_at": "2026-02-27T09:00:00+00:00"}),
+    }
+    world.states["guide"] = {
+        "state_value": "",
+        "detail": json.dumps({"turn_ended_at": "2026-02-28T09:00:00+00:00"}),
+    }
+
+    first, second = _claim(_service()), _claim(_service())
+    # The turn that ended longest ago first, whichever namespace holds it.
+    assert [(t.source.namespace, t.source.name) for t in (first, second)] == [
+        (OPS, "manual"),
+        (DOCS, "guide"),
+    ]
+    assert [item.id for item in first.source.items] == ["page-1", "page-2"]
+    assert (first.source.reader, first.source.remaining_documents) == ("pages", 2000)
+    assert _claim(_service()).status == "none"
+    # Each poll read the org once by the caller's subject, and no namespace's range.
+    assert world.reads == [(ORG, "", SERVICE)] * 3
+    # The turn is the service worker's: its commit lands, and nobody else's does.
+    at = {"namespace": OPS, "name": "manual"}
+    assert _commit(first.claim, auth=_service(), **at).status == "ok"
+    for stranger in (_worker(), _service("sa:wiki-sync")):
+        with pytest.raises(LoomServerError) as refused:
+            _commit(first.claim, 2, auth=stranger, **at)
+        assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert _done(first.claim, 2, auth=_service(), **at).next_due_s == INTERVAL
+
+    # The agent reads its home and is offered its own source there, never the stray row.
+    world.reads.clear()
+    assert _claim().source.name == "notes"
+    assert _claim().status == "none"
+    assert world.reads == [(ORG, HOME, WORKER)] * 2
+    # Another service subject is offered its own source and nothing else.
+    theirs = _claim(_service("sa:wiki-sync"))
+    assert (theirs.source.namespace, theirs.source.name) == (DOCS, "theirs")
+    assert _claim(_service("sa:wiki-sync")).status == "none"
+
+
+def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim starts a turn, or takes a turn lease, on a source in a
+    namespace where the calling token does not hold the writer role, when such a source
+    hides the caller's next due one, or when the role costs a read for each source."""
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    for name in ("manual", "runbook"):
+        world.assign(name, namespace=OPS, worker_subject=SERVICE)
+    world.assign("handbook", namespace="team-hr", worker_subject=SERVICE)
+    # Only `guide` ran a turn, so every other source has been due longer.
+    world.states["guide"] = {
+        "state_value": "",
+        "detail": json.dumps({"turn_ended_at": "2026-02-28T09:00:00+00:00"}),
+    }
+    rows: list[str] = []
+    grant_reads: list[str] = []
+    read_row = world.get_source
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        rows.append(name)
+        return await read_row(org, namespace, name)
+
+    async def grants_of(org: str, subject: str) -> grant_cache.GrantMap:
+        grant_reads.append("every namespace")
+        return grant_cache.GrantMap(ranks={})
+
+    async def grant_on(org: str, namespace: str, subject: str) -> None:
+        grant_reads.append(namespace)
+
+    monkeypatch.setattr(world, "get_source", get_source)
+    monkeypatch.setattr(grant_cache, "_read", grants_of)
+    monkeypatch.setattr(authz, "grant_role_for", grant_on)
+    at = {"namespace": DOCS, "name": "guide"}
+    # A writer of one namespace, and one that only reads the others.
+    writes_docs = principal("writer", subject=SERVICE, namespaces=(DOCS,))
+    reads_the_rest = principal(
+        subject=SERVICE,
+        namespaces=(DOCS, OPS, "team-hr"),
+        ns_roles=((DOCS, "writer"), (OPS, "viewer"), ("team-hr", "viewer")),
+    )
+    for token in (writes_docs, reads_the_rest):
+        grant_cache.clear()
+        turn = _claim(token)
+        assert (turn.source.namespace, turn.source.name) == (DOCS, "guide")
+        # No lease and no row read where the turn could not be committed, and the
+        # caller's grants read once for the three sources passed over.
+        assert list(world.leases) == [domain.turn_lease_name(ORG, DOCS, "guide")]
+        assert (rows, grant_reads) == (["guide"], ["every namespace"])
+        assert _done(turn.claim, auth=token, **at).next_due_s == INTERVAL
+        # A later poll is answered the same: nothing until `guide` is due again.
+        waiting = _claim(token)
+        assert (waiting.status, waiting.retry_after_s, world.leases) == ("none", INTERVAL, {})
+        world.tick(INTERVAL)
+        rows.clear()
+        grant_reads.clear()
+    # The sentinel: a token that writes every namespace is offered the others first.
+    everywhere = principal("writer", subject=SERVICE, namespaces=(DOCS, OPS, "team-hr"))
+    assert [_claim(everywhere).source.name for _ in range(3)] == ["handbook", "manual", "runbook"]
+
+
+def test_a_claim_offers_nothing_while_the_callers_role_cannot_be_resolved(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim across the org starts a turn or keeps a lease although the
+    caller's grants could not be read, or when an agent's claim, which reads its own
+    namespace, starts to depend on that read."""
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("notes")
+
+    async def unread(org: str, subject: str) -> grant_cache.GrantMap:
+        raise ConnectionError("no grant row was read")
+
+    monkeypatch.setattr(grant_cache, "_read", unread)
+    with pytest.raises(LoomServerError) as refused:
+        _claim(_service())
+    assert refused.value.status_code == 503 and world.leases == {}
+    assert _claim().source.name == "notes"
+
+
+def test_a_source_rewritten_since_the_poll_read_it_starts_no_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts on the registration the org-wide read answered although
+    the row was changed, handed to another subject or removed before its turn lease."""
+    row = world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    read = world.assigned_across
+
+    def then(change: Any) -> None:
+        async def stale(org: str, subject: str) -> list[SubjectSource]:
+            found = await read(org, subject)
+            change()
+            return found
+
+        monkeypatch.setattr(world, "assigned_across", stale)
+
+    then(lambda: world.assign("guide", namespace=DOCS, worker_subject=SERVICE, generation=2))
+    assert _claim(_service()).status == "none" and world.leases == {}
+    then(lambda: world.assign("guide", namespace=DOCS, worker_subject="sa:wiki-sync"))
+    assert _claim(_service()).status == "none" and world.leases == {}
+    then(lambda: world.rows.update(guide=dataclasses.replace(world.rows["guide"], active=False)))
+    assert _claim(_service()).status == "none" and world.leases == {}
+    # The sentinel: the row as the read answered it starts its turn.
+    world.write(row)
+    monkeypatch.setattr(world, "assigned_across", read)
+    assert _claim(_service()).source.name == "guide"
+
+
+def test_a_person_named_as_worker_subject_claims_nothing(world: _World) -> None:
+    """Fails when a token that is not a service account's own is answered a turn of a
+    source that names its subject, or can commit to one."""
+    pat = "pat@example.com"
+    world.assign("guide", namespace=DOCS, worker_subject=pat)
+    person = principal("admin", subject=pat, namespaces=(DOCS,), service_account=False)
+    answer = _claim(person)
+    assert (answer.status, answer.claim, answer.source) == ("none", "", None)
+    # The answer is the one a subject with no source gets, and nothing was read for it.
+    assert answer == _claim(_service("sa:nobody"))
+    assert world.reads == [(ORG, "", "sa:nobody")] and world.leases == {}
+    # A service account of the same name is the worker subject the row names.
+    claim = _claim(_service(pat)).claim
+    assert claim
+    writes = world.state_writes
+    with pytest.raises(LoomServerError) as refused:
+        _commit(claim, auth=person, namespace=DOCS, name="guide")
+    assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert world.state_writes == writes
+
+
+class _Statements:
+    """A client that records each statement and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.sent.append((sql, params or {}))
+        return []
+
+
+def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -> None:
+    """Fails when the poll of a subject with no namespace of its own reads a namespace
+    at a time, reads a source's items, or is not bound to the caller's subject."""
+    names = [f"s{n:02d}" for n in range(12)]
+    for n, name in enumerate(names):
+        world.assign(name, namespace=f"team-{n % 4}", worker_subject=SERVICE, paused=True)
+    assert _claim(_service()).status == "none"
+    # Twelve sources in four namespaces: one registry read and one state read.
+    assert world.reads == [(ORG, "", SERVICE)]
+    assert [sorted(name for _ns, name in asked) for asked in world.state_reads] == [names]
+
+    # The statements themselves: each is one read on the org's key prefix.
+    ch = _Statements()
+    asyncio.run(source_store.assigned_across(ORG, SERVICE, ch=ch))
+    asyncio.run(source_store.read_states_of(ORG, [(DOCS, "guide"), (OPS, "manual")], ch=ch))
+    (registry, bound), (states, keys) = ch.sent
+    assert " FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active " in registry
+    assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
+    assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
+    assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
+    # Narrow: the key, the version and the registration, never the items or a credential.
+    selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
+    assert selected == ["namespace", "name", "version", "config_json"]
+    assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
+    assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
+    assert keys == {
+        "org": ORG,
+        "keys": [(DOCS, "knowledge_source:guide"), (OPS, "knowledge_source:manual")],
+    }
+    # No source, no state read.
+    asyncio.run(source_store.read_states_of(ORG, [], ch=ch))
+    assert len(ch.sent) == 2
 
 
 def test_an_empty_worker_subject_claims_nothing(world: _World) -> None:
@@ -1072,8 +1340,17 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     # A caller that is no worker subject reads nothing and draws nothing: no bucket is
     # made for it, and each one holds the tokens it held.
     held = _tokens(limiter)
-    assert _claim(principal("writer", subject="wes", namespaces=(HOME,))).status == "none"
+    person = principal("writer", subject="wes", namespaces=(HOME,), service_account=False)
+    assert _claim(person).status == "none"
     assert len(world.reads) == 20 and _tokens(limiter) == held
+    # A subject with no namespace of its own draws a slot of its own, which no namespace
+    # is named, and the org's bucket: the agent's empty bucket does not refuse it.
+    assert _claim(_service()).status == "none"
+    drawn = {key: tokens for key, tokens in _tokens(limiter).items() if key not in held}
+    assert [
+        (key[0], f"source-worker:{SERVICE}" in key, tokens) for key, tokens in drawn.items()
+    ] == [("namespace", True, 19.0)]
+    assert world.reads[20:] == [(ORG, "", SERVICE)]
     # The bucket refills at two polls a second.
     world.tick(1)
     assert [_claim().status, _claim().status] == ["none", "none"]
@@ -1113,6 +1390,8 @@ class _Library:
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
         self.stored_reads: list[tuple[str, str, int]] = []
+        # Each read of the copies at named addresses: the source's id and the addresses.
+        self.stored_at_reads: list[tuple[str, list[str]]] = []
         self.embedder = _Embedder()
 
     def copies(self, source_id: str) -> list[str]:
@@ -1195,6 +1474,13 @@ class _Library:
         page = await self.assigned_copies(org, namespace, source_id, after, limit)
         return [{"source_uri": uri, **self._shown(uri)} for uri in page]
 
+    async def assigned_stored_at(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> list[dict[str, Any]]:
+        self.stored_at_reads.append((source_id, sorted(uris)))
+        held = [uri for uri in self.copies(source_id) if uri in uris]
+        return [{"source_uri": uri, **self._shown(uri)} for uri in held]
+
     async def document_at(self, org: str, namespace: str, uri: str) -> dict[str, Any] | None:
         row = self.docs.get(uri)
         return None if row is None else {"actor": row["actor"], **self._shown(uri)}
@@ -1226,6 +1512,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
+        "assigned_stored_at",
         "document_at",
     ):
         setattr(world, name, getattr(fake, name))
