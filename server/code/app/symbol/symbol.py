@@ -42,6 +42,7 @@ from server.code.app.spans import (
 )
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.hierarchy import _symbol_hierarchy
 from server.code.app.symbol.named_examples import named_test_examples, owning_type
 from server.code.app.symbol.neighbours import (
@@ -68,6 +69,7 @@ from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.symbol.edit_target import EditTarget
@@ -783,7 +785,8 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
     """The answer for a diff: its changed lines' names (`changed_line_names`), the first
-    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the next `DIFF_NAMES_LISTED` listed in
+    `code_edit_context_diff_names` read as one batch of `names` (`_read_edit_targets` reads
+    `EDIT_CONTEXT_MAX_NAMES` at a time), the next `DIFF_NAMES_LISTED` listed in
     `names_not_read` and any past them counted in `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
 
@@ -811,11 +814,11 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"code.edit_context diff names {long[:200]!r}, longer than the "
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
-    asked = CodeEditContextInput.model_validate(
-        {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
-    )
+    limit = settings.code_edit_context_diff_names
+    # model_copy skips validation: a diff's batch may pass the eight names a caller may send
+    asked = input.model_copy(update={"diff": "", "names": names[:limit]})
     out = await handle_code_edit_context(asked)
-    rest = names[EDIT_CONTEXT_MAX_NAMES:]
+    rest = names[limit:]
     out.names_not_read = rest[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(rest) - len(out.names_not_read)
     return out
@@ -1043,8 +1046,6 @@ async def _batched_edit_context(
     targets: list[CodeEditContextTarget] = []
     for name in requested:
         result = by_name[name]
-        if isinstance(result, BaseException):
-            raise result
         indices: list[int] = []
         for unit in result.definitions:
             # Optional enrichment can complete for one spelling of the same definition.
@@ -1079,7 +1080,12 @@ async def _batched_edit_context(
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
-    shape = "declaration_batch" if located else "named_batch"
+    if located:
+        shape = "declaration_batch"
+    elif len(names) > EDIT_CONTEXT_MAX_NAMES:  # only a diff's batch, priced for its 64
+        shape = "diff_batch"
+    else:
+        shape = "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
     tokens = (
@@ -1130,9 +1136,10 @@ async def _batched_edit_context(
 
 async def _read_edit_targets(
     input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
-) -> dict[str, CodeSymbolOutput | BaseException]:
-    """Each name's read, run together; names that resolved to the same definitions read
-    them once (`_shared_read_key`)."""
+) -> dict[str, CodeSymbolOutput]:
+    """Each name's read, at most eight at a time; names that resolved to the same
+    definitions read them once (`_shared_read_key`). A failed read cancels the others
+    (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
 
     async def read_target(name: str) -> CodeSymbolOutput:
@@ -1145,11 +1152,14 @@ async def _read_edit_targets(
         first.setdefault(keys[name], name)
     readers = list(first.values())
     with code_span("edit_context.batch", seeds=len(readers)):
+        failed: Exception | None = None
         async with share_edit_example_reads():
-            results = await asyncio.gather(
-                *(read_target(name) for name in readers),
-                return_exceptions=True,
-            )
+            try:
+                results = await gather_edit_reads(readers, read_target)
+            except Exception as e:  # noqa: BLE001 — share_edit_example_reads' group would wrap it
+                failed = e
+        if failed is not None:
+            raise failed
     read = dict(zip(readers, results, strict=True))
     return {name: read[first[keys[name]]] for name in names}
 
