@@ -71,7 +71,7 @@ def test_a_zero_context_diff_sent_as_headers_names_its_ranges() -> None:
 def test_two_runs_of_a_hunk_are_two_names_and_a_rename_names_the_old_path() -> None:
     # the lines are the old side's, and so is the path that holds them
     diff = (
-        "--- a/old/x.py\n+++ b/new/x.py\n@@ -5,4 +5,4 @@\n-a\n+b\n c\n-d\n+e\n"
+        "--- a/old/x.py\n+++ b/new/x.py\n@@ -5,3 +5,3 @@\n-a\n+b\n c\n-d\n+e\n"
         "--- a/y.py\n+++ b/y.py\n@@ -5,1 +5,1 @@\n-a\n+b\n"
     )
     assert changed_line_names(diff) == ["old/x.py:5", "old/x.py:7", "y.py:5"]
@@ -95,7 +95,7 @@ def test_a_changed_decorator_names_the_definition_below_it() -> None:
     assert changed_line_names(rewritten) == ["m.py:11"]
     # added above an existing decorator on line 10, its `def` on line 11
     above = (
-        "--- a/m.py\n+++ b/m.py\n@@ -9,2 +9,3 @@\n x = 1\n+@pytest.mark.slow\n"
+        "--- a/m.py\n+++ b/m.py\n@@ -9,3 +9,4 @@\n x = 1\n+@pytest.mark.slow\n"
         ' @pytest.mark.parametrize("x", [1])\n def test_a(x):\n'
     )
     assert changed_line_names(above) == ["m.py:11"]
