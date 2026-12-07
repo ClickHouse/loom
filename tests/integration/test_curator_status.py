@@ -585,10 +585,21 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "model_on",
         "under_cap",
         "guide",
+        "gaps_on",
+        "capture_on",
+        "shared_documents",
+        "no_mirrored_source",
+        "under_draft_cap",
     ]
     assert [setup[code]["met"] for code in ("mode", "guide", "under_cap")] == [False, False, True]
+    # The namespace holds no document, mirrors no source and has no draft waiting.
+    assert [
+        setup[code]["met"] for code in ("shared_documents", "no_mirrored_source", "under_draft_cap")
+    ] == [False, True, True]
     assert all(
-        entry["title"] and entry["needed_for"] in ("pass", "opinions") and entry["changed_by"]
+        entry["title"]
+        and entry["needed_for"] in ("pass", "opinions", "drafts")
+        and entry["changed_by"]
         for entry in setup.values()
     )
     # Nothing was spent, and the curator's cap is within the namespace's.

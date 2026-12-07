@@ -184,6 +184,19 @@ async def current_document_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a current document written for no one user
+    (`user_id` is '-')."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT 1 AS found FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND superseded_at IS NULL AND user_id = '-' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
 async def current_document_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
@@ -217,18 +230,75 @@ async def get_many_by_uris(
     commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
     holds no row at its version, read where every write is, was erased by such a build:
     it is dropped, not served."""
+    newest = await _newest(org, namespace, source_uris, include_superseded, ch)
+    return [
+        _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
+    ]
+
+
+# What a read that only asks whether a source has a document selects.
+_SOURCE_VERSION = ("source_uri", "version")
+
+
+async def known_uris(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The sources among `source_uris` that have a document, deleted ones included, as
+    `get_many_by_uris` finds them but without reading any text: the version of each row
+    and head is all it reads. A head it finds erased is left in place, as in
+    `revision_heads`: the text read drops it."""
+    return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
+
+
+_SOURCE_METADATA = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "access_json",
+    "tags",
+    "blob_erased_at",
+)
+
+
+async def ordinary_live_source_uris(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Live sources that need only the caller's namespace grant."""
+    newest = await _newest(org, namespace, source_uris, False, ch, _SOURCE_METADATA)
+    return {
+        uri
+        for uri, row in newest.items()
+        if row.get("superseded_at") is None
+        and not row.get("access_json")
+        and not any(tag.startswith("source-id:") for tag in row.get("tags") or [])
+        and row.get("blob_erased_at") is None
+    }
+
+
+async def _newest(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    include_superseded: bool,
+    ch: _CHClient | None,
+    columns: tuple[str, ...] = (),
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
+    those columns alone (`source_uri` and `version` among them), and a head is never
+    dropped: the text read drops it."""
     from server.core import pg
 
     if not source_uris:
-        return []
+        return {}
     if not pg.enabled():
-        return [
-            _hydrate(r) for r in await _read(org, namespace, source_uris, include_superseded, ch)
-        ]
+        rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
+        return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
 
-    heads = await pg_documents.heads(org, namespace, source_uris)
-    newest = {r["source_uri"]: r for r in await _read(org, namespace, source_uris, True, ch)}
+    heads = await pg_documents.heads(org, namespace, source_uris, columns=columns)
+    newest = {
+        r["source_uri"]: r for r in await _read(org, namespace, source_uris, True, ch, columns)
+    }
     # A head that owes nothing is published: a replica showing nothing at its version is
     # behind, or a build that keeps no heads erased it (a purge leaves older writers'
     # rows). Confirmed where every write is, then dropped.
@@ -240,14 +310,17 @@ async def get_many_by_uris(
     if unbacked:
         with sequential_reads():
             confirmed = {
-                r["source_uri"]: r for r in await _read(org, namespace, unbacked, True, ch)
+                r["source_uri"]: r for r in await _read(org, namespace, unbacked, True, ch, columns)
             }
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
                 newest[uri] = got
                 continue
-            await pg_documents.drop_unbacked(org, namespace, uri, int(heads[uri].row["version"]))
+            if not columns:
+                await pg_documents.drop_unbacked(
+                    org, namespace, uri, int(heads[uri].row["version"])
+                )
             heads.pop(uri)
             if got is not None:
                 newest[uri] = got
@@ -258,9 +331,7 @@ async def get_many_by_uris(
         # place (an older build's erasure tombstone, an erased original).
         if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
             newest[uri] = head.row
-    return [
-        _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
-    ]
+    return newest
 
 
 async def _read(
@@ -269,9 +340,10 @@ async def _read(
     source_uris: list[str],
     include_superseded: bool,
     ch: _CHClient | None,
+    columns: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """The sources' latest loom.documents rows in ClickHouse (only live ones unless
-    `include_superseded`)."""
+    `include_superseded`); with `columns`, those columns alone."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -280,15 +352,20 @@ async def _read(
     ]
     if not include_superseded:
         where.append("superseded_at IS NULL")
-    return await ch.query_all(
-        f"""
-        SELECT org, namespace, source_uri, doc_id, title, description, content,
+    projection = (
+        ", ".join(columns)
+        if columns
+        else """org, namespace, source_uri, doc_id, title, description, content,
                tags, metadata, version, superseded_at, ingested_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
-               ingestion_id, access_json
+               ingestion_id, access_json"""
+    )
+    return await ch.query_all(
+        f"""
+        SELECT {projection}
         FROM loom.documents FINAL
         WHERE {" AND ".join(where)}
         """,

@@ -3,7 +3,8 @@ queue's counts, the accepted facts that were reported harmful or failed graded r
 facts whose linked code or source document changed, the startup budget the guide and the
 pinned facts spend, and the facts to pin or unpin, each finding with the write that
 applies it; whether the curator's scheduled pass runs in the namespace, with its newest
-pass and what the curator still needs there; the opinions a pass in `assist` mode stored
+pass, how many repeated questions that pass gave each code and what the curator still
+needs there; the opinions a pass in `assist` mode stored
 on the pending proposals; and the namespace's daily cost cap with the curator's share of
 it. The operation stores nothing and calls no model."""
 
@@ -168,11 +169,13 @@ class CuratorSetup(BaseModel):
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
-    # opinions need as well.
+    # opinions need as well; `gaps_on`, `capture_on`, `shared_documents` or
+    # `no_mirrored_source`, without which a pass counts no repeated question as
+    # `draftable`; `under_draft_cap`, without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
-    # `pass` or `opinions`.
+    # `pass`, `opinions` or `drafts`.
     needed_for: str
     # Whether it holds now.
     met: bool
@@ -196,6 +199,26 @@ class CuratorBudget(BaseModel):
     # `unreadable` when the cap or the spend could not be read: every figure is then 0,
     # not computed. "" when the section was computed.
     unavailable: str = ""
+
+
+class CuratorQuestionCount(BaseModel):
+    """How many of the questions people keep asking a pass decided one way."""
+
+    # `draftable` for a question a shared document could answer and the pass did not
+    # take up, else why not: `gaps_off`, `capture_off` or `mirrored_source`, which hold
+    # for every question of the pass; `gap_ineligible`, `erasure`,
+    # `definition_draft_exists`, `already_drafted`, `drafted_other_wording`,
+    # `no_evidence` or `sensitive_passage`. For a question the pass took up to draft an
+    # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
+    # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
+    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
+    # `store_busy` or `draft_cap`, after which the next pass takes it up again.
+    code: str
+    # The code in words, the same on every surface.
+    title: str
+    # The questions the pass decided so.
+    count: int
 
 
 class CuratorLastPass(BaseModel):
@@ -227,6 +250,13 @@ class CuratorLastPass(BaseModel):
     llm_calls: int = 0
     # What those calls cost, in USD.
     spend_usd: float = 0.0
+    # What a pass in `assist` mode decided of the namespace's 20 most asked knowledge
+    # gaps, the questions people keep asking: `draftable` first, 0 when none is, then a
+    # count for each other code that holds a question. No question's text is served.
+    # Empty for a pass that did not decide them: every pass outside `assist` mode, and
+    # one made while the org's model calls were off or the curator's share of the daily
+    # cost cap was spent.
+    questions: list[CuratorQuestionCount] = Field(default_factory=list)
 
 
 class CuratorStatusOutput(BaseModel):

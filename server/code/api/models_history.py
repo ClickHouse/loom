@@ -617,6 +617,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     # {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[],
     #  open_issues_naming, last_touched, oldest_in_window, authors[], note}
     summary: dict[str, Any] = Field(default_factory=dict)
+    # Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each
+    # with its title, merge date, kinds and a code.test_gate query for the tests it changed.
+    regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.
     tracker_namespace: str = ""

@@ -4,6 +4,7 @@ read per namespace, with the stored link checked again on the way out."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from server.knowledge.app import knowledge_search as app
 from server.knowledge.app import synced_from
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
 from server.observability import degradations
 
 ORG = "acme"
@@ -102,16 +104,21 @@ def _chunk(namespace: str, uri: str, source_class: str = "imported") -> ChunkHit
 
 
 async def _search(
-    monkeypatch: pytest.MonkeyPatch, store: _Store, chunks: list[ChunkHit]
+    monkeypatch: pytest.MonkeyPatch,
+    store: _Store,
+    chunks: list[ChunkHit],
+    reranker: str = "",
+    **fields: Any,
 ) -> KnowledgeSearchOutput:
     """`knowledge.search` over `chunks` as its legs ranked them, with `store` as the
-    documents and the sync states."""
+    documents and the sync states, `reranker` as the deployment's reranker; `fields` set more
+    of the request."""
     by_ns: dict[str, list[ChunkHit]] = {}
     for chunk in chunks:
         by_ns.setdefault(chunk.namespace, []).append(chunk)
     embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
     monkeypatch.setattr(app, "get_embedder", lambda: embedder)
-    monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: "")
+    monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: reranker)
     monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
     monkeypatch.setattr(app, "_search_private_first", AsyncMock(return_value=list(by_ns.items())))
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
@@ -119,7 +126,7 @@ async def _search(
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
     degradations.begin()
     request = app.SearchRequest(
-        KnowledgeSearchInput(org=ORG, namespace="team", query="lamp", top_k=20),
+        KnowledgeSearchInput(org=ORG, namespace="team", query="lamp", top_k=20, **fields),
         tuple(by_ns),
         (),
     )
@@ -266,6 +273,153 @@ async def test_a_failed_state_read_does_not_fail_the_search(
         found = out.results[0].synced_from
         assert found is not None and (found.name, found.synced_at) == ("notes", "")
         assert degradations.current() == []
+
+
+MIRROR = "acl-" + "1" * 24
+
+
+def _worker_copy(resource: str, **metadata: Any) -> dict[str, str]:
+    """The mirror row an MCP worker source's copy turn writes for `resource`."""
+    return {
+        "namespace": MIRROR,
+        "source_uri": resource_uri(SOURCE_ID, resource),
+        "title": f"Page {resource}",
+        "metadata": json.dumps(
+            {
+                "source_kind": "mcp",
+                "source_name": "handbook",
+                "source_revision": "r1",
+                "ingested_from": resource_digest(resource),
+                "ingested_format": "worker",
+                "content_sha256": "c" * 64,
+                "mime_type": "text/plain",
+                "source_document_id": resource,
+                "source_link": LINK,
+            }
+            | metadata
+        ),
+    }
+
+
+def _mirrored(resource: str) -> ChunkHit:
+    """A hit of `resource`'s copy as the mirror read gate serves it: in the original
+    namespace at the address without its source id, the mirror row kept aside."""
+    stored = resource_uri(SOURCE_ID, resource)
+    chunk = _chunk("team", stored.rsplit("#", 1)[0])
+    return dataclasses.replace(chunk, stored_at=(MIRROR, stored))
+
+
+CHECKED = "2031-09-09T09:09:09+00:00"
+
+
+def _copy_state(**copied: str) -> dict[str, str]:
+    """A worker source's mirror sync state: when each resource's text was last read and
+    matched, its access confirmed later."""
+    copies = {
+        resource_digest(r): {"sha": "c" * 64, "copied_at": at, "verified_at": CHECKED}
+        for r, at in copied.items()
+    }
+    return _state(worker_copies=copies, verified_at=CHECKED)
+
+
+async def test_a_hit_of_an_mcp_worker_copy_carries_where_it_came_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a mirrored copy an MCP worker source's turn wrote gets no object, when
+    its row or state is read anywhere but the mirror under the source's id, or when
+    `synced_at` is not when a turn last read that resource's text: a snapshot copy whose
+    access was confirmed since serves its copy time, not the check's."""
+    store = _Store(
+        [_worker_copy("doc:one"), _worker_copy("doc:two", source_link="http://x.example")],
+        {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}},
+    )
+    out = await _search(monkeypatch, store, [_mirrored("doc:one"), _mirrored("doc:two")])
+    one, two = out.results
+    assert one.synced_from == _SyncedFrom(
+        name="handbook",
+        title="Page doc:one",
+        link=LINK,
+        document_id="doc:one",
+        synced_at=VERIFIED,
+        uploaded_by="",
+    )
+    assert two.synced_from is not None
+    assert (two.synced_from.link, two.synced_from.synced_at) == ("", "")
+    assert one.namespace == "team" and "#" not in one.source_uri
+    assert "_stored_at" not in one.model_dump()
+    assert store.document_reads == [
+        (ORG, sorted((MIRROR, resource_uri(SOURCE_ID, r)) for r in ("doc:one", "doc:two")))
+    ]
+    assert store.state_reads == [(ORG, MIRROR, [SOURCE_ID])]
+    assert degradations.current() == []
+
+
+async def test_the_mirror_row_survives_every_step_before_the_object_is_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a step between the legs and `synced_from` (section collapse, a rerank
+    that reorders the page, span narrowing) rebuilds a hit and drops its mirror row."""
+    from server.memory.app import rerank
+
+    store = _Store(
+        [_worker_copy("doc:one"), _worker_copy("doc:two")],
+        {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED, "doc:two": VERIFIED})}},
+    )
+    chunks = [
+        dataclasses.replace(_mirrored(r), section_path=("Rota",), chunk_idx=i)
+        for i, r in enumerate(("doc:one", "doc:one", "doc:two"))
+    ]
+    monkeypatch.setattr(
+        rerank, "rerank", AsyncMock(side_effect=lambda **kw: list(reversed(kw["candidates"])))
+    )
+    out = await _search(
+        monkeypatch, store, chunks, "reranker", narrow_spans=True, collapse_sections=True
+    )
+    assert out.reranked_by == "reranker"
+    assert sorted(h.synced_from.document_id for h in out.results if h.synced_from) == [
+        "doc:one",
+        "doc:two",
+    ]
+    assert len(out.results) == 2
+
+
+async def test_only_the_sync_s_mirror_row_names_an_mcp_worker_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hit at an MCP copy's address gets the object without the sync's own
+    mirror row: a member's document written at that address in the namespace reads
+    nothing, a mirrored hit whose row the store leaves out (another actor's) and a
+    mirrored native copy carry `null`."""
+    member = _chunk("team", resource_uri(SOURCE_ID, "doc:one"))
+    native = dataclasses.replace(
+        _chunk("team", "https://drive.example.com/f"),
+        stored_at=(MIRROR, f"https://drive.example.com/f#{SOURCE_ID}"),
+    )
+    store = _Store([], {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}})
+    out = await _search(monkeypatch, store, [member, native])
+    assert [h.synced_from for h in out.results] == [None, None]
+    assert store.document_reads == [] and store.state_reads == []
+
+    out = await _search(monkeypatch, store, [_mirrored("doc:one")])
+    assert out.results[0].synced_from is None
+    assert store.document_reads == [(ORG, [(MIRROR, resource_uri(SOURCE_ID, "doc:one"))])]
+    assert store.state_reads == []
+
+
+async def test_an_unread_mirror_state_leaves_an_mcp_copy_s_age_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mirror state read failing fails the search or drops the object."""
+    store = _Store([_worker_copy("doc:one")], {})
+
+    async def unreadable(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("read failed")
+
+    store.read_states = unreadable  # type: ignore[method-assign]
+    out = await _search(monkeypatch, store, [_mirrored("doc:one")])
+    found = out.results[0].synced_from
+    assert found is not None and (found.document_id, found.synced_at) == ("doc:one", "")
+    assert degradations.current() == ["knowledge: synced_at_unread (RuntimeError)"]
 
 
 def _answer(hit: _SearchHit, monkeypatch: pytest.MonkeyPatch, now: datetime) -> dict[str, Any]:

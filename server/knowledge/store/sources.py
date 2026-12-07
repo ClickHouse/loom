@@ -587,6 +587,23 @@ async def is_agent_home(
     return row is not None
 
 
+async def trust_made(
+    org: str, namespace: str, *, prefix: str, claim_tag: str, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace's directory row, active or released, carries a tag that
+    starts with `prefix` and is not `claim_tag`: the mark a workload trust leaves on
+    each agent's own namespace (`auth.agents.tag`), which no caller can set. An agent
+    claim's mark starts the same way and names no trust."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
+        "LIMIT 1",
+        params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
+    )
+    return row is not None
+
+
 async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds a live grant `subject` made to another subject
     (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
@@ -626,6 +643,44 @@ async def assigned_to(
         params={"org": org, "ns": namespace, "subject": subject, "limit": limit},
     )
     return [_source(r) for r in rows]
+
+
+# Sources one worker subject is offered across an org: a subject serves no more, and
+# further sources take another subject.
+SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
+
+
+class SubjectSource(NamedTuple):
+    """An active source assigned to a worker subject as that subject's poll reads it:
+    its key, its row version and its registration, without its items."""
+
+    namespace: str
+    name: str
+    version: int
+    config_json: str
+
+
+async def assigned_across(
+    org: str, subject: str, *, ch: _CHClient | None = None
+) -> list[SubjectSource]:
+    """The org's active sources assigned to the worker subject `subject`, whichever
+    namespace holds them, by namespace and name, SUBJECT_SOURCES_MAX at most: the poll of
+    a subject with no namespace of its own. One read on the sorting key prefix `org`
+    that answers only rows naming `subject`, and never their items."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, version, config_json FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject = {subject:String} AND worker_subject != '' "
+        f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}",
+        params={"org": org, "subject": subject},
+    )
+    return [
+        SubjectSource(
+            str(r["namespace"]), str(r["name"]), int(r["version"]), str(r["config_json"] or "")
+        )
+        for r in rows
+    ]
 
 
 # Rows one scan of the assigned sources returns; the scan resumes past the last.
@@ -741,6 +796,30 @@ async def read_states(
     )
     return {
         keys[str(r["state_key"])]: {
+            "state_value": str(r.get("state_value") or ""),
+            "detail": str(r.get("detail") or ""),
+        }
+        for r in rows
+    }
+
+
+async def read_states_of(
+    org: str, sources: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
+    """{(namespace, name): {state_value, detail}} of the `(namespace, name)` sources of
+    `org` that have a sync state: one statement for sources that span namespaces, on
+    the sorting key `(org, namespace, state_key)`."""
+    if not sources:
+        return {}
+    keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, state_key, state_value, detail FROM {STATE_TABLE} FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}",
+        params={"org": org, "keys": list(keys)},
+    )
+    return {
+        keys[(str(r["namespace"]), str(r["state_key"]))]: {
             "state_value": str(r.get("state_value") or ""),
             "detail": str(r.get("detail") or ""),
         }
@@ -865,13 +944,15 @@ async def source_documents(
 
 async def copies_at(
     org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
-    for, however many the namespace holds."""
+) -> dict[str, bool]:
+    """Which of `uris` hold a live document the sync wrote under `tag`, every one asked
+    for however many the namespace holds, each with whether its metadata names the
+    host's document (`source_document_id`), which a search hit's `synced_from` needs."""
     if not uris:
-        return set()
+        return {}
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri FROM loom.documents FINAL "
+        "SELECT source_uri, JSONExtractString(metadata, 'source_document_id') != '' AS named "
+        "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -885,7 +966,7 @@ async def copies_at(
             "limit": len(set(uris)),
         },
     )
-    return {str(r["source_uri"]) for r in rows}
+    return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -1216,9 +1297,12 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "REVISIONS_PAGE",
+    "SUBJECT_SOURCES_MAX",
+    "SubjectSource",
     "TABLE",
     "active_count",
     "all_active_sources",
+    "assigned_across",
     "assigned_copies",
     "assigned_held",
     "assigned_sources_page",
@@ -1241,9 +1325,11 @@ __all__ = [
     "list_sources",
     "pending_delete_sources",
     "read_states",
+    "read_states_of",
     "source_documents",
     "source_revisions",
     "sources_in",
+    "trust_made",
     "uploaded_copies",
     "worker_history_exists",
     "worker_history_owners",

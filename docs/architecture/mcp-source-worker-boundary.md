@@ -211,10 +211,148 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. A host connection gives authority for the host identity's own
-namespace only, and only when an administrator of that namespace, not the agent,
-assigned the source
-([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+credential export. A host connection gives authority only where an administrator of the
+namespace, not the worker subject, assigned the source: in the agent's own namespace
+for an agent's subject, or in a shared namespace for a service account that is no
+agent's
+([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
+An agent's claim reads the agent's own namespace alone. The claim of a service account
+that is no agent's reads the org's rows that name it, in whichever shared namespace each
+was assigned, and offers a source only in a namespace its token writes.
+
+### The host backend
+
+The worker package holds that implementation for an assigned source's stored copies.
+`run_once` (`source_worker/loom_source_worker/host.py`) runs the
+[sync engine's turns](source-mapping.md#the-engines-turn) over `HostBackend`
+(`host_backend.py`), which holds no credential and opens no listener. The host's job
+calls it and gives it:
+
+| The host gives                    | What it is                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `call_tool(ref, tool, arguments)` | One tool call on the connection `ref`, to which the host adds the credential. For a Loom op the worker passes the ref `loom` and the tool `loom_op`, which the host calls as its identity. |
+| `list_tools(ref)`                 | The tool definitions the connection advertises. The reader checks them against the mapping's pinned digests before it calls a tool.                                                        |
+| The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
+| The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
+| The home namespace                | The one namespace whose sources the worker syncs: the host identity's own for an agent's subject, one shared namespace for a service account that is no agent's.                           |
+
+Both functions raise `ReaderError` with one of the reader's
+[failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
+errors into those codes is the host adapter's work, so Loom holds no error text of a
+host. A failed `list_tools` is classified exactly as a failed `call_tool`, and no tool is
+called after it:
+
+| What the host's channel answered                | Code                                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Sign-in needed, a credential refused or not set | `reconnect_required`                                                                 |
+| The server is not enabled for the agent         | `server_off`                                                                         |
+| The tool is refused by policy                   | `tool_not_allowed`                                                                   |
+| Retry later, a time-out, a limit                | `upstream_unavailable`, `timeout`, `rate_limited`                                    |
+| A call's result refused for its size            | `too_large`: the engine counts that one document and the turn goes on                |
+| Anything the adapter does not know              | `upstream_unavailable`: the turn fails and backs off, and nothing is read or retired |
+
+An exception that is not `ReaderError` is read as `upstream_unavailable` as well, whether
+a function raises it when it is called or when its answer is awaited, and the worker
+logs its type name and none of its text. So is a `list_tools` that raises `too_large`,
+`protocol` or `denied`: the engine counts those codes on one document, and a tool
+listing reads none. `HostLimits.request_bytes` is the
+channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
+is counted `too_large` and not sent.
+
+The backend refuses a claimed source before a tool is listed or called, and the refusal
+is the turn's last commit. A claim across the org offers a source only in a namespace the
+caller's token writes, and an agent's token holds the writer role on its own namespace
+unless an administrator revoked the agent's grant there or lowered it to viewer, so the
+server takes that commit. The refusal is one of:
+
+- `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
+  letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
+  of that bound and the server's), or a namespace other than the home namespace.
+- `mapping_changed`: a `profile_digest` the worker holds no mapping for, or a
+  `selection` or `changed_since` the mapping does not serve. A `listed` source needs the
+  mapping's `list`, with the same `changed_since`; a `selected` source needs a mapping
+  without it.
+
+Either one leaves the source `blocked` with its copies, which are served until its
+registrant removes the source or the
+[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes. An
+agent whose grant on its own namespace was revoked or lowered to viewer is the exception:
+the transport refuses its commit, and the source keeps the sync state it had.
+
+The trust of a host connection: anything that holds the host identity's token can upload
+a copy under a source assigned to that identity. Four things bound it. A claim answers
+only the sources an administrator assigned to the caller: an agent's in its own
+namespace alone, and those of a service account that is no agent's in every shared
+namespace that names it and that its token writes. Only the subject that assigned a
+source changes its registration, and the worker subject never assigns one to itself. A
+turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
+Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
+
+The backend itself syncs the home namespace alone: a source of another namespace is
+refused `tool_not_allowed`, so a service account run beside a host is assigned sources
+in that one namespace.
+
+The host never puts a server its platform runs for itself in the allow-list: the list
+holds what a person turned on for indexing. The worker drops its own route to Loom, the
+ref `loom`, from the list it is given.
+
+### The sync worker
+
+A source in a shared namespace has no host: an operator runs the engine's turns as a
+process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
+`ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
+the four turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+read service, because the two hold different things:
+
+|                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
+| ----------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Who starts a request    | Loom dials it, with a signed grant for one read                   | The worker asks Loom for work; nothing dials it                            |
+| Listener                | A Unix socket behind an mTLS proxy                                | None                                                                       |
+| Credential for Loom     | None: it verifies Loom's grants with a public key                 | A service account's token, in a mounted file                               |
+| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, for a shared upstream                       |
+| Whose access a read has | The connection of the person the grant names                      | The profile's credential: every reader of the namespace reads every copy   |
+| State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
+| What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
+
+The sync worker imports none of the read service's modules: no listener, no grant
+verifier and no credential backend client are loaded in its process.
+
+**The token.** `HttpLoom` reads the service account's token from its file before each
+request and sends it in that request's `Authorization` header to the settings'
+`loom_origin`, an `https` origin, and nowhere else: it follows no redirect, so no answer
+moves the token or a document's text to another address, and it reads no proxy setting
+from the environment. The token is a service account's own and needs the writer role on
+each namespace it syncs, and no role anywhere else: a claim answers only the sources an
+administrator assigned to its subject, in the namespaces its token writes
+([who is answered](document-sources.md#a-worker-subjects-turn)).
+
+**Profiles.** A profile is a file `{"reader": <name>, ...}` the operator mounts, and
+its digest, the SHA-256 of its canonical JSON, is what an administrator approves in the
+assignment's `profile_digest`. The worker claims only the digests it holds. `bind`
+answers the reader class registered for the profile's `reader`, built from that profile
+when the process starts; the claim supplies the source's key, its selection and its
+item ids, and no address. So a reader's origin, root and credential file come from the
+approved profile at the worker and never from a row a namespace administrator can
+write. The refusals, each the turn's last commit:
+
+- `mapping_changed`: a `profile_digest` the worker does not hold, or a profile whose
+  `reader` is not the assignment's.
+- `tool_not_allowed`: a profile whose `reader` the worker has no class for.
+
+A profile's credential leaves through one place, `Upstream.get`: a GET of a path at the
+profile's `origin`, with the credential file read before each request and sent as a
+bearer token. A path that names another host is refused before a request, and a
+redirect is answered to the reader as it came and followed by nobody, so the credential
+reaches no address but the profile's own origin.
+
+**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
+in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
+for ends at once, and a turn that is reading its upstream goes on until its next op,
+within the turn's lease. The turn's lease ends by its age and the next claim resumes
+from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
+that is not an `https` origin, a `profiles_dir` that cannot be listed, a file that is
+no profile, a profile its reader does not admit and an unreadable token file stop the
+process when it starts.
 
 ## Live read statuses
 
@@ -516,40 +654,59 @@ source in its collection's mirror (`source_sync_worker`), inside the same privat
 as a connected source's turn. A copy is a document at the resource's address
 (`mcp_identity.resource_uri`), written by the sync actor with the source's `source-id`
 tag and a permission list naming the owner alone; its metadata carries the worker's
-`content_sha256` and revision.
+`content_sha256` and revision, the selected resource's id as `source_document_id` and, as
+`source_link`, the document's link when `display_link` accepts it (`""` otherwise), which
+a search hit's `synced_from` reads. No worker subject uploads the copy, so its metadata
+names none and the hit's `uploaded_by` is `""`.
 
-A turn reads the collection's current approval of the registration's mode and the
-owner's worker account at the registered generation first; one that no longer matches
-ends the registration (below). It then needs the owner's standing: an active directory
-account, no revocation since the registration, and a writer grant in the collection.
-Each worker request resolves that authority again as a live read does (`CurrentRead`
-with the `stored` purpose), with the owner as requester: before a copy request and after
-its reply, and for an access check also just before it is sent. A resource with no copy,
-or a selected-refresh one whose interval has passed, is read through the worker's live
-path; a reply with the stored digest writes nothing. A process runs up to
+A turn reads the collection's current approval of the registration's mode and the owner's
+worker account at the registered generation first; one that no longer matches ends the
+registration (below). It then needs the owner's standing: an active directory account, no
+revocation since the registration, and a writer grant in the collection. Each worker request
+resolves that authority again as a live read does (`CurrentRead` with the `stored` purpose),
+with the owner as requester: before a copy request and after its reply, and for an access
+check also just before it is sent. A resource with no copy, a selected-refresh one whose
+interval has passed, or one whose stored row's metadata has no `source_document_id` (the
+turn's read of its copies returns that with each row), is read through the worker's live
+path; a reply with the stored digest writes nothing unless the row lacks that key. A copy
+written without the keys, a snapshot's included, gains them on one further read: that read
+is a copy request, so it spends the pass's document bound, and the rewrite chunks and embeds
+the copy again (`knowledge.upsert` embeds every write, unchanged text included). A snapshot
+copy whose resource changed upstream since it was copied takes the current text on that
+read, and its `copied_at` moves. A source with more such copies than the bound takes several
+passes, its turns marking `pass bound reached` (the dashboard's Incomplete) meanwhile. A
+copy whose rewrite the store refuses, or whose read for the keys the worker answers
+`unsupported`, keeps its older text, and its entry records `refused_at`: while that is newer
+than its `copied_at`, it is read again at its refresh interval from the refusal, never on
+every turn, and a snapshot's is not read again for the keys alone; a `refused_at` older than
+`copied_at` (an older build read the copy since, which moves `copied_at` and keeps the
+entry) is ignored. A read for the keys that times out, which may be the worker's and not the
+resource's, keeps the older text too and is tried again half the stale window later
+(`retry_at`); the copy has its access checked meanwhile. The entry's `copied_at` is when the
+stored text last matched the worker's, which an access check never moves; a search hit
+serves it as the copy's `synced_from.synced_at`. A process runs up to
 `knowledge_source_worker_turn_concurrency` worker sources' turns at once (default 1, one
-after another), and a turn sends up to `knowledge_source_worker_copy_concurrency` copies
-and checks at once (default 1, one at a time), in one channel share per worker of the two
+after another), and a turn sends up to `knowledge_source_worker_copy_concurrency` copies and
+checks at once (default 1, one at a time), in one channel share per worker of the two
 settings' product, which Loom's live reads never wait on. Once a request ends the turn, no
 new one starts; those in flight finish and their answers apply, but an upstream denial
 retires its copy only when no other request ended the turn before its authority was read
-again. That share guards only Loom's own channel slots: on the worker, a copy, a check
-and a live read take the same `read_limits.concurrent` and `concurrent_per_org` slots.
-Raising either setting is the operator's step, sized so that each worker's
-`concurrent_per_org` is at least the turn concurrency times the copy concurrency plus room
-for the org's live reads and setup proofs, and twice that product where a manual
-`loom knowledge sync` runs beside the background pass (or a lease handover overlaps two
-passes); below that, live reads answer `overloaded`, and a turn whose own request answers
-`overloaded` ends. Every other copy whose access was last confirmed more than half of
-`knowledge_source_acl_stale_seconds` ago is checked with `/v1/check-access`, which returns
-the digest only. Resources without a copy go first, then the stored copies by oldest
-confirmation, in that order of starting. Copies count against the pass's mirror document
-bound, each taking its place before it is sent and giving it back when no document arrives,
-so the copies in flight never spend more than the bound has left; checks count against its
-time alone, so a worker source's turn still starts once other mirrored sources have used up
-the bound, and only its due copies wait for a pass with room. A copy's address is fixed by
-its source ID and its resource, and a registration's selection never changes, so every
-stored copy belongs to a selected resource.
+again. That share guards only Loom's own channel slots: on the worker, a copy, a check and a
+live read take the same `read_limits.concurrent` and `concurrent_per_org` slots. Raising
+either setting is the operator's step, sized so that each worker's `concurrent_per_org` is
+at least the turn concurrency times the copy concurrency plus room for the org's live reads
+and setup proofs, and twice that product where a manual `loom knowledge sync` runs beside
+the background pass (or a lease handover overlaps two passes); below that, live reads answer
+`overloaded`, and a turn whose own request answers `overloaded` ends. Every other copy whose
+access was last confirmed more than half of `knowledge_source_acl_stale_seconds` ago is
+checked with `/v1/check-access`, which returns the digest only. Resources without a copy go
+first, then the stored copies by oldest confirmation, in that order of starting. Copies
+count against the pass's mirror document bound, each taking its place before it is sent and
+giving it back when no document arrives, so the copies in flight never spend more than the
+bound has left; checks count against its time alone, so a worker source's turn still starts
+once other mirrored sources have used up the bound, and only its due copies wait for a pass
+with room. A copy's address is fixed by its source ID and its resource, and a registration's
+selection never changes, so every stored copy belongs to a selected resource.
 
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`

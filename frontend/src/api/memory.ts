@@ -26,6 +26,7 @@ export async function listMemories(
     known_version?: string;
     fields?: string[];
     previewChars?: number;
+    prefix?: string;
     // Only rows whose value or key holds this text, any case.
     contains?: string;
     // Only rows carrying every one of these tags, in any case.
@@ -55,6 +56,7 @@ export async function listMemories(
       // carries nothing else.
       ...(opts.fields ? { fields: opts.fields } : {}),
       ...(opts.previewChars ? { preview_chars: opts.previewChars } : {}),
+      ...(opts.prefix ? { prefix: opts.prefix } : {}),
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
@@ -204,18 +206,12 @@ export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_
   };
 }
 
-/** Pin a row read with `getMemory`, at `rowIdentity`. memory.pin writes a whole new
- *  version as memory.set does, so the row's fields go back with it; leaving
- *  ttl_seconds out keeps the row's expiry. */
-export async function pinMemory(
-  id: Identity,
-  key: string,
-  row: MemoryDetail,
-): Promise<{ version: number; pinned: boolean }> {
+/** The fields of a row read with `getMemory` that a write of a new version of it sends
+ *  back. memory.set and memory.pin build the whole version from their input, so a field
+ *  the body leaves out is reset on the new row; leaving ttl_seconds out keeps the row's
+ *  expiry. */
+export function rowFields(row: MemoryDetail): Record<string, unknown> {
   const body: Record<string, unknown> = {
-    ...rowIdentity(id, row),
-    memory_key: key,
-    value: row.value,
     memory_type: row.memory_type,
     tags: row.tags,
     entities: row.entities,
@@ -230,6 +226,21 @@ export async function pinMemory(
   if (row.valid_at) body.valid_at = row.valid_at;
   if (row.valid_to) body.valid_to = row.valid_to;
   if (row.char_limit != null) body.char_limit = row.char_limit;
+  return body;
+}
+
+/** Pin a row read with `getMemory`, at `rowIdentity`, with its value and `rowFields`. */
+export async function pinMemory(
+  id: Identity,
+  key: string,
+  row: MemoryDetail,
+): Promise<{ version: number; pinned: boolean }> {
+  const body: Record<string, unknown> = {
+    ...rowIdentity(id, row),
+    memory_key: key,
+    value: row.value,
+    ...rowFields(row),
+  };
   // A change to the value since the read answers 409 instead of being reverted.
   if (row.content_sha256) body.if_match_sha256 = row.content_sha256;
   return post<{ version: number; pinned: boolean }>("/v1/memory.pin", body);
@@ -273,6 +284,15 @@ export async function deleteMemory(id: Identity, key: string): Promise<{ tombsto
     ...id,
     memory_key: key,
   });
+}
+
+/** Tombstone only the selected writer's listed revision. */
+export async function deleteMemoryVersion(
+  id: Identity,
+  key: string,
+  version: string,
+): Promise<{ tombstoned: boolean }> {
+  return post("/v1/memory.delete_version", { ...id, memory_key: key, version });
 }
 
 export async function moveMemory(

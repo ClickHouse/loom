@@ -39,6 +39,13 @@ auth on, call the API with `curl`, an SDK or MCP.
 The health body, its problem codes and how to use it as a readiness check are
 in [Monitoring](../operations/monitoring.md).
 
+`?include=events` adds `events`, the answering process's own counts: `agent_events`
+(the ledger's queue depth and the rows it lost), `stream` (the same for the events
+stream) and `audit`, the rows of the
+[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
+whose insert raised since the process started, as `dropped` (the total) and
+`by_event_type` (a count per event type; `{}` while none raised).
+
 ### Streams and downloads
 
 Two routes are `GET`-shaped because a browser or an event-stream client needs
@@ -528,8 +535,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
 - `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
-  calling agent's own namespace, and its 429 carries `Retry-After` and
-  `detail.retry_after_s` without the `X-RateLimit-*` headers.
+  calling agent's own namespace, or for a subject that is no agent's on a slot of its
+  own per subject, and its 429 carries `Retry-After` and `detail.retry_after_s` without
+  the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

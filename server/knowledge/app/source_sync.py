@@ -88,7 +88,11 @@ A sync request for a namespace source also leaves a marker
 the same turn within a minute (`source_requests`, `_prompt_start`): a prompt turn. It
 holds the same lease, writes as the same actor and records the same state; it mines
 nothing, which stays with the pass. A pass's turn clears the marker of the source it
-starts on, so one request starts one turn.
+starts on, so one request starts one turn. A verified change notification leaves the
+same marker (`source_push.request_sync`); one that arrives during the turn its request
+started renews the request when the turn ends, and a turn that served a request and
+found nothing to write holds the next prompt turn for a sync interval
+(`_settle_request`).
 """
 
 from __future__ import annotations
@@ -127,7 +131,7 @@ from server.knowledge.app import extractors, private_sync, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, transcripts
+from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
@@ -684,7 +688,9 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
         state = (await store.read_states(org, ns, [name])).get(name) or {}
     detail = json_object(state.get("detail", ""))
     asked = bool(detail.get("requested_at")) and str(detail.get("status") or "ok") == "ok"
-    if asked and (not_before := prompt_not_before(detail, gap_s=gap_s)) is not None:
+    hold_s = float(settings.knowledge_source_sync_interval_seconds)
+    not_before = prompt_not_before(detail, gap_s=gap_s, hold_s=hold_s) if asked else None
+    if not_before is not None:
         wait_s = (not_before - datetime.fromisoformat(_now_iso())).total_seconds()
         if wait_s > 0:
             raise NoPromptTurn(wait_s=wait_s)
@@ -1592,9 +1598,12 @@ async def write_document(
     `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
     namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
     item's id and revision and the conversion in its metadata, and the permission
-    list its turn read (`unread` outside a mirror). False, writing nothing, when
-    another writer took the address while the item was fetched: the check before the
-    fetch is seconds old by now."""
+    list its turn read (`unread` outside a mirror). The item's link at the store
+    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
+    and source date when a write would store them (`source_fields`); an item whose link
+    or revision is not one is written without. False, writing nothing, when another
+    writer took the address while the item was fetched: the check before the fetch is
+    seconds old by now."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1625,6 +1634,8 @@ async def write_document(
         description=convert.description_of(content),
         tags=tags,
         metadata=metadata,
+        source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
+        source_modified_at=source_fields.stored_date(str(f.get("modifiedTime") or "")),
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
@@ -1677,22 +1688,29 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
     replaced during the turn; a sync request other than the one in `read`, the state
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
-    derived from the mirror's documents, so it goes under the mirror (`mirror_state`)."""
+    derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
+    A complete turn that served a request settles it (`_settle_request`)."""
+    asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             if await _registered(src) is None:
                 return
             states = await store.read_states(src.org, src.namespace, [src.name])
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
+            # A marker written since the turn's start cleared it: asked for again.
+            again = bool(asked and turn.complete and served(src)) and await request_markers.read(
+                src.org, src.namespace, src.name
+            )
         current = states.get(src.name) or {}
         if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row)
             return
         detail = json_object(current.get("detail", ""))
-        asked = json_object(read.get("detail", "")).get("requested_at")
         now = _now_iso()
         _record_turn(detail, turn, now)
         stamp = current.get("state_value", "")
+        if turn.changed or turn.removed:
+            detail.pop("request_idle_at", None)
         if turn.complete:
             # A change made after this listing is stamped later than anything it saw.
             stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
@@ -1701,7 +1719,25 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
             if detail.get("requested_at") == asked:
                 detail.pop("requested_at", None)
                 detail.pop("full", None)
+                if asked:
+                    _settle_request(detail, turn, now, again=again)
         await store.write_state(src.org, src.namespace, src.name, state_value=stamp, detail=detail)
+
+
+def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
+    """What a complete turn leaves in `detail` once the request it served is cleared.
+    Asked for `again` during the turn (a change notification that joined the request
+    wrote its marker, `source_push.request_sync`): a plain request takes its place, so
+    an edit the turn's listing was too early for gets a turn of its own. A turn that
+    ended ok and neither wrote nor retired a document holds the source's next prompt
+    turn for a sync interval (`prompt_not_before`): requests that concern none of its
+    documents start one turn per interval. The hold is left as it is by every other
+    turn, ended by one that wrote or retired a document, and never set once another
+    request was made during the turn, which only a person's request can be."""
+    if again:
+        detail["requested_at"] = source_ops._request_stamp()
+    if turn.status == "ok" and not (turn.changed or turn.removed):
+        detail["request_idle_at"] = now
 
 
 def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:

@@ -1524,8 +1524,8 @@ class CodeSettings(BaseModel):
     # against it; rows unembedded by design (reference fixtures, `code_embed_exclude`) do not.
     code_ready_embed_coverage: float = 0.95
     # --- ingest limits and denylist -------------------------------------------
-    # Files above this size are recorded (index_error) and not chunked.
-    # 0 = no cap.
+    # Files above this size are recorded (index_error) and not chunked, and an open PR's
+    # overlay does not parse them. 0 = no cap.
     code_ingest_max_file_bytes: int = 1_000_000
     # True applies the built-in generated, minified and vendored ingest rules
     # (code/app/index/denylist.py), which match 0.19% of rows. The `exclude` globs
@@ -1561,9 +1561,9 @@ class CodeSettings(BaseModel):
     code_extractor_rechunk_enabled: bool = True
     # Live paths re-chunked per ingest pass while the stamp differs.
     code_extractor_rechunk_per_pass: int = 200
-    # Files a re-chunk re-derives at once. A re-derive waits mostly on its
-    # ClickHouse reads and writes, so raising this shortens a heal roughly in
-    # proportion, at that much more concurrent load on the cluster.
+    # Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one
+    # interpreter, so raising this barely shortens a heal (32 at once healed at
+    # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
@@ -2664,7 +2664,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_cleanup_timeout_s: float = Field(default=5.0, gt=0)
     # Seconds a renewal pass may run; reserve one provider attempt and two cleanup windows.
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
-    # Seconds between sync passes while there are sources.
+    # Seconds between sync passes while there are sources. Also the hold: a turn a sync
+    # request started that wrote and retired nothing keeps a change notification from
+    # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
@@ -2679,7 +2681,8 @@ class KnowledgeSettings(BaseModel):
     # together.
     knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Seconds after a source's turn finished before a sync request may start its next
-    # one; a request made sooner starts when they have passed.
+    # one; a request made sooner starts when they have passed. A change notification's
+    # request also waits out a hold (`knowledge_source_sync_interval_seconds`).
     knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
     # the namespace sources' per-pass bound, so a mirror's size never takes their share.
@@ -4092,6 +4095,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_key_match_mode: Annotated[Literal["always", "gated", "off"], LIVE] = "gated"
     # Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap;
     # the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch.
+    # Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key
+    # when rank alone leaves it out; top_k can end before that place.
     memory_search_per_key_cap: Annotated[int, LIVE] = 3
     # How many of a writer's served rows of one key, those with the newest vectors, a pooled
     # memory.set chunk is matched against, by value, to find the row it was cut from.
@@ -6554,7 +6559,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one excerpt read, one grep count — gathered
     "code.setting_facts": 1200,
     "code.symbol": 250,
-    "code.edit_context": 250,
+    # The definition's body and its examples and lessons, then its owning type and test
+    # links side by side; each enrichment read stops at `code_enrich_timeout_s` (0.5 s).
+    # Measured in process on a large C++ repository with `include_lessons=false`, two runs
+    # of 77 calls naming one `path:line` as `name`: p50 359-407 ms, p99 938-972 ms. Calls
+    # with lessons, names that are not a `path:line`, `at_commit` calls and calls located
+    # by `clues` (the `declaration_batch` shape included) take this budget unmeasured.
+    "code.edit_context": 1000,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
     "code.symbol_history": 1800,
@@ -6709,6 +6720,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
     "knowledge.gaps.list": 300,
+    # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
+    # reads it with FINAL and inserts synchronously; submit and get add the target's read
+    # (a memory point lookup or the document's get), list a FINAL read and its documents'.
+    "knowledge.reports.submit": 400,
+    "knowledge.reports.get": 100,
+    "knowledge.reports.list": 200,
+    "knowledge.reports.update": 300,
+    "knowledge.reports.evidence": 300,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -6720,6 +6739,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one memory key.
     "knowledge.suites.submit_results": 800,
     "knowledge.suites.results": 400,
+    # A draft reads what the namespace's suites cover and one suite's pending count and
+    # inserts one row; a dismissal reads which of the named ids are pending and inserts
+    # one row for each.
+    "knowledge.suites.add_draft": 400,
+    "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -7081,6 +7105,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
     "skill.save": 600,
+    # One read of the namespace's skill rows without text, one of its retention, and one
+    # grouped read of the request ledger's `skill.get` rows of the window, by the ledger's
+    # key prefix: it reads the namespace's ledger rows of the window, 3,000,000 of them in
+    # about 125 ms on a local ClickHouse.
+    "skill.usage": 1000,
     # The fleet read, the target's rows, then for an item put under stewardship the
     # namespace's state and one head, the steward's grant, one insert and the read back:
     # about ten statements.
@@ -7160,6 +7189,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "named_batch": up to eight `names` read side by side, names that reach the same
+    # definition the same way reading it once; four runs of 40 batches of a merged pull
+    # request's changed `path:line` lines, with `include_lessons=false`, measured p50
+    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take
+    # it unmeasured.
+    "code.edit_context": {"named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -7277,6 +7312,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "conversation_compact": 600,
     # the curator's `assist` pass: one proposal's verdict and reason, two codes as JSON.
     "curator_advice": 60,
+    # the curator's `assist` pass: one drafted answer as JSON, a value of at most 600
+    # characters and up to five quotes of at most 300 characters each.
+    "curator_answer": 900,
     # loom decisions extract: one window's decisions as JSON (a whole document's, up to
     # memory_decision_extract_window_chars), each claim with its quotes.
     "decision_extract": 12000,

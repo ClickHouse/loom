@@ -85,11 +85,15 @@ _NO_IDENTITY_DEFAULTS = {
     "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
 }
 _SNAPSHOT_KEY = "NamespaceSnapshotOutput"
-# conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
+# conflicts.list compares the memory row's ClickHouse UInt64 version, and a report's
+# target_version is a UInt64 column; both overflow int64.
 _UINT64_FIELDS = {
-    "ConflictsListInput": "before_version",
-    "ConflictsListOutput": "next_before_version",
-    "_ConflictRow": "version",
+    ("server.memory.api.models_conflicts", "ConflictsListInput"): "before_version",
+    ("server.memory.api.models_conflicts", "ConflictsListOutput"): "next_before_version",
+    ("server.memory.api.models_conflicts", "_ConflictRow"): "version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportsSubmitInput"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReport"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportDetail"): "target_version",
 }
 # Keep the existing Client.Search method and SearchHit result type.
 _GROUP_NAMES = {"search": "LoomSearch"}
@@ -159,9 +163,8 @@ class WireSchema(GenerateJsonSchema):
             self.by_alias = by_alias
         if self.mode == "serialization" and issubclass(model, ProjectedRow):
             result.pop("required", None)
-        if model.__module__ == "server.memory.api.models_conflicts":
-            if field := _UINT64_FIELDS.get(model.__name__):
-                result["properties"][field]["x-loom-go-uint64"] = True
+        if field := _UINT64_FIELDS.get((model.__module__, model.__name__)):
+            result["properties"][field]["x-loom-go-uint64"] = True
         return result
 
 
@@ -237,6 +240,9 @@ class Emitter:
             return self.names[_ref_key(schema["$ref"])]
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
+            # A UInt64 that also takes a decimal string for JavaScript: Go's uint64 is exact.
+            if unsigned and {item.get("type") for item in branches} == {"integer", "string"}:
+                return "*uint64" if len(branches) < len(schema["anyOf"]) else "uint64"
             if len(branches) == 1 and len(branches) < len(schema["anyOf"]):
                 inner = self.render(branches[0], unsigned=unsigned)
                 return inner if inner == _RAW else f"*{inner}"
@@ -268,6 +274,9 @@ class Emitter:
     def _object(self, schema: dict[str, Any]) -> str:
         props = schema.get("properties", {})
         extra = schema.get("additionalProperties", True)
+        if props and extra == {}:
+            # typed fields on an open object: a map keeps every key and map indexing
+            return f"map[string]{_RAW}"
         if "patternProperties" in schema or (props and isinstance(extra, dict)):
             raise ValueError(f"unsupported Go object schema: {schema}")
         if not props:
@@ -360,6 +369,11 @@ def build_sources() -> tuple[str, str]:
         public[name] = key
         op_types.append((name, key, op, suffix))
 
+    for definition in definitions.values():
+        lessons = definition.get("properties", {}).get("lessons", {})
+        if lessons.get("items", {}).get("$ref") == "#/$defs/CodeLesson":
+            # keep map access to code lesson entries
+            lessons["items"] = {"type": "object", "additionalProperties": True}
     emitter = Emitter(definitions, public)
     descriptions = {
         name: f"{name} is the {'request to' if suffix == 'Input' else 'response from'} {op}."

@@ -8,9 +8,9 @@ import type { MemoryById, MemoryProposal, SuiteChecks } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
-import { repositoryText } from "../../test/opNames";
+import { opNames, repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
-import { readSuiteResults } from "../../api/suiteResults";
+import { getSuiteAt, readSuiteResults, type SuiteResults } from "../../api/suiteResults";
 
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../../api", async (importOriginal) => {
@@ -718,6 +718,38 @@ describe("ProposalsPanel", () => {
     expect(fact(dialog, "Agent")).toHaveTextContent("claude-code");
   });
 
+  it("shows where a copy came from", async () => {
+    await show([{ ...P, copied_from: "field-notes", copy_rule: "shared@3" }]);
+    // Nothing is added to the list row.
+    expect(screen.getByRole("table")).not.toHaveTextContent("field-notes");
+    const dialog = await open();
+    const line = fact(dialog, "Copied from");
+    expect(line).toHaveTextContent(/^field-notes by copy rule shared, revision 3$/);
+    // Directly after the key.
+    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Copied from$/);
+    // In words: no operation, no wire field and no stored form of the rule.
+    const { names } = await opNames();
+    expect(names.has("memory.proposals")).toBe(true);
+    for (const stored of [...names, "copied_from", "copy_rule", "shared@3"]) {
+      expect(line.textContent).not.toContain(stored);
+    }
+  });
+
+  it("omits the line when the server names no rule's run", async () => {
+    // A server a release behind sends neither field, and a proposal no rule's run wrote has
+    // both empty. A source without a rule is no answer of the server: no line either.
+    const written = { ...P, memory_id: "m2", memory_key: "standup_time", copied_from: "", copy_rule: "" };
+    const sourceAlone = { ...P, memory_id: "m3", memory_key: "pager_rota", copied_from: "field-notes", copy_rule: "" };
+    await show([P, written, sourceAlone]);
+    for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
+      const dialog = await open(key);
+      expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
   it("Reject sends the hash of the text shown and the reason", async () => {
     const shown = "c".repeat(64);
     vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: shown, version: 2 }));
@@ -1013,6 +1045,7 @@ async function serverCodes(): Promise<string[]> {
       "not_independent",
       "proposer_unknown",
       "value_refused",
+      "checks_required",
     ];
   return [...source.matchAll(/^[A-Z_]+ = "([a-z_]+)"$/gm)].map((m) => m[1]);
 }
@@ -1591,6 +1624,131 @@ describe("the review's suite checks", () => {
     await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
   });
 
+  /** What a required suite's results answer for the text under review: one case failed. */
+  const REQUIRED: SuiteResults = {
+    covered: true,
+    suite: "finance",
+    revision: 5,
+    required: true,
+    state: "failed",
+    passed: 1,
+    failed: 1,
+    unavailable: 0,
+    runner: "process:sa:suite-runner",
+    config: { model: "scripted" },
+    recorded_at: "2026-03-04T10:00:00.000Z",
+    earlier: 0,
+    earlier_failed: 0,
+    cases: [
+      { case_id: "refund-window", kind: "expect", baseline: "pass", candidate: "fail", change: "regressed" },
+      { case_id: "old-refund-window", kind: "must_not_state", baseline: "pass", candidate: "pass", change: "same" },
+    ],
+    kinds: { expect: 1, decline: 0, must_not_state: 1 },
+  };
+  const HELD: MemoryProposal = { ...P, checks: checks({ state: "failed", passed: 1, failed: 1, required: true }) };
+
+  it("Accept says why it is unavailable, in the panel's words, and the comparison still opens", async () => {
+    // Fails when a required suite's failed checks leave Accept available, when the reason
+    // is not the panel's own first line, or when the hold closes the comparison or the
+    // rejection.
+    vi.mocked(readSuiteResults).mockResolvedValueOnce(REQUIRED);
+    vi.mocked(getSuiteAt).mockResolvedValueOnce({
+      found: true,
+      revision: 5,
+      memory_keys: [P.memory_key],
+      memory_key_prefixes: [],
+      cases: [
+        {
+          case_id: "refund-window",
+          kind: "expect",
+          prompt: "How long does a customer have to ask for a refund?",
+          expectation: "Thirty days from delivery.",
+          withdrawn: "",
+          origin: [],
+        },
+      ],
+      written_by: "human:olga",
+      written_at: "2026-03-04T10:00:00.000Z",
+    });
+    await show([HELD]);
+    const dialog = await open();
+    const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
+    expect(await within(panel).findByText("1 failed")).toBeInTheDocument();
+    const accept = within(dialog).getByRole("button", { name: "Accept reviewed fact" });
+    await waitFor(() => expect(accept).toHaveAttribute("aria-disabled", "true"));
+    expect(accept).toHaveAccessibleDescription("A required suite's checks are not satisfied: 1 failed");
+    await userEvent.click(accept);
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    // The comparison opens case by case.
+    const toggle = within(panel).getByRole("button", { name: "refund-window" });
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(panel).getByText("Thirty days from delivery.")).toBeInTheDocument();
+    expect(await axeViolations(dialog)).toEqual([]);
+    // A rejection reads no checks.
+    const reject = within(dialog).getByRole("button", { name: "Reject" });
+    expect(reject).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(reject);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.decideProposals).mock.calls[0][2]).toBe("reject");
+  });
+
+  it("Accept is available when a required suite's checks are satisfied", async () => {
+    // Fails when a required suite holds an accept its results allow.
+    vi.mocked(readSuiteResults).mockResolvedValueOnce({ ...REQUIRED, state: "satisfied", passed: 2, failed: 0 });
+    await show([{ ...P, checks: checks({ required: true }) }]);
+    const dialog = await open();
+    await within(dialog).findByText("2 of 2 passed · revision 5");
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("Accept stays available when the checks read fails", async () => {
+    // Fails when the row's listed state, and not the review's own read, holds Accept: the
+    // server decides an accept the page could not check, and answers it with its reason.
+    vi.mocked(readSuiteResults).mockRejectedValueOnce(new api.ApiError({ status: 500, message: "boom" }));
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        {
+          memory_key: P.memory_key,
+          decided: false,
+          status: "proposed",
+          reason: "suite finance (revision 5) is required: 1 case failed for this content",
+          code: "checks_required",
+          memory_id: P.memory_id,
+        },
+      ],
+    });
+    await show([HELD]);
+    const dialog = await open();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't load the suite checks: /);
+    const accept = within(dialog).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.decideProposals).mock.calls[0][2]).toBe("accept");
+  });
+
+  it("a review that draws no panel is not held by what the review before it read", async () => {
+    // Fails when the failed checks one review read under a required suite keep Accept
+    // unavailable in the next review, of the same text under a key no suite covers.
+    vi.mocked(readSuiteResults).mockResolvedValueOnce(REQUIRED);
+    const uncovered: MemoryProposal = { ...SECOND, content_sha256: P.content_sha256 };
+    await show([HELD, uncovered]);
+    const first = await open();
+    const held = within(first).getByRole("button", { name: "Accept reviewed fact" });
+    await waitFor(() => expect(held).toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const second = await open(uncovered.memory_key);
+    expect(within(second).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    const accept = within(second).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.decideProposals).mock.calls[0].slice(1, 3)).toEqual([[uncovered.memory_key], "accept"]);
+  });
+
   it("are not read for a proposal the review could not show", async () => {
     // Fails when checks are asked for, or drawn, under a text that is not on screen.
     vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(COVERED, { found: false }));
@@ -1666,6 +1824,16 @@ describe("the Suite checks column", () => {
     await show([row("billing/plans/pro", state)]);
     expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(new RegExp(`^Suite checks${text}$`));
     expect(badgeState(text)).toBe(badge);
+  });
+
+  it("says which checks a suite requires", async () => {
+    // Fails when a required suite's cell reads like one that holds no accept.
+    await show([
+      row("billing/plans/pro", checks({ state: "missing", passed: 0, required: true })),
+      row("billing/plans/team", checks({ state: "missing", passed: 0 })),
+    ]);
+    expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(/^Suite checksNo results yet · required$/);
+    expect(cell("billing/plans/team", "Suite checks")).toHaveTextContent(/^Suite checksNo results yet$/);
   });
 
   it("stands beside Graded runs, and a row no suite covers has an empty cell", async () => {

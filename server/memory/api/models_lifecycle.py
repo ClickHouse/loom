@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from server.memory.api.models_common import _Identity
 from server.memory.domain.definition_check import LapseReason
+from server.memory.domain.use_guidance import UseGuidance
 
 # ============================================================
 # memory.promote / memory.demote — shared memory plane
@@ -131,7 +132,9 @@ class MemoryDefinitionsDisputesInput(BaseModel):
 
     Each name comes with the definitions that disagree. Only live definitions saved for
     the whole namespace (agent, user and session `-`) under a `definition/` key are
-    compared. The read writes nothing."""
+    compared. A dispute whose `state` is `alternatives` holds definitions that declare
+    different teams or products in `applies_to`; one whose `state` is `allowed` holds
+    definitions an administrator recorded as both applying. The read writes nothing."""
 
     org: str
     namespace: str
@@ -153,6 +156,28 @@ class DefinitionClaim(BaseModel):
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
+    # The team or product the definition says it applies to: the `team` and `product` of
+    # its value's `applies_to`, as written, trimmed; a blank one is left out. Empty when it
+    # declares none, and when `applies_to` is not an object of those two keys with string
+    # values of at most 64 characters.
+    applies_to: dict[str, str] = Field(default_factory=dict)
+
+
+class DefinitionException(BaseModel):
+    """An administrator's recorded decision that two of a dispute's definitions both apply
+    (`conflicts.resolve` with `allow`)."""
+
+    # The two definitions' keys; `memory_key_a` sorts before `memory_key_b`.
+    memory_key_a: str
+    memory_key_b: str
+    allowed_at: datetime
+    # The actor of the token that recorded it.
+    allowed_by: str
+    reason: str
+    # True while both definitions read as they did when the decision was recorded. False
+    # once either was edited: the decision then allows nothing, and the pair is decided
+    # again.
+    current: bool
 
 
 class DefinitionDispute(BaseModel):
@@ -161,6 +186,17 @@ class DefinitionDispute(BaseModel):
     names: list[str]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
+    # `alternatives` when every two claims whose texts differ both declare one `applies_to`
+    # key with different values (case and spacing folded): definitions for different teams
+    # or products, so ask which applies. `allowed` when every two claims whose texts differ
+    # are so separated or hold a current exception, and at least one pair holds one: an
+    # administrator recorded that both apply, so show both. `suspected` otherwise, and
+    # when the request's bound ended before every pair was checked: the definitions may
+    # contradict each other.
+    state: Literal["suspected", "alternatives", "allowed"] = "suspected"
+    # The decisions recorded for pairs of these claims, by key. One that is not `current`
+    # counts for nothing in `state`.
+    exceptions: list[DefinitionException] = Field(default_factory=list)
 
 
 class MemoryDefinitionsDisputesOutput(BaseModel):
@@ -453,6 +489,7 @@ class MemoryStackInput(_Identity):
 
 
 class _StackEntry(BaseModel):
+    use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]
     memory_key: str = ""
     memory_type: str = ""

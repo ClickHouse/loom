@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 203 tables + 5 views + 19 materialized views.
+-- Counts: 205 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (203)
+-- Tables (205)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -479,6 +479,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `source_class` LowCardinality(String) DEFAULT '',
     `keys` Array(String) DEFAULT [],
     `embed_input_sha256` String DEFAULT '',
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC'))),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -1308,7 +1309,9 @@ CREATE TABLE IF NOT EXISTS loom.conflict_allowlist
     `allowed_at` DateTime DEFAULT now(),
     `allowed_by` String DEFAULT '',
     `reason` String DEFAULT '',
-    `tombstoned_at` Nullable(DateTime)
+    `tombstoned_at` Nullable(DateTime),
+    `content_sha256_a` String DEFAULT '',
+    `content_sha256_b` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(allowed_at)
 ORDER BY (org, namespace, memory_key_a, memory_key_b)
@@ -1706,6 +1709,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `ingestion_id` String DEFAULT '',
     `access_json` String DEFAULT '',
     `access_keys` Array(String) MATERIALIZED arrayDistinct(arrayConcat(arrayMap(x -> concat('e:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'emails', 'Array(String)')), arrayMap(x -> concat('d:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'domains', 'Array(String)')), if(JSONExtractString(access_json, 'owner') != '', ['owner'], []), if(notEmpty(JSONExtract(access_json, 'groups', 'Array(String)')), ['group'], []), if(JSONExtractBool(access_json, 'anyone'), ['anyone'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'emails', 'Array(String)')), ['email_unicode'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'domains', 'Array(String)')), ['domain_unicode'], []))),
+    `source_link` String MATERIALIZED JSONExtractString(metadata, 'source_link'),
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC'))),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -2259,6 +2264,43 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, mirror)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_reports
+CREATE TABLE IF NOT EXISTS loom.knowledge_reports
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `report_id` String,
+    `version` UInt64,
+    `kind` LowCardinality(String),
+    `state` LowCardinality(String),
+    `target_kind` LowCardinality(String) DEFAULT '',
+    `target_key` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `target_sha256` String DEFAULT '',
+    `target_copy` String DEFAULT '',
+    `problem` String,
+    `suggested_correction` String DEFAULT '',
+    `run_id` String DEFAULT '',
+    `evidence` Array(String) DEFAULT [],
+    `related` Array(String) DEFAULT [],
+    `reporter` String,
+    `assignee` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `reason_by` String DEFAULT '',
+    `resolution_revision` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `written_by` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `created_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, report_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_source_listings
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings
 (
@@ -2334,6 +2376,21 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_suite_drafts
+CREATE TABLE IF NOT EXISTS loom.knowledge_suite_drafts
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `case_id` String,
+    `content` String,
+    `drafted_by` String,
+    `drafted_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, suite, case_id, drafted_at)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_suite_results
 CREATE TABLE IF NOT EXISTS loom.knowledge_suite_results
 (
@@ -2367,7 +2424,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `case_kinds` Array(LowCardinality(String)),
     `cases` String,
     `written_by` String,
-    `written_at` DateTime64(3, 'UTC')
+    `written_at` DateTime64(3, 'UTC'),
+    `required` Int8 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)
@@ -2420,7 +2478,8 @@ CREATE TABLE IF NOT EXISTS loom.learnings_queue
     `seeded_from_msg_id` Nullable(String) DEFAULT NULL,
     `seeded_from_thread_id` Nullable(String) DEFAULT NULL,
     `agent` LowCardinality(String) DEFAULT '',
-    `source_resource_id` String DEFAULT ''
+    `source_resource_id` String DEFAULT '',
+    `evidence` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(proposed_at)
@@ -2747,6 +2806,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_code_links
     `checked_at` DateTime DEFAULT now(),
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `covered` UInt8 DEFAULT 0,
     INDEX idx_memory_code_links_memory_id memory_id TYPE bloom_filter GRANULARITY 1,
     INDEX idx_memory_code_links_memory_key memory_key TYPE bloom_filter GRANULARITY 1,
     INDEX idx_memory_code_links_former_paths former.path TYPE bloom_filter GRANULARITY 1,

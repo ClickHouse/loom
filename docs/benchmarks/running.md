@@ -237,13 +237,50 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+A paired comparison checks [run health](./methodology.md#run-health) first and prints it
+with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
+has an item with no result or more broken runs than `--gate-failure-limit` allows.
+`--gate` adds the statistical verdict block.
+
+### Document search
+
+`knowledge_retrieval.py` scores `knowledge.search` on the committed fixture
+(`bench/fixtures/knowledge_retrieval/`). To compare two arms, ingest once into a namespace
+you name, search it once per arm and pass, and compare the reports:
+
+```bash
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase ingest
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search --out /tmp/kr_baseline.json
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search \
+  --param rerank=builtin:openai --out /tmp/kr_rerank_1.json
+.venv/bin/python bench/knowledge_retrieval.py \
+  --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
+```
+
+An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
+an arm whose answers contradict what it sent fails. A reranked search calls the server's
+`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
+command that erases it.
+
+`--compare` reads reports and asks no server. The first report is the baseline and each
+other one a pass of the treatment. It prints every report's metrics, overall and by query
+kind, and with a treatment the mean of the treatments minus the baseline per query, with
+its paired bootstrap interval over the fixture's clusters
+([the bootstrap](./methodology.md#paired-clustered-bootstrap)). One report prints its
+metrics and no interval. Reports that differ in corpus, query set, chunk count or embedder
+are refused. The committed reports and their comparison are in
+[results](./results.md#document-search-with-and-without-a-model-reranker).
+
 ### Corrections and time
 
 `make bench-revision` runs four harnesses on one generated corpus: the episodes of
 `pi_llm.py`, in which a team owns a coined project and the project's module is updated
 `depth` times. Committed code rebuilds the corpus, so it needs no download. The legs run
-in one shell: a leg with failed cases does not stop the next, and the target exits
-non-zero if any leg did.
+in one shell: a leg that exits non-zero does not stop the next. The target's last line
+prints each leg's exit code, and the target exits non-zero if any of them is not 0.
 
 ```bash
 make bench-revision-dry          # offline: the flags, the scorer, the gate and the JSONL writer
@@ -259,13 +296,13 @@ make bench-revision              # 100 episodes at depths 1, 2, 5 and 10, three 
 | `ORG`      | `dev`                          | the org the bench namespaces are minted in                 |
 | `OUT`      | `/tmp/loom_revision_<unix ts>` | the directory the artifacts land in                        |
 
-| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                   |
-| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate), then one line per namespace and question with every repeat's answer and label |
-| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                         |
-| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                             |
-| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`                                                                                                         |
+| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                                                                                       |
+| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate, the `entity_followed` shares, `treatment`), then one line per namespace and question with every repeat's answer and label and the episode's writes |
+| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                                                                                             |
+| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                                                                                                 |
+| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`: one result per case and run, with the extraction's `tokens_in` and `tokens_out`                                                                                            |
 
 At the defaults `pi_llm.py` writes 400 namespaces with 2,200 `memory.set_from_messages`
 calls and sends 4,200 `memory.ask` calls; `forget_switch_eval.py` makes 435 extraction
@@ -274,21 +311,176 @@ update rewrites one key). The audit runs after the asks, on namespaces the run e
 it ends, so `pi_llm.py --audit-out` checks `OPENAI_API_KEY` and the ClickHouse connection
 before its first write and exits 2 without either.
 
+`pi_llm.py` runs `--concurrency` episodes at once (4 by default), and an episode sends
+one request at a time: its `namespace.register`, then its writes, then its asks. The run
+has no more requests in flight than that limit, registration included. An episode whose
+registration is not confirmed sends no write, because the server registers a namespace on
+its first write with its own defaults and not the settings the run registers. Each of its
+questions is a broken run: the question's line in `pi_llm.jsonl` carries
+`"error": {"status": 0, "code": "namespace_not_registered"}`, the gate counts it under that
+code, and the namespace is still erased when the run ends.
+
+`pi_llm.py` sends its requests under the
+[HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
+
+| Call                                                     | A 5xx                                                              |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory.set_from_messages`                               | is the answer: the write is sent once                              |
+| `namespace.register`, `memory.ask` and `erasure.request` | is resent after 0.5, 1 and 2 s, until four requests have been sent |
+
+The write is not idempotent: each call runs extraction and writes versions, and a 5xx may
+follow the write, so a second request could store an episode's session twice. A 429 on any
+call waits out `Retry-After`. No other refusal is resent. A transport error is not resent
+either: the shared helper propagates it, and a write that timed out may have landed. The
+harness sends no session-protection header: a write the server refuses with
+`SESSION_PROTECTION_REQUIRED` is not sent again, and its episode is a broken run under
+that code.
+
+A refused write ends its episode, and each of the episode's questions is a broken run. A
+refused ask is a failed repeat, and a question with no answered repeat is a broken run.
+The `error` of the row or the repeat names the refusal:
+
+| Refusal                   | `error`                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| a response with a detail  | `{"status": 503, "code": "OVERLOADED", "retryable": true}`, read from the response's JSON detail |
+| a response with no detail | `{"status": 502, "code": "", "retryable": null}`                                                 |
+| a transport error         | `{"status": 0, "code": "NETWORK"}`                                                               |
+
+The gate counts a broken run under its `code`, or under `request_error` when the answer
+carried none.
+
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
 names the project and so needs the ownership fact and the latest update; and both again
-as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). An answer is
-scored by token match, and an item keeps the majority of its repeats' labels, so an
-abstention is wrong. The gate pairs each one-fact question with the two-fact question of
-the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). It reads `pass` when the lower bound of
-two-fact minus one-fact accuracy is above -4 points, `fail` when the upper bound is below
-it, and `unresolved` otherwise; an unresolved run needs more episodes, not more repeats.
+as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). The two
+questions of a pair share one sentence and differ only in the subject:
 
-Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
-`stale_sentences_masked`, which show whether the second hop and the supersession filter
-ran. The audit pairs versions of one key: a value retired behind another key is not a
-pair, and both audit rates are null when no key was rewritten.
+| Kind           | Question                                                                                                         |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `current`      | What is the current module of `<entity>`? Give the current module only.                                          |
+| `current_2hop` | What is the current module of the project owned by team `<owner>`? Give the current module only.                 |
+| `asof`         | What was the module of `<entity>` on `<day>`? Give the module assigned on `<day>` only.                          |
+| `asof_2hop`    | What was the module of the project owned by team `<owner>` on `<day>`? Give the module assigned on `<day>` only. |
+
+An answer is scored by token match, and an item keeps the majority of its repeats'
+labels, so an abstention is wrong. The gate pairs each one-fact question with the
+two-fact question of the same episode, depth and time and resamples whole episodes
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
+episode's namespace was not registered, is a broken run of its arm and leaves the pair.
+The gate reads `withheld`, with no accuracy or delta, when a planned question has no row
+or an arm's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
+`pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
+when the upper bound is below it, and `unresolved` when the interval straddles it; an
+unresolved run needs more episodes, not more repeats.
+
+The exit code of `pi_llm.py` follows the gate, so a caller reads the comparison from it:
+
+| Exit | The run                                                                                                              |
+| ---- | -------------------------------------------------------------------------------------------------------------------- |
+| 0    | the gate reads `pass`, or the run makes no comparison: no `--gate`, or `--kinds` that pair no question               |
+| 1    | the gate reads `fail`, or every episode errored                                                                      |
+| 2    | sent no write: no token, an unhealthy server, or `--audit-out` without `OPENAI_API_KEY` or the ClickHouse connection |
+| 3    | the gate reads `unresolved` or `withheld`: the run could not say                                                     |
+
+A run that exits 1 or 3 for its gate names the verdict on stderr. `--dry` exits 1 when its
+self-check fails, and by the table otherwise. In `make bench-revision` a gate that did not
+pass is a leg that did not pass: the last line reads `pi_llm=1` or `pi_llm=3` and the
+target exits non-zero.
+
+Each repeat keeps fields of the reply as the server gives them. A 0 in either
+supersession count is no evidence that the filter ran, or that it did not:
+
+| Field                                                           | Shows                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entity_followed`                                               | non-empty: the ask followed a bridge entity into one more retrieval                                                                                                                                                                                            |
+| `superseded_dropped`                                            | the rows taken out of the pool the synthesis reads: superseded rows the retrieval returned, and the earlier row of two active rows that state one attribute twice. A default search returns no superseded row, so 0 does not show whether a row was superseded |
+| `stale_sentences_masked`                                        | above 0: a chunk or summary restated a superseded row and the sentence was masked. 0 does not show that nothing was superseded                                                                                                                                 |
+| `decomposed_parts`                                              | the sub-questions retrieved on their own: 0 unless the request asks for decomposition, and the harness does not                                                                                                                                                |
+| `depth`, `deep_fired`, `deep_reason`, `deep_keys`, `deep_chars` | whether the raw source turns behind the selected facts were read (`depth` is `raw`), why, of which keys and how many characters of them                                                                                                                        |
+| `pool_facts`, `pool_chunks`, `prompt_blocks`                    | the rows the synthesis saw, and the estimated tokens of each block of its prompt                                                                                                                                                                               |
+| `when_evidence_turns`                                           | above 0: a second synthesis read that many dated raw turns                                                                                                                                                                                                     |
+
+A question's line also carries `writes`, the answered writes of its episode, the same on
+each of the episode's lines: the `memory_key`, `version` and `memory_id` of each fact a
+write stored, and the reply's `llm_cache_hits`, `llm_cache_misses`, `tokens_in` and
+`tokens_out`. A hit is an extraction completion the server replayed from its exact-prompt
+cache, and a miss one the model made. An as-of question needs a middle update, so depth 1
+has none, and an episode with no question at its depth writes nothing.
+
+The header's `treatment` records what the run measured, from the replies and the health
+endpoint alone:
+
+| Key                | Holds                                                                                                                                                                                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt                                                                                                                                                                                                           |
+| `asks`             | per kind, the answered `asks` and the share, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0. A share is over the asks whose reply carried its field, and null when none did                                                     |
+| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits. A count is over the writes whose reply carried it, and null when none did; `replayed_pct` is null when a count is, or when the server reported no completion |
+| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart                                                                |
+
+The counters are the totals of the process that answered, since it started. On a server
+with one process they bound the run's drops from above; with several web workers or
+replicas they are the answering process's alone and bound nothing. A server that does not
+answer that read leaves `server_drops` null and a warning on stderr; the verdict and the
+exit code do not change.
+
+The run's namespaces are registered as bench, and the server caches extraction completions
+for that traffic class. An episode's first sessions hold the same text at every depth, so
+the server can replay their extraction at a deeper depth. A replay stays inside one
+episode, the unit the gate resamples, so the default leaves the cache to that policy.
+`--no-llm-cache` sends `llm_cache: false` on every write: each extraction is then a model
+call, the server counts neither a hit nor a miss, and `replayed_pct` is null.
+
+A non-empty `entity_followed` means the ask followed a bridge entity into one more
+retrieval. `memory.ask` does that only for a question it reads as a chain: a wh-word
+followed by at least two of the link words `of`, `for`, `by`, `from`, `whose`, `whom`,
+`where`, `which`, `that` and `with`. The question a pair shares holds one (`of`), the
+two-fact subject adds the second (`by`) and the instruction after it holds none. An empty
+`entity_followed` on a two-fact question means the hop did not run: a correct answer
+there does not show that the hop works. The harness sends no field that forces the hop,
+so the wording decides, as for any caller. The ask path does not read every two-fact
+phrasing as a chain: "What module is the project owned by team X currently assigned to?"
+has one link word and gets no second hop.
+
+The table `pi_llm.py` prints per depth and kind has two denominators. `answered` reads
+`17/20` when 17 of a kind's 20 planned questions got an answer. `accuracy` and the other
+rates are over the answered questions, so they do not fall when requests fail;
+`acc_planned` is the accuracy over the planned ones, where a question with no answer is
+wrong. Compare runs on `acc_planned` when their `answered` counts differ.
+
+The table reports the second hop in three columns, counted over answered asks, so a
+question's repeats count apart:
+
+| Column       | Reads                                                        |
+| ------------ | ------------------------------------------------------------ |
+| `hop_share`  | the share of asks with a non-empty `entity_followed`         |
+| `acc_hop`    | the share of those asks whose answer holds the gold value    |
+| `acc_no_hop` | the same share over the asks with an empty `entity_followed` |
+
+`acc_hop` and `acc_no_hop` print `-` when every ask of the kind is on one side, as in a
+run of one-fact kinds, whose `hop_share` is 0. The header of `pi_llm.jsonl` records each
+depth and kind's `asks` and its share as `hop_share_pct`, in percent, under
+`entity_followed`, beside a `note` that names the phrasing the ask path reads. The
+scripted readers of `--dry` name no `entity_followed`, so every `hop_share` of a dry run
+is 0.
+
+The audit pairs versions of one key, across sessions: a value retired behind another key
+is not a pair. A stored row is one session's row of a key, and a change of its status
+(flagged, retired, returned to active) writes a version with the same text. A version
+with the text of the previous version of its own stored row is a re-version: nothing
+replaced anything. A session that writes its own row again with the text it already
+holds, after another session wrote the key, is also a re-version (`superseded>active`
+when its row had been retired) and is not rated as a return to the earlier value. A
+re-version is found against its own row, not its neighbour, because a row retired by a
+later session's write gets its retired version after that write. The record counts
+re-versions under `reversions`, by status move (`active>conflicted`, or `none` when the
+status did not change); they are never sent to the judge, are neither side of a rated
+pair and are in neither rate. `rated_pairs` counts the pairs of the
+other versions, in order: those between two stored rows and a row's own versions when
+the text changed. `--sample` draws from the rated pairs, `sampled` counts the ones
+drawn, and `false_supersession_rate` and `omission_rate` are over the ones of them that
+got a label; every re-version is counted. A pair of two stored rows with the same text
+is labelled `restates` without a judge call. Both rates are null when no pair was
+labelled, as in a namespace whose keys were each written once.
 
 ### Code index
 
@@ -502,6 +694,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
+| `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |

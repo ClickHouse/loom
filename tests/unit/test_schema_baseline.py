@@ -185,6 +185,13 @@ def test_the_journal_files() -> None:
         "132_stewardship_events.sql",
         "133_knowledge_suite_results.sql",
         "134_memory_copy_rules.sql",
+        "135_knowledge_suite_drafts.sql",
+        "137_knowledge_reports.sql",
+        "138_knowledge_suite_required.sql",
+        "139_curator_draft_evidence.sql",
+        "140_conflict_allowlist_hashes.sql",
+        "142_document_source_columns.sql",
+        "144_memory_code_link_covered.sql",
     ]
 
 

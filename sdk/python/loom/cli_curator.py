@@ -8,11 +8,12 @@ there with who can change each, and how its newest pass ended, then one line per
 and one per finding: why the fact is listed, its key and the operation that fixes it.
 The primer line gives the tokens the guide and the pinned facts spend of their startup
 budgets. For a namespace in `assist` mode it also prints what the model work of the
-newest pass did, what the curator spent of its share of the namespace's daily cost cap,
-and one line per opinion: whether the model read the pending proposal as fitting the
-namespace's guide, why, and the proposal's key. No fact's value is printed. `--json`
-prints the operation's answer, which holds each write's arguments. The caller is a
-namespace admin.
+newest pass did, how many of the questions people keep asking it drafted an answer to,
+how many a shared document could answer and why not the others, what the curator spent
+of its share of the namespace's daily cost cap, and one line per opinion: whether the
+model read the pending proposal as fitting the namespace's guide, why, and the
+proposal's key. No fact's value and no question is printed. `--json` prints the
+operation's answer, which holds each write's arguments. The caller is a namespace admin.
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -43,14 +44,18 @@ _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
 
 `findings` lets the pass report what `loom curator status` reports; it calls no model.
 `assist` does the same, then asks a model whether each pending proposal fits the
-namespace's guide. In this mode the curator sends content of this namespace to the
-deployment's model provider:
+namespace's guide, and to draft an answer to a question people keep asking from a
+shared document that answers it. In this mode the curator sends content of this
+namespace to the deployment's model provider:
 
   - the namespace's guide;
   - the text of each pending proposal of its shared scope that is not marked `high`,
-    cut to 2,000 characters.
+    cut to 2,000 characters;
+  - the questions people keep asking that no search answered;
+  - the passages of its shared documents that answer them.
 
-The model's answer is an opinion for the reviewer: it accepts and rejects nothing.
+The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An
+answer it drafts waits in the review queue until a namespace admin accepts it.
 `off` stops the pass. The mode records the namespace's choice: a pass also needs the
 deployment's own switch. A person's own namespace takes only `off`.
 
@@ -166,7 +171,11 @@ _STATES = {
 
 # What a prerequisite is needed for and who can change it, by the answer's codes; a code
 # this build has no words for is printed as it is.
-_NEEDED_FOR = {"pass": "a pass", "opinions": "model opinions"}
+_NEEDED_FOR = {
+    "pass": "a pass",
+    "opinions": "model opinions",
+    "drafts": "a draftable question",
+}
 _CHANGED_BY = {
     "operator": "an operator",
     "org_admin": "an org admin",
@@ -176,8 +185,9 @@ _CHANGED_BY = {
 
 def _unmet(answer: Mapping[str, Any]) -> list[str]:
     """One line for each thing the namespace's mode needs that is not met, with who can
-    change it: what a pass needs in a mode that is on, what the model's opinions need
-    as well while the mode is `assist`. No line for a namespace whose mode is `off`,
+    change it: what a pass needs in a mode that is on, what the model's opinions and a
+    draftable question need as well while the mode is `assist`. No line for a namespace
+    whose mode is `off`,
     which asks for no pass, none when each is met, and none from a server that lists
     none."""
     setup, mode = answer.get("setup"), answer.get("mode")
@@ -248,7 +258,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
             f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
             f"{_line(last.get('status'))}{outcome}{took}{counted}"
         )
-        out += _model(last)
+        out += _model(last) + _questions(last)
     return out + _budget(answer)
 
 
@@ -276,6 +286,24 @@ def _model(last: Mapping[str, Any]) -> list[str]:
     spend = float(last.get("spend_usd") or 0.0)
     return [
         f"model: {_line(code)}" + (f"; {words}" if words else "") + f"; {calls} calls, ${spend:.4f}"
+    ]
+
+
+def _questions(last: Mapping[str, Any]) -> list[str]:
+    """The questions line of a pass that decided the namespace's repeated questions:
+    how many it gave each code, with the title the server sends for the code. No line
+    for a pass that decided none, and none from a server that sends no such counts."""
+    counted = last.get("questions")
+    entries = [e for e in counted if isinstance(e, Mapping)] if isinstance(counted, list) else []
+    if not entries:
+        return []
+    return [
+        "questions: "
+        + ", ".join(
+            f"{int(e.get('count') or 0)} {_line(e.get('code'))}"
+            + (f" ({_line(e['title'])})" if e.get("title") else "")
+            for e in entries
+        )
     ]
 
 

@@ -11,6 +11,7 @@ import {
   listGrants,
   listSkills,
   saveSkill,
+  skillUsage,
   type MyNamespaceEntry,
   type SkillDetail,
   type SkillRow,
@@ -36,6 +37,7 @@ vi.mock("../api", async (importOriginal) => ({
   saveSkill: vi.fn(),
   deleteSkill: vi.fn(),
   decideSkill: vi.fn(),
+  skillUsage: vi.fn(),
   listGrants: vi.fn(),
 }));
 vi.mock("../lib/download", () => ({ saveJson: vi.fn(), saveText: vi.fn() }));
@@ -196,6 +198,7 @@ describe("Skills", () => {
     );
     vi.mocked(listGrants).mockResolvedValue({ rows: [] });
     vi.mocked(countListedSkills).mockResolvedValue(3);
+    vi.mocked(skillUsage).mockResolvedValue({ window_days: 30, statement: "", skills: [] });
     at("/skills");
   });
   afterEach(() => {
@@ -600,7 +603,7 @@ describe("Skills", () => {
     const user = userEvent.setup();
     const { container } = render(<Skills />);
     await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files", "Get it"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files", "Fetches", "Get it"]);
     await user.click(screen.getByRole("tab", { name: "Get it" }));
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("get");
 
@@ -1045,6 +1048,40 @@ describe("Skills", () => {
     expect(params.get("revision")).toBe("3");
   });
 
+  // Fails if a draft that waits opens anywhere but Changes at its revision for a caller who
+  // decides on it, if the role read is the header's namespace's and not the row's, or if a
+  // writer's row, or a row with no draft, names the tab.
+  it("opens a waiting draft on Changes for an administrator of the row's namespace", async () => {
+    const elsewhere: SkillRow = {
+      ...TEAM[1],
+      open_draft: {
+        revision: 1,
+        content_sha256: "e".repeat(64),
+        author: "human:carol",
+        saved_at: "2026-01-01 00:00:00",
+      },
+    };
+    const served: SkillRow = { ...TEAM[1], name: "release-checks", state: "published", published_revision: 1 };
+    listed([TEAM[0], elsewhere, served]);
+    // The header's namespace is `ns`, where the caller writes; they administer `other`.
+    grants([grant("ns", "writer"), grant("other", "admin")]);
+    const opened = async (name: string) => {
+      cleanup();
+      at("/skills");
+      render(<Skills />);
+      await userEvent.click(await screen.findByRole("button", { name }));
+      return Object.fromEntries(new URLSearchParams(window.location.search));
+    };
+    expect(await opened("oncall-handover")).toMatchObject({
+      skill: "other/oncall-handover",
+      revision: "1",
+      tab: "changes",
+    });
+    // A writer decides on no draft, and a skill with no draft has none to review.
+    expect(await opened("deploy-notes")).not.toHaveProperty("tab");
+    expect(await opened("release-checks")).not.toHaveProperty("tab");
+  });
+
   /** Revision 2 of `ns/deploy-notes`, the published one, with every file's text. */
   const SERVED: SkillDetail = {
     ...DRAFT,
@@ -1084,6 +1121,7 @@ describe("Skills", () => {
       "Changes",
       "Checks",
       "History",
+      "Fetches",
       "Get it",
     ]);
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
@@ -1119,6 +1157,77 @@ describe("Skills", () => {
       expect.objectContaining({ revision: 2, includeFiles: true }),
       expect.objectContaining({ revision: 3, includeFiles: true }),
     ]);
+  });
+
+  /** What `skill.usage` answers of `ns/deploy-notes` with these stale codes. */
+  const stale = (codes: string[], statement = "") => ({
+    window_days: 30,
+    statement: "Counts cover the last 30 days and are lower bounds.",
+    skills: [
+      {
+        namespace: "ns",
+        name: "deploy-notes",
+        published_revision: 2,
+        published_at: "2026-01-01 01:00:00",
+        fetches: [],
+        stale: codes,
+        statement,
+      },
+    ],
+  });
+
+  // Fails if a row shows a stale code without what it means, labels a row of another
+  // namespace, reads usage for each row, or reads it for a list that shows no skill of
+  // the header's namespace.
+  it("labels what is stale on the header namespace's rows from one read", async () => {
+    render(<Skills />);
+    await screen.findByRole("list", { name: "Built into this server" });
+    expect(vi.mocked(skillUsage)).not.toHaveBeenCalled();
+    cleanup();
+
+    listed([...TEAM, ...BUILTINS]);
+    vi.mocked(skillUsage).mockResolvedValue(stale(["draft_waiting", "later_code"]));
+    render(<Skills />);
+    const [own, other] = within(await screen.findByRole("list", { name: "Skills" })).getAllByRole("listitem");
+    expect(await within(own).findByText("Long wait for review")).toBeVisible();
+    expect(
+      within(own).getByText("Long wait for review: A draft has waited for review for more than 14 days."),
+    ).toBeVisible();
+    // A code this build has no words for shows by its name, with no meaning made up.
+    expect(within(own).getByText("Later code")).toBeVisible();
+    expect(within(other).queryByText(/wait for review/)).toBeNull();
+    expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(skillUsage).mock.calls[0][0]).toMatchObject({ org: "dev", namespace: "ns" });
+    expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ days: 1 });
+  });
+
+  // Fails if a skill's page reads usage more than once to open, shows a stale code
+  // without what it means, or draws the Fetches tab in words that are not the server's.
+  it("labels what is stale on a skill's page and opens Fetches from the same read", async () => {
+    const said = "Not fetched from Loom in the last 30 days.";
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => (opts.revision === 3 ? DRAFT : SERVED));
+    vi.mocked(skillUsage).mockResolvedValue(stale(["unknown_operation"], said));
+    grants([grant("ns", "writer")]);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(await screen.findByText("Names an unknown operation")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Names an unknown operation: The published revision names an operation this server does not serve.",
+      ),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("tab", { name: "Fetches" }));
+    expect(await screen.findByText(said)).toBeVisible();
+    expect(screen.getByText("Counts cover the last 30 days and are lower bounds.")).toBeVisible();
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("fetches");
+    // One read of this skill, in its namespace; a writer's page asks nobody's name.
+    expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(skillUsage).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ name: "deploy-notes" });
+    expect(vi.mocked(skillUsage).mock.calls[0][1]).not.toHaveProperty("bySubject");
   });
 
   // Fails if an archived skill's page has a control that serves it again without a review,

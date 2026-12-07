@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources } from "../api/knowledgeSources";
+import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
 import { useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
@@ -28,6 +28,7 @@ import {
   SYNC_OFF,
   syncBadge,
   syncCounts,
+  syncRequestWords,
   unconvertedDetail,
   type KnowledgeSource,
   type PlaceNoun,
@@ -39,7 +40,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
-import { toast } from "../components/Toast";
+import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
@@ -293,8 +294,8 @@ function ScopedSourcesList({
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     // The server serves only removal for a worker source; the dashboard offers none. An
-    // assigned one is changed and removed where it was assigned, never here: a writer of
-    // its namespace may only ask for its next turn.
+    // assigned one is changed where it was assigned, never here: a writer of its
+    // namespace may ask for its next turn, and the subject that assigned it may retire it.
     const assigned = isAssignedSource(s);
     if (isWorkerSource(s) && !assigned) return [];
     const connected = s.credential_mode === "connected";
@@ -315,10 +316,15 @@ function ScopedSourcesList({
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
     if (assigned) {
-      if (closed || !(manageable || connectedManageable)) return [];
       // A request starts no turn on a source whose access the provider withdrew.
       const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
-      return disable([{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }]);
+      const asks = !closed && (manageable || connectedManageable);
+      // The server takes an assigned source's removal only from the subject that assigned it.
+      const removes = !!subject && s.managed_by === subject;
+      return disable([
+        ...(asks ? [{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }] : []),
+        ...(removes ? [retire] : []),
+      ]);
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -365,6 +371,27 @@ function ScopedSourcesList({
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
+  };
+  // A source added to this place. Its first sync waits for the sync worker's pass; where
+  // everyone who can see the place reads the copies (`shared`), a request starts the turn
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
+  const added = (name: string, shared: boolean) => {
+    const syncs = state.kind === "ready" && state.enabled;
+    const requestSync = () => {
+      syncKnowledgeSourceNow(id, name, false).then(
+        (out) => {
+          toast(syncRequestWords(out), "ok");
+          reload();
+        },
+        (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
+      );
+    };
+    toast(
+      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      "ok",
+      syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
+    );
+    reload();
   };
 
   // The Library's section hides while its list loads, on an empty place that takes
@@ -442,13 +469,13 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to) => {
+            onAdded={(name, to, shared) => {
               if (to.namespace === namespace) {
-                toast(`Added ${name}`, "ok");
-                reload();
+                added(name, shared);
                 return;
               }
-              // It landed elsewhere: the list in view holds nothing new to read.
+              // It landed elsewhere: the list in view holds nothing new to read, and Open
+              // is the toast's one action. Sync now is on the source's row there.
               toast(`Added ${name} to ${to.title}`, "ok", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
@@ -468,10 +495,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name) => {
-              toast(`Added ${name}`, "ok");
-              reload();
-            }}
+            onAdded={(name, _to, shared) => added(name, shared)}
           />
         </Suspense>
       )}
@@ -537,6 +561,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               name={acting.source.name}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRequested={reload}
             />
@@ -563,6 +588,7 @@ function ScopedSourcesList({
               name={acting.source.name}
               enabled={state.kind === "ready" && state.enabled}
               access={acting.source.access}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRetired={reload}
             />

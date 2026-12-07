@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { getMemory, type MemoryDetail } from "../api";
 import { getKnowledge, type KnowledgeDocument } from "../api/knowledge";
 import {
   getStewardship,
+  reportCorrection,
   reviewStewardship,
   type ItemTarget,
+  type ReviewedWrite,
   type ReviewResult,
   type StewardshipReview,
 } from "../api/stewardship";
@@ -30,7 +33,7 @@ const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   {
     value: "correction_requested",
     label: "Needs a correction",
-    hint: "Records that this content needs a correction and removes its verification. A review holds no text: edit the memory if you know the fix, or tell a writer of this namespace.",
+    hint: "Records that this content needs a correction and removes its verification. What you write below is filed as a report on this content for the namespace's admins.",
   },
   {
     value: "needs_evidence",
@@ -45,7 +48,7 @@ const DOCUMENT_CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   {
     value: "correction_requested",
     label: "Needs a correction",
-    hint: "Records that this content needs a correction. A review holds no text: replace the document's content if you know the fix, or tell a writer of this namespace.",
+    hint: "Records that this content needs a correction. What you write below is filed as a report on this content for the namespace's admins.",
   },
   {
     value: "needs_evidence",
@@ -54,8 +57,32 @@ const DOCUMENT_CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   },
 ];
 
+// Before a server that serves no reports a correction request records the review alone, so
+// its hint says where the fix goes instead.
+const UNREPORTED_HINT = {
+  memory:
+    "Records that this content needs a correction and removes its verification. A review holds no text: edit the memory if you know the fix, or tell a writer of this namespace.",
+  document:
+    "Records that this content needs a correction. A review holds no text: replace the document's content if you know the fix, or tell a writer of this namespace.",
+};
+const unreported = (options: readonly ChoiceOption<ReviewResult>[], hint: string) =>
+  options.map((o) => (o.value === "correction_requested" ? { ...o, hint } : o));
+
 const CHANGED = "This content changed while you were reading. Read it again, then record your review.";
 const NO_HASH = "This content takes no review here: the server sent no content hash with it.";
+const NO_REPORTS =
+  "Reports are not available on this deployment yet. Nothing was recorded: a review can still be recorded without one.";
+const CLOSED_REPORT =
+  "A report you filed in these words before is closed. Nothing was recorded: say what is wrong now in other words to file a new report.";
+/** The states of a report that asks for nothing more. */
+const CLOSED_STATES = ["resolved", "dismissed"];
+/** The most characters a report's problem takes. */
+const PROBLEM_MAX = 2000;
+
+/** A server that serves no reports answers the call as any path it does not know. The
+ *  report's own 404 carries the server's code: the target is gone, or the caller cannot
+ *  read it. */
+const reportsAbsent = (e: unknown) => isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
 
 /** Who verified the content shown, in one line. */
 function attestation(memory: MemoryDetail): string {
@@ -67,17 +94,25 @@ function attestation(memory: MemoryDetail): string {
 const reviewer = (by: string) => stewardName(by.replace(/^(human|process):/, ""));
 
 /** The content under review as it was read: its text, the hash served with it (null when the
- *  server sent none, which offers no review) and the lines under it. */
+ *  server sent none, which offers no review), what names that write to a report, and the
+ *  lines under it. */
 interface Shown {
   text: string;
   sha: string | null;
+  write: ReviewedWrite;
   notes: string[];
 }
 
 /** What a read found: the content, or null for an item with nothing live to read. */
 function shownMemory(memory: MemoryDetail): Shown | null {
   if (!memory.found) return null;
-  return { text: formatValue(memory.value), sha: memory.content_sha256 || null, notes: [attestation(memory)] };
+  const sha = memory.content_sha256 || null;
+  return {
+    text: formatValue(memory.value),
+    sha,
+    write: { kind: "memory", version: memory.version_text ?? undefined, sha256: sha ?? "" },
+    notes: [attestation(memory)],
+  };
 }
 
 function shownDocument(doc: KnowledgeDocument): Shown | null {
@@ -87,6 +122,7 @@ function shownDocument(doc: KnowledgeDocument): Shown | null {
     // The title is part of what the hash covers, so it is part of what is read.
     text: doc.title ? `${doc.title}\n\n${doc.content ?? ""}` : (doc.content ?? ""),
     sha: doc.content_sha256 || null,
+    write: { kind: "document", docId: doc.doc_id ?? "", revision: doc.revision ?? 0 },
     notes: [DOCUMENT_REVIEW_COVERS, ...(partial ? [partial] : [])],
   };
 }
@@ -99,6 +135,13 @@ function shownDocument(doc: KnowledgeDocument): Shown | null {
  * refuses, the old text and the choice are taken away, and the choices come back with the
  * new text, so the person reads before choosing again. A document served without a hash
  * shows its text and offers no review.
+ *
+ * A correction request asks what is wrong and files those words as a report on the write
+ * that was read, then records the review: a refused report records no review, and one
+ * refused because the content changed reads it again as a refused review does. Words the
+ * reviewer used about the item before return that report: one that is resolved or
+ * dismissed records no review and asks what is wrong now. Before a server that serves no
+ * reports the request says so, and the review is recorded alone on the next press.
  *
  * Its caller opens it only for a person who can write the namespace; the server refuses
  * anyone else.
@@ -125,10 +168,15 @@ export function StewardshipReviewDialog({
   const [changed, setChanged] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // What a correction request says is wrong, and whether this server answered that it
+  // serves no reports.
+  const [problem, setProblem] = useState("");
+  const [noReports, setNoReports] = useState(false);
   // Bumped to read the content again after the server refused the hash on screen.
   const [again, setAgain] = useState(0);
   const scope = { org, namespace };
   const document = target.kind === "document";
+  const options = document ? DOCUMENT_CHOICES : CHOICES;
   const name = targetName(target);
 
   useAbortableEffect(
@@ -152,17 +200,33 @@ export function StewardshipReviewDialog({
   );
 
   const shown = content ?? null;
+  const reporting = choice === "correction_requested" && !noReports;
+  const words = problem.trim();
   const record = async () => {
     // The hash sent is the one served with the text on screen, never one read later.
     const sha = shown?.sha;
-    if (!sha || !choice || busy) return;
+    if (!shown || !sha || !choice || busy || (reporting && !words)) return;
     setBusy(true);
     setFailure(null);
+    // Whose refusal a failure is: the report's is never worded as the review's.
+    let reported = false;
     try {
+      // The report first: a review that asks for a correction always has its report, and
+      // a refused report records no review.
+      if (reporting) {
+        const report = await reportCorrection(scope, target, shown.write, words);
+        // Words the reviewer used about this item before answer with that report and file
+        // nothing. A closed one asks nothing of a maintainer, so no review is recorded on it.
+        if (CLOSED_STATES.includes(report.state)) {
+          if (mounted.current) setFailure(CLOSED_REPORT);
+          return;
+        }
+      }
+      reported = true;
       await reviewStewardship(scope, target, choice, sha);
       onReviewed?.();
       if (!mounted.current) return;
-      toast("Review recorded", "ok");
+      toast(reporting ? "Review recorded and report filed" : "Review recorded", "ok");
       onClose();
     } catch (e) {
       if (!mounted.current) return;
@@ -173,7 +237,9 @@ export function StewardshipReviewDialog({
         setChanged(true);
         setChoice("");
         setAgain((n) => n + 1);
-      } else setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
+      } else if (reported) setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
+      else if (reportsAbsent(e)) setNoReports(true);
+      else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -248,9 +314,23 @@ export function StewardshipReviewDialog({
                     setChoice(v);
                     setChanged(false);
                   }}
-                  options={document ? DOCUMENT_CHOICES : CHOICES}
+                  options={noReports ? unreported(options, UNREPORTED_HINT[target.kind]) : options}
                   disabled={busy}
                 />
+                {reporting && (
+                  <TextAreaField
+                    id="stewardship-review-problem"
+                    label="What needs correcting (required)"
+                    value={problem}
+                    onChange={setProblem}
+                    rows={3}
+                    maxLength={PROBLEM_MAX}
+                    disabled={busy}
+                  />
+                )}
+                {noReports && choice === "correction_requested" && (
+                  <Alert role="status" state="info" text={NO_REPORTS} />
+                )}
               </>
             ) : (
               <p className="m-0 text-sm">{NO_HASH}</p>
@@ -268,7 +348,7 @@ export function StewardshipReviewDialog({
             type="primary"
             htmlType="button"
             onClick={() => void record()}
-            disabled={busy || !choice}
+            disabled={busy || !choice || (reporting && !words)}
             loading={busy}
           >
             Record review

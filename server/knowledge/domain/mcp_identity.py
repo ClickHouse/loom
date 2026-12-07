@@ -6,10 +6,14 @@ import hashlib
 import json
 import unicodedata
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from server.knowledge.domain.sources import mirror_uri
+
+_RESOURCE_ADDRESS = "mcp-resource:"
+_DIGEST_CHARS = frozenset("0123456789abcdef")
 
 
 def _identifier(value: str) -> str:
@@ -59,4 +63,20 @@ def resource_uri(source_id: str, resource_id: str) -> str:
     A connection reconfiguration must allocate a new source ID. This address grants
     no read access and is never an outbound fetch target or an upstream citation.
     """
-    return mirror_uri("mcp-resource:" + resource_digest(resource_id), source_id)
+    return mirror_uri(_RESOURCE_ADDRESS + resource_digest(resource_id), source_id)
+
+
+def resource_address(source_uri: str) -> tuple[str, str] | None:
+    """The source ID and resource digest of a `source_uri` in the form `resource_uri`
+    writes, or None for any other address. A member may write a document at such an
+    address too, so the row's actor still decides whether it is a worker's copy."""
+    address, hash_sign, source_id = source_uri.rpartition("#")
+    digest = address.removeprefix(_RESOURCE_ADDRESS)
+    if not hash_sign or digest == address or len(digest) != 64 or not set(digest) <= _DIGEST_CHARS:
+        return None
+    try:
+        if str(UUID(source_id)) != source_id:
+            return None
+    except ValueError:
+        return None
+    return source_id, digest

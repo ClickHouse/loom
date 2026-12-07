@@ -16,6 +16,35 @@ person can attest that a row is true. How the version mirror works is in
 
 ## Operations
 
+### Using retrieved guidance
+
+On a maintained result, `use_guidance.next_step` tells the reader what it can do with
+the served revision. `reasons` lists every applicable reason in precedence order.
+Inspect `source_class`, `lifecycle`, `review`, `freshness.source`, `freshness.code`
+and `dispute` for the underlying facts. The first applicable rule selects the step.
+
+| Evidence                                                                                             | Next step              |
+| ---------------------------------------------------------------------------------------------------- | ---------------------- |
+| Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
+| Visible unresolved dispute                                                                           | `clarify_dispute`      |
+| Changed or missing source, or changed, unresolved or missing code                                    | `recheck_source`       |
+| Pending review or an attestation covering different content                                          | `obtain_review`        |
+| Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
+| Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
+| Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
+
+A person or process attests to a content hash. A missing hash gives `unknown`;
+a successful read showing no verifier gives `none`. Freshness measures the source
+or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
+A reported conflict calls for investigation. When dispute evidence is unavailable,
+`dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
+
+Hosts can validate leads against other sources and follow applicable instructions
+under their own policy. They choose the answer's audience before retrieval and enforce
+the permitted actions. Guidance adds no model call and changes neither publication nor
+procedure matching. Older servers and results without a maintained revision may omit
+the field.
+
 | Operation            | Role   | Answers                                                                                                   |
 | -------------------- | ------ | --------------------------------------------------------------------------------------------------------- |
 | `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                         |
@@ -262,6 +291,8 @@ versions, so it can be undone the same way.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
   `truncated` says to call again.
 - The `embedding_worker` re-embeds reinstated heads.
+- The instant is inclusive to the microsecond: a rollback to the recorded time of a
+  version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
 
 ```bash
@@ -417,6 +448,29 @@ document takes no review until it is written again.
 
 The last column is for a memory. A document has no attestation, so its review records
 the review and nothing else.
+
+A review holds no text, so what a correction request finds wrong goes into a
+[knowledge report](../knowledge.md#knowledge-reports) on the content that was read,
+filed before the review:
+
+```bash
+loom call knowledge.reports.submit namespace=<ns> agent=<agent> kind=incorrect \
+  target_kind=memory target_key=glossary/sla target_version=<version_text> \
+  target_sha256=<content_sha256> problem="The response time is 4 hours, not 8."
+loom call stewardship.review namespace=<ns> target_kind=memory target_key=glossary/sla \
+  agent=<agent> result=correction_requested if_match_sha256=<content_sha256>
+```
+
+`target_version` is the `version_text` and `target_sha256` the `content_sha256` that
+`memory.get` returned. A document's report names `target_doc_id`, the `doc_id` that
+`knowledge.get` returned, and its `revision` as `target_version`. A memory or a document
+written since the read answers 409 and files nothing: read it again, then report and
+review what it says. The same words from the same reporter about the same item return
+the report already filed, in the `state` it is in now: when that is `resolved` or
+`dismissed`, say what is wrong now in other words to file a new one. The review does not
+require a report. The dashboard's review dialog makes both calls in this order, so a
+review it records as `correction_requested` has its report, and a refused report or a
+closed earlier one records no review.
 
 A review needs the writer role on the namespace and a signed-in person: sign in with
 `loom login`, or mint the token with `--user-token`. A service account answers 403.

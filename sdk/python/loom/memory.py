@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
+from loom.ops import UseGuidance
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -460,6 +462,8 @@ class MemorySearchHit:
     # hidden `duplicate` row, that row's memory_key; None otherwise.
     resolved_from: str | None = None
     version: int = 0
+    # The exact decimal revision, when the server sent one; "" otherwise.
+    version_text: str = field(default="", kw_only=True)
     # Ingest time (ISO); "" when unknown.
     created_at: str = ""
     # Provenance class (asserted | extracted | observed | derived | imported |
@@ -467,6 +471,7 @@ class MemorySearchHit:
     source_class: str = ""
     source_resource_id: str = ""
     verified: bool = False
+    use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -664,10 +669,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         version=int(r.get("version") or 0),
+        version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
         source_class=str(r.get("source_class") or ""),
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
+        use_guidance=r.get("use_guidance"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -1377,8 +1384,11 @@ class MemoryClient:
         """Read per-query recall telemetry (loom.search_trace_log) for this
         namespace — query, returned keys+scores, abstain/risk, latency — to
         correlate recalled memories with downstream outcomes over the wire.
-        Requires LOOM_SEARCH_TRACE_LOG_ENABLED on the server. Returns
-        {"rows": [...]}.
+        Rows are recorded only with LOOM_SEARCH_TRACE_LOG_ENABLED on the
+        server. Returns {"rows": [...], "empty_reason": str}: when `rows` is
+        empty, `empty_reason` is "log_off" (the server does not record
+        searches), "own_rows_only" (you are not an admin of the namespace, so
+        only your own searches are listed) or "" (nothing matched).
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,

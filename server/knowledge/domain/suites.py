@@ -22,8 +22,13 @@ MAX_SUITES = 200  # not a setting: the list op and the overlap check read every 
 # Distinct namespaces the origins of one revision name: a read checks the caller's role
 # on each.
 MAX_ORIGIN_NAMESPACES = 16  # not a setting: the bound on a read's role checks
-# Case ids the server issues start with this; a publish cannot introduce one.
+# Case ids the server issues for drafts start with this; a publish introduces one only
+# by taking a pending draft.
 DRAFT_PREFIX = "draft-"
+# Pending drafts a suite holds before `add_draft` is refused. The check and the insert
+# are two statements under no claim, so drafts filed at once pass it by at most the
+# write bucket's burst.
+MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in one answer
 
 
 def selection(values: Iterable[str]) -> list[str]:
@@ -32,24 +37,57 @@ def selection(values: Iterable[str]) -> list[str]:
     return sorted(set(values))
 
 
+def requirement_change(
+    was: bool,
+    required: bool,
+    keys: tuple[Sequence[str], Sequence[str]],
+    prefixes: tuple[Sequence[str], Sequence[str]],
+    case_ids: tuple[Sequence[str], Sequence[str]],
+) -> dict[str, Any] | None:
+    """What a publish records about its suite's requirement, None when it records
+    nothing. `was` and `required` are the requirement before and after; each of `keys`,
+    `prefixes` and `case_ids` is the current revision's list and the next one's. A record
+    is due when the requirement changes, and when a required suite loses a key, a prefix
+    or a case: each lets through a proposal the suite held. It names the keys and the
+    prefixes and counts the cases: a case id can say what its case checks, and every
+    reader of the namespace reads the audit log."""
+    gone = [sorted(set(before) - set(after)) for before, after in (keys, prefixes, case_ids)]
+    if required == was and not (was and any(gone)):
+        return None
+    return {
+        "required_before": was,
+        "required": required,
+        "keys_removed": gone[0],
+        "prefixes_removed": gone[1],
+        "cases_removed": len(gone[2]),
+    }
+
+
+def check_case(case: Case, label: str) -> None:
+    """Refuse a case no revision may hold, naming it by `label` and the field: the rules
+    between a case's kind and its fields, the same for a published case and a draft."""
+    kind = case["kind"]
+    if kind == "expect" and not case["expectation"].strip():
+        raise ValidationError(f"{label}: kind 'expect' needs `expectation`")
+    if kind == "must_not_state" and not case["withdrawn"].strip():
+        raise ValidationError(f"{label}: kind 'must_not_state' needs `withdrawn`")
+    if kind != "must_not_state" and case["withdrawn"]:
+        raise ValidationError(
+            f"{label}: `withdrawn` belongs to kind 'must_not_state', not {kind!r}"
+        )
+
+
 def check_document(
     expected_revision: int, keys: Sequence[str], prefixes: Sequence[str], cases: Sequence[Case]
 ) -> None:
     """Refuse a document no revision may hold, naming the case id and the field."""
     seen: set[str] = set()
     for case in cases:
-        case_id, kind = case["case_id"], case["kind"]
+        case_id = case["case_id"]
         if case_id in seen:
             raise ValidationError(f"case {case_id!r}: `case_id` appears twice in `cases`")
         seen.add(case_id)
-        if kind == "expect" and not case["expectation"].strip():
-            raise ValidationError(f"case {case_id!r}: kind 'expect' needs `expectation`")
-        if kind == "must_not_state" and not case["withdrawn"].strip():
-            raise ValidationError(f"case {case_id!r}: kind 'must_not_state' needs `withdrawn`")
-        if kind != "must_not_state" and case["withdrawn"]:
-            raise ValidationError(
-                f"case {case_id!r}: `withdrawn` belongs to kind 'must_not_state', not {kind!r}"
-            )
+        check_case(case, f"case {case_id!r}")
     covers = bool(keys or prefixes)
     if not covers and expected_revision == 0:
         raise ValidationError(
@@ -64,12 +102,21 @@ def _pair(origin: dict[str, Any]) -> tuple[str, str]:
     return str(origin["namespace"]), str(origin["run_id"])
 
 
-def with_stored_origins(cases: Sequence[Case], head_cases: Sequence[Case]) -> list[Case]:
+def stored_origin(origin: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """An origin as it is stored: each run once, sorted."""
+    pairs = sorted({_pair(o) for o in origin})
+    return [{"namespace": ns, "run_id": run_id} for ns, run_id in pairs]
+
+
+def with_stored_origins(
+    cases: Sequence[Case], head_cases: Sequence[Case], drafts: Sequence[Case] = ()
+) -> list[Case]:
     """The cases as the next revision stores them, sorted by id. A case the head holds
-    keeps the origin it was stored with: an entry the body leaves out stays, and one the
-    stored origin lacks is refused. A new case takes the body's origin, and its id
-    cannot take the prefix kept for ids the server issues."""
-    stored = {case["case_id"]: case["origin"] for case in head_cases}
+    keeps the origin it was stored with, and a case that takes the id of one of `drafts`
+    (pending drafts of the suite) keeps the origin its drafter stored: an entry the body
+    leaves out stays, and one the stored origin lacks is refused. Any other new case
+    takes the body's origin, and its id cannot take the prefix kept for drafts."""
+    stored = {case["case_id"]: case["origin"] for case in (*drafts, *head_cases)}
     out: list[Case] = []
     for case in sorted(cases, key=lambda case: str(case["case_id"])):
         case_id = case["case_id"]
@@ -77,15 +124,14 @@ def with_stored_origins(cases: Sequence[Case], head_cases: Sequence[Case]) -> li
         if kept is None:
             if case_id.startswith(DRAFT_PREFIX):
                 raise ValidationError(
-                    f"case {case_id!r}: a new `case_id` cannot start with {DRAFT_PREFIX!r}, "
-                    "which is kept for ids the server issues"
+                    f"case {case_id!r}: a new `case_id` cannot start with {DRAFT_PREFIX!r} "
+                    "unless it is the id of a pending draft of this suite"
                 )
-            pairs = sorted({_pair(o) for o in case["origin"]})
-            kept = [{"namespace": ns, "run_id": run_id} for ns, run_id in pairs]
+            kept = stored_origin(case["origin"])
         elif not {_pair(o) for o in case["origin"]} <= {_pair(o) for o in kept}:
             raise ValidationError(
-                f"case {case_id!r}: `origin` is set when a case is first published and "
-                "takes no new entry"
+                f"case {case_id!r}: `origin` is set when a case is drafted or first "
+                "published and takes no new entry"
             )
         out.append({**case, "origin": kept})
     return out
@@ -100,17 +146,31 @@ def check_origin_namespaces(cases: Sequence[Case]) -> None:
         )
 
 
+def _compact(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 def canonical(cases: Sequence[Case]) -> str:
     """The cases as stored: JSON sorted by case id, with sorted keys and no spaces, so
     one set of cases has one text."""
-    ordered = sorted(cases, key=lambda case: str(case["case_id"]))
-    return json.dumps(ordered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _compact(sorted(cases, key=lambda case: str(case["case_id"])))
+
+
+def canonical_case(case: Case) -> str:
+    """One case as a draft row stores it: JSON with sorted keys and no spaces."""
+    return _compact(case)
 
 
 def parse_cases(document: str) -> list[Case]:
     """The cases of a stored revision."""
     cases: list[Case] = json.loads(document)
     return cases
+
+
+def parse_case(content: str) -> Case:
+    """The case of a stored draft."""
+    case: Case = json.loads(content)
+    return case
 
 
 def kind_counts(kinds: Iterable[str]) -> dict[str, int]:

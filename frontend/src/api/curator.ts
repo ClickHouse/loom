@@ -67,7 +67,8 @@ export interface CuratorLastPass {
 export interface CuratorSetup {
   code: string;
   title: string;
-  /** `pass`, or `opinions` for what the model's opinions need as well. */
+  /** `pass`, `opinions` for what the model's opinions need as well, or `drafts` for what a
+   *  repeated question needs to be counted as draftable. */
   needed_for: string;
   met: boolean;
   /** The role that can change it: `operator`, `org_admin` or `namespace_admin`. */

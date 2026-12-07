@@ -194,6 +194,7 @@ export async function whoami(asToken?: string): Promise<WhoAmI> {
 }
 
 export interface MemoryListEntry {
+  version_text?: string;
   memory_key: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
   confidence: number;
@@ -212,6 +213,8 @@ export interface MemoryListEntry {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  // The namespace a ranked preview was read in, when it is not the page's.
+  namespace?: string;
   value?: unknown;
   // Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
   source_trace?: string;
@@ -235,6 +238,9 @@ export type VerificationState = "human" | "process" | "stale" | "none";
 export interface MemoryListResponse {
   entries: MemoryListEntry[];
   truncated: boolean;
+  // Rows the page read from `offset` before the server dropped any: the next offset is
+  // `offset + rows_read`, not `offset + entries.length`.
+  rows_read?: number;
   // Total rows in this namespace scope, ignoring the page `limit`. Lets the
   // UI show "N of TOTAL" instead of "N of <page cap>".
   total: number;
@@ -457,6 +463,9 @@ export interface MemoryDetail {
   memory_type: string | null;
   confidence: number | null;
   version: number | null;
+  /** `version` as decimal text, exact where the number is rounded: a version is a
+   *  nanosecond timestamp above 2^53. */
+  version_text?: string | null;
   pinned: boolean;
   created_at: string | null;
   updated_at?: string | null;

@@ -141,7 +141,17 @@ To change a pinned value, call `memory.update` (keeps the pin) or `memory.pin` (
 | `conflicts.allowlist_list`   | viewer | Pairs marked as known-distinct.                                                          |
 | `conflicts.allowlist_remove` | admin  | Remove a pair; it is flagged again on later writes.                                      |
 
-These are HTTP, SDK (`agent.conflicts.*`) and dashboard operations, not MCP tools.
+All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
+and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
+`conflicts.list`, and every other toolset except `assistant` reaches them through
+`loom_op`.
+
+`conflicts.resolve` needs `admin`, with one exception: an agent of a workload trust
+settles the conflicts of its own namespace. It holds that namespace's owner grant, its
+token names the namespace as a writer's, and nobody may be at a dashboard for it. The
+exception holds while the owner grant is live. It reaches no namespace the agent was
+lent or granted, no restricted namespace and no other admin operation
+([bots and CI](../../operations/sso.md#bots-and-ci)).
 
 `conflicts.resolve(memory_id, decision)`:
 
@@ -151,8 +161,44 @@ These are HTTP, SDK (`agent.conflicts.*`) and dashboard operations, not MCP tool
 | `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                           |
 | `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`). |
 
-`reason` and `resolved_by` go to the audit trail. A resolve's tombstones are ordinary
-tombstones: `memory.restore` revives them within 14 days.
+`reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
+`allow` is recorded under the caller's token: the pair's `allowed_by` is the token's
+actor, and a `resolved_by` in the request is ignored and named in `ignored_args`. A
+resolve's tombstones are ordinary tombstones: `memory.restore` revives them within 14
+days. A locked memory is never tombstoned: a `revise` or `contract` that would tombstone
+one answers 423 `LOCKED` and changes nothing, and `allow` still settles the pair.
+
+A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
+a proposal awaiting review, it answers `resolved: false` and changes nothing. Of the
+peers it writes the flagged ones only. A row keeps its `conflict_with` once its conflict
+is settled, so a peer settled earlier, revised since or still a proposal is neither
+tombstoned nor returned to `active`; `allow` still puts its pair on the allowlist. With
+`peer_id` the peer named must be flagged too, or the answer is `resolved: false`. The
+one exception is an `allow` that names a peer the row does not list in `conflict_with`,
+described below.
+
+The rows a resolve changes go in one insert, committed over the rows as the resolve read
+them. A change another call makes in between refuses it, and no row is written: the
+answer is `resolved: false` when a row no longer awaits a decision, 423 `LOCKED` when a
+row it would tombstone was locked, and 503 `ADMISSION_CONTENDED` when the change lands
+as the insert is committed. A refused resolve changes no memory and allowlists no pair,
+and a 503 can be retried as it is.
+
+`allow` writes its pairs once that insert is accepted. When the allowlist write fails,
+the call answers the error with the rows `active` and no pair: a retry answers
+`resolved: false`, and the next write that conflicts flags the rows again.
+
+An `allow` whose `peer_id` names a memory the row does not list in `conflict_with`
+settles no conflict. It is a decision that two definitions of one name both apply
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)),
+and it needs `admin` on the namespace from the token itself: an agent of a workload
+trust gets `resolved: false` for it on its own namespace, and nothing is recorded. It
+takes the two definitions' content hashes as `approved_sha256` and
+`peer_approved_sha256`, records the pair with both hashes and changes no row's status,
+or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definitions of
+the whole namespace that share a name and differ, or when no `reason` is given, and 409
+`PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
+while settling a conflict holds no hash and allows no definition dispute.
 
 ```python
 from loom import Agent
@@ -351,11 +397,14 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.dedup_resolve`             | admin  | `keep_canonical`, `keep_duplicate` or `keep_both` for one pair, named by the `canonical_id` and `duplicate_id` that `memory.dedup_list` returns; `confirm_canonical_key` repeats the canonical row's key. |
 | `memory.dedup_collapse`            | writer | Every pair of a namespace (or key `prefix`) onto its canonical; no LLM; `dry_run` by default.                                                                                                             |
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
-| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` to preview.                                                                                                                      |
+| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
+A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
+consolidation run. A merging call asks the model again, so its merges can differ from the
+preview.
 
 ## Refusal: the blacklist
 
@@ -455,9 +504,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 
@@ -479,17 +535,25 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 ## Limits
 
-- **A conflict is a flag, not a refusal.** Both rows are served until resolved. A reader
-  should prefer the later `valid_at`, or ask.
+- **A conflict is a flag, not a refusal.** Both rows are served until resolved, inside the
+  search's bound on the rows of one key (`LOOM_MEMORY_SEARCH_PER_KEY_CAP`): of a key with
+  more ranked rows than the bound, the best-ranked keep their places and, with a bound
+  above 1, the newest row the search ranked takes the last of them when rank alone leaves
+  it out. A place past `top_k`, and the key's other rows, are on later
+  [pages](./search-and-ask.md#paging). A reader should prefer the later `valid_at`, or
+  ask.
 - **Standing compares sources, not truth.** A true correction from a lower-standing
-  source waits for review beside the row it corrects. When two `active` rows state one
-  attribute with two values, `memory.ask` answers from the later-written row whatever
-  their sources; a flagged pair is left as it is.
+  source waits for review beside the row it corrects. When the rows `memory.ask` read
+  hold two `active` fact rows that state one single-valued attribute of one subject in
+  the same words with two short values, it answers from the later-written row whatever
+  their sources. A row the read did not serve takes no part, and a flagged pair is left
+  as it is.
 - **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
-- **`conflicts.resolve` is admin.** A writer settles its own contradiction with
-  `memory.update` on the peer the `next` hint names.
+- **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
+  namespace. Any other writer settles its own contradiction with `memory.update` on the
+  peer the `next` hint names.
 - **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
   `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
   stored JSON text, so a non-ASCII character, a quote or a line break in the value is

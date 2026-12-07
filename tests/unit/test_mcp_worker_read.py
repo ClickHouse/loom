@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app import mcp_worker_protected
 from server.knowledge.app.mcp_worker_authority import RequestedResource
-from server.knowledge.app.mcp_worker_live import display_link, read_selected_live
+from server.knowledge.app.mcp_worker_live import read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
@@ -24,6 +24,7 @@ from server.knowledge.app.mcp_worker_read import (
     live_grant_seconds,
 )
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from server.knowledge.domain.source_fields import display_link
 
 
 def _json_response(body: dict) -> httpx.Response:

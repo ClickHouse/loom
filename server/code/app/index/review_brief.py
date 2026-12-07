@@ -20,16 +20,18 @@ tokens, truncated}`:
 
 - `paths` — the class of every changed path and whether
                 the change is test-only;
-- `symbols`   — the functions the hunks touch, with hop-1 call sites and
+- `symbols`   — the definitions the hunks touch, with hop-1 call sites and
                 weekly fan-in; the wiring the PR adds that nothing but a registry
                 or its own class reaches (`WIRING_KINDS`) is a count per kind in
                 `collapsed`, not a row, and is claimed like any other row;
-- `tests`     — a coverage claim per touched function and setting, with the
-                claim's strongest evidence tier and only the tests of that tier,
-                and the test file this PR's fingerprint belongs in;
+- `tests`     — the first tests code.test_gate lists for the diff, one per test
+                with the reason it is there and how many were left out; a coverage
+                claim per touched definition and setting, with the claim's strongest
+                evidence tier and only the tests of that tier; and the test file this
+                PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
-- `history`   — each touched function's regression record;
+- `history`   — each touched definition's regression record;
 - `blame`     — the merged PRs that last touched the lines this PR deleted
                 at the parent of the merge commit;
 - `qa`        — the tracker record at the PR and its symbols, when bound;
@@ -73,10 +75,13 @@ from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
 
-# The payload's shape. A stored brief is served as it was built, and one of a lower
-# version does not record its fan-out caps or the reads that raised, so its verdict
-# cannot settle (`brief_verdict`).
-PAYLOAD_VERSION = 2
+# The version of the rules a brief is built and answered by. Bump it in the change that
+# alters what a build stores (a section, a row field, a cap, a cause) or what
+# `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
+# builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
+# a brief of this version by its own rules, so a new cause ships its reading there first
+# (rolling-upgrades rule 103).
+PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -128,10 +133,13 @@ MAX_HISTORY_SYMBOLS = 6
 MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
-MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
-# The changed files the brief's impact read seeds from.
-# not a setting: CodeImpactInput.files' max_length
-IMPACT_SEED_FILES = 50
+MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's cap
+# The changed files the brief's impact and test-gate reads seed from.
+# not a setting: CodeImpactInput.files' and CodeTestGateInput.files' max_length
+SEED_FILES = 50
+# The rows of code.test_gate the tests to run first are picked from.
+# not a setting: CodeTestGateInput.limit's maximum
+GATE_ROWS = 200
 # The paths section stores the first this many changed paths as rows (impact's
 # `paths_seen` cut); `rows_total` counts them all, and its verdict and causes read all.
 # not a setting: it bounds a stored row list
@@ -550,8 +558,8 @@ def section(
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
     """One section. `failed` names the reads of it that raised (`failure_cause`), which are
-    among its `causes` too unless no verdict rests on the read (`code.test_home`); the key
-    rides only when there are any."""
+    among its `causes` too unless no verdict rests on the read (`code.test_home`,
+    `code.test_gate`); the key rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -587,9 +595,9 @@ def refused(exc: BaseException) -> bool:
 
 
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
-    """`<section>:<read>` for each read of the brief's sections that raised (a section's
-    `failed`). A brief with any is served and not stored, so the next read builds it
-    again."""
+    """`<section>:<read>` for each read of the brief's sections that raised or that a
+    later build may make (a section's `failed`). A brief with any is served and not
+    stored, so the next read builds it again."""
     return [
         f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
     ]
@@ -676,8 +684,8 @@ BriefVerdict = Literal[
 ]
 BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 # The causes a build adds when a fan-out cap, or a request the op refuses (`refused`),
-# left subjects out: `not_claimed:<n>` on `tests` (touched functions and settings no
-# coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
+# left subjects out: `not_claimed:<n>` on `tests` (touched definitions and settings no
+# coverage claim was read for), `not_read:<n>` on `symbols` (touched definitions past
 # `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
@@ -711,21 +719,21 @@ def brief_verdict(
 ) -> tuple[BriefVerdict, list[str]]:
     """(verdict, causes) of a brief over every section it holds, served or not, in order:
 
-    - `gaps`: a touched function or setting is uncovered, a touched function has a
+    - `gaps`: a touched definition or setting is uncovered, a touched definition has a
       regression record, a setting CI randomizes, or a design decision to read against
       the diff (`rationale` says `check`); the causes name each, as the `decisions`
       key that holds it or `rationale_check`;
     - `unsettled`, when what the brief is of was not read in full: no changed path
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
-      or was cut (`symbols:not_read:<n>`), a changed source line in no function it
-      holds (`symbols:unmapped_changes`), a changed source file whose new side was not
-      read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
-      mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
-      (`symbols:ungraphed:<n>`), a changed file whose row records an index error
+      or was cut (`symbols:not_read:<n>`), a changed source line in no function and
+      placed on no definition (`symbols:unmapped_changes`), a changed source file whose
+      new side was not read to place the lines the diff adds (`symbols:new_side_unread`),
+      whose lines are mapped onto rows of another commit (`symbols:drifted:<n>`) or that
+      has no row (`symbols:ungraphed:<n>`), a changed file whose row records an index error
       (`symbols:index_error:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
-      payload `version`, which records no cap or failed read (`brief:v<n>`);
+      payload `version`, built by rules that have changed since (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full, did not decide or rests on a
@@ -854,6 +862,24 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
         return WIRING_CONSTRUCTOR
     return WIRING_ONE_LINE if lines == 1 else ""
+
+
+def deleted_paths(diff: str) -> set[str]:
+    """The paths of the files a git diff deletes or moves away: a `+++ /dev/null` side
+    (`whole_files`), a `deleted file mode` line for a deletion git prints with no sides (a
+    binary or an empty file), or a rename's `rename from` path."""
+    marked: set[str] = set()
+    header = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            header = line
+        elif line.startswith("deleted file mode") and header:
+            marked.add(_git_header_paths(header)[0])
+        elif line.startswith("rename from "):
+            marked.add(line[len("rename from ") :])
+    marked.discard("")
+    return marked | set(whole_files(diff))
 
 
 def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
@@ -1191,7 +1217,7 @@ __all__ = [
     "DRIFTED",
     "EMPTY",
     "FAILED",
-    "IMPACT_SEED_FILES",
+    "GATE_ROWS",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",
@@ -1202,6 +1228,7 @@ __all__ = [
     "RATIONALE",
     "RESTRICTED",
     "SECTION_ORDER",
+    "SEED_FILES",
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
@@ -1217,6 +1244,7 @@ __all__ = [
     "checked_names",
     "class_member",
     "decisions_of",
+    "deleted_paths",
     "deleted_ranges",
     "failed_reads",
     "failure_cause",

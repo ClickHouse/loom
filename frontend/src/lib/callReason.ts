@@ -51,11 +51,12 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's four reads.
+  // The Assistant page's five reads.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
+  "namespace.worklist": "viewer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -100,6 +101,7 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.list": "viewer",
   "skill.get": "viewer",
   "skill.check": "viewer",
+  "skill.usage": "viewer",
   // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",
@@ -135,6 +137,8 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.set": "writer",
   "memory.update_by_id": "writer",
   "memory.delete": "writer",
+  // The Memories list's Delete tombstones the listed revision of the row's own writer.
+  "memory.delete_version": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
@@ -148,13 +152,14 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.get": "admin",
   "skill.save": "writer",
   "skill.delete": "admin",
-  "skill.decide": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
-  // an admin assigns from it; the review dialog records a writer's review.
+  // an admin assigns from it; the review dialog records a writer's review, and files a
+  // correction request's words as a report first.
   "stewardship.list": "viewer",
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
   "stewardship.review": "writer",
+  "knowledge.reports.submit": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.

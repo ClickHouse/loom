@@ -224,7 +224,7 @@ class ReviewsMixin(CodeRepoBase):
         return await self._ch.query_one(
             f"""
             SELECT pr_number, merge_sha, payload, sections, built_at, indexed_commit,
-                   tokens, build_ms
+                   tokens, build_ms, version
             FROM loom.code_review_briefs FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL{clauses}

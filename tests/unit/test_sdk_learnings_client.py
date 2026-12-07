@@ -37,3 +37,16 @@ async def test_review_sends_destination_only_when_given() -> None:
     assert op == "/v1/learnings.review"
     assert "destination" not in unset
     assert given["destination"] == "memory"
+
+
+@pytest.mark.asyncio
+async def test_review_sends_the_approved_hash_only_when_given() -> None:
+    """Fails when the helper drops the hash a draft is accepted by, or sends an empty
+    one for every other candidate."""
+    ag = _Agent()
+    c = LearningsClient(ag)  # type: ignore[arg-type]
+    await c.review("cid-1", "promote")
+    await c.review("cid-1", "promote", approved_sha256="a" * 64)
+    (_, unset), (_, given) = ag.transport.calls
+    assert "approved_sha256" not in unset
+    assert given["approved_sha256"] == "a" * 64

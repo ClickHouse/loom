@@ -53,22 +53,26 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedHasAutoResolved } from "../../lib/sharedReads";
+import { sharedHasAutoResolved, sharedSkillDraftCount } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import { PageContainer } from "../../layout/PageContainer";
 
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
+// The Skills tab's code loads the same way, with the Skills page's client it lists through.
+const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
 
 /**
- * Review queue — the memory decisions waiting for a person, one sub-tab each:
+ * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
  *   - Conflicts:   pairs of memories that disagree on a value
  *   - Learnings:   facts the extractor proposed for promotion
  *   - Auto-resolved: memories Loom retired on its own (`memory.auto_supersede`), each
  *                    with an Undo (`memory.restore`)
  *   - Exceptions:  allowlist of pairs we've explicitly said may coexist
  *   - Proposals:   facts on trial, accepted or rejected by hand
+ *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
+ *                  decided (admin only; every other role sees what it needs)
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
  *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
@@ -87,6 +91,7 @@ type QueueTab =
   | "auto"
   | "exceptions"
   | "proposals"
+  | "skills"
   | "duplicates"
   | "definitions"
   | "stewardship"
@@ -98,6 +103,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   auto: "Auto-resolved",
   exceptions: "Exceptions",
   proposals: "Proposals",
+  skills: "Skills",
   duplicates: "Duplicates",
   definitions: "Definitions",
   stewardship: "Stewardship",
@@ -120,8 +126,8 @@ export function ReviewQueue() {
   const identity = useIdentity();
   // Probe whether the two niche sub-tabs (Learnings, Exceptions) have
   // any content before showing them. Learnings is empty by default in
-  // single-user / dev mode. Exceptions only populates as a side-effect
-  // of resolving conflicts. Hiding empty sub-tabs until they have
+  // single-user / dev mode. Exceptions fills only when an admin allows a
+  // pair, of conflicting memories or of definitions. Hiding empty sub-tabs until they have
   // content reduces noise; they reappear automatically.
   // The probe's answers seed the panels, so opening a tab does not ask the same question
   // a second time.
@@ -163,19 +169,44 @@ export function ReviewQueue() {
   // Shown to every role. One below admin sees what the shared list needs, and the list is
   // not read; the panel reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
+  // A role that decides on a skill draft: the first count asks how many wait only for it.
+  const decidesSkills = canCall("skill.decide", role, whoami);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
   // The page's first count of a namespace moves it to Proposals when proposals wait and no
-  // conflict is open, unless a tab was asked for or picked first; that move writes nothing
-  // to the address. Later counts leave the tab alone, and a count a decision overtook
-  // (null) keeps Conflicts, where that decision was made.
+  // conflict is open, and to Skills when neither does and a skill draft waits, unless a tab
+  // was asked for or picked first; that move writes nothing to the address. Later counts
+  // leave the tab alone, and a count a decision overtook (null) keeps Conflicts, where that
+  // decision was made.
   const settled = useRef(asked !== null);
-  const settle = useCallback((r: ReviewCounts | null) => {
-    if (settled.current) return;
-    settled.current = true;
-    if (r && r.total === 0 && (r.proposals ?? 0) > 0) setTab("proposals");
-  }, []);
+  // Counts each pick, each address that names a tab and each namespace switch.
+  const picks = useRef(0);
+  // The first count of `scope` found no open conflict and no proposal, `picks` picks in.
+  const [quiet, setQuiet] = useState<{ scope: string; picks: number } | null>(null);
+  const settle = useCallback(
+    (r: ReviewCounts | null) => {
+      if (settled.current) return;
+      settled.current = true;
+      if (!r || r.total !== 0) return;
+      if ((r.proposals ?? 0) > 0) setTab("proposals");
+      else setQuiet({ scope: scopeKey, picks: picks.current });
+    },
+    [scopeKey],
+  );
+  useAbortableEffect(
+    (_signal, live) => {
+      if (quiet?.scope !== scopeKey || !decidesSkills) return;
+      // The number the sidebar's badge reads, so the page and the sidebar share one read.
+      sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace })
+        .then((waiting) => {
+          // A tab picked while the count was out stays.
+          if (live() && waiting && picks.current === quiet.picks) setTab("skills");
+        })
+        .catch(() => {});
+    },
+    [quiet, scopeKey, decidesSkills],
+  );
   // A link or browser history can change the tab without remounting the page. An address
   // that asks for none leaves the tab as it is.
   const navSeq = useStore((s) => s.navSeq);
@@ -186,6 +217,7 @@ export function ReviewQueue() {
       const next = readTab();
       if (!next) return;
       settled.current = true;
+      picks.current += 1;
       setTab(next);
     };
     sync();
@@ -198,6 +230,7 @@ export function ReviewQueue() {
     auto: showAuto,
     exceptions: hasExceptions,
     proposals: true,
+    skills: true,
     duplicates: true,
     definitions: true,
     stewardship: true,
@@ -210,6 +243,7 @@ export function ReviewQueue() {
     auto: !roleKnown || (autoReadable && probedAuto?.scope !== scopeKey),
     exceptions: probedExceptions === null,
     proposals: false,
+    skills: false,
     duplicates: false,
     definitions: false,
     stewardship: false,
@@ -245,6 +279,7 @@ export function ReviewQueue() {
       if (tabScope.current !== scopeKey) {
         tabScope.current = scopeKey;
         settled.current = false;
+        picks.current += 1;
         setTab("conflicts");
         setViewParam("tab", null);
         setAutoOpened(false);
@@ -256,15 +291,25 @@ export function ReviewQueue() {
         .catch(() => {
           if (live()) setProbedLearnings([]);
         });
+    },
+    [identity.org, identity.namespace],
+  );
+  // Counts the pairs an admin allowed on this page, on the Conflicts tab or the Definitions
+  // tab: each one probes the exceptions again, so the first shows the Exceptions tab.
+  const [allowed, setAllowed] = useState(0);
+  const onAllowed = useCallback(() => setAllowed((n) => n + 1), []);
+  useAbortableEffect(
+    (signal, live) => {
       listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((r) => {
           if (live()) setProbedExceptions(r.rows || []);
         })
         .catch(() => {
-          if (live()) setProbedExceptions([]);
+          // A probe after a decision that fails keeps what the one before it found.
+          if (live()) setProbedExceptions((held) => held ?? []);
         });
     },
-    [identity.org, identity.namespace],
+    [identity.org, identity.namespace, allowed],
   );
   useAbortableEffect(
     (_signal, live) => {
@@ -299,6 +344,7 @@ export function ReviewQueue() {
         value={shown}
         onValueChange={(t) => {
           settled.current = true;
+          picks.current += 1;
           setTab(t as QueueTab);
           // Every pick is written, Conflicts too: a reload keeps it over what the count says.
           setViewParam("tab", t);
@@ -328,6 +374,9 @@ export function ReviewQueue() {
           <TabTrigger value="proposals" icon="question">
             {QUEUE_TABS.proposals}
           </TabTrigger>
+          <TabTrigger value="skills" icon="puzzle-piece">
+            {QUEUE_TABS.skills}
+          </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}
           </TabTrigger>
@@ -342,7 +391,7 @@ export function ReviewQueue() {
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
-          <ConflictsPanel onCount={settle} />
+          <ConflictsPanel onCount={settle} onAllowed={onAllowed} />
         </Tabs.Content>
         {hasLearnings && (
           <Tabs.Content value="learnings">
@@ -381,13 +430,21 @@ export function ReviewQueue() {
             <ProposalsPanel key={scopeKey} />
           )}
         </Tabs.Content>
+        <Tabs.Content value="skills">
+          {/* Keyed by namespace: another namespace's drafts are a new panel. Shown to every
+              role: the panel lists for a role that decides on a draft, and tells any other
+              what it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading skill drafts" />}>
+            <SkillDraftsPanel key={scopeKey} />
+          </Suspense>
+        </Tabs.Content>
         <Tabs.Content value="duplicates">
           {duplicatesReason ? <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p> : <DuplicatesPanel />}
         </Tabs.Content>
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} />
+          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} onAllowed={onAllowed} />
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
@@ -412,7 +469,14 @@ export function ReviewQueue() {
 
 const CONFLICT_PAGE = 50;
 
-function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void }) {
+function ConflictsPanel({
+  onCount,
+  onAllowed,
+}: {
+  onCount: (r: ReviewCounts | null) => void;
+  /** Hears of each resolved Allow both: the pair is an exception now. */
+  onAllowed: () => void;
+}) {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
@@ -605,6 +669,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         return;
       }
       toast("Resolved", "ok");
+      if (decision === "allow") onAllowed();
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
       // made active) leave every list, on any visit; ids are org-wide, so no other queue
       // loses a row. Each is remembered at the version on screen, so a later re-flag shows.
@@ -1431,9 +1496,9 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
     if (removeReason) return;
     if (
       !(await confirmAction({
-        title: "Remove this allowlist entry?",
+        title: "Remove this exception?",
         message:
-          "The pair will conflict again on the next write — you'll have to resolve them again from the review queue.",
+          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
         confirmLabel: "Remove",
         danger: true,
       }))
@@ -1457,7 +1522,7 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="Pairs you explicitly said may coexist. Fills only as a side-effect of clicking 'Allow both' when resolving a conflict — there's nothing for you to add proactively."
+        description="Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ."
       />
     );
   }

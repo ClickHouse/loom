@@ -3,6 +3,10 @@
 // skill: a save of a draft, a delete and a decision.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { WAITING_DRAFTS } from "./skillDrafts";
+
+// The badge's count of the drafts that wait, which the boot chunk holds.
+export { countSkillDrafts } from "./skillDrafts";
 
 // ===== Skills =====
 
@@ -15,8 +19,11 @@ export type SkillState = "published" | "unpublished" | "archived";
 export interface SkillOpenDraft {
   revision: number;
   content_sha256: string;
-  /** Who saved it; empty when sign-in is off. */
+  /** Who saved it, as `human:<subject>` or, for a service account's token,
+   *  `process:<subject>`; empty when sign-in is off. */
   author: string;
+  /** The class the save recorded: `asserted`, or the downgrade its writer declared. */
+  source_class?: string;
   saved_at: string | null;
 }
 
@@ -85,6 +92,19 @@ export async function listSkills(
       query: opts.query ?? "",
       ...(opts.limit ? { limit: opts.limit } : {}),
     },
+    opts.signal,
+  );
+}
+
+/** One page of the skills of `id.namespace` whose draft waits for review: the read
+ *  `countSkillDrafts` counts, with its rows. `cursor` is the previous page's `next_cursor`. */
+export async function listSkillDrafts(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { cursor?: string } & RequestOpts = {},
+): Promise<SkillListResponse> {
+  return post<SkillListResponse>(
+    "/v1/skill.list",
+    { org: id.org, namespace: id.namespace, ...WAITING_DRAFTS, ...(opts.cursor ? { cursor: opts.cursor } : {}) },
     opts.signal,
   );
 }
@@ -391,6 +411,82 @@ export async function decideSkill(
   return post<SkillDecideResponse>(
     "/v1/skill.decide",
     { org: id.org, namespace: id.namespace, name, decision: decision.decision, ...fields },
+    opts.signal,
+  );
+}
+
+/** The fetches of one revision that is or was published. Each count is a lower bound. */
+export interface SkillFetches {
+  revision: number;
+  content_sha256: string;
+  sessions: number;
+  /** How many principals fetched it. */
+  subjects: number;
+  /** Null when only inspectors read the revision. */
+  last_at: string | null;
+  /** Reads by the dashboard, the assistant and the command line's inspection: looks,
+   *  counted in neither `sessions` nor `subjects`. */
+  inspector_fetches: number;
+}
+
+/** One principal's reads of one revision over one transport, under one consumer. */
+export interface SkillFetchSubject {
+  subject: string;
+  revision: number;
+  /** `mcp` or `http`. */
+  transport: string;
+  consumer: string;
+  first_at: string;
+  last_at: string;
+}
+
+export interface SkillUsage {
+  namespace: string;
+  name: string;
+  published_revision: number;
+  published_at: string | null;
+  /** One entry for each revision fetched in the window, highest revision first. */
+  fetches: SkillFetches[];
+  /** What needs attention: `draft_waiting`, `unknown_operation`, or a code a later build
+   *  answers. */
+  stale: string[];
+  /** The counts in the server's words. */
+  statement: string;
+  /** Who read each revision; answered only to a read that asked `bySubject`. */
+  subjects?: SkillFetchSubject[];
+}
+
+export interface SkillUsageResponse {
+  window_days: number;
+  /** What every count means and what the report cannot see, in the server's words. */
+  statement: string;
+  skills: SkillUsage[];
+}
+
+export interface SkillUsageOpts {
+  /** Report this skill alone. */
+  name?: string;
+  /** How many days back fetches are counted; the server's default without one. */
+  days?: number;
+  /** Also answer who fetched each revision: an administrator's read. */
+  bySubject?: boolean;
+}
+
+/** POST /v1/skill.usage: which revisions of the skills of `id.namespace` were fetched, and
+ *  which skills are stale. */
+export async function skillUsage(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: SkillUsageOpts & RequestOpts = {},
+): Promise<SkillUsageResponse> {
+  return post<SkillUsageResponse>(
+    "/v1/skill.usage",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      ...(opts.name ? { name: opts.name } : {}),
+      ...(opts.days ? { days: opts.days } : {}),
+      ...(opts.bySubject ? { by_subject: true } : {}),
+    },
     opts.signal,
   );
 }

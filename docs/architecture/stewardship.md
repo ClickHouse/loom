@@ -199,6 +199,12 @@ the next review of the item:
 - A confirm's attestation is written and its review row is not. The memory reads
   verified by the confirmer, and the item reads as it did before, until the retry.
 
+A review holds no text. What a correction request finds wrong is a
+[knowledge report](knowledge-reports.md) on the reviewed content: a separate call, which
+`stewardship.review` neither requires nor checks. The dashboard's review dialog files the
+report first and records the review after it
+([knowledge reports](knowledge-reports.md#dashboard)).
+
 ## Cost
 
 A list derives every item of the namespace whatever its filters: one read of the

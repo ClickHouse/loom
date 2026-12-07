@@ -4,14 +4,26 @@ A claim is a live namespace-wide `definition` row under a `definition/` key, wit
 names and not labelled `high`, shared or not. A dispute is two or more claims that hold a
 name and whose text is not all equal: the folded `body` when it is a string, else the
 served hash of the whole value. Case, spacing, aliases and any other field make none.
+
+A claim may declare the scope it applies to: its value's `applies_to`, an object of
+`team`, `product` or both. Two claims are separated when both declare one of those keys
+with different values, and a dispute whose differing claims are all separated reads as
+`alternatives`: definitions for different teams or products, with none to correct.
+
+An administrator may record that two claims both apply. The record holds the content hash
+each claim served when it was made, and counts for the pair only while both claims still
+serve that hash: an edit to either leaves the pair open again. A dispute whose differing
+claims are each separated or so recorded, with at least one pair recorded, reads as
+`allowed`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from itertools import combinations
+from typing import Any, Literal
 
 from server.core.hashing import served_content_sha256
 from server.memory.domain.definition_check import liveness_lapse
@@ -23,6 +35,17 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.sensitivity import HIGH
+
+# The keys of `applies_to` that are read, in the order a claim serves them.
+SCOPE_KEYS = ("team", "product")
+# The longest `applies_to` value that is read, in characters as written.
+SCOPE_VALUE_CHARS = 64
+
+# A dispute's states. `suspected`: its definitions may contradict each other.
+State = Literal["suspected", "alternatives", "allowed"]
+SUSPECTED: State = "suspected"
+ALTERNATIVES: State = "alternatives"
+ALLOWED: State = "allowed"
 
 
 @dataclass(frozen=True)
@@ -38,12 +61,49 @@ class Claim:
     names: frozenset[str]  # folded
     # What two claims are compared on: the folded body, or the hash of a value without one.
     text: tuple[str, str]
+    # The scope the definition declares: each of `SCOPE_KEYS` its `applies_to` holds, with
+    # the value as written, trimmed. Empty when it declares none.
+    applies_to: tuple[tuple[str, str], ...]
+    # The same keys with each value folded as a name is: what two scopes are compared on.
+    scope: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
 class Dispute:
     names: tuple[str, ...]  # folded, sorted: every name exactly these claims hold
     claims: tuple[Claim, ...]  # two or more, by key
+
+
+@dataclass(frozen=True)
+class PairException:
+    """A recorded decision that the definitions under two keys both apply, with the
+    content hash each one served when it was recorded."""
+
+    memory_key_a: str  # sorts before memory_key_b
+    memory_key_b: str
+    content_sha256_a: str
+    content_sha256_b: str
+    allowed_at: datetime
+    allowed_by: str
+    reason: str
+
+
+def pair_of(key: str, other: str) -> tuple[str, str]:
+    """Two keys in the order an exception stores them."""
+    return (key, other) if key < other else (other, key)
+
+
+def holds(exception: PairException, claims: Mapping[str, Claim]) -> bool:
+    """Whether the exception allows its pair among `claims` (by key): both keys are
+    claims that serve the hash it recorded. An empty hash is the hash of no text, so a
+    pair recorded without hashes allows nothing."""
+    a, b = claims.get(exception.memory_key_a), claims.get(exception.memory_key_b)
+    if a is None or b is None:
+        return False
+    return (a.content_sha256, b.content_sha256) == (
+        exception.content_sha256_a,
+        exception.content_sha256_b,
+    )
 
 
 def claim_of(
@@ -76,6 +136,7 @@ def claim_of(
     term, *aliases = written_names(value)
     body = value.get("body")
     sha256 = served_content_sha256(value)
+    declared = _declared_scope(value.get("applies_to"))
     return Claim(
         memory_key=memory_key,
         memory_id=memory_id,
@@ -86,7 +147,53 @@ def claim_of(
         body=body if isinstance(body, str) else None,
         names=frozenset(names),
         text=("body", fold_name(body)) if isinstance(body, str) else ("value", sha256),
+        applies_to=tuple((key, written) for key, written, _ in declared),
+        scope=tuple((key, folded) for key, _, folded in declared),
     )
+
+
+def _declared_scope(applies_to: Any) -> list[tuple[str, str, str]]:
+    """The scope an `applies_to` declares, as `(key, written, folded)` in the order of
+    `SCOPE_KEYS`. Empty when it is not an object of those keys alone with string values of
+    at most `SCOPE_VALUE_CHARS` characters, so a misspelled key separates nothing; a value
+    that folds to nothing declares nothing for its key."""
+    if not isinstance(applies_to, dict) or not set(applies_to) <= set(SCOPE_KEYS):
+        return []
+    values = applies_to.values()
+    if not all(isinstance(v, str) and len(v) <= SCOPE_VALUE_CHARS for v in values):
+        return []
+    read = [(key, applies_to[key]) for key in SCOPE_KEYS if key in applies_to]
+    return [(key, v.strip(), folded) for key, v in read if (folded := fold_name(v))]
+
+
+def separated(a: Claim, b: Claim) -> bool:
+    """Whether both claims declare one scope key with different values. A key only one
+    of them declares separates nothing."""
+    theirs = dict(b.scope)
+    return any(key in theirs and theirs[key] != value for key, value in a.scope)
+
+
+def dispute_state(
+    claims: Sequence[Claim], *, checks: int, allowed: Set[tuple[str, str]] = frozenset()
+) -> tuple[State, int]:
+    """A dispute's state and the pair checks it took, at most `checks`. `allowed` holds
+    the key pairs (`pair_of`) an exception allows. `SUSPECTED` at the first two of
+    `claims` whose text differs that are neither separated nor allowed, and when `checks`
+    end before the last pair is looked at. Otherwise `ALLOWED` when a differing pair that
+    nothing separates is allowed, and `ALTERNATIVES` when every differing pair is
+    separated."""
+    spent = 0
+    excepted = False
+    for a, b in combinations(claims, 2):
+        if spent == checks:
+            return SUSPECTED, spent
+        spent += 1
+        if a.text == b.text or separated(a, b):
+            continue
+        if pair_of(a.memory_key, b.memory_key) not in allowed:
+            return SUSPECTED, spent
+        excepted = True
+    return (ALLOWED if excepted else ALTERNATIVES), spent
 
 
 def name_groups(

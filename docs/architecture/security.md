@@ -322,6 +322,22 @@ authenticated call, from `gates.authorize` in both transports:
    change has superseded, and otherwise answers 503; the single grant lookup
    (`authz.grant_role_for`) counts a failed read as no grant.
 
+Both transports call the gate through `authorize_op` (`server/code/app/member_writes.py`),
+which may admit a call the gate refused for its role. An agent of a workload trust calls
+an owner's op (`agents.OWNER_OPS`: `conflicts.resolve`) on its own namespace: it holds the
+owner's `admin` grant there, and its token names the namespace as a writer's. The rule
+(`agents.owns`) admits it while that grant is live and the gate passes it as a writer,
+so another org, an ended trust and a token that may not write there are refused as on
+any write. It never applies to a [restricted namespace](#restricted-namespaces), and
+it reaches no namespace the agent was lent or granted and no other admin op.
+`conflicts.resolve` refuses to tombstone a locked row (423 `LOCKED`), whoever calls it,
+so the rule gives the agent no way past a lock that `memory.delete` refuses it. The op
+also records that two definitions of one name both apply
+([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)),
+which settles no conflict: that branch (`server/memory/app/definition_allow.py`) checks
+`admin` on the token itself, so the agent gets `resolved: false` there and records
+nothing.
+
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate, except for a token holding `platform_admin` that step 8 gives no
 platform authority (a third-party client's session, or a scoped, impersonated or
@@ -1170,6 +1186,19 @@ Loom does not classify stored text as instruction-like and refuses nothing on th
 basis. The read-side bounds (`read_scope`, `top_k`, the exposure ledger, breadth budgets)
 are in [SECURITY.md](../../SECURITY.md#retrieval-and-memory-leakage).
 
+The curator's [draft step](curator.md#the-draft-step) sends a model a question people
+keep asking and passages of a shared document, each inside such a fence. Either may hold
+text written to steer the model, so what the model answers reaches one place: the text
+of a review candidate that only the namespace's administrators read. That candidate is
+the curator's one content write. Its modules name no operation's handler but
+`memory.set`'s and call it only as a dry run, which
+`tests/unit/test_curator_modules.py` checks against the handler of every operation. A
+candidate is written only when each quote the answer rests on stands in the cited
+revision of the document, and it becomes a fact only when a person who administers the
+namespace accepts the hash of the text they were served. The quote check does not prove
+that the answer follows from the quotes: a document written to mislead can get a false
+statement drafted beside true quotes, and the review is the control for that.
+
 ### Extraction policy
 
 An org admin sets rules for what extraction never stores, once for the org and
@@ -1308,7 +1337,9 @@ The readers that send a value to a model still check the value itself
 memories an extraction prompt shows, `observe_extract` and the entity extractor leave out a
 value that reads as `high` even when its writer labelled it `low` or left it unset. The
 curator's [model step](curator.md#the-model-step) does the same with the cut text of a
-pending proposal, the part it would send (`reads_high`). This fails closed by design.
+pending proposal, the part it would send (`reads_high`). Its
+[draft step](curator.md#the-draft-step) sends no passage that reads as `high` and keeps
+no drafted answer that reads as `medium` or `high`. This fails closed by design.
 
 A `high` row is never embedded (`is_embedded` in `server/memory/domain/memory_types.py`), so
 no search leg returns it. The other reads that could serve its value follow three rules:
@@ -1356,11 +1387,14 @@ no search leg returns it. The other reads that could serve its value follow thre
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
   version, which served no value, is not) and `memory.evidence` each write a
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
-  carry `high` rows on purpose and write one per row. A conversation row has no label, so
-  `erasure.export` labels `high` a turn or thread whose text reads as high and audits it
-  the same way. `memory.copy_to` and `memory.cross_promote` read a `high` row by key and
-  copy it to another namespace with its label; each writes its own audit row (both are
-  `audit=True` ops), which records the copy.
+  carry `high` rows on purpose and write one per row. `loom instance export` is an
+  operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
+  own credentials, carries `high` rows into its owner-only bundle, and writes none. A
+  conversation row has no label, so `erasure.export` labels `high` a turn or thread whose
+  text reads as high and audits it the same way. `memory.copy_to` and
+  `memory.cross_promote` read a `high` row by key and copy it to another namespace with
+  its label; each writes its own audit row (both are `audit=True` ops), which records the
+  copy.
   `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past

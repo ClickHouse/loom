@@ -3,7 +3,10 @@
 A dispute is derived when it is read (`server.memory.domain.definition_disputes`): no row
 is marked or written. One statement locates the live namespace-wide definitions and their
 names; only the definitions that share a name are read, from the memory authority, and
-every field served about one comes from that head.
+every field served about one comes from that head. A served dispute's state comes from
+checking its claims two at a time, inside the request's work bound: their declared scopes,
+and the allowed pairs recorded for them, which one more statement reads for the keys of
+the disputes it serves.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
+    DefinitionException,
     MemoryDefinitionsDisputesInput,
     MemoryDefinitionsDisputesOutput,
 )
@@ -29,18 +33,26 @@ from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.definition_disputes import (
     Claim,
     Dispute,
+    PairException,
+    State,
     claim_of,
     dispute_candidates,
+    dispute_state,
+    holds,
     name_groups,
 )
 from server.memory.domain.definitions import definition_names, fold_name
 from server.memory.store import pg_memory
 from server.memory.store.definition_claims import definition_claims
+from server.memory.store.definition_exceptions import definition_exceptions
 from server.memory.store.rows import MemoryRow
 from server.settings import settings
 
 # Charged per located definition before its names, so a row with none still costs work.
 _ROW_CHARS = 32
+# Charged per pair of claims whose scopes are checked: the whole bound pays for
+# `ON_LOOP_CHARS` checks, the most that run between two turns of the loop.
+_PAIR_CHARS = DEFINITION_WORK_CHARS // ON_LOOP_CHARS
 
 
 async def handle_memory_definitions_disputes(
@@ -109,7 +121,18 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     claims = await _claims(org, namespace, list(keys), now)
     # A located key whose head is gone or is no claim was not compared.
     moved = len(keys) - len(claims)
-    disputes, late = _served(dispute_candidates(claims, only=only), unread)
+    served, late = _served(dispute_candidates(claims, only=only), unread)
+    recorded = await _exceptions(org, namespace, [dispute for _, dispute in served])
+    disputes = []
+    for (read_names, dispute), exceptions in zip(served, recorded, strict=True):
+        # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
+        # the bound does not pay for is not checked, and its dispute stays suspected.
+        await asyncio.sleep(0)
+        by_key = {c.memory_key: c for c in dispute.claims}
+        current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
+        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
+        left -= checked * _PAIR_CHARS
+        disputes.append(_wire(read_names, dispute, state, exceptions, current))
     return MemoryDefinitionsDisputesOutput(
         disputes=disputes,
         compared=len(held) - moved,
@@ -159,13 +182,14 @@ async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[C
     for head in heads:
         # A claim folds its head's body and hashes its value: a turn before each.
         await asyncio.sleep(0)
-        claim = _claim(head, now)
+        claim = head_claim(head, now)
         if claim is not None:
             claims.append(claim)
     return claims
 
 
-def _claim(head: MemoryRow, now: Any) -> Claim | None:
+def head_claim(head: MemoryRow, now: Any) -> Claim | None:
+    """The claim a row's head makes at `now` (naive UTC), or None."""
     return claim_of(
         memory_key=head.memory_key,
         memory_id=head.memory_id,
@@ -181,12 +205,42 @@ def _claim(head: MemoryRow, now: Any) -> Claim | None:
     )
 
 
-def _served(disputes: list[Dispute], unread: set[str]) -> tuple[list[DefinitionDispute], set[str]]:
-    """The disputes as served, and the names of those left out. A name whose text was not
-    read stays out of a dispute (its other holders were not fetched), and disputes are
-    kept in order while the text they serve fits the request's bound: a value rewritten
-    larger between the two statements is not served past it."""
-    out: list[DefinitionDispute] = []
+async def _exceptions(org: str, namespace: str, served: list[Dispute]) -> list[list[PairException]]:
+    """The decisions recorded for pairs of each served dispute's claims, in the order of
+    `served`. A pair allowed without both hashes was allowed while resolving a conflict:
+    it is no decision about two definitions and is left out."""
+    holders: dict[str, set[int]] = {}
+    for at, dispute in enumerate(served):
+        for claim in dispute.claims:
+            holders.setdefault(claim.memory_key, set()).add(at)
+    out: list[list[PairException]] = [[] for _ in served]
+    for row in await definition_exceptions(org, namespace, sorted(holders)):
+        if not (row["content_sha256_a"] and row["content_sha256_b"]):
+            continue
+        exception = PairException(
+            memory_key_a=row["memory_key_a"],
+            memory_key_b=row["memory_key_b"],
+            content_sha256_a=row["content_sha256_a"],
+            content_sha256_b=row["content_sha256_b"],
+            allowed_at=row["allowed_at"],
+            allowed_by=row["allowed_by"],
+            reason=row["reason"],
+        )
+        # A pair whose keys are claims of different disputes is a decision about neither.
+        for at in holders[exception.memory_key_a] & holders[exception.memory_key_b]:
+            out[at].append(exception)
+    return out
+
+
+def _served(
+    disputes: list[Dispute], unread: set[str]
+) -> tuple[list[tuple[list[str], Dispute]], set[str]]:
+    """The disputes to serve, each with the names it is served under, and the names of
+    those left out. A name whose text was not read stays out of a dispute (its other
+    holders were not fetched), and disputes are kept in order while the text they serve
+    fits the request's bound: a value rewritten larger between the two statements is not
+    served past it."""
+    out: list[tuple[list[str], Dispute]] = []
     late: set[str] = set()
     left = DEFINITION_WORK_CHARS
     for dispute in disputes:
@@ -198,21 +252,42 @@ def _served(disputes: list[Dispute], unread: set[str]) -> tuple[list[DefinitionD
             late.update(names)
             continue
         left -= cost
-        out.append(
-            DefinitionDispute(
-                names=names,
-                claims=[
-                    DefinitionClaim(
-                        memory_key=c.memory_key,
-                        memory_id=c.memory_id,
-                        version=c.version,
-                        content_sha256=c.content_sha256,
-                        term=c.term,
-                        aliases=list(c.aliases),
-                        body=c.body,
-                    )
-                    for c in dispute.claims
-                ],
-            )
-        )
+        out.append((names, dispute))
     return out, late
+
+
+def _wire(
+    names: list[str],
+    dispute: Dispute,
+    state: State,
+    exceptions: list[PairException],
+    current: set[tuple[str, str]],
+) -> DefinitionDispute:
+    return DefinitionDispute(
+        names=names,
+        claims=[
+            DefinitionClaim(
+                memory_key=c.memory_key,
+                memory_id=c.memory_id,
+                version=c.version,
+                content_sha256=c.content_sha256,
+                term=c.term,
+                aliases=list(c.aliases),
+                body=c.body,
+                applies_to=dict(c.applies_to),
+            )
+            for c in dispute.claims
+        ],
+        state=state,
+        exceptions=[
+            DefinitionException(
+                memory_key_a=e.memory_key_a,
+                memory_key_b=e.memory_key_b,
+                allowed_at=e.allowed_at,
+                allowed_by=e.allowed_by,
+                reason=e.reason,
+                current=(e.memory_key_a, e.memory_key_b) in current,
+            )
+            for e in exceptions
+        ],
+    )

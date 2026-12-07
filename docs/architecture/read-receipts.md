@@ -112,10 +112,12 @@ The version names the stored row the read held. Which table that is depends on t
 | A shared-scope hit, its whole body, a governed definition | the shared copy's (`loom.shared`) |
 | An item named without a version                           | the one row noted, else 0         |
 
-A search document is written at its row's version. A later write that copies the row and
-leaves its content alone (a change of expiry, a verification, tags, extracted entities, a
-re-embedding) moves the row and its search document to different versions, and the
-version history (`loom.memory_versions`) holds only the row's. So:
+A search document is written at its row's version. A change of expiry and a
+verification write it again at the row's new version when the row stores a content hash,
+so a hit of that row still names a version the history holds. Any other write that copies
+the row and leaves its content alone (a lock, tags, extracted entities, a re-embedding)
+moves the row and its search document to different versions, and the version history
+(`loom.memory_versions`) holds only the row's. So:
 
 - match two receipts on the hash where both have one;
 - use the version to tell reads of one stored row apart, or to fetch the row from the

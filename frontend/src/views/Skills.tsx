@@ -3,7 +3,7 @@
 // namespace's skill (a draft written or imported, and a delete) and its review: what
 // changed, what the checks found, and the decision. Every name, description, count and
 // state shown is the server's: the page keeps no record of its own.
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -19,6 +19,7 @@ import {
   listSkills,
   revisionText,
   savedAt,
+  skillUsage,
   type SkillDetail,
   type SkillFileEntry,
   type SkillKind,
@@ -68,6 +69,7 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import type { UsageRead } from "./skills/FetchesTab";
 import { DownloadFile, GetItTab } from "./skills/GetIt";
 import { HistoryTab } from "./skills/HistoryTab";
 import { ImportFolder } from "./skills/ImportFolder";
@@ -86,6 +88,10 @@ import {
 import { DECISION_HEADING_ID, hasDecision, ReviewBar } from "./skills/ReviewBar";
 import { hasListing, NotListedNamespaces, SessionListing } from "./skills/SessionListing";
 import { SkillEditor } from "./skills/SkillEditor";
+import { StaleBadges, StaleMeanings } from "./skills/stale";
+
+// Loaded when the tab is opened: a skill's page loads none of it before that.
+const FetchesTab = lazy(() => import("./skills/FetchesTab").then((m) => ({ default: m.FetchesTab })));
 
 const SEARCH_DEBOUNCE_MS = 250;
 /** The longest search the server takes. */
@@ -127,6 +133,12 @@ export function Skills() {
   // Forward, a reload and a copied link all show the same page.
   const address = useUrlParam("skill");
   return address === null ? <SkillList /> : <SkillPage key={address} address={address} />;
+}
+
+/** The stale codes of the header namespace's skills, by name, with the namespace asked. */
+interface StaleRead {
+  scope: string;
+  codes: Record<string, string[]>;
 }
 
 /** One answer of the list read, or its failure, with what was asked. */
@@ -202,6 +214,28 @@ function SkillList() {
   const current = here?.key === key ? here : null;
   const error = current?.error ?? null;
   const shown = error === null && here && here.error === null ? here : null;
+
+  // What needs attention on the header namespace's skills: one read, made only while the
+  // list shows a skill of that namespace. It asks the shortest window, because a row
+  // shows the codes and no count. The labels are an addition to the rows: without an
+  // answer the rows stand as the list read drew them.
+  const [stale, setStale] = useState<StaleRead | null>(null);
+  const listsOwn = !!shown?.skills.some((r) => r.kind !== "builtin" && r.namespace === identity.namespace);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!listsOwn) return;
+      try {
+        const answer = await skillUsage(identity, { days: 1, signal });
+        const codes = Object.fromEntries((answer.skills ?? []).map((s) => [s.name, s.stale ?? []]));
+        if (live()) setStale({ scope, codes });
+      } catch {
+        if (live()) setStale(null);
+      }
+    },
+    [identity.org, identity.namespace, listsOwn, reads],
+  );
+  const staleOf = (row: SkillRow): string[] =>
+    stale?.scope === scope && row.namespace === identity.namespace ? (stale.codes[row.name] ?? []) : [];
   const filtering = builtinOnly || within !== "all_mine" || state !== "all" || draftOnly || query !== "";
   const clearFilters = () => {
     setQuery("");
@@ -304,12 +338,16 @@ function SkillList() {
       )}
     </>
   );
-  // A namespace's skill opens at its latest revision, which the address then names.
+  // A namespace's skill opens at its latest revision, which the address then names. A draft
+  // that waits opens on Changes for a caller who decides on it in the row's namespace.
   const open = (row: SkillRow) =>
     navigate("skills", {
       query: {
         skill: addressOf(row),
         ...(row.kind !== "builtin" && row.latest_revision ? { revision: String(row.latest_revision) } : {}),
+        ...(row.open_draft && callReason("skill.decide", roleOn(row.namespace), whoami, row.namespace) === null
+          ? { revision: String(row.open_draft.revision), tab: "changes" }
+          : {}),
       },
       back: "Skills",
     });
@@ -394,7 +432,7 @@ function SkillList() {
       )}
       {shown && shown.skills.length > 0 && (
         <div ref={rowNav} aria-busy={shown !== current || undefined} className="space-y-4">
-          {held.length > 0 && <SkillRows label="Skills" rows={held} onOpen={open} menu={menu} />}
+          {held.length > 0 && <SkillRows label="Skills" rows={held} onOpen={open} menu={menu} staleOf={staleOf} />}
           {builtin.length > 0 && (
             <section aria-labelledby="skills-builtin">
               <SectionHeading id="skills-builtin" level={2} label="Built into this server" />
@@ -456,17 +494,20 @@ function countText(shown: number, total: number): string {
 }
 
 /** The rows of one group. A namespace's skill also shows its state, the revision that is
- *  served, a mark for a draft the read answered, when it last changed, and its menu. */
+ *  served, a mark for a draft the read answered, a label for each stale code with what it
+ *  means, when it last changed, and its menu. */
 function SkillRows({
   label,
   rows,
   onOpen,
   menu,
+  staleOf,
 }: {
   label: string;
   rows: SkillRow[];
   onOpen: (row: SkillRow) => void;
   menu?: (row: SkillRow) => RowMenuItem[];
+  staleOf?: (row: SkillRow) => string[];
 }) {
   return (
     <ul aria-label={label} className="space-y-2">
@@ -499,6 +540,7 @@ function SkillRows({
                   )}
                   {/* Only where the read answered a draft: the page infers none. */}
                   {row.open_draft && <Badge text="A draft waits" state="info" size="sm" />}
+                  <StaleBadges codes={staleOf?.(row) ?? []} />
                   {!!row.published_revision && (
                     <span className="text-xs text-text-muted">revision {row.published_revision}</span>
                   )}
@@ -507,6 +549,7 @@ function SkillRows({
               )}
             </div>
             {row.description && <p className="m-0 mt-0.5 line-clamp-2 text-xs text-text-muted">{row.description}</p>}
+            <StaleMeanings codes={staleOf?.(row) ?? []} className="mt-0.5" />
           </ListRow>
         </li>
       ))}
@@ -521,13 +564,14 @@ interface SkillRead {
   error: unknown;
 }
 
-const SKILL_TABS = ["files", "changes", "checks", "history", "get"] as const;
+const SKILL_TABS = ["files", "changes", "checks", "history", "fetches", "get"] as const;
 type SkillTab = (typeof SKILL_TABS)[number];
 const TAB_LABEL: Record<SkillTab, string> = {
   files: "Files",
   changes: "Changes",
   checks: "Checks",
   history: "History",
+  fetches: "Fetches",
   get: "Get it",
 };
 
@@ -574,6 +618,25 @@ function SkillPage({ address }: { address: string }) {
     [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
   );
   const now = read?.key === key ? read : null;
+  // What the request ledger holds of a namespace's skill: the header's stale labels and
+  // the Fetches tab are drawn from this one read. A decision changes what is stale, so
+  // it is made again with each read of the skill.
+  const [usageReads, setUsageReads] = useState(0);
+  const [usageRead, setUsageRead] = useState<(UsageRead & { key: string }) | null>(null);
+  const usageKey = `${identity.org}/${namespace}/${skill?.name}/${reads}/${usageReads}`;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (skill?.kind !== "team") return;
+      try {
+        const answer = await skillUsage({ org: identity.org, namespace }, { name: skill.name, signal });
+        if (live()) setUsageRead({ key: usageKey, answer, error: null });
+      } catch (e) {
+        if (live()) setUsageRead({ key: usageKey, answer: null, error: e });
+      }
+    },
+    [identity.org, namespace, skill?.kind, skill?.name, reads, usageReads],
+  );
+  const usage = usageRead?.key === usageKey ? usageRead : null;
   // A press in the Decision section redraws it, most often from a new read, and the
   // control pressed is gone with what it was drawn from. The focus then goes to the
   // section's heading once it is drawn again, or to the page's when the answer has none.
@@ -610,8 +673,11 @@ function SkillPage({ address }: { address: string }) {
         : null;
   // The routes to a skill are those to its published revision: a skill that serves none has no tab for them.
   const served = team && detail?.state === "published";
+  // The server reports the fetches of the skills it lists to the caller: a served one to
+  // every reader, any other to a writer alone.
+  const counted = served || reviewable;
   const offered = (t: SkillTab) =>
-    t === "files" || (t === "changes" ? sides !== null : t === "get" ? served : reviewable);
+    t === "files" || (t === "changes" ? sides !== null : t === "get" ? served : t === "fetches" ? counted : reviewable);
   const shown = offered(tab) ? tab : "files";
   const selectTab = (t: SkillTab) => {
     setTab(t);
@@ -620,6 +686,7 @@ function SkillPage({ address }: { address: string }) {
   const state = detail?.revision_state ? revisionState(detail.revision_state) : null;
   const decision = detail && reviewable ? lastDecision(detail, revision) : null;
   const source = team ? sourceLine(detail?.origin?.source) : "";
+  const staleCodes = (detail && (usage?.answer?.skills ?? []).find((s) => s.name === detail.name)?.stale) || [];
   const readAgain = () => setReads((n) => n + 1);
   // Opens another revision of the skill on this page. A refusal was of the revision left.
   const openRevision = (n: number) => {
@@ -682,7 +749,9 @@ function SkillPage({ address }: { address: string }) {
       >
         {detail && !team && <span className="text-xs text-text-muted">Built into this server</span>}
         {detail && team && <span className="font-mono text-xs text-text-muted">{namespace}</span>}
+        <StaleBadges codes={staleCodes} />
       </PageHeader>
+      <StaleMeanings codes={staleCodes} className="mb-3" />
       {/* One state for a skill that is not there and one the caller may not read, and
           nothing of the address in it. */}
       {missing && <Alert role="status" state="info" text="No skill with this name on this server." />}
@@ -811,6 +880,7 @@ function SkillPage({ address }: { address: string }) {
               {sides && <TabTrigger value="changes">{TAB_LABEL.changes}</TabTrigger>}
               {reviewable && <TabTrigger value="checks">{TAB_LABEL.checks}</TabTrigger>}
               {reviewable && <TabTrigger value="history">{TAB_LABEL.history}</TabTrigger>}
+              {counted && <TabTrigger value="fetches">{TAB_LABEL.fetches}</TabTrigger>}
               {served && <TabTrigger value="get">{TAB_LABEL.get}</TabTrigger>}
             </Tabs.TriggersList>
             <Tabs.Content value="files">
@@ -845,6 +915,18 @@ function SkillPage({ address }: { address: string }) {
                 />
               </Tabs.Content>
             )}
+            {counted && (
+              <Tabs.Content value="fetches">
+                <Suspense fallback={null}>
+                  <FetchesTab
+                    namespace={namespace}
+                    name={detail.name}
+                    usage={usage}
+                    onRetry={() => setUsageReads((n) => n + 1)}
+                  />
+                </Suspense>
+              </Tabs.Content>
+            )}
             {served && (
               <Tabs.Content value="get">
                 <GetItTab namespace={namespace} name={detail.name} />
@@ -865,6 +947,9 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
+                // The sidebar's Review queue badge counts the drafts that wait: it reads
+                // again now, as after a decision in the queue.
+                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
                 readAgain();
               }}
               onRefused={(e) => {

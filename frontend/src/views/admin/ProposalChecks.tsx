@@ -1,7 +1,7 @@
 // The Suite checks panel of a proposal's review: how the regression suite that covers the
 // proposal's key went for the exact text under review, case by case, against the published
 // state. Every state, count and change shown is the server's; the panel decides nothing.
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -60,6 +60,11 @@ function rank({ change, candidate }: SuiteCaseResult): number {
   return change === "fixed" ? 3 : 4;
 }
 
+/** What holds an accept of the content `r` answers for: the panel's headline when the
+ *  suite is required and its checks are not satisfied, else null. */
+export const requiredHold = (r: SuiteResults | null): string | null =>
+  r?.covered && r.required && r.state !== "satisfied" ? headline(r).text : null;
+
 /** The state in one badge: the list's words for it, with the revision a pass is of and
  *  what an outdated result is for. */
 function headline(r: SuiteResults): Words {
@@ -79,22 +84,31 @@ export function ProposalChecks({
   memoryKey,
   contentSha256,
   checks,
+  onResults,
 }: {
   scope: Scope;
   memoryKey: string;
   contentSha256: string;
   checks: SuiteChecks;
+  /** Told what the results read answered for `contentSha256`: null until it answers and
+   *  when it fails. */
+  onResults?: (results: SuiteResults | null, contentSha256: string) => void;
 }) {
   const reason = useOpReason("knowledge.suites.results", scope.namespace);
   const [read, setRead] = useState<Read | null>(null);
   const heading = useId();
+  // The newest callback, kept out of the read's dependencies.
+  const report = useRef(onResults);
+  report.current = onResults;
 
   useAbortableEffect(
     async (signal, live) => {
       setRead(null);
+      report.current?.(null, contentSha256);
       if (reason) return;
       try {
         const results = await readSuiteResults(scope, memoryKey, contentSha256, { signal });
+        if (live()) report.current?.(results, contentSha256);
         // The answer holds case ids and no case text: one read of the revision it names.
         const suite =
           results.covered && (results.cases ?? []).length > 0

@@ -27,7 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
-from tests.analyzer.cases._common import AGENT, NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 # An org admin's scope as `resolve_org_scope` builds it: a hidden restricted namespace, no
@@ -624,6 +624,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     f = c["filters"]
     await K.count_active_by_uri(ORG, NS, ["doc://a"], ch=ch)
     await K.count_active_for_doc(ORG, NS, "doc://a", ch=ch)
+    await K.live_versions_by_uri(ORG, NS, ["doc://a"], embedding_model="m", ch=ch)
     await K.count_matching_chunk_hashes(
         ORG, NS, ["h1"], excluding_source_uri="doc://b" if f else "", ch=ch
     )
@@ -643,6 +644,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
+    await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
@@ -714,10 +716,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
-    await C.lookup_keys_for_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.lookup_target(ORG, NS, _UUID, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
-    await C.tombstone_ids(ORG, [_UUID], "note", _DT, ch=ch, namespace=NS)
+    await C.settle(
+        ORG, namespace=NS, tombstone=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
+    )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
@@ -778,6 +781,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims
+    from server.memory.store.definition_exceptions import definition_exceptions
 
     f = c["filters"]
     await PF.list_projection_failures(
@@ -879,6 +883,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
     await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
+    await definition_exceptions(ORG, NS, ["definition/arr", "definition/revenue"], ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
     RD.clear_cache()
@@ -1080,9 +1085,10 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
     skill's acts, and the text of one revision; and what `skill.delete` issues: the
     check for its unfinished removal and the removal of one revision's rows and of a
-    whole skill's."""
+    whole skill's; and the acts of one namespace's skills that `skill.usage` folds."""
     from server.identity.store import skills as skills_repo
 
+    await skills_repo.usage_acts(ORG, NS, ch=ch)
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.last_acts_but(
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
@@ -1094,6 +1100,18 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, "deploy-notes", 4, revision=2, acts=("save", "publish", "reject"), ch=ch
     )
     await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
+
+
+async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The request ledger's answered `skill.get` rows of one published hash, which
+    `skill.usage` counts."""
+    from datetime import datetime
+
+    from server.identity.store import skill_fetches
+
+    await skill_fetches.fetch_groups(
+        ORG, NS, datetime(2030, 1, 1), {"0" * 64: datetime(2030, 1, 2)}, 10_001, ch=ch
+    )
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1342,6 +1360,37 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
 
 
+async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the curator's question walk reads beside the gap draft's statements: the
+    latest gap build, whether the namespace holds a shared document, and the three
+    search legs over the chunks written for no one user."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+    )
+    from server.knowledge.store import documents, gaps
+
+    await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
+    await documents.shared_document_exists(ORG, NS, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+        shared_only=True,
+    )
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1366,6 +1415,20 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
     await suites.selections(ORG, NS, ch=ch)
     await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+
+
+async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a suite's pending drafts: one suite's with their text (all of them,
+    the ids a publish names), the count for every suite and for one, and the ids a
+    dismissal names."""
+    from server.knowledge.store import suite_drafts
+
+    ids = ["draft-0123456789ab", "draft-ba9876543210"]
+    await suite_drafts.pending(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending(ORG, NS, "billing", ids, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
 
 
 def cases() -> list[Case]:
@@ -1411,6 +1474,14 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case(
+            "curator_question_reads",
+            "server.knowledge.store.documents",
+            _curator_question_reads,
+            {},
+        )
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
@@ -1444,6 +1515,7 @@ def cases() -> list[Case]:
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
+    out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
@@ -1583,6 +1655,7 @@ def cases() -> list[Case]:
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
+        Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

@@ -764,15 +764,20 @@ async def test_run_bounded_with_check_refuses_output_from_a_failed_git(
         assert await gitrepo.run_bounded("/m.git", "diff", max_bytes=100) == ("+partial", False)
 
 
-def test_the_impact_seed_count_is_code_impacts_own_file_cap() -> None:
+def test_the_seed_and_gate_caps_are_code_impacts_and_code_test_gates_own() -> None:
+    """The brief cuts what it sends to the reads' own input caps: past one, the read is
+    refused and the brief loses what it would have named."""
     from server.code.api.models_symbol import CodeImpactInput
+    from server.code.api.models_testing import CodeTestGateInput
 
-    caps = [
-        m.max_length
-        for m in CodeImpactInput.model_fields["files"].metadata
-        if hasattr(m, "max_length")
-    ]
-    assert caps == [rb.IMPACT_SEED_FILES]
+    def bound(model: Any, field: str, attr: str) -> list[Any]:
+        return [getattr(m, attr) for m in model.model_fields[field].metadata if hasattr(m, attr)]
+
+    assert bound(CodeImpactInput, "files", "max_length") == [rb.SEED_FILES]
+    assert bound(CodeImpactInput, "diff", "max_length") == [rb.MAX_DIFF_CHARS]
+    assert bound(CodeTestGateInput, "files", "max_length") == [rb.SEED_FILES]
+    assert bound(CodeTestGateInput, "diff", "max_length") == [rb.MAX_DIFF_CHARS]
+    assert bound(CodeTestGateInput, "limit", "le") == [rb.GATE_ROWS]
 
 
 @pytest.mark.asyncio

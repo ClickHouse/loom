@@ -74,6 +74,7 @@ are on `agent.account` and `agent.deployment`.
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Memories: search, browse, edit    | `memory.search`, `memory.list`, `memory.set`, `memory.update_by_id`, `memory.delete`                                                                 | `agent.memory.search(...)`, `.list(...)`, `.set(...)`                                                                                   |
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                       | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                          |
+| Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                            | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                       |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                          | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                             |
 | Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                              | `agent.client.namespace.join(...)`                                                                                                      |
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                              |
@@ -81,10 +82,13 @@ are on `agent.account` and `agent.deployment`.
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship)) | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                       |
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))      | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
-| Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
+| Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
+| Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
-| Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
-| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`                                                                                             | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
+| Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
+| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
+| Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                   |
+| Review queue (drafted answers)    | `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                          | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                 |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)` |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`    |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                |
@@ -95,11 +99,14 @@ are on `agent.account` and `agent.deployment`.
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                    | `agent.client.skill.save(...)`, `.delete(...)`                                                                                          |
 | Skills: review a draft, archive   | `loom skill diff`, `loom skill publish`, `reject`, `archive` ([skills](../features/skills.md#review-a-draft))                                        | `agent.client.skill.decide(...)`                                                                                                        |
 | Skills: pull to a folder, compare | `loom skill pull <namespace>/<name> --to <dir>`, `loom skill status <dir>` ([skills](../features/skills.md#pull-a-skill-to-a-folder))                | `loom.skills.write_skill(...)`, `.read_lock(...)`, `.served_state(...)`                                                                 |
+| Skills: fetches of a revision     | `loom skill usage <namespace>[/<name>]`, `--by-subject` for an administrator ([skills](../features/skills.md#see-which-revisions-were-fetched))      | `agent.client.skill.usage(...)`                                                                                                         |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                              | `agent.code.*`                                                                                                                          |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                       | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                          |
+| Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                        | `agent.client.knowledge.source_inspect(...)`                                                                                            |
 | Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                              |
+| Sync a source now                 | `loom knowledge source sync-now --namespace <ns> --name <source>` ([syncing a source](../features/knowledge.md#syncing-a-source))                    | `agent.client.knowledge.source_sync_now(...)` (the answer's `starts_after`)                                                             |
 | Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                                                   | `agent.client.grants.list(...)`                                                                                                         |
 | What sharing a collection opens   | `knowledge.source.list` on the collection (each source's `access_rule`), then `grants.list` on it                                                    | `agent.client.knowledge.source_list()`, `agent.grants.list()`                                                                           |
 | Tracker sources                   | `tracker.source.add`, `tracker.source.list`, `tracker.item`, …                                                                                       | `agent.tracker.*`                                                                                                                       |
@@ -152,8 +159,10 @@ neither line is printed.
 Between the two the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
-namespace whose mode is `off` prints none, and what model opinions need is listed only in
-`assist` mode, where a budget line follows the last pass:
+namespace whose mode is `off` prints none, and what model opinions and a draftable
+question need is listed only in `assist` mode. There a questions line follows the last
+pass, with how many of the questions people keep asking a shared document could answer,
+how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
 $ loom curator status --namespace support
@@ -162,6 +171,7 @@ not met: The deployment has a model provider (needed for model opinions; an oper
 not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
 last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
+questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
 ```
 
@@ -298,6 +308,16 @@ nothing, so a job checks the answer, as the last command does. In Python the cal
 `await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
 `.suites_publish({...})`.
 
+To make the suite's checks a condition of accepting a proposal on its keys
+([require passing results](../features/regression-suites.md#require-passing-results)),
+publish it with `required`, and check that the answer says so:
+
+```console
+$ loom call knowledge.suites.publish --data @suite.json required:=true | jq -e '.required'
+```
+
+`required:=false` turns it off, and a publish without the field keeps the suite's value.
+
 An evaluation job records how the suite's cases went for one proposed content, and a
 reviewer reads the state of that content
 ([record results](../features/regression-suites.md#record-results-from-a-runner)):
@@ -310,3 +330,16 @@ $ loom call knowledge.suites.results memory_key=billing/refund-window content_sh
 An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
 command does. In Python the calls are `.suites_submit_results({...})` and
 `.suites_results({...})`.
+
+A writer files a draft case for the suite that covers a memory key, and an administrator
+dismisses the drafts not worth keeping
+([draft cases](../features/regression-suites.md#file-a-draft-case-from-an-agent)):
+
+```console
+$ loom call knowledge.suites.add_draft --data @case.json
+$ loom call knowledge.suites.dismiss_drafts suite=finance case_ids:='["draft-3f9a1c0b7e42"]'
+```
+
+The first answers the draft's id alone. `knowledge.suites.get` lists a suite's pending
+drafts in `drafts`, and a publish that holds a case under a draft's id takes the draft.
+In Python the calls are `.suites_add_draft({...})` and `.suites_dismiss_drafts({...})`.

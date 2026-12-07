@@ -292,6 +292,45 @@ describe("Library sources", () => {
     expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
   });
 
+  it("offers Add a source on a person's own Library and reads no source there", async () => {
+    api.listCollections.mockResolvedValue({
+      collections: [
+        { namespace: "col-me-1", parent: "", personal: true, role: "admin", description: "", title: "Mine" },
+        { namespace: "col-plans", parent: "", personal: false, role: "admin", description: "", title: "Plans" },
+      ],
+      next_cursor: null,
+    });
+    history.replaceState(null, "", "/library?collection=col-me-1");
+    show("admin");
+    const add = await screen.findByRole("button", { name: "Add a source" });
+    expect(add.closest("[data-page-header]")).not.toBeNull();
+    await waitFor(() => expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-me-1" }));
+    // The button stands on no read: the page loads without one, and shows no Sources section.
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await userEvent.setup().click(add);
+    // The dialog asks the own place's list once whether this deployment adds sources, and
+    // opens with no destination picked.
+    const dialog = await screen.findByRole("dialog", { name: "Add a document source" });
+    expect(await within(dialog).findByText("Pick where the copies go.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /Destination/ })).toHaveTextContent("Pick a collection");
+    expect(within(dialog).getByRole("button", { name: "New collection" })).toBeInTheDocument();
+    expect(sources.listKnowledgeSources.mock.calls.map(([id]) => id)).toEqual([{ org: "acme", namespace: "col-me-1" }]);
+    expect(within(dialog).getByRole("button", { name: "Check" })).toBeDisabled();
+  });
+
+  it("offers no Add a source in the header of a collection or a namespace", async () => {
+    // There the Sources section holds it, behind the place's own source list.
+    show("admin");
+    await openSources();
+    expect(await screen.findByText("team-notes")).toBeInTheDocument();
+    expect(
+      within(document.querySelector("[data-page-header]") as HTMLElement).queryByRole("button", {
+        name: "Add a source",
+      }),
+    ).toBeNull();
+  });
+
   it("shows a viewer no Sources section on a place with no source", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, sources: [] });
     show("viewer");

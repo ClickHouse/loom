@@ -510,11 +510,12 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
-# gap lists other people's questions, and a regression suite is the namespace's record,
-# read by its administrators only.
+# gap lists other people's questions, a knowledge report holds other people's words, and a
+# regression suite is the namespace's record, read by its administrators only.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.gaps.",
     "knowledge.query_history.",
+    "knowledge.reports.",
     "knowledge.suites.",
 )
 # Single ops refused the same way: a live source read and worker setup answer only a

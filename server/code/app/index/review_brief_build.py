@@ -15,7 +15,7 @@ from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
     FAILED,
-    IMPACT_SEED_FILES,
+    GATE_ROWS,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -29,6 +29,7 @@ from server.code.app.index.review_brief import (
     PATHS_ROWS,
     PAYLOAD_VERSION,
     SECTION_ORDER,
+    SEED_FILES,
     SERVED,
     UNDECIDED,
     UNGRAPHED,
@@ -44,6 +45,7 @@ from server.code.app.index.review_brief import (
     canonical,
     class_member,
     decisions_of,
+    deleted_paths,
     deleted_ranges,
     failed_reads,
     failed_section,
@@ -61,10 +63,15 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
-from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
+from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
-from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.index.epistemic import (
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_PLACEMENT_PENDING,
+    CAUSE_TRUNCATED,
+    CAUSE_UNMAPPED,
+)
+from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -98,7 +105,7 @@ async def build_brief(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:IMPACT_SEED_FILES],
+                "files": paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
@@ -149,7 +156,19 @@ async def build_brief(
 
     ranges = deleted_ranges(facts, src_only=is_graphed_path)
 
-    tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
+    # a changed source file the index holds at another revision, or a drift read that
+    # failed: the gate may have mapped the diff's lines onto other definitions
+    moved = bool(inp.drift_failed) or any(kinds.get(p) for p in inp.drifted)
+    tests_t = _tests_section(
+        call,
+        inp,
+        names[:MAX_COVERAGE_SYMBOLS],
+        setting_names,
+        stems,
+        paths=paths,
+        diff=diff,
+        moved=moved,
+    )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
@@ -295,6 +314,12 @@ def _denylist(inp: BriefInputs) -> Any:
         return Denylist()
 
 
+def impact_failure(cause: str) -> str:
+    """The symbols section's `failed` entry for a `code.impact` cause a later build may not
+    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    return f"code.impact:{cause}"
+
+
 def _paths_section(
     impact: dict[str, Any] | None,
     paths: list[str],
@@ -350,9 +375,15 @@ def _cut_paths(diff: str) -> set[str]:
     leaves out, is counted by `_unmapped` over the whole diff."""
     if len(diff) <= MAX_DIFF_CHARS:
         return set()
-    whole = _parse_unified_diff_full(diff)[2]
-    sent = _parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2]
+    whole = _changes(_parse_unified_diff_full(diff)[2])
+    sent = _changes(_parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2])
     return {p for p, hunks in whole.items() if sent.get(p) != hunks}
+
+
+def _changes(by_path: dict[str, list[Hunk]]) -> dict[str, list[Hunk]]:
+    """The hunks without the old lines they show: a cut inside trailing context leaves
+    every changed line."""
+    return {p: [h._replace(old_lines=()) for h in hunks] for p, hunks in by_path.items()}
 
 
 _CLASS_KINDS = ("class", "struct")
@@ -394,7 +425,7 @@ async def _symbols_section(
     failed: list[str],
     kinds: dict[str, str],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """(the section, the rows the claims and records are read for): the functions impact
+    """(the section, the rows the claims and records are read for): the definitions impact
     touched, the first `MAX_SYMBOL_ROWS` of them with their callers. The wiring the PR adds
     among them is shown as counts (`_collapse`), not rows, and read for all the same. An
     open PR's diff is its head's, which the index rows are not at, so nothing folds.
@@ -419,10 +450,12 @@ async def _symbols_section(
         else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, shown_failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
-    # a read of the new side that failed is a read that raised: a later build may read it
-    if CAUSE_NEW_SIDE_FAILED in causes:
-        causes.remove(CAUSE_NEW_SIDE_FAILED)
-        failed.append(f"code.impact:{CAUSE_NEW_SIDE_FAILED}")
+    # a read of the new side that failed, or a placement held back while the rows may not
+    # be the running parser's, is a read a later build may make
+    for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
+        if cause in causes:
+            causes.remove(cause)
+            failed.append(impact_failure(cause))
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")
@@ -440,7 +473,7 @@ async def _symbols_section(
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
-    note = f"{len(kept)} touched functions" + (f" and {folded} collapsed" if folded else "")
+    note = f"{len(kept)} touched definitions" + (f" and {folded} collapsed" if folded else "")
     out = section(
         SERVED,
         verdict=verdict,
@@ -476,7 +509,7 @@ def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
     is not blank (`diff.is_blank`) of a source file the call graph is not built for, any
     change to one the diff carries no text of, and a line that is not blank of a source
     file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
-    every other source line (`diff.unmapped_lines`)."""
+    every other source line (`diff.place_lines`)."""
     from server.code.domain.index.verdicts import is_graphed_path
 
     # ponytail: a blank line inside a multi-line string or a heredoc in no function reads
@@ -645,8 +678,9 @@ async def _own_class_only(
 def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The index's definition of the touched function `row`, with its extent, or None when
     the extent is not known. `functions_for_paths` gives one row per definition: where both
-    tiers hold it, the compiler row carries the parser's extent, and its `tier_ids` when
-    the two ids differ (`symbol_rank._prefer_scip`). A row only the compiler tier holds (a
+    tiers hold it, the compiler row carries `tier_ids` and the parser's start, and its end
+    too when the compiler spans one line (`symbol_rank._prefer_scip`); a compiler line
+    outside the parser's span leaves the parser row. A row only the compiler tier holds (a
     file the parser does not read, a function a macro expands to) spans its first line
     alone, so its extent is not known. Of several rows of the name (C++ overloads) the one
     whose extent holds the touched line."""
@@ -668,10 +702,10 @@ def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[
 
 
 def _parsed(f: dict[str, Any]) -> bool:
-    """Whether the parser read the definition row `f`: its own row, one the compiler row
-    carries its id on, or a compiler row it gave its extent to."""
+    """Whether the parser read the definition row `f`: its own row, a compiler row joined
+    to it (`tier_ids`), or a compiler row it gave its extent to."""
     lines = int(f.get("end_line") or 0) - int(f.get("start_line") or 0)
-    return str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1 or lines > 0
+    return str(f.get("tier")) != "scip" or bool(f.get("tier_ids")) or lines > 0
 
 
 def _lines(f: dict[str, Any]) -> int:
@@ -730,6 +764,10 @@ async def _tests_section(
     names: list[str],
     setting_names: list[str],
     stems: list[str],
+    *,
+    paths: list[str],
+    diff: str,
+    moved: bool,
 ) -> dict[str, Any]:
     base = {"org": inp.org, "namespace": inp.ns}
     subjects = [("symbol", n) for n in names] + [
@@ -754,8 +792,13 @@ async def _tests_section(
                 },
             )
         )
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    rows: list[dict[str, Any]] = []
+    (results, (first, advice_failed)) = await asyncio.gather(
+        asyncio.gather(*tasks, return_exceptions=True),
+        _run_first_row(call, inp, paths, diff, moved=moved),
+    )
+    # The tests to run first are advice no verdict rests on, first so a token budget trims
+    # them last
+    rows: list[dict[str, Any]] = [first] if first else []
     causes: list[str] = []
     left = 0  # claims an op refused to read: a cap
     epistemic = "lower_bound"
@@ -785,13 +828,12 @@ async def _tests_section(
         )
     # The home is advice no verdict rests on: a read of it that raised only keeps the
     # brief unstored, and a refused one leaves the row out
-    home_failed: list[str] = []
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
             if not refused(res):
                 degradations.partial("code.review_brief", "test_home_failed", res)
-                home_failed.append(failure_cause("test_home", res))
+                advice_failed.append(failure_cause("test_home", res))
         else:
             rows.append(
                 {
@@ -805,7 +847,12 @@ async def _tests_section(
                     "next_free_stateless_number": int(res.get("next_free_stateless_number") or 0),
                 }
             )
-    if rows and all(r.get("epistemic") == "exact" for r in rows if r.get("kind") != "home"):
+    # the tests to run first say nothing of what the claims read: a section of the home
+    # alone is exact, one of the tests to run first alone is not
+    claims = [r for r in rows if r.get("kind") in ("symbol", "setting")]
+    if any(r.get("kind") != "run_first" for r in rows) and all(
+        r.get("epistemic") == "exact" for r in claims
+    ):
         epistemic = "exact"
     out = section(
         SERVED,
@@ -813,10 +860,70 @@ async def _tests_section(
         epistemic=epistemic,
         causes=causes,
         rows=rows,
-        failed=[*causes, *home_failed],  # every cause here is a read that raised
+        failed=[*causes, *advice_failed],  # every cause here is a read that raised
     )
     _cut(out, NOT_CLAIMED, left)
     return out
+
+
+async def _run_first_row(
+    call: CallOp, inp: BriefInputs, paths: list[str], diff: str, *, moved: bool
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """(the `run_first` row of the tests section, the read of it that raised): the first
+    `must_run` tests code.test_gate lists for the PR's diff (`run_first`), None when it
+    lists and counts none. The gate reads a diff's old side as the revision the index holds,
+    so `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written;
+    `moved` says it may have mapped a source file's lines onto rows of another revision. A
+    test file the PR deletes or renames away is no test to run, and its row is neither
+    listed nor counted. A read that raised only keeps the brief unstored, and a refused one
+    leaves the row out."""
+    if not (paths or diff):
+        return None, []
+    try:
+        gate = await call(
+            "code.test_gate",
+            {
+                "org": inp.org,
+                "namespace": inp.ns,
+                "files": paths[:SEED_FILES],
+                "diff": diff[:MAX_DIFF_CHARS],
+                "limit": GATE_ROWS,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — the tests to run first are advice
+        if refused(e):
+            return None, []
+        degradations.partial("code.review_brief", "test_gate_failed", e)
+        return None, [failure_cause("test_gate", e)]
+    deleted = deleted_paths(inp.diff)
+    every = list(gate.get("tests") or [])
+    tests = [t for t in every if t.get("test_path") not in deleted]
+    gone = [t for t in every if t.get("test_path") in deleted]
+    total = int(gate.get("tests_total") or 0) - len(gone)
+    # a gate can list none (or only deleted files) and still count tests past its rows or
+    # the leads it cut: the row then names no test and counts them
+    unnamed = int(gate.get("tests_unnamed") or 0)
+    if not (tests or unnamed or total):
+        return None, []
+    picked = run_first(
+        tests,
+        tests_total=total,
+        must_run_total=int(gate.get("must_run_total") or 0)
+        - sum(1 for t in gone if t.get("must_run")),
+        tests_unnamed=unnamed,
+    )
+    # the gate read a cut change (a changed file it did not read), cut its own walk or
+    # coverage read, or may have mapped a source file's lines onto rows of another revision
+    # (`moved`), or the brief has no diff to tell the files the PR deletes: the list and
+    # counts are of what it read
+    cut = (
+        bool(set(paths) - set(gate.get("changed_files") or []))
+        or len(diff) > MAX_DIFF_CHARS
+        or CAUSE_TRUNCATED in (gate.get("causes") or [])
+        or moved
+        or not inp.diff
+    )
+    return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
 
 
 async def _settings_section(
@@ -894,6 +1001,35 @@ def _history_name(name: str, path: str) -> str:
     return form if carried else name
 
 
+# `_tracker_gate`: a tracker the brief may carry rows of, one it may not, and an
+# unread classification (closed too, and the brief is not stored, so the next read
+# builds it again)
+TRACKER_OPEN, TRACKER_CLOSED, TRACKER_UNREAD = "open", "closed", "unread"
+
+
+async def _tracker_gate(org: str, ns: str, results: list[Any]) -> str:
+    """Whether the brief may carry the rows of the tracker namespaces the history records
+    may rest on: the one bound to the code namespace now (a record whose tracker side
+    raised names none) and each one a record says it read (the binding may have moved
+    since). A stored brief is read by every viewer of the code namespace, so as for the
+    `qa` section, a restricted tracker's rows never enter it."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.identity.app.namespace_classification import is_restricted
+    from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
+
+    await refresh_overrides()  # the links as of the refresh interval, branches included
+    trackers = {tracker_namespace_for(org, ns)} | {
+        str(r.get("tracker_namespace") or "") for r in results if not isinstance(r, BaseException)
+    }
+    for tracker in sorted(trackers - {""}):
+        try:
+            if await is_restricted(org, tracker):
+                return TRACKER_CLOSED
+        except ClassificationUnavailable:
+            return TRACKER_UNREAD
+    return TRACKER_OPEN
+
+
 async def _history_section(
     call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
 ) -> dict[str, Any]:
@@ -922,6 +1058,15 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
+    # a name that resolved to another file's definition reads as unknown
+    results = [
+        {"verdict": "unknown"}
+        if isinstance(r, dict) and str((r.get("symbol") or {}).get("path") or "") not in ("", path)
+        else r
+        for (_, path), r in zip(defs, results, strict=True)
+    ]
+    listed = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
+    gate = await _tracker_gate(inp.org, inp.ns, results) if listed else TRACKER_OPEN
     for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
@@ -930,26 +1075,27 @@ async def _history_section(
                 degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
-        resolved = str((res.get("symbol") or {}).get("path") or "")
-        if resolved and resolved != path:
-            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
-        rows.append(
-            {
-                "qualified_name": name,
-                "path": path,
-                "verdict": str(res.get("verdict") or "unknown"),
-                "prs_total": int(s.get("prs_total") or 0),
-                "fix_prs": int(s.get("fix_prs") or 0),
-                "named_fix_prs": int(s.get("named_fix_prs") or 0),
-                "reverts": int(s.get("reverts") or 0),
-                "caused_issues": len(list(s.get("caused_issues") or [])),
-                "open_issues_naming": int(s.get("open_issues_naming") or 0),
-                "last_touched": str(s.get("last_touched") or ""),
-                "tracker": not bool(res.get("tracker_unavailable"))
-                and bool(res.get("tracker_namespace")),
-            }
-        )
+        row: dict[str, Any] = {
+            "qualified_name": name,
+            "path": path,
+            "verdict": str(res.get("verdict") or "unknown"),
+            "prs_total": int(s.get("prs_total") or 0),
+            "fix_prs": int(s.get("fix_prs") or 0),
+            "named_fix_prs": int(s.get("named_fix_prs") or 0),
+            "reverts": int(s.get("reverts") or 0),
+            "caused_issues": len(list(s.get("caused_issues") or [])),
+            "open_issues_naming": int(s.get("open_issues_naming") or 0),
+            "last_touched": str(s.get("last_touched") or ""),
+            "tracker": not bool(res.get("tracker_unavailable"))
+            and bool(res.get("tracker_namespace")),
+        }
+        prs = list(res.get("regression_prs") or []) if gate == TRACKER_OPEN else []
+        if prs:
+            # the PRs behind the counts that make `regressions` (the op names none on a
+            # row without them), each with its title and the test files it changed
+            row["regression_prs"] = prs
+        rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))
     rows.sort(
@@ -966,7 +1112,9 @@ async def _history_section(
         epistemic="lower_bound",
         causes=causes,
         rows=rows,
-        failed=causes,  # every cause here is a read that raised
+        # every cause here is a read that raised; an unread tracker classification decides
+        # no verdict, so it keeps the brief unstored without being a cause
+        failed=[*causes, *(["tracker_classification_unread"] if gate == TRACKER_UNREAD else [])],
         note="touch is file-level unless `qa` is true on the row; every count is a floor",
     )
     _cut(out, NOT_READ, left)
@@ -1482,7 +1630,8 @@ async def build_for_open(
         failed = failed_reads(payload.get("sections") or {})
         diff_unread = bool(changed_paths) and not diff
         # an overlay that was off, left a changed file unreached or parsed another head; a
-        # parse that failed or ran past its limits does so again, so its brief is stored
+        # file over the size cap, or a parse that failed or ran past its limits, comes out
+        # the same way again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
         fell_back = not degradations.keepable()
         if store and (failed or diff_unread or overlay_partial or fell_back):

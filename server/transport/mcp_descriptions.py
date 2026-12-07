@@ -941,7 +941,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
-        "(`checks`), when a suite covers its key. "
+        "(`checks`), when a suite covers its key; `checks.required` = an "
+        "accept needs them satisfied. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -976,7 +977,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
         "the text that was read (memory.get_by_id to accept; that or "
         "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it. Each "
+        "a human administrator who did not propose a row accepts it, and a "
+        "required regression suite refuses an accept whose checks are not "
+        "satisfied for that content. Each "
         "result has a `code` and the `memory_id` judged; each decision is a "
         "new version with an audit row."
     ),
@@ -1213,7 +1216,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
         "imports (a folder of policies, a docs site dump) — not for "
-        "individual snippets. Each source_uri at most once."
+        "individual snippets. Each source_uri at most once. To load a corpus "
+        "again, set replace=true: each entry replaces the document at its "
+        "source_uri, and one whose document is unchanged is skipped and named "
+        "in `unchanged`."
     ),
     "knowledge.bulk_delete": (
         "Delete many documents by source_uri in one call. DESTRUCTIVE. "
@@ -1226,6 +1232,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.dedup_resolve": (
         "Resolve a flagged knowledge dedup pair (keep one, keep both, "
         "delete). Call when the user reviews dedup queue entries."
+    ),
+    "knowledge.suites.add_draft": (
+        "File a draft test case when an answer about a memory key was wrong in a way a "
+        "later change must not repeat. Name the `memory_key` the case is about; the "
+        "answer is the draft's id alone, and a 404 means no regression suite covers "
+        "that key. Write the case in your own words: never paste a run's or a user's "
+        "text. A maintainer decides whether it joins the suite."
     ),
     # ---- Conversation (transcript storage + recall) ----
     "conversation.create": (
@@ -1307,25 +1320,38 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rejected). The queue holds memories "
         "several writers back (promoted to shared), conversation-seeded facts "
         "(promoted to a namespace memory row), and rules a bot stated about itself "
-        "(source_kind=assistant_turn, promoted to knowledge). Use when the user "
-        "wants to review the promotion queue or find a decided candidate's id."
+        "(source_kind=assistant_turn, promoted to knowledge). A curator's drafted "
+        "answer (source_kind=curator_draft) is listed to namespace admins only, with "
+        "the content_sha256 a review accepts it by and the document it cites. Use when "
+        "the user wants to review the promotion queue or find a decided candidate's id."
     ),
     "learnings.review": (
         "Approve or reject a pending learning. Approving promotes a candidate "
         "several writers back to scope=shared, a conversation-seeded fact to a "
         "namespace memory row, and a bot's rule to the namespace's knowledge, "
         "where that bot's reads find it for every user; rejecting keeps the "
-        "candidate as rejected."
+        "candidate as rejected. A curator's draft is promoted only by a human admin "
+        "who passes approved_sha256, the content_sha256 learnings.list served, and "
+        "becomes a namespace fact; once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts where two memories contradict each "
-        "other. Use when the user wants to review and reconcile "
-        "competing facts."
+        "List unresolved conflicts: memories flagged as contradicting "
+        "another, each with its peers' ids in `conflict_with`. Read it "
+        "before settling one with conflicts.resolve."
     ),
     "conflicts.resolve": (
-        "Pick the winner of a conflict (keep A, keep B, keep both, "
-        "merge). Call when the user reviews a conflict and decides."
+        "Settle a conflict for one `memory_id`: `revise` keeps it and "
+        "tombstones its peers, `contract` tombstones it and reactivates "
+        "the peers, `allow` keeps all as distinct facts. Only memories "
+        "`conflicts.list` shows are decided or changed. A locked memory "
+        "is never tombstoned (423). Needs the namespace's admin; an agent "
+        "of a workload trust also settles its own namespace. Where a user "
+        "owns the facts, ask which one stands first. One other call, for "
+        "an admin only: `allow` with a `peer_id` the memory does not list "
+        "in `conflict_with` records that two definitions of one name both "
+        "apply, on their content hashes (`approved_sha256`, "
+        "`peer_approved_sha256`) and a `reason`, and changes no memory."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -1441,23 +1467,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "no call chain links a test to. The one test file named after a "
         "Python module you changed carries `named_for` and comes ahead of "
         "the call-chain rows. At most four leads (a `static_call` row whose "
-        "test uses no touched definition, itself or through a test helper, "
-        "a `test_map` row, a neighbour) are named, and `tests_unnamed` is a "
+        "test uses a touched definition only through another definition, a "
+        "`test_map` row, a neighbour) are named, and `tests_unnamed` is a "
         "lower bound on the rest. Each row says `must_run`: true for a "
         "changed test, a measured one, a test that uses a touched definition "
-        "itself or through a test helper (a fixture, a builder), and the "
-        "named file, listed first and never cut as leads (`must_run_total` "
-        "counts them); false for a test that reaches the change only through "
-        "another definition, not a test helper (a longer chain, a call of an "
-        "enclosing function, an override or a subclass) and for any other "
-        "`stem_partner`, `test_map` or `file_neighbor` row, which may not "
-        "run the changed code. "
-        "`obligations` is true while `tests` or `untested` is non-empty, "
-        "whatever each row's `must_run`: run the tests; write a test for the "
-        "untested rows or say why not. `unlinked` is not proof that no test "
-        "runs a definition (tests reach code through fixtures and entry "
-        "points the graph has no edge for): read it as 'the index cannot "
-        "say'."
+        "itself (one hop), and the named file, listed first and never cut as "
+        "leads (`must_run_total` counts them); false for a test that reaches "
+        "the change only through another definition (a test helper, a longer "
+        "chain, a call of an enclosing function, an override or a subclass), "
+        "and for any other `stem_partner`, `test_map` or `file_neighbor` row, "
+        "which may not run the changed code. `obligations` is true while "
+        "`tests` or `untested` is non-empty, whatever each row's `must_run`: "
+        "run the tests; write a test for the untested rows or say why not. "
+        "`unlinked` is not proof that no test runs a definition (tests reach "
+        "code through fixtures and entry points the graph has no edge for): "
+        "read it as 'the index cannot say'."
     ),
     "code.trace": (
         "Paste a stack trace / fatal-log backtrace / sanitizer report and "
@@ -1638,21 +1662,33 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pack (files, callers, tests). Neither: a repo orientation map."
     ),
     "code.review_brief": (
-        "A merged PR's review brief, built once at merge and read as a "
-        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "A merged PR's review brief, built at merge (and again on a read of "
+        "one stored at an older payload version) and read as a point. "
+        "`verdict` answers first: gaps (`verdict_causes` names each) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
         "(`verdict_causes` names each check that did not, and "
         "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
-        "test_only | no_src | src), symbols (touched functions with hop-1 "
+        "test_only | no_src | src), symbols (touched definitions with hop-1 "
         "callers and fan-in; the registrations, factories, constructors and "
         "one-line definitions the PR adds that nothing else calls are counts "
         "in `collapsed`), "
-        "tests (coverage_claim per function and setting, its strongest tier "
-        "and that tier's test paths — verdict uncovered | covered | "
-        "partly_covered | unknown — "
+        "tests (first a run_first row: the first five must_run tests "
+        "code.test_gate lists for the diff, one per test with its why and "
+        "evidence, `must_run_left_out` and `others_left_out` counting the "
+        "must_run and the other test files (the leads and stem partners) "
+        "under none of them (code.test_gate lists up to 200 rows, and counts "
+        "the leads it cuts), a `note` saying both, that no test is tied to "
+        "the change or how many tied files are left out with none listed, "
+        "and `cut: true` when the gate did not read the whole change, read "
+        "a source file the index holds at another revision, the drift read "
+        "failed or the brief had no diff (it then cannot tell deleted "
+        "tests), its list and counts then of what it read; a brief with "
+        "no run_first row says nothing of them; then coverage_claim per "
+        "function and setting, its strongest tier and that tier's test "
+        "paths — verdict uncovered | covered | partly_covered | unknown — "
         "plus the test file this change belongs in), settings (facts of "
         "every setting the diff declares, changes or a new test uses; "
         "verdict randomized when CI randomizes one), history (each "
@@ -2049,7 +2085,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
-        "scores they returned, abstain/risk and latency (needs telemetry on)."
+        "scores they returned, abstain/risk and latency; an empty answer says "
+        "why in `empty_reason`."
     ),
     "memory.ask": (
         "A question answered from the caller's memories: a grounded answer "
@@ -2076,8 +2113,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory "
-        "each (LLM); `dry_run` to preview."
+        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Costs one model call per cluster, also under `dry_run`, which writes no memory "
+        "and records no consolidation run. A merging call asks the model again, so its "
+        "merges can differ from the preview."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (
