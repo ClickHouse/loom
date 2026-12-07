@@ -388,11 +388,7 @@ async def test_tombstone_mode_erasure_drops_key(client, me, ch_client) -> None:
     now = _now()
     k = now - timedelta(hours=2)
     version = _put(ch_client, me, "erased", "must not return", now - timedelta(hours=3))
-    ch_client.command(
-        "ALTER TABLE loom.memory UPDATE tombstoned_at = now() WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND memory_key = 'erased' SETTINGS mutations_sync = 2",
-        parameters={"org": me["org"], "ns": me["namespace"]},
-    )
+    _stamp_head_deleted(ch_client, me, "erased")
     assert await _get(client, me, "erased", known_as_of=k) == await _never_existed(
         client, me, known_as_of=k
     )
