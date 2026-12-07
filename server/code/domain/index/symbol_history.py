@@ -5,9 +5,9 @@ from loom's merged-PR record (files, linked issues, reverts, inline review comme
 caused) and the open issues that name the symbol today.
 
 The loom record is file-level: a PR that touched the file is a PR that MAY have touched the
-function. The QA diff text settles it per PR (`touches_symbol` true / false); without QA it
-stays `unknown`, or `named` when a review comment falls inside the span. Every count is a
-floor, and the summary says so.
+function. The QA diff text settles it per PR (`touches_symbol` true / false); a PR the
+tracker holds no record of stays `unknown`, or `named` when a review comment falls inside
+the span. Every count is a floor, and the summary says so.
 """
 
 from __future__ import annotations

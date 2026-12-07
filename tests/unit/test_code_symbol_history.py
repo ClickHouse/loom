@@ -16,7 +16,8 @@ import server.code.app.symbol as cs
 import server.code.app.symbol_history as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeSymbolHistoryInput
-from server.code.app.index.review_brief import history_verdict
+from server.code.app.index import review_brief_build
+from server.code.app.index.review_brief import BriefInputs
 from server.code.domain.index import symbol_history as sh
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -620,33 +621,39 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
 
 
-def test_without_tracker_rows_only_a_review_comment_names_the_function() -> None:
+async def test_without_a_tracker_record_only_a_review_comment_names_the_function() -> None:
     """A fix whose title holds the function's name, as another class's member or a longer
-    identifier, is no named fix: without the tracker's diff only a review comment inside the
-    span says the PR touched the function, so file-level title matches make no
-    `regressions`."""
+    identifier, is no named fix: without the tracker's record of a PR's diff only a review
+    comment inside the span says the PR touched the function, so title matches make no
+    `regressions`. That holds with no tracker bound, and with one bound for a PR it holds
+    no record of."""
     prs = [
         {"pr_number": 21433, "title": "Fix ParsingException::displayText()"},
         {"pr_number": 14050, "title": "Fix extra info for Poco::Exception"},
         {"pr_number": 900, "title": "Fix crash in loadDataParts"},
+        {"pr_number": 950, "title": "Fix Exception message"},
     ]
-    rows = sh.build_rows(
-        prs,
-        issue_facts={},
-        comments=[{"pr_number": 900, "line": 1250}],
-        span=(1200, 1400),
-        tracker_facts={},
-        tracker_edges=[],
-        frames=["Exception"],
-        qa_ok=False,
-    )
-    by = {r.pr_number: r.touches_symbol for r in rows}
-    assert by == {21433: "unknown", 14050: "unknown", 900: "named"}
-    summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=False)
-    assert summary["named_fix_prs"] == 1
-    assert "1 has a review comment inside it (1 fix)" in summary["note"]
-    assert [e["pr_number"] for e in _evidence(rows)] == [900]
-    # with no tracker bound, fix titles alone are fixes of the file, which decide nothing
+    for qa_ok, notes in ((False, "a review comment"), (True, "a diff naming it or a review")):
+        rows = sh.build_rows(
+            prs,
+            issue_facts={},
+            comments=[{"pr_number": 900, "line": 1250}],
+            span=(1200, 1400),
+            # the tracker holds a record of 950 only, whose diff does not name the function
+            tracker_facts={950: {"matched_symbols": []}} if qa_ok else {},
+            tracker_edges=[],
+            frames=["Exception"],
+            qa_ok=qa_ok,
+        )
+        by = {r.pr_number: r.touches_symbol for r in rows}
+        recorded = "false" if qa_ok else "unknown"
+        assert by == {21433: "unknown", 14050: "unknown", 900: "named", 950: recorded}
+        summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=qa_ok)
+        assert summary["named_fix_prs"] == 1
+        assert f"1 has {notes}" in summary["note"]
+        assert [e["pr_number"] for e in _evidence(rows)] == [900]
+
+    # fix titles alone are fixes of the file, which decide nothing in a review brief
     titles_only = sh.build_rows(
         prs[:2],
         issue_facts={},
@@ -658,6 +665,14 @@ def test_without_tracker_rows_only_a_review_comment_names_the_function() -> None
         qa_ok=False,
     )
     counts = sh.summarize(titles_only, window_prs=10, open_issues=0, qa_ok=False)
-    # the history row a review brief keeps (review_brief_build)
-    row = {"verdict": "history", **{k: counts[k] for k in ("fix_prs", "named_fix_prs", "reverts")}}
-    assert history_verdict([{**row, "caused_issues": len(counts["caused_issues"])}]) == "file_fixes"
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        path = "src/Common/Exception.cpp"
+        return {"verdict": "history", "symbol": {"path": path}, "summary": counts}
+
+    inputs = BriefInputs(
+        org=ORG, ns=NS, pr_number=1, merge_sha="m", title="t", changed_paths=[], diff=""
+    )
+    defs = [("DB::Exception::Exception", "src/Common/Exception.cpp")]
+    hist = await review_brief_build._history_section(call, inputs, defs)
+    assert hist["verdict"] == "file_fixes"
