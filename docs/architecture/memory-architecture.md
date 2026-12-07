@@ -211,10 +211,12 @@ later real write still wins. The fill stores and embeds the texts `memory.set` b
 from the type, value and key of the stub's head, which the pass reads in one keyed
 statement for its batch: the clipped excerpt, its vector (a procedure's situation, not
 its JSON) and the key-axis vector, embedded in the provider call of the excerpts. A
-shared stub, a profile section's stub and a stub whose head is absent or holds other
-content are filled from the stub's own text. A filled row that holds other text or no
-key-axis vector keeps them until its key is written again or `memory.reindex` runs with
-`force`. A row that keeps failing accrues `embed_attempts` and is
+shared stub and a profile section's stub are embedded by their own text, and so is a
+stub whose head a lagging read misses or returns at other content; the insert admits
+such a fill only while the head holds the stub's content. A filled row that holds other
+text keeps it until its key is written again or `memory.reindex` runs with `force`; one
+with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
+failing accrues `embed_attempts` and is
 marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
 `embedding_dim > 0`.
 
