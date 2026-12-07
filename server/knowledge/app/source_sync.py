@@ -1650,6 +1650,7 @@ async def write_document(
                 if src.credential_mode in {"connected", "crawl"}
                 else None
             ),
+            duplicate_hints=False,  # no caller reads a sync write's answer
         )
     return True
 
