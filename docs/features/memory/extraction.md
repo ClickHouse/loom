@@ -262,8 +262,9 @@ is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, start
 `cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
 background command's output). The braces of a group are no command of their own:
 `{ cat a.log; } 2>&1 | tail -5` only shows text. The command may stand on one line or
-several. A line that a backslash continues is one with the next, and a comment line and
-the text of a here-document are no part of it.
+several. A line that a backslash continues is one with the next, and the text of a
+here-document is no part of it. Comment lines are taken out before anything reads the
+command: one is no part of it, names no runner and is not listed.
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
@@ -278,7 +279,7 @@ A summary shown any other way (`python -c`, a script that prints a log, a loop b
 other commands) is read as a run, and the record then lists a pass that may have been seen
 before the last change. A command that names a runner is a run whatever its parts start
 with: `echo "$(pytest -q)"` runs the tests, and a loop that waits on the runner's name
-(`pgrep -f pytest`) is listed too. A comment line names no runner.
+(`pgrep -f pytest`) is listed too.
 
 A run made with the change stashed is not a run of it: between `git stash` and
 `git stash pop` the tests run on the tree without the change. The last `git stash` command
@@ -298,10 +299,10 @@ them puts the change away.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a
-record out. Only the command that runs the tests is read, without its comment lines and
-the text of a here-document. A stash made by an earlier tool call is not followed. Neither
-is a `git checkout`, `git restore` or `git reset` that takes the change out of the tree,
-so a run after one is listed.
+record out. Only the command that runs the tests is read, without the text of a
+here-document. A stash made by an earlier tool call is not followed. Neither is a
+`git checkout`, `git restore` or `git reset` that takes the change out of the tree, so a
+run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
@@ -367,13 +368,12 @@ without a model:
   A shell tool's argv array is listed as the command it runs, without a leading `sh -c`
   or `bash -lc`. A command of several lines is listed by its lines that run tests,
   without the text of a here-document, and a run whose runner is named only inside such
-  text counts as a run and is not listed: a session whose only passing run is one gets no
-  record. A comment line is no line of the command: it names no runner and is not listed.
-  A run known by its summary alone is listed by all its lines outside such text. The
-  plugins keep both ends of a command longer than 800 characters. Of a line that holds the
-  cut, the whole words before it are listed when they name the runner (the cut may fall
-  inside the last word), and nothing of it otherwise. Nothing checks that those tests
-  exercise the changed definitions.
+  text counts as a run and is not listed: a session whose only passing run is one gets
+  no record. A run known by its summary alone is listed by all its lines outside such
+  text. The plugins keep both ends of a command longer than 800 characters. Of a line
+  that holds the cut, the whole words before it are listed when they name the runner
+  (the cut may fall inside the last word), and nothing of it otherwise. Nothing checks
+  that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts, since the extractor was told to state it nowhere else, and is

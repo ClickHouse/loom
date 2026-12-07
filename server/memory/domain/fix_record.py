@@ -108,9 +108,6 @@ _SUMMARY = re.compile(
 # done`, `while kill -0 $PID; do sleep 5; done`, `for i in 1 2; do [ -f ok ] && break;
 # sleep 9; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-# Quoted text, with the `<<` before it when it is the end word of a here-document
-# (`<<'EOF'`): that word is kept where the quoted text of a line is taken out.
-_QUOTED_OR_HEREDOC_WORD = re.compile(r"(<<-?\s*)?(?:" + _QUOTED.pattern + ")")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
     r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
@@ -249,17 +246,14 @@ def _command(payload: str) -> str:
 
 def _script(command: str) -> list[str]:
     """The lines of `command` that the shell runs: without the text of a here-document,
-    and a line a backslash continues as one. A `<<` inside quoted text opens no
-    here-document (`grep -c "<<EOF" run.sh`)."""
+    and a line a backslash continues as one."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
     for line in command.replace("\\\n", " ").splitlines():
         if until:
             until = "" if line.strip() == until else until
             continue
-        opened = _HEREDOC.search(
-            _QUOTED_OR_HEREDOC_WORD.sub(lambda m: m[0] if m[1] else "''", line)
-        )
+        opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
         lines.append(line)
     return lines
