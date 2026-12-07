@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals`:
+copy-rule | proposals | history`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -32,6 +32,9 @@ proposes each new match (`loom copy-rule --help`).
 prints one whole with the hash of that read, and `loom proposals accept` and
 `loom proposals reject` decide by that hash (`loom proposals --help`).
 
+`loom history get <memory_key>` reads what a key held at another time and prints what
+the answer covers (`loom history --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -53,7 +56,14 @@ from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from loom import cli_copy_rule, cli_curator, cli_proposals, cli_skill, credentials
+from loom import (
+    cli_copy_rule,
+    cli_curator,
+    cli_history,
+    cli_proposals,
+    cli_skill,
+    credentials,
+)
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 from loom.run import run_header
@@ -70,6 +80,7 @@ COMMANDS = (
     "skill",
     "copy-rule",
     "proposals",
+    "history",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -420,6 +431,8 @@ def run(args: argparse.Namespace) -> int:
             print(cli_copy_rule.run(args, _server(args)))
         elif args.cmd == "proposals":
             return cli_proposals.run(args, _server(args))
+        elif args.cmd == "history":
+            return cli_history.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -502,6 +515,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     cli_skill.add_parser(sub)
     cli_copy_rule.add_parser(sub)
     cli_proposals.add_parser(sub)
+    cli_history.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)

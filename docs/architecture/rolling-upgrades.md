@@ -2042,7 +2042,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
      N's side; the mixed-version gate does not check this rule.
 
-119. **The cursor of a search ordered by date** (`cursor` and `next_cursor` on
+119. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+     `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
+     migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
+     which both builds fill, and stores nothing, so nothing a replica keeps differs
+     between the builds. N-1 does not know `known_as_of`, `version` or
+     `stated_dates_only`: it serves today's row and names the field in `ignored_args`.
+     It applies `as_of` on `memory.get` and `memory.get_by_id` as a date filter on
+     today's row and ignores it on `memory.bulk_get`. So while N-1 replicas serve, an
+     answer to a request with a time field may be today's: an answer for another time
+     always carries `coverage`, and every SDK raises on one without it
+     (`PastTimeNotAnswered`, retryable), so a caller sends the request again and never
+     reads today's row as the answer for the time asked. N refuses a time field on an op that
+     has none (`PAST_TIME_UNSUPPORTED`), where N-1 serves the call and names the field
+     in `ignored_args`. N's `memory.history` lists a revision, a delete aside, only
+     where N's read of that version serves it or answers with its marker
+     ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)),
+     and omits a text that matches a deletion; N-1 lists what N leaves out, so the two
+     builds can answer one key differently until every replica runs N. After a rollback N-1
+     answers as before; no row needs repair.
+     `tests/integration/test_past_time_get.py::test_two_servers_same_answer` checks
+     that two replicas of N answer alike; `past_time_get_across` in the mixed-version
+     gate checks what each build answers to a request with `known_as_of`.
+
+120. **The cursor of a search ordered by date** (`cursor` and `next_cursor` on
      `knowledge.search`; no migration): N answers `next_cursor` on a search with
      `order: "recent"` and reads `cursor` as the position the next page continues from.
      The cursor holds a position and a digest of the request's filters, no scope, and
@@ -2077,7 +2100,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` by one that does not, and neither refuses it (rule 117);
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
-  `ignored_args` by one that does not (rule 119);
+  `ignored_args` by one that does not (rule 120);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

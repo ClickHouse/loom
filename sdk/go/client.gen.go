@@ -866,6 +866,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// Coverage is a model used by Loom operations.
+type Coverage = wire.Coverage
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
 
@@ -1109,6 +1112,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// Gap is a model used by Loom operations.
+type Gap = wire.Gap
+
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
 
@@ -1303,6 +1309,9 @@ type InventorySection = wire.InventorySection
 
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
+
+// KindCoverage is a model used by Loom operations.
+type KindCoverage = wire.KindCoverage
 
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
@@ -2861,6 +2870,9 @@ type PolicySetInput = wire.PolicySetInput
 // PolicySetOutput is the response from policy.set.
 type PolicySetOutput = wire.PolicySetOutput
 
+// Precision is a model used by Loom operations.
+type Precision = wire.Precision
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -3706,6 +3718,9 @@ type UserNamespaceGrant = wire.UserNamespaceGrant
 
 // UserSummary is a model used by Loom operations.
 type UserSummary = wire.UserSummary
+
+// ValidBasis is a model used by Loom operations.
+type ValidBasis = wire.ValidBasis
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
@@ -10508,4 +10523,12 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.render":              {idempotent: true, readOnly: true},
 	"working_memory.replace":             {idempotent: true, readOnly: false},
 	"working_memory.set":                 {idempotent: true, readOnly: false},
+}
+
+// Operations whose answer carries the coverage block: the request fields that ask
+// for another time, and the answer field that holds the block.
+var pastTimeOperations = map[string]pastTimeOperation{
+	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
+	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

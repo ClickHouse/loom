@@ -1677,7 +1677,7 @@ A cursor is refused with 422, never read as a first page:
 | `CURSOR_NEEDS_ORDER_RECENT` | `cursor` is sent without `order: "recent"`.                                    | `order: "recent"`; relevance order is not paged.    |
 
 A server that predates `cursor` names it in `ignored_args` and answers the first page
-again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 119). The Python
+again: stop reading there ([rolling upgrades](../architecture/rolling-upgrades.md), rule 120). The Python
 client's `search_page` raises `LoomError` on such an answer.
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent

@@ -46,6 +46,7 @@ export {
   LoomError,
   NETWORK_ERROR_CODE,
   NotFound,
+  PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,
   TimeoutError,
