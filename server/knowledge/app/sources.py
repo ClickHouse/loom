@@ -1248,7 +1248,7 @@ async def _update_plan(
     if include == domain.include_in(src.config):
         include = None  # restated as it is: no change to check or store
     if not added and not removed and input.include is None:
-        # Only a source this build mines takes the switch with no item change.
+        # Only a source this build serves takes the switch with no item change.
         if domain.served(src):
             raise BadConfigError("name an item, a link, include or mine_decisions to change")
         raise BadConfigError("name an item, a link or include to change")

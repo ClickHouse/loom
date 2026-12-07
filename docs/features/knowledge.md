@@ -376,9 +376,10 @@ The store's API hosts are fixed in the server, so a registered source cannot poi
 server at another host. The credential is sealed at rest under its own purpose
 (`loom secrets reseal` covers it), held in memory only for a probe, never returned by
 any op and never written to an audit row. `add` records the namespace, name, kind,
-items, `include`, config and `dry_run`; `update` the namespace, name, the items added
-and removed and the new `include`; `rotate` the namespace and name; `remove` and
-`sync_now` their input (namespace, name, `confirm` and `delete_documents`, or `full`).
+items, `include`, config, `mine_decisions` and `dry_run`; `update` the namespace, name,
+the items added and removed, the new `include` and `mine_decisions`; `rotate` the
+namespace and name; `remove` and `sync_now` their input (namespace, name, `confirm` and
+`delete_documents`, or `full`).
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
