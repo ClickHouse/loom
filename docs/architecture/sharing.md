@@ -243,7 +243,7 @@ password server with sign-up off infers it too, and there a grant by email would
 nobody.
 
 The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to an address an account of the inviter's org signs in with, whatever its domain.
+only to an address an account of the namespace's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: the Library for a collection,
@@ -251,7 +251,7 @@ Repositories for a code namespace, the bug board for a tracker namespace, Memori
 any other. Any other address gets no email: Loom knows no one there, and the inviter
 passes the link on.
 
-Each admin of a namespace whose account has an email is told of a new `namespace.join`
+A namespace's admins whose accounts have an email are told of a new `namespace.join`
 request there, or a member's request for a higher role, with a link to that page. The
 email goes after the grant's claim. `namespaces.login_emails` finds the account an
 admin's grant names, by handle or by a verified email, and each mailbox, as the limits

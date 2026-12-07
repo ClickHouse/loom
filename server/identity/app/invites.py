@@ -94,6 +94,9 @@ _LISTED = 200
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
+# The admins one join request emails: one send per mail thread, so none queues behind
+# another of the request, and a bounded share of the org's hourly mail.
+_ADMINS_ASKED = invite_mail.THREADS
 _GONE = (
     "this invitation link admits nobody now: it is used, cancelled or expired, its "
     "namespace is deleted, or its maker no longer stands behind it; ask for a new one"
@@ -113,8 +116,8 @@ def _maker() -> str:
     return str(auth.creator or auth.subject) if auth is not None else ""
 
 
-def _inviter(maker: str) -> str:
-    """`maker` as an email names them: a person's handle, else "" for a service account
+def _shown_name(subject: str) -> str:
+    """`subject` as an email names them: a person's handle, else "" for a service account
     acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
     invitation or notice passes `_maker()`, so a delegated token's creator, or the subject
     an on-behalf request acts for, is named; a join request passes its requester, the
@@ -125,7 +128,7 @@ def _inviter(maker: str) -> str:
     as_itself = (
         auth is not None and auth.is_service_account and not (auth.creator or auth.impersonated_by)
     )
-    return maker if has_aliases(maker) and not as_itself else ""
+    return subject if has_aliases(subject) and not as_itself else ""
 
 
 def _person(to: str) -> str:
@@ -216,7 +219,7 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
             return False
         return await invite_mail.send_notice(
             to,
-            inviter=_inviter(maker),
+            inviter=_shown_name(maker),
             namespace=input.namespace,
             role=role_word(kind, input.role),
             url=invite_mail.link_base() + _opens(input.namespace, kind),
@@ -229,8 +232,9 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
 async def tell_admins(
     org: str, namespace: str, kind: str, requester: str, role: str, admins: list[str]
 ) -> None:
-    """Tell each of `admins` that has an account email that `requester` asks for `role` on
-    `namespace`, as the server sends mail and the mail limits allow. The limits count the
+    """Tell up to `_ADMINS_ASKED` of `admins`' mailboxes, the first in address order, that
+    `requester` asks for `role` on `namespace`, as the server sends mail and the mail
+    limits allow. The limits count the
     person behind the request (`_maker`), so tokens they delegate do not multiply theirs,
     and a request with no token has nobody to count them against, so it emails nobody.
     The request is on file, so nothing here fails the join."""
@@ -238,7 +242,7 @@ async def tell_admins(
     if not admins or not maker or not invite_mail.can_send():
         return
     url = invite_mail.link_base() + _opens(namespace, kind)
-    name, word = _inviter(requester), role_word(kind, role)
+    name, word = _shown_name(requester), role_word(kind, role)
     try:
         emails = await namespaces_repo.login_emails(org, admins)
     except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
@@ -249,11 +253,9 @@ async def tell_admins(
     admitted: list[str] = []
     seen: set[str] = set()
     # One email per mailbox, as the limits spell it, and one address at a time: each limit
-    # counts the last address's attempt first. At most one mailbox per mail thread, in
-    # address order: no send queues behind another of this request, and one request spends
-    # a bounded share of the org's hourly mail.
+    # counts the last address's attempt first.
     for to in emails:
-        if len(seen) == invite_mail.THREADS:
+        if len(seen) == _ADMINS_ASKED:
             break
         try:
             box = _mailbox(to)  # raises on a domain IDNA refuses
@@ -352,7 +354,7 @@ async def _invite(
     url = f"{base}{path}" if base else ""
     emailed = may_mail and await invite_mail.send_invite(
         email,
-        inviter=_inviter(invite.created_by),
+        inviter=_shown_name(invite.created_by),
         namespace=input.namespace,
         role=role_word(kind, input.role),
         url=url,
