@@ -334,6 +334,9 @@ class FollowPlan:
     # A winner's link to each open triple it attests that `links` leaves out: no pair of
     # this plan would close the triple. A merge writes it when another plan would.
     attested: list[RowLink] = field(default_factory=list)
+    # Every triple a pair of the plan would close, `kept` ones included: a merge links
+    # another plan's attesting winner to it whether or not this plan kept it.
+    would_close: set[Triple] = field(default_factory=set)
 
 
 def _later(a: Any, b: Any) -> Any:
@@ -734,6 +737,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
         ends=ends,
         links=sorted(set(links)),
         attested=sorted(set(attested) - set(links)),
+        would_close=seen_close,
     )
 
 
@@ -761,7 +765,7 @@ def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) 
     each link is listed once. A triple one plan would close and another's winner
     attests is linked to that winner, as within one plan."""
     all_kept = set(kept) | {t for p in plans for t in p.kept}
-    would_close = {t for p in plans for t in p.closes}
+    would_close = {t for p in plans for t in p.would_close}
     links = {link for p in plans for link in p.links}
     links |= {link for p in plans for link in p.attested if link.triple in would_close}
     never_closed = all_kept | {s.triple for p in plans for s in p.inserts}
@@ -793,6 +797,7 @@ def merge_plans(plans: list[FollowPlan], kept: frozenset[Triple] = frozenset()) 
         ends=ends,
         links=sorted(links),
         attested=sorted({link for p in plans for link in p.attested} - links),
+        would_close=would_close,
     )
 
 

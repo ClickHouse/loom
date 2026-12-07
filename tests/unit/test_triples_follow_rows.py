@@ -4,6 +4,8 @@ under another key)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from server.memory.domain import triples_follow_rows as tfr
@@ -513,6 +515,20 @@ def test_a_triple_another_pairs_winner_keeps_is_linked_to_that_winner() -> None:
     assert merged.links == [tfr.RowLink("w2", "h2", "v", near, True)]
     # A triple no plan would close gains no link from the merge.
     assert tfr.merge_plans([second, second]).links == []
+    # A third winner read apart from the plan that keeps the triple is linked as it is
+    # when the three pairs are planned together.
+    third = replace(keeping, winner_id="w3", winner_sha256="h3")
+    both = [tfr.RowLink("w2", "h2", "v", near, True), tfr.RowLink("w3", "h3", "v", near, True)]
+    assert tfr.plan_follow(_open(near), [closing, keeping, third]).links == both
+    apart = [
+        tfr.plan_follow(_open(near), [closing, keeping]),
+        tfr.plan_follow(_open(near), [third]),
+    ]
+    assert tfr.merge_plans(apart).links == both
+    # Merged again with a later read, the triple still counts as one a pair would close.
+    fourth = replace(keeping, winner_id="w4", winner_sha256="h4")
+    again = tfr.merge_plans([tfr.merge_plans(apart), tfr.plan_follow(_open(near), [fourth])])
+    assert again.links == [*both, tfr.RowLink("w4", "h4", "v", near, True)]
 
 
 def test_the_plan_links_nothing_the_winner_stated_or_that_no_live_row_holds() -> None:
