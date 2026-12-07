@@ -533,4 +533,5 @@ async def test_the_incidents_read_runs_on_a_tracker_without_has_test(monkeypatch
 
     monkeypatch.setattr(ncls, "is_restricted", restricted)
     rows = await s.incidents_in_area(ORG, PRIV, component="MergeTree")
-    assert {r["source_id"]: r["has_test"] for r in rows} == {"i#1": 1, "i#2": None}
+    has_test = {r["source_id"]: r["has_test"] for r in rows}
+    assert has_test["i#1"] is True and has_test["i#2"] is None and len(has_test) == 2
