@@ -1035,7 +1035,7 @@ async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
 async def test_a_link_whose_maker_no_longer_stands_is_listed_stopped(
     world: World, ended: str
 ) -> None:
-    """It admits nobody but still holds the name, so it is listed, marked, to cancel."""
+    """It admits nobody until its maker stands again, so it is listed, marked, to cancel."""
     made = await invite("robin@example.com")
     scope = GrantsListInvitesInput(org="o", namespace="ns")
     assert [r.stopped for r in (await mod.handle_grants_list_invites(scope)).rows] == [False]

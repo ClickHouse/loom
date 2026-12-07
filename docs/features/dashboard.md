@@ -170,9 +170,9 @@ copy. When the server sends mail, it emails only an address an account of the or
 in with: the link to a password account's, and a notice to a person granted by a
 verified email. The members dialog and a repository's Access tab list each open
 invitation under **Invited**, with who made it and **Cancel**, until it is accepted,
-cancelled or expired. One whose maker's admin, account or tokens no longer
-stand behind it admits nobody now and is marked stopped until it is cancelled or
-expires. Where sign-in is single sign-on only, the email is granted instead
+cancelled or expired. One whose maker's admin, account or tokens no longer stand behind
+it admits nobody now and is marked stopped while that lasts; it stays listed until it is
+cancelled or expires. Where sign-in is single sign-on only, the email is granted instead
 and reaches that person at their first sign-in. With auth off, any other handle, or an
 email no account has verified, is granted as typed instead. Whoever opens the link
 signed in accepts it on Namespaces in your org, which then switches to the namespace; a

@@ -32,7 +32,7 @@ export interface OpenInvite {
   expires_at: string;
   // Its maker does not stand behind it now, so it admits nobody: their grants no longer make
   // them admin here, their account is disabled, or their subject or tokens as old as the
-  // link are revoked. It holds the name until it is cancelled or expires.
+  // link are revoked. It stays listed until it is cancelled or expires.
   stopped: boolean;
 }
 

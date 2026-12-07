@@ -489,8 +489,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "
         "of each open link, marked stopped when its maker's grants, account or "
-        "tokens no longer stand behind it, so it admits nobody now; a stopped link "
-        "keeps the name in use until it is cancelled or expires. Caller must be admin."
+        "tokens no longer stand behind it, so it admits nobody now; it stays listed, "
+        "and admits again if its maker stands again, until it is cancelled or expires. "
+        "Caller must be admin."
     ),
     "grants.cancel_invite": (
         "Cancel an open invitation by its invite_id, so its link admits nobody. "

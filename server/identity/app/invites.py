@@ -342,8 +342,8 @@ async def _may_mail(org: str, maker: str, email: str) -> bool:
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:
     read = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED + 1)
     rows = read[:_LISTED]
-    # A link whose maker does not stand now admits nobody but still holds the name, so it
-    # is listed, marked, for an admin to cancel.
+    # A link whose maker does not stand now admits nobody, and admits again once they
+    # stand again, so it is listed, marked, for an admin to cancel.
     admin = {
         m: await _maker_admin(input.org, input.namespace, m) for m in {r.created_by for r in rows}
     }
