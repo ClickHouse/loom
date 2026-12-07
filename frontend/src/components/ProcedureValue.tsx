@@ -28,19 +28,20 @@ interface WorkflowNode {
   label: string;
   tool: string;
   deadEnd: boolean;
+  incoming: number;
 }
 
 function readGraph(value: unknown) {
   const nodes = new Map<string, WorkflowNode>();
   const outgoing = new Map<string, Transition[]>();
-  if (!isRecord(value)) return { nodes, outgoing, showIds: false };
+  if (!isRecord(value)) return { flow: [], outgoing, starts: new Set<string>(), showIds: false };
   const labels = new Set<string>();
   for (const node of Array.isArray(value.nodes) ? value.nodes : []) {
     if (!isRecord(node) || typeof node.id !== "string" || !node.id || nodes.has(node.id)) continue;
     const { id } = node;
     const tool = text(node.tool) || (node.kind === "action" ? id : "");
     const label = text(node.text) || tool || id;
-    nodes.set(id, { id, label, tool, deadEnd: node.dead_end === true });
+    nodes.set(id, { id, label, tool, deadEnd: node.dead_end === true, incoming: 0 });
     labels.add(label);
   }
   for (const edge of Array.isArray(value.edges) ? value.edges : []) {
@@ -48,6 +49,7 @@ function readGraph(value: unknown) {
     const { src, dst } = edge;
     const destination = nodes.get(dst);
     if (!nodes.has(src) || !destination) continue;
+    destination.incoming += 1;
     const transitions = outgoing.get(src) ?? [];
     transitions.push({
       key: `${src}:${dst}:${transitions.length}`,
@@ -61,7 +63,20 @@ function readGraph(value: unknown) {
     });
     outgoing.set(src, transitions);
   }
-  return { nodes, outgoing, showIds: labels.size < nodes.size };
+  const flow = [...nodes.values()].filter(({ incoming }) => incoming === 0);
+  const starts = new Set(flow.map(({ id }) => id));
+  for (const node of flow) {
+    for (const { destination } of outgoing.get(node.id) ?? []) {
+      destination.incoming -= 1;
+      if (destination.incoming === 0) flow.push(destination);
+    }
+  }
+  // Show steps blocked by cycles after the ordered part of the graph.
+  const ordered = new Set(flow);
+  for (const node of nodes.values()) {
+    if (!ordered.has(node)) flow.push(node);
+  }
+  return { flow, outgoing, starts, showIds: labels.size < nodes.size };
 }
 
 interface Transition {
@@ -128,8 +143,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
   const body = readValue(value);
   if (!body) return stored;
   const steps = readSteps(body.steps);
-  const { nodes, outgoing, showIds } = readGraph(body.graph);
-  const flow = [...nodes.values()];
+  const { flow, outgoing, starts, showIds } = readGraph(body.graph);
   if (steps.length === 0 && flow.length === 0) return stored;
 
   const sameSteps = steps.length === flow.length && steps.every(({ label }, index) => label === flow[index].label);
@@ -139,7 +153,6 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
   });
   const outline = steps.length > 0 && (linear || !sameSteps);
   const showFlow = flow.length > 0 && (!linear || !sameSteps);
-  const destinations = new Set([...outgoing.values()].flat().map(({ destination }) => destination.id));
   const revision = count(body.revision);
   const pending = isRecord(body.pending_revision) && count(body.pending_revision.prior_revision) !== null;
   const stats = isRecord(body.run_stats) ? body.run_stats : {};
@@ -183,8 +196,8 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
               return (
                 <li key={id} className="whitespace-pre-wrap">
                   <p className="font-medium">
-                    {deadEnd && <span className="mr-2 text-xs text-text-muted">Inactive</span>}
-                    {!deadEnd && !destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
+                    {deadEnd && <span className="text-xs text-text-muted">Inactive </span>}
+                    {!deadEnd && starts.has(id) && <span className="text-xs text-text-muted">Start </span>}
                     {tool === label ? <code>{tool}</code> : label}
                   </p>
                   {showIds && <StepId id={id} />}

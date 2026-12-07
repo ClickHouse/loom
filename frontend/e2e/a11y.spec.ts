@@ -57,6 +57,7 @@ for (const width of [1400, 375]) {
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByRole("heading", { name: "Triage a failed job" })).toBeVisible();
+    await expect(drawer.getByText("Start Open the runbook in Library", { exact: true })).toBeVisible();
     await expect(drawer.getByText("The error is unfamiliar", { exact: true })).toBeVisible();
     await expect(drawer.getByText("3 of 5 summarized runs succeeded.")).toBeVisible();
     expect(await violations(page)).toEqual([]);

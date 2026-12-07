@@ -173,6 +173,27 @@ describe("MemoryInspector reads what is open", () => {
     expect(stored).toBeVisible();
   });
 
+  it("shows a linear procedure in workflow order even when the stored nodes are reversed", async () => {
+    vi.mocked(getMemory).mockResolvedValueOnce({
+      ...(await getMemory(identity, "k1")),
+      memory_type: "procedural",
+      value: {
+        steps: ["Begin", "Finish"],
+        graph: {
+          nodes: [
+            { id: "finish", text: "Finish" },
+            { id: "begin", text: "Begin" },
+          ],
+          edges: [{ src: "begin", dst: "finish" }],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeVisible();
+    expect(screen.getByText("Begin").nextElementSibling).toHaveTextContent("Finish");
+    expect(screen.queryByRole("heading", { name: "Workflow" })).not.toBeInTheDocument();
+  });
+
   it("reads a serialized procedure with only steps and leaves missing evidence unreported", async () => {
     vi.mocked(getMemory).mockResolvedValueOnce({
       ...(await getMemory(identity, "k1")),
