@@ -62,7 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _session, _session_options, _titled
 from loom.cli_skill import _text
 
 LIST_OP = "memory.proposals"
@@ -164,10 +164,7 @@ def _evidence(row: Mapping[str, Any]) -> list[str]:
     """The lines of `show` for what the server answered beside the counts: its advice
     with each reason, the rows the proposal contradicted on trial, and the checks."""
     lines = [f"  advice          {_line(row.get('advice') or '-')}"]
-    lines += [
-        f"    {_line(reason.get('title') or reason.get('code'))}"
-        for reason in row.get("advice_reasons") or []
-    ]
+    lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
     ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
     if ids:
         count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"

@@ -594,6 +594,22 @@ def test_an_answer_without_the_fields_prints_dashes(monkeypatch: pytest.MonkeyPa
     ]
 
 
+def test_a_reason_sent_as_a_bare_code_is_printed_as_the_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    # A server that sends a reason as its code alone, or as an object with neither field.
+    row = {**_proposal("deploy_window"), "advice_reasons": ["policy_ready", {}]}
+    shown = cli_proposals.render_show(row, _read("deploy_window"))
+    assert _head(shown)[4:] == [
+        "  advice          -",
+        "    policy_ready",
+        "    ",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+
+
 def test_a_title_with_a_control_character_is_printed_escaped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
