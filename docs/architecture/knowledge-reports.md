@@ -206,10 +206,10 @@ no longer admits leaves the page. A `memory` filter reads no copies. The queue i
 idempotent on the wire, so its answer never enters the replay cache: a stored page would
 serve mirrored addresses without their proofs, and a retry reads the queue again. An op
 that is not idempotent is not `read_only`: an MCP connection with the `readonly` toolset
-does not route the list, and its service-level class is `write`. A 5xx from the list
-carries `retryable: false`, as from every op that is not idempotent
-([errors](../reference/errors.md)); the list writes nothing, so sending it again, after
-`retry_after_s` when the error names one, is safe.
+does not route the list, and its service-level class is `write`. A 5xx from the list's
+handler carries `retryable: false`, as from the handler of every op that is not
+idempotent ([errors](../reference/errors.md)); the list writes nothing, so sending it
+again, after `retry_after_s` when the error names one, is safe.
 
 ## Maintainers' actions
 
