@@ -443,10 +443,12 @@ _STUB_ROWS = rows_by_substring(
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The embedding worker's reads exclude held rows before their limits."""
+    """The embedding worker's reads exclude held rows before their limits; the heads of
+    the stubs it picked are one keyed read."""
     from server.memory import store as M
 
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
+    await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
