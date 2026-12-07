@@ -700,6 +700,39 @@ async def test_history_op_obeys_window(client, me, ch_client) -> None:
     assert [r["value"] for r in recent.json()["rows"]] == ["inside it"]
 
 
+async def test_history_op_lists_no_version_of_an_earlier_life_the_window_removed(
+    client, me, ch_client
+) -> None:
+    """A key deleted and written again holds an earlier life. Once the window has removed
+    that life, a read of one of its versions serves nothing and `memory.history` lists
+    the versions of the later life alone."""
+    now = _now()
+    _register(ch_client, me, retention_days=30, age_days=400)
+    old, born = now - timedelta(days=60), now - timedelta(days=2)
+    gone = old + timedelta(hours=1)
+    v1 = _put(ch_client, me, "reborn", "first life", old)
+    v2 = _put(ch_client, me, "reborn", "first life", gone, created_at=old, tombstoned_at=gone)
+    v3 = _put(ch_client, me, "reborn", "second life", born)
+    revised = born + timedelta(hours=1)
+    v4 = _put(ch_client, me, "reborn", "second life, revised", revised, created_at=born)
+    for version in (v1, v2):
+        exact = await _get(client, me, "reborn", version=version)
+        assert (exact["found"], exact["verdict"]) == (False, "no_recorded_assertion"), exact
+        assert "first life" not in str(exact)
+    body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
+    history = await _post(client, "memory.history", {**body, "memory_key": "reborn"})
+    assert history.status_code == 200, history.text
+    rows = history.json()["rows"]
+    assert [(r["version"], r["value"]) for r in rows] == [
+        (v4, "second life, revised"),
+        (v3, "second life"),
+    ]
+    assert "first life" not in history.text
+    for row in rows:
+        exact = await _get(client, me, "reborn", version=row["version"])
+        assert row["value"] == exact["value"], (row, exact)
+
+
 # ---------------------------------------------------------------- history, refusals, labels
 
 
@@ -878,6 +911,27 @@ async def test_high_label_is_stricter_of_then_and_now(client, me, ch_client) -> 
     entry = r.json()["results"]["card"]
     assert (entry["version"], entry["value"]) == (v1, "4111 1111 1111 1111")
     assert entry["sensitivity"] == "high"
+
+
+async def test_high_key_past_its_expiry_is_never_served(client, me, ch_client) -> None:
+    """A key labelled `high` in any version, whose head is past its expiry, answers as a
+    key that never existed with no retention window in force: by record time, by exact
+    version and by id. `memory.history` lists no revision of it, and nothing is audited
+    as a read of it."""
+    now = _now()
+    t1, t2 = now - timedelta(hours=4), now - timedelta(hours=3)
+    card = "4111 1111 1111 1111"
+    v1 = _put(ch_client, me, "card", card, t1, sensitivity="high")
+    v2 = _put(ch_client, me, "card", card, t2, created_at=t1, expires_at=now - timedelta(hours=2))
+    await _assert_dropped(client, me, "card", [v1, v2], [card])
+    await asyncio.sleep(1.0)
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
+    audited = ch_client.query(
+        "SELECT count() FROM loom.audit_log WHERE org = {org:String}"
+        " AND event_type = 'memory.sensitive_read'",
+        parameters={"org": me["org"]},
+    ).result_rows[0][0]
+    assert int(audited) == 0, "no version of the key was served"
 
 
 async def test_past_read_writes_nothing(client, me, ch_client) -> None:

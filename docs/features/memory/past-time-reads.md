@@ -118,6 +118,11 @@ A read of the past serves nothing its writer removed since.
 - **A key past the retention window.** It answers `not_retained` until a merge removes
   its row, after which it answers as a key with no row today. Under a window a key
   leaves at its own expiry or one window after its first write, whichever is earlier.
+  A key deleted and written again serves no version of the earlier life once that life
+  is one window old.
+- **A `high` key past its expiry.** A key labelled `high` in any version, whose row is
+  past its expiry, answers as one that never existed, with or without a retention
+  window.
 - **A redacted version.** It answers with its marker, never with the text of the version
   before or after it. An expiry that anonymized a key redacts every earlier version.
 - **A deleted text.** A version whose text matches a deletion the same user asked for
@@ -130,7 +135,7 @@ A read of the past serves nothing its writer removed since.
 
 A key that never existed, a key of another namespace or user, and a key dropped for one
 of the first two reasons answer alike, coverage included. `memory.history` applies the
-same rules to each revision it lists.
+same rules: it lists a revision only where a read of that version would serve it.
 
 ## Refusals
 

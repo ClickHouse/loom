@@ -4,10 +4,12 @@
 (`server.memory.store.past_time`) with the rule every read of the past applies
 (`server.memory.domain.past_time.decide`), and states what the answer covers. Four checks
 keep content that is gone from coming back: the head check (`head_verdict`: a key with
-no head, an erasure stamped on the head in place, a retention window that has passed),
+no head, an erasure stamped on the head in place, a retention window that has passed,
+a `high` key past its expiry) with the window's test of each version (`aged_out`),
 the erasure fence (an erasure still running, or just finished), the refusal probe (a
 text its writer deleted) and the label check (a key that is `high` in any version is
-`high` in every one).
+`high` in every one). `memory.history` applies the same checks to the versions it
+lists (`history_guard`).
 
 With ClickHouse alone, a read that serves a key under the identity asked sends four
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -186,17 +188,24 @@ def _passed(at: datetime | None, days: int, now: datetime) -> bool:
     return at is not None and as_aware_utc(at) + timedelta(days=days) <= now
 
 
+def aged_out(created_at: datetime | None, window: Window | None, now: datetime) -> bool:
+    """Whether the retention window in force has removed a version first written at
+    `created_at`: `created_at` plus the window has passed. Every version of one life of
+    a key carries the same `created_at`, so a life leaves whole. A read by key and
+    `memory.history` apply this one test to each version."""
+    return window is not None and _passed(created_at, window.days, now)
+
+
 def window_due(head: Head, window: Window | None, now: datetime) -> bool:
     """Whether the retention window in force removes the key: its head is due by the
     retention TTL of the head (`coalesce(expires_at, created_at + N days)`: the head's
     own expiry when it has one, else the window), or the versions of its current life
-    are (`created_at` plus the window, which every version of that life carries). The
-    earlier of the two decides, so a key that is due answers `not_retained` until a
-    merge removes its head, and as a key with no head after it. Every read of memory at
-    another time applies this one test."""
+    are (`aged_out`). The earlier of the two decides, so a key that is due answers
+    `not_retained` until a merge removes its head, and as a key with no head after it.
+    Every read of memory at another time applies this one test."""
     if window is None:
         return False
-    life_over = _passed(head.created_at, window.days, now)
+    life_over = aged_out(head.created_at, window, now)
     if head.expires_at is not None:
         return life_over or _passed(head.expires_at, 0, now)
     return life_over
@@ -205,8 +214,9 @@ def window_due(head: Head, window: Window | None, now: datetime) -> bool:
 def head_verdict(
     head: Head | None, bounds: KeyBounds | None, window: Window | None, now: datetime
 ) -> Literal["serve", "drop", "not_retained", "pending"]:
-    """Whether a key's history may be served, from its head. The tests run in this order,
-    and the first that holds decides:
+    """Whether a key's history may be served, from its head. A read by key and
+    `memory.history` both ask it. The tests run in this order, and the first that holds
+    decides:
 
     1. No head (purged, or removed by a retention TTL): no history is served.
     2. A window that has passed: `not_retained`, so a head its writer keeps with a later
@@ -216,7 +226,9 @@ def head_verdict(
        no row of the key, holds no such delete, so a stamped head never answers
        `pending`; a writer's own delete whose history row has not landed is dropped
        until it lands.
-    4. A head above the history's newest row, or no history: the history is behind."""
+    4. A head above the history's newest row, or no history: the history is behind.
+    5. A key that is `high` in any version, whose head is past its own expiry: the
+       expiry is the key's retention with or without a window, and the key is dropped."""
     if head is None:
         return "drop"
     if window_due(head, window, now):
@@ -225,6 +237,8 @@ def head_verdict(
         return "drop"
     if bounds is None or head.version > bounds.newest:
         return "pending"
+    if bounds.high and _passed(head.expires_at, 0, now):
+        return "drop"
     return "serve"
 
 
@@ -283,19 +297,16 @@ def judge(
         return absent("retention_window", verdict="not_retained")
     if state == "pending" or bounds is None or head is None:
         return absent("pending", verdict="pending")
-    if bounds.high and _passed(head.expires_at, 0, now):
-        return absent()  # a `high` key past its expiry is never served
     # A full page may leave versions below it unread: the answer can be cut.
     truncated = len(rows) >= store.VERSIONS_PER_KEY
-    if window is not None:
-        # A version of an earlier life of the key that the window has removed. Within a
-        # life `created_at` does not rise as the version falls, so when the window has
-        # removed the lowest version read it has removed every unread one below it, and
-        # the page is not cut. A restored snapshot can carry an older `created_at` at a
-        # newer version; the answer there is still `not_retained`, which serves nothing.
-        if truncated and _passed(min(rows, key=lambda r: r.version).created_at, window.days, now):
-            truncated = False
-        rows = [r for r in rows if not _passed(r.created_at, window.days, now)]
+    # A version of an earlier life of the key that the window has removed. Within a
+    # life `created_at` does not rise as the version falls, so when the window has
+    # removed the lowest version read it has removed every unread one below it, and
+    # the page is not cut. A restored snapshot can carry an older `created_at` at a
+    # newer version; the answer there is still `not_retained`, which serves nothing.
+    if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
+        truncated = False
+    rows = [r for r in rows if not aged_out(r.created_at, window, now)]
     decision = decide(
         rows,
         instants.record_ns,
@@ -687,16 +698,21 @@ async def read_keys(
 
 @dataclass(frozen=True, slots=True)
 class HistoryGuard:
-    """What `memory.history` withholds, so that it returns a revision's text only where
-    a read of that exact version would."""
+    """What `memory.history` withholds, so that it lists a revision, and returns its
+    text, only where a read of that exact version would serve it."""
 
     memory_key: str
-    # Keys whose history is not served: no head, an erasure, or a window that has passed.
+    # Keys no version of which is listed: the erasure fence drops the key, or its head
+    # check drops it or answers `not_retained` (no head, an erasure stamped in place, a
+    # window that has passed, a `high` key past its expiry).
     hidden: frozenset[KeyId]
     # Per key, the newest version an expiry anonymized, with its redaction time and reason.
     anonymized: dict[KeyId, tuple[int, datetime | None, str]]
     # The (memory_id, version) of each revision whose text matches a deletion.
     refused_rows: frozenset[tuple[str, int]]
+    # The (memory_id, version) of each revision the retention window has removed
+    # (`aged_out`): an earlier life of a key whose current life the window keeps.
+    aged: frozenset[tuple[str, int]] = frozenset()
 
     def _key(self, r: HistoryVersion) -> KeyId:
         return (r.agent, r.user_id, r.session_id, self.memory_key)
@@ -706,7 +722,8 @@ class HistoryGuard:
         return mark if mark is not None and r.version <= mark[0] else None
 
     def hides(self, r: HistoryVersion) -> bool:
-        return self._key(r) in self.hidden
+        """The revision is not listed: nothing of it is returned, probed or audited."""
+        return self._key(r) in self.hidden or (r.memory_id, r.version) in self.aged
 
     def refused(self, r: HistoryVersion) -> bool:
         return (r.memory_id, r.version) in self.refused_rows
@@ -727,8 +744,9 @@ async def history_guard(
     org: str, namespace: str, memory_key: str, rows: Sequence[HistoryVersion], started_s: int
 ) -> HistoryGuard:
     """The guards of a read by exact version, for the versions `memory.history` lists:
-    the head check and the erasure fence per key, the newest anonymized version, and
-    the refusal probe on each text that would be returned."""
+    the erasure fence and the head check per key (`head_verdict`, the test a read by
+    key applies), the retention window per version (`aged_out`, likewise), the newest
+    anonymized version, and the refusal probe on each text that would be returned."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
     now = utc_now()
@@ -749,6 +767,7 @@ async def history_guard(
         if fence.drops(versions, key)
         or head_verdict(heads.get(key), bounds.get(key), window, now) in ("drop", "not_retained")
     )
+    aged = frozenset((r.memory_id, r.version) for r in rows if aged_out(r.created_at, window, now))
     anonymized: dict[KeyId, tuple[int, datetime | None, str]] = {}
     for key, bound in bounds.items():
         through = bound.anonymized_through
@@ -760,17 +779,15 @@ async def history_guard(
             None if at is None else at.redacted_at,
             str(at.redaction_reason) if at is not None else "expired:anonymize",
         )
-    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset())
+    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
     for key, versions in by_key.items():
-        if key in hidden:
-            continue
         held = bounds.get(key)
         last_delete = None if held is None else held.last_delete
         for r in versions:
-            if not r.value or r.redacted_at is not None or guard.withholds(r):
+            if guard.hides(r) or not r.value or r.redacted_at is not None or guard.withholds(r):
                 continue
             retained = last_delete is not None and r.version <= last_delete
             groups.setdefault((r.user_id, retained), []).append(r)

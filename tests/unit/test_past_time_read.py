@@ -11,6 +11,7 @@ import pytest
 
 from server.core.past_time import Instants
 from server.memory.app import past_time
+from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow
 
@@ -303,6 +304,118 @@ def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
     )
     assert ("retention_window" in [g.reason for g in coverage.gaps]) is may_have_removed
     assert coverage.complete is not may_have_removed
+
+
+# ------------------------------------------------------------------ what memory.history lists
+
+
+def _listed(version: int, **cols: Any) -> HistoryVersion:
+    """One version of KEY as `memory.history` reads it."""
+    base: dict[str, Any] = {
+        "memory_id": "00000000-0000-0000-0000-00000000000a",
+        "version": version,
+        "value": f"text of {version}",
+        "agent": "a",
+        "created_at": (NOW - timedelta(days=1)).replace(tzinfo=None),
+    }
+    return HistoryVersion.from_row({**base, **cols})
+
+
+def _as_read(listed: HistoryVersion) -> MemoryRow:
+    """The same version as a read by exact version reads it."""
+    return _row(listed.version, created_at=listed.created_at, expires_at=listed.expires_at)
+
+
+def _exact(version: int) -> Instants:
+    return Instants(clock="record", record_ns=version, version=version)
+
+
+async def _guard(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[HistoryVersion],
+    bounds: KeyBounds | None,
+    head: Head | None,
+    *,
+    retention_days: int = 0,
+) -> tuple[past_time.HistoryGuard, list[Any]]:
+    """The guard of `rows`, all of KEY, over a store that holds `bounds` and `head`,
+    with no erasure running and no deletion to match; and the texts it probed."""
+    probed: list[Any] = []
+    registration = Registration(retention_days, NOW - timedelta(days=400))
+
+    async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
+        return ({KEY: bounds} if bounds else {}, {KEY: head} if head else {}, registration)
+
+    async def _no_fence(*_a: Any, **_k: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    async def _probe(_ch: Any, _scope: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        probed.extend(values)
+        return False
+
+    monkeypatch.setattr(past_time, "utc_now", lambda: NOW)
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
+    monkeypatch.setattr(past_time, "_fence", _no_fence)
+    monkeypatch.setattr(past_time, "get_client", lambda: None)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _probe)
+    return await past_time.history_guard("o", "ns", "k", rows, 0), probed
+
+
+async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of any version of a `high` key whose head is past its expiry answers as a
+    key that never existed, under no retention window too. `memory.history` lists no
+    version of it and probes none of its texts."""
+    version = INSTANTS.record_ns - 1
+    expired = NOW - timedelta(hours=1)
+    listed = [_listed(version, expires_at=expired.replace(tzinfo=None), sensitivity="high")]
+    head = _head(version, expires_at=expired)
+    read = _judge(
+        _bounds(version, high=True), head, rows=[_as_read(listed[0])], instants=_exact(version)
+    )
+    assert read == _judge(None, None, instants=_exact(version)) and read.row is None
+    guard, probed = await _guard(monkeypatch, listed, _bounds(version, high=True), head)
+    assert guard.hides(listed[0]) and probed == []
+    # A key with another label is listed, and so is a `high` key whose expiry is ahead.
+    plain, probed = await _guard(monkeypatch, listed, _bounds(version), head)
+    assert not plain.hides(listed[0]) and probed == [f"text of {version}"]
+    ahead = _head(version, expires_at=NOW + timedelta(hours=1))
+    kept, _ = await _guard(monkeypatch, listed, _bounds(version, high=True), ahead)
+    assert not kept.hides(listed[0])
+
+
+async def test_the_history_lists_no_version_of_an_earlier_life_the_window_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key deleted and written again holds an earlier life. Once the retention window
+    has removed that life, a read of one of its versions serves nothing, and
+    `memory.history` lists the versions of the later life alone and probes only their
+    texts. With no window every version is listed."""
+    old, alive = NOW - timedelta(days=60), NOW - timedelta(days=5)
+    first, deleted, again = _ns(old), _ns(old) + 5, _ns(alive)
+    earlier = old.replace(tzinfo=None)
+    listed = [
+        _listed(again, created_at=alive.replace(tzinfo=None)),
+        _listed(deleted, created_at=earlier, tombstoned_at=earlier, value=""),
+        _listed(first, created_at=earlier),
+    ]
+    bounds = _bounds(again, last_delete=deleted, first_write=old)
+    head = _head(again, created=alive)
+    window = past_time.Window(days=30, may_have_removed=True)
+    rows = [_as_read(r) for r in listed]
+    for version, verdict in ((first, "no_recorded_assertion"), (again, "value")):
+        held = [r for r in rows if r.version <= version]
+        read = _judge(bounds, head, rows=held, instants=_exact(version), window=window)
+        assert read.verdict == verdict, version
+    guard, probed = await _guard(monkeypatch, listed, bounds, head, retention_days=30)
+    assert [guard.hides(r) for r in listed] == [False, True, True]
+    assert probed == [f"text of {again}"]
+    unbounded, probed = await _guard(monkeypatch, listed, bounds, head)
+    assert [unbounded.hides(r) for r in listed] == [False, False, False]
+    assert probed == [f"text of {again}", f"text of {first}"]
 
 
 # ------------------------------------------------------------------ the label of a key
