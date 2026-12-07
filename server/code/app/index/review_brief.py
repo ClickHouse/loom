@@ -82,7 +82,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 7
+PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -765,6 +765,10 @@ NOT_READ = "not_read"
 # changed files whose row records an index error, whose symbol rows are an older
 # commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
+# A merged brief's payload key: its build placed the lines of drifted files at the rows'
+# commit (`placed_old_side`). A stored merged brief with a drifted file and no such key was
+# built before placement and is built again once on read.
+DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1254,13 +1258,14 @@ class BriefInputs:
     open: bool = False
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
-    # commit the diff's old side is and the one the index rows are at, and the read of
-    # them that raised (`failure_cause`)
+    # commit the diff's old side is and the one the index rows are at, those `build_brief`
+    # places (`hunks_since_merge`) aside, and the read of them that raised
+    # (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
-    # The files that differ between those two commits whose `-U0` hunks between them were
-    # read: `build_brief` places their diff lines at the rows' commit (`placed_old_side`)
-    # and counts the ones it cannot place among `drifted`
+    # The files of `drifted` whose `-U0` hunks between those two commits were read:
+    # `build_brief` places their diff lines at the rows' commit (`placed_old_side`) and
+    # takes the ones it places out of `drifted`
     hunks_since_merge: dict[str, list[Hunk]] = field(default_factory=dict)
 
 
@@ -1289,6 +1294,7 @@ __all__ = [
     "BRIEF_VERDICTS",
     "DEFAULT_TIER",
     "DRIFTED",
+    "DRIFT_PLACED",
     "EMPTY",
     "FAILED",
     "GATE_ROWS",

@@ -2853,19 +2853,21 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
 
 
 def test_placed_old_side_moves_whole_files_only() -> None:
-    """A file's hunks move together or not at all; a file with no hunks since, or one
-    the later commit has no change to, passes unchanged."""
+    """A file's hunks move together or not at all; a file with no hunks since passes
+    unchanged, as does one with no entry in `since`."""
     from server.code.domain.lines_since import Hunk
 
     diff = (
         "--- a/a.py\n+++ b/a.py\n@@ -3,2 +3 @@ f\n-x\n-y\n+z\n"
         "@@ -20 +19,0 @@\n-w\n"
         "--- a/b.py\n+++ b/b.py\n@@ -5 +5 @@\n-p\n+q\n"
+        "--- a/c.py\n+++ b/c.py\n@@ -9 +9 @@\n-r\n+s\n"
     )
     out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4)], "b.py": []})
+    lines = out.split("\n")
     assert unplaced == set()
-    assert out.split("\n")[2] == "@@ -7,2 +3 @@ f" and out.split("\n")[6] == "@@ -24 +19,0 @@"
-    assert out.split("\n")[-4] == "@@ -5 +5 @@"
+    assert lines[2] == "@@ -7,2 +3 @@ f" and lines[6] == "@@ -24 +19,0 @@"
+    assert lines[10] == "@@ -5 +5 @@" and lines[15] == "@@ -9 +9 @@"
     # line 20 rewritten since: neither of a.py's hunks moves
     out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4), Hunk(20, 1, 24, 1)]})
     assert unplaced == {"a.py"} and out == diff

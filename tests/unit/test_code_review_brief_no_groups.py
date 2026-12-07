@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "71d43fa7215452ab9da1c0742244a7f8386751da8ae2eee01de4f1f98b3f8cb3"
+PAYLOAD_DIGEST = "5635e51a1a3ca5c99dedc9dae2b02aee80d70e16aaf0c5e3a404712766aceb47"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"

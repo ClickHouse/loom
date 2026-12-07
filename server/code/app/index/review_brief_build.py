@@ -13,6 +13,7 @@ from typing import Any
 
 from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
 from server.code.app.index.review_brief import (
+    DRIFT_PLACED,
     DRIFTED,
     EMPTY,
     FAILED,
@@ -106,7 +107,7 @@ async def build_brief(
         diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
         placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
         facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
-        inp = dataclasses.replace(inp, drifted=tuple(sorted({*inp.drifted, *unplaced})))
+        inp = dataclasses.replace(inp, drifted=tuple(p for p in inp.drifted if p not in placed))
 
     impact: dict[str, Any] | None = None
     try:
@@ -1400,7 +1401,6 @@ async def build_for_merge(
         since, since_failed = (
             await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
         )
-        drifted = tuple(p for p in drifted if p not in since)
         drift_failed = drift_failed or since_failed
         inp = BriefInputs(
             org=org,
@@ -1419,6 +1419,7 @@ async def build_for_merge(
             hunks_since_merge=since,
         )
         payload = await build_brief(inp, call=call, repo=repo)
+        payload[DRIFT_PLACED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here
