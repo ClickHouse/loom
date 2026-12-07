@@ -41,7 +41,7 @@ async def test_async_sleep_lets_other_tasks_run_without_waiting() -> None:
     await task
 
 
-def test_idle_time_spends_nothing_on_a_busy_turn_and_restores_the_loop() -> None:
+def test_idle_time_moves_only_while_every_task_waits_and_restores_the_loop() -> None:
     async def busy_then_waiting() -> None:
         loop = asyncio.get_running_loop()
         waiter = asyncio.create_task(asyncio.wait_for(asyncio.Event().wait(), 0.01))
