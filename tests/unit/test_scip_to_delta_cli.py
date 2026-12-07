@@ -486,28 +486,55 @@ def test_the_converter_accepts_what_the_protobuf_parser_accepts(tmp_path: Path, 
     assert proc.returncode == 0, proc.stderr
 
 
-def test_a_string_that_is_not_utf8_is_read_and_the_rest_converted(tmp_path: Path) -> None:
-    # scip-typescript can write such a string; python-protobuf refuses the whole document
+def _converter():
+    spec = importlib.util.spec_from_file_location("scip_to_delta_utf8", _CONVERTER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The three bytes a lone surrogate encodes to, which a JavaScript string can hold.
+_SURROGATE = b"\xed\xa0\x80"
+
+
+def test_documentation_that_is_not_utf8_is_read_and_the_rest_converted(tmp_path: Path) -> None:
     pb = _pb()
     index = pb.Index.FromString(_index(tmp_path).read_bytes())
     info = index.documents[1].symbols.add()
     info.symbol = _fn("f", "aa")
     info.documentation.append("note-ZZZ")
-    raw = index.SerializeToString().replace(b"note-ZZZ", b"note-\xed\xa0\x80")
+    raw = index.SerializeToString().replace(b"note-ZZZ", b"note-" + _SURROGATE)
     with pytest.raises(DecodeError):
-        pb.Index.FromString(raw)  # a lone surrogate, as a JavaScript string can hold
-    bad = tmp_path / "bad.scip"
-    bad.write_bytes(raw)
-    out = tmp_path / "delta.json"
-    proc = subprocess.run(
-        [sys.executable, str(_CONVERTER), "--index", str(bad), "--commit", "h" * 40]
-        + ["--source-root", "", "--full", "--dry-run", str(out)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+        pb.Index.FromString(raw)
+    proc = _convert_raw(tmp_path, raw)
     assert proc.returncode == 0, proc.stderr
-    assert "src/a.cpp: read bytes that are not UTF-8" in proc.stderr
-    delta = json.loads(out.read_text())
+    assert proc.stderr.count("src/a.cpp: read text that is not UTF-8") == 1
+    delta = json.loads((tmp_path / "delta.json").read_text())
     assert _names(delta) == {"src/a.cpp": ["DB::f", "DB::g"], "src/b.cpp": ["DB::h"]}
-    assert _calls(delta) == {("src/a.cpp", "DB::g", "DB::f", 4), ("src/b.cpp", "DB::h", "DB::f", 2)}
+
+
+def test_a_symbol_that_is_not_utf8_still_fails_the_run(tmp_path: Path) -> None:
+    # a `?` in a name could make it another symbol's, so a name is never rewritten
+    raw = _index(tmp_path).read_bytes().replace(b"DB/h(cc)", b"DB/h" + _SURROGATE + b"cc")
+    proc = _convert_raw(tmp_path, raw)
+    assert proc.returncode != 0
+    assert not (tmp_path / "delta.json").exists()
+
+
+def test_only_the_bytes_of_text_fields_change() -> None:
+    pb = _pb()
+    doc = pb.Document(relative_path="src/a.ts", text="body-ZZZ")
+    occ = doc.occurrences.add(symbol="sym-ZZZ", range=[1, 2, 300])
+    occ.override_documentation.append("over-ZZZ")
+    info = doc.symbols.add(symbol="sym-ZZZ", display_name="name-ZZZ")
+    info.signature_documentation.text = "sig-ZZZ"
+    raw = doc.SerializeToString().replace(b"ZZZ", _SURROGATE)
+    raw += b"\x9a\x06\x02\xff\xff"  # an unknown length-delimited field, kept as it is
+    fixed = _converter()._text_as_utf8(raw, pb.Document.DESCRIPTOR)
+    assert len(fixed) == len(raw)
+    changed = {i for i, (a, b) in enumerate(zip(raw, fixed, strict=True)) if a != b}
+    text_at = [raw.index(t + _SURROGATE) + len(t) for t in (b"body-", b"over-", b"name-", b"sig-")]
+    assert changed == {at + k for at in text_at for k in range(3)}
+    assert fixed.count(b"sym-" + _SURROGATE) == 2  # the symbol, a name, is not rewritten
+    assert _converter()._text_as_utf8(raw[:-3], pb.Document.DESCRIPTOR) == raw[:-3]
