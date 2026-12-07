@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ import yaml
 from server.auth import machines
 from server.cli import instance_jobs
 from server.core.ch import get_client
-from server.core.errors import PreconditionFailedError
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.erasure.store.census import table_residue
 from server.erasure.store.steps_ledgers import drop_instance_transfers
 from server.identity.api.models_instance import (
@@ -130,13 +131,16 @@ async def _named(ch: Any, transfer_id: str) -> list[dict[str, Any]]:
     )
 
 
-async def _erase(ch: Any, org: str) -> None:
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    row = {"id": str(uuid.uuid4()), "org": org, "scope_type": "org", "scope_value": org}
-    row |= {"requester": "test", "status": "queued", "failure_reason": "", "version": 1}
-    await ch.insert(
-        "loom.erasure_requests", [row | {"requested_at": now, "last_checkpoint_at": now}]
-    )
+async def _erase(
+    ch: Any, org: str, ago: timedelta = timedelta(), status: str = "queued", erasure_id: str = ""
+) -> str:
+    """An erasure of the org requested `ago`, or with `erasure_id` that erasure's next version."""
+    at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - ago
+    erasure_id = erasure_id or str(uuid.uuid4())
+    row = {"id": erasure_id, "org": org, "scope_type": "org", "scope_value": org}
+    row |= {"requester": "test", "status": status, "failure_reason": "", "version": time.time_ns()}
+    await ch.insert("loom.erasure_requests", [row | {"requested_at": at, "last_checkpoint_at": at}])
+    return erasure_id
 
 
 @asynccontextmanager
@@ -320,6 +324,26 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
         )
         == []
     )
+
+
+async def test_an_export_waits_for_an_erasure_and_one_after_it_ends_it_queued(ch: Any) -> None:
+    """An erasure of the org that has not completed, however old, may yet reach an export
+    queued now: the queue waits for it. One run after the export is queued finds it by the
+    org index before any pass ran it, and the worker leaves the deleted row as it is."""
+    org = unique_org("xque")
+    await _account(ch, org, "alice")
+    erasure = await _erase(ch, org, ago=timedelta(hours=1))
+    with pytest.raises(OverloadedError, match=erasure):
+        await h.handle_export(InstanceExportInput(orgs=[org]))
+    await _erase(ch, org, timedelta(hours=1), status="completed", erasure_id=erasure)
+    queued = (await h.handle_export(InstanceExportInput(orgs=[org]))).id
+    await drop_instance_transfers(org, org, ch=ch)
+    with acting_as(None):
+        await instance_jobs.run_pass()
+    row = await store.get(queued)
+    assert row is not None and (row["status"], row["error"]) == ("deleted", "")
+    assert await _versions(ch, [queued]) == {queued: [2**64 - 1]}
+    assert await store.held_parts(queued) == [] and await _named(ch, queued) == []
 
 
 async def test_a_bundle_indexed_after_the_step_read_the_index_fails_the_census(ch: Any) -> None:

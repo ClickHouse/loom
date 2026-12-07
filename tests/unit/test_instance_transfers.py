@@ -64,6 +64,7 @@ class _Store:
         self.parts: dict[tuple[str, int], bytes] = {}
         self.orgs: set[tuple[str, str]] = set()
         self.erased: dict[str, Any] = {}  # erasure id: (when it was requested, its orgs)
+        self.unfinished: set[str] = set()  # the erasures that have not completed
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
         self.held: set[str] = set()  # the leases another process holds
         self.pruned: dict[str, int] = {}  # each transfer's last older-version delete bound
@@ -141,12 +142,15 @@ class _Store:
         ]
         return [{k: r[k] for k in ("id", "kind", "status", "version")} for r in left][:limit]
 
-    async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
+    async def erased_since(
+        self, orgs: list[str], since: Any, *, unfinished: bool = False
+    ) -> list[str]:
         after = since - timedelta(minutes=5)
         return sorted(
             e
             for e, (at, of) in self.erased.items()
-            if at >= after and (of is None or set(of) & set(orgs))
+            if (at >= after or (unfinished and e in self.unfinished))
+            and (of is None or set(of) & set(orgs))
         )
 
     def erase(
@@ -372,10 +376,22 @@ async def test_an_export_refused_before_it_stores_is_named_by_its_orgs_from_its_
     monkeypatch.setattr(instance_export, "export", export)
     t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
     assert ledger.orgs == {("acme", t.id)}  # from its queuing
-    await _pass()
-    failed = ledger.rows[t.id]
-    assert failed["status"] == "failed" and "plan.pdf" in failed["error"]
-    assert ("acme", t.id) in ledger.orgs
+    # One whose queue-time write of its orgs failed is named by its run before the engine.
+    index_orgs = store.index_orgs
+
+    async def lost(*_: Any) -> None:
+        raise OSError("the org index cannot be written")
+
+    monkeypatch.setattr(store, "index_orgs", lost)
+    with pytest.raises(OSError):
+        await h.handle_export(InstanceExportInput(orgs=["beta"]))
+    monkeypatch.setattr(store, "index_orgs", index_orgs)
+    (unnamed,) = (i for i, r in ledger.rows.items() if r["orgs"] == ["beta"])
+    assert await _pass() + await _pass() == 2  # one transfer a pass
+    for tid, org in ((t.id, "acme"), (unnamed, "beta")):
+        failed = ledger.rows[tid]
+        assert failed["status"] == "failed" and "plan.pdf" in failed["error"]
+        assert (org, tid) in ledger.orgs
 
 
 async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Store) -> None:
@@ -386,6 +402,26 @@ async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Sto
     assert refused.value.extra["retry_after_s"] == 300 and ledger.rows == {}
     ledger.erased = {"e0": (naive_utc_now() - timedelta(minutes=11), None)}
     assert (await h.handle_export(InstanceExportInput(orgs=["acme"]))).status == "queued"
+
+
+async def test_a_transfer_waits_for_an_erasure_that_has_not_completed(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    """An erasure requested long ago and still running may yet find a transfer queued now
+    by the org index and blank it: the export and the import wait until it completes."""
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    ledger.erase("e0", timedelta(hours=1), orgs=["t"])
+    ledger.unfinished.add("e0")
+    imp = InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}")
+    for queue in (h.handle_export(InstanceExportInput(orgs=["t"])), h.handle_import(imp)):
+        with pytest.raises(OverloadedError, match="e0") as refused:
+            await queue
+        assert refused.value.extra["retry_after_s"] == 300
+    assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
+    ledger.unfinished.clear()
+    assert (await h.handle_export(InstanceExportInput(orgs=["t"]))).status == "queued"
+    assert (await h.handle_import(imp)).status == "queued"
 
 
 async def test_a_stored_bundle_an_erasure_reached_since_is_never_served(

@@ -277,13 +277,16 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.core.ch import get_client
 
     await store.drop_parts(row["id"])  # an earlier attempt's parts
+    # Named before the engine may refuse it (a queue-time write that failed): a refusal
+    # names the orgs' rows, and an erasure finds the transfer only by the org index.
+    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
     manifest = await export(
         get_client(), orgs=row["orgs"], namespaces=row["namespaces"] or None, out=tmp / "bundle"
     )
     await _hold_for_rollout()  # a rollback since the run began: it runs after the rollout
     # The bundle is kept for its retention from when it is stored, and the orgs are named
-    # again first, to that expiry (and for a queue-time write that failed): an erasure of
-    # one, from now on, drops whatever parts are stored.
+    # again first, to that expiry: an erasure of one, from now on, drops whatever parts
+    # are stored.
     expires = naive_utc_now() + timedelta(hours=settings.instance_bundle_retention_hours)
     await store.index_orgs(row["id"], row["orgs"], expires)
     await in_thread(_pack, tmp / "bundle", tmp / "bundle.tar")

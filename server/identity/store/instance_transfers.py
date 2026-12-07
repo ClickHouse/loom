@@ -260,20 +260,27 @@ async def drop_older_versions(
 
 
 async def erased_since(
-    orgs: Sequence[str], since: datetime, *, ch: _CHClient | None = None
+    orgs: Sequence[str],
+    since: datetime,
+    *,
+    unfinished: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
-    bundle stored since may hold what they delete. Sequential: a request acknowledged on
-    another replica counts. The orgs go in parts that each fit a form field."""
+    bundle stored since may hold what they delete. With `unfinished`, also every one that
+    has not completed, however old: its saga may yet reach a transfer named by the orgs.
+    Sequential: a request acknowledged on another replica counts. The orgs go in parts
+    that each fit a form field."""
     ch = ch or _default_client()
     cut = (since - _CLOCK_MARGIN).replace(microsecond=0)
+    open_ = " OR status != 'completed'" if unfinished else ""
     found: set[str] = set()
     with own_write_reads():
         for part in chunks(sorted(set(orgs))):
             rows = await ch.query_all(
                 "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
-                "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
-                "ORDER BY id LIMIT 10",
+                "WHERE org IN {orgs:Array(String)} "
+                f"AND (requested_at >= {{since:DateTime}}{open_}) ORDER BY id LIMIT 10",
                 params={"orgs": part, "since": cut},
             )
             found |= {str(r["id"]) for r in rows}

@@ -132,11 +132,13 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(missing)}")
     # A bundle stored now must hold none of what a recent erasure deleted, and the export
-    # fails at its end for one requested within the clock margin before it: wait it out.
-    if erased := await store.erased_since(orgs, naive_utc_now()):
+    # fails at its end for one requested within the clock margin before it; one not
+    # completed may yet find the export by the org index and blank it: wait them out.
+    if erased := await store.erased_since(orgs, naive_utc_now(), unfinished=True):
         raise OverloadedError(
-            f"erasures in orgs the export names were just requested ({', '.join(erased)}); "
-            "export once they are a few minutes old",
+            f"erasures in orgs the export names have not completed or were just requested "
+            f"({', '.join(erased)}); export once each completes and is a few minutes old "
+            "(loom doctor lists failed ones)",
             retry_after_s=300,
         )
     row = _new_row(
@@ -161,11 +163,13 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     await refuse_erased(bundle)
     named = named_orgs(bundle["orgs"], rules)
     # The worker ends an import an erasure of these was requested for since it was queued,
-    # counting the clock margin before it: one requested just now is waited out.
-    if erased := await store.erased_since(named, naive_utc_now()):
+    # counting the clock margin before it, and one not completed may yet find the import by
+    # the org index and blank it: both are waited out.
+    if erased := await store.erased_since(named, naive_utc_now(), unfinished=True):
         raise OverloadedError(
-            f"erasures in orgs the import names were just requested ({', '.join(erased)}); "
-            "import once they are a few minutes old",
+            f"erasures in orgs the import names have not completed or were just requested "
+            f"({', '.join(erased)}); import once each completes and is a few minutes old "
+            "(loom doctor lists failed ones)",
             retry_after_s=300,
         )
     row = _new_row(

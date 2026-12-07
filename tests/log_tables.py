@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 # The tables a request writes with the org it named, before any check, and the one that
-# names an uploaded bundle's orgs, the source deployment's, which no check here placed:
+# names the orgs of a transfer (an uploaded bundle's, the source deployment's, and those
+# an import's map names: target orgs, its subjects' key orgs), which no check here placed:
 # `LOG_TABLES` holds them and every table a view fills from one of them.
 LOGGED = frozenset(
     {
