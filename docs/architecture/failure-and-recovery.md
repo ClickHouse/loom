@@ -534,11 +534,11 @@ Concurrent writes: a text write (`knowledge.add`, `knowledge.upsert`) and the de
 live document take no claim. Under the ClickHouse authority, a text write that lands on
 the same source during a restore can leave both versions' chunks searchable until the
 next write of that source; one that started before the restore stores its row under a
-lower version, so the restored row hides it: write it again. A delete's row hides a
-text write that started before the delete, and a write that finds that newer row once
-its own row is in retires its own chunks: write it again. Under the Postgres authority,
-whichever of the two commits second answers 409 and retires its own chunks. When a
-restore takes itself back after a later write's row won, it leaves that
+lower version, so the restored row hides it: write it again. Under that authority a
+delete's row hides a text write that started before the delete, and a write that finds
+that newer row once its own row is in retires its own chunks: write it again. Under the
+Postgres authority, whichever of the two commits second answers 409 and retires its own
+chunks. When a restore takes itself back after a later write's row won, it leaves that
 row as it is and retires only its own chunks. A delete of an already deleted source
 retires its leftover chunks under the source's claim, reading the document again under
 it with sequential consistency: one a restore brought back meanwhile is live then and
