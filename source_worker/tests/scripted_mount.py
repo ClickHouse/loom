@@ -46,6 +46,9 @@ class ScriptedMount:
     # Called with the path after each read is answered: what another writer does
     # between a client's read and its write.
     after_read: Callable[[str], object] | None = None
+    # Answer 200 for a deleted or destroyed version, with its metadata: what a worker
+    # whose clock is ahead of the mount's reads under automatic version deletion.
+    serves_removed: bool = False
     _failure: int | None = None
 
     @property
@@ -97,10 +100,10 @@ class ScriptedMount:
         if not self.paths.get(path):
             return _reply(404, {"errors": []})
         metadata = self._metadata(path)
-        data = self.stored(path)
-        if data is None:
+        if self.stored(path) is None and not self.serves_removed:
             return _reply(404, {"data": {"data": None, "metadata": metadata}})
-        return _reply(200, {"data": {"data": json.loads(data), "metadata": metadata}})
+        data = json.loads(self.paths[path][-1].data)
+        return _reply(200, {"data": {"data": data, "metadata": metadata}})
 
     def _write(self, path: str, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)

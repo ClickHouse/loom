@@ -268,7 +268,8 @@ class VaultCredentialStore:
 
     async def create_binding(self, record: CredentialRecord) -> bool:
         """Create the binding record of a connection a person authorized. False when the
-        path already holds a record, of any binding, which is left as it was."""
+        path already holds a record, of any binding, which is left as it was. After an
+        attempt that timed out or got no answer, that record may be the caller's own."""
         binding = record.binding
         if (
             record.auth != "oauth"
@@ -282,7 +283,9 @@ class VaultCredentialStore:
 
     async def get_token(self, connection_id: UUID) -> tuple[TokenRecord, int] | None:
         """A connection's token record and its version; None for a missing path and for a
-        deleted or destroyed version."""
+        deleted or destroyed version. A path whose version is deleted or destroyed keeps
+        that version, so after None a caller writes the first record with `delete_token`
+        and then `put_token(version=0)`."""
         found = await self._read(self._record_url(connection_id, token=True), _Reply[TokenRecord])
         if found is None or found[1].destroyed or _deleted(found[1].deletion_time):
             return None
@@ -290,7 +293,9 @@ class VaultCredentialStore:
 
     async def put_token(self, connection_id: UUID, token: TokenRecord, *, version: int) -> bool:
         """Write a token record over the version the caller read, 0 for the first. False
-        when another write came first: the stored record is that one."""
+        when another write came first: the stored record is that one. False for version 0
+        after `get_token` answered None: the path holds a deleted or destroyed version,
+        which `delete_token` removes."""
         if type(version) is not int or version < 0:
             raise ValueError("invalid token record version")
         url = self._record_url(connection_id, token=True)

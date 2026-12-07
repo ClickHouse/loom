@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
+from fixture import prepare
 from loom_source_worker import main
 from loom_source_worker.direct_backend import ApprovedProfile, Authorization
 from loom_source_worker.main import (
@@ -586,3 +587,13 @@ def test_the_readme_authorization_profile_loads(config: dict[str, Any], credenti
     _secret_file(credentials / parsed.client_secret_file, _CLIENT_SECRET.encode())
     secrets = _authorization_secrets(settings)
     assert secrets is not None and list(secrets.client_secrets) == [parsed.client_secret_file]
+
+
+def test_the_compose_fixture_writes_a_profile_without_a_block_that_loads(tmp_path: Path) -> None:
+    prepare(tmp_path)
+    raw = (tmp_path / "source_worker/operator/worker/config/config.json").read_bytes()
+    [profile] = json.loads(raw)["profiles"]
+    # An absent block is an absent key: a null is refused.
+    assert "authorization" not in profile
+    bindings = json.loads((tmp_path / "caller/bindings.json").read_text())
+    assert profile_digests(raw) == [bindings["profile_digest"]]

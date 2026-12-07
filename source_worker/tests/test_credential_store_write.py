@@ -189,13 +189,36 @@ async def test_get_token_is_none_for_a_missing_deleted_or_destroyed_record(
     connection = uuid4()
     path = _path(connection, token=True)
     assert await store.get_token(connection) is None
+    for remove in (mount.delete_version, mount.destroy_version):
+        assert await store.put_token(connection, _token(), version=0) is True
+        assert await store.get_token(connection) is not None
+        remove(path)
+        assert await store.get_token(connection) is None
+        # The path keeps the version that None hides, so a first write is refused
+        # until every version is removed.
+        assert await store.put_token(connection, _token(), version=0) is False
+        await store.delete_token(connection)
     assert await store.put_token(connection, _token(), version=0) is True
     assert await store.get_token(connection) is not None
-    mount.delete_version(path)
-    assert await store.get_token(connection) is None
-    assert await store.put_token(connection, _token(), version=1) is True
-    mount.destroy_version(path)
-    assert await store.get_token(connection) is None
+
+
+async def test_a_removed_version_the_mount_still_serves_is_gone(
+    mount: ScriptedMount, store: VaultCredentialStore
+) -> None:
+    mount.serves_removed = True
+    for remove in (mount.delete_version, mount.destroy_version):
+        connection = uuid4()
+        assert await store.create_binding(_oauth(connection)) is True
+        assert await store.put_token(connection, _token(), version=0) is True
+        remove(_path(connection, token=True))
+        remove(_path(connection))
+        before = mount.snapshot()
+        mount.requests.clear()
+        assert await store.get_token(connection) is None
+        # A removed binding is not rewritten: the revocation sends no write.
+        assert await store.mark_revoked(connection) is False
+        assert [request.method for request in mount.requests] == ["GET", "GET"]
+        assert mount.snapshot() == before
 
 
 @pytest.mark.parametrize(

@@ -118,8 +118,9 @@ binding, is never overwritten by a create, and of two writers of one token recor
 refused. The worker writes only under its own id, deletes only token records, and
 revokes a binding record it wrote by rewriting it with `state: "revoked"`; it leaves a
 record an operator wrote as it is. It sets no deletion time and no other metadata. A
-write the mount fails answers `unavailable` and changes nothing. The mount is the one
-store that holds state outside Loom's own
+write the mount refuses changes nothing. A write that timed out or got no answer may
+have landed, so its caller reads the path again. The mount is the one store that holds
+state outside Loom's own
 ([storage authority](storage-authority.md#the-source-workers-secret-mount)).
 
 ## Reads
