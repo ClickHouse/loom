@@ -371,10 +371,11 @@ The worker asks for the ids of each listing page before it decides what to uploa
 what to report removed, so a turn's `stored` calls follow what it lists: over a first
 import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
 turn that ends a full listing of a `listed` source, to find the copies the listing no
-longer names. That read stops at the turn's deadline: the turn then ends `partial` and
-reports no copy absent, so its last commit lands inside the claim. An answer that holds a copy the call did not name came from a build that
-does not read `document_ids`: the worker then pages every copy once and keeps the list
-for the rest of the turn.
+longer names. That read stops 30 seconds before the claim ends: the turn then ends
+`partial` and reports no copy absent, so its last commit lands inside the claim. An
+answer that holds a copy the call did not name came from a build that does not read
+`document_ids`: the worker then pages every copy once and keeps the list for the rest of
+the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
