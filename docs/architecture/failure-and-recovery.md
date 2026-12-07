@@ -543,8 +543,10 @@ its tombstone with sequential consistency, and retires any it finds as a delete 
 already deleted source does, under the source's claim and stamped at the delete. Those
 are the chunks of a write that stored them after the delete's first retirement and read
 the source before the delete's row. Chunks at the tombstone's own version stay: a write
-that stamped the same version as the delete is not the delete's to retire. A write whose
-chunks land after that second look reads
+that stamped the same version as the delete is not the delete's to retire, and its own
+check leaves them too. When the delete's row is the one the source keeps, they are
+searched until the source is deleted again. A write that stamped an older version and
+whose chunks land after that second look reads
 the source after the delete's row, so one of the two checks retires them. A restore of
 the delete brings back the deleted revision's chunks and not that write's, which record
 a later revision. A second look that fails (its read, the claim or the retirement)
