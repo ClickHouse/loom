@@ -894,13 +894,12 @@ shows the same namespace.
   request included, first reads `namespace.get` for it. Found live, the namespace opens,
   and its pages, the picker and the header search's Jump to follow its kind. Not found (a
   repository before its first index pass has no namespace row yet), deleted, or refused (a
-  restricted namespace other than a repository), the page above opens: it says a request
-  is waiting where there is one, and otherwise says Loom finds no namespace by that name
-  that the role reaches and that a restricted namespace other than a repository also needs
-  a grant and a token that names it. When `namespace.get` cannot answer, the link opens
-  and the server answers each read. A URL without `?namespace=`, or a link that stays
-  denied, reads `namespace.get` the same way for a saved pick no claim or grant reaches,
-  one picked on an earlier visit, and opens it when found.
+  restricted namespace other than a repository), the page above opens. Where a request is
+  waiting, it says so. Otherwise it says Loom finds no namespace by that name that the role
+  reaches, and that such a restricted namespace also needs a grant and a token that names
+  it. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
+  way for a saved pick no claim or grant reaches, and opens it when found.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -1230,9 +1229,9 @@ routes serve the dashboard; they are not an integration surface.
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved.
-- Without the platform admin role, a token whose namespaces claim is `*` reads namespaces
-  the picker does not list; a link to one of those opens the page that says the account
-  has no access. A platform admin's link reads `namespace.get` first (above).
+- A token whose namespaces claim is `*` reads namespaces the picker does not list; without
+  the platform admin role, a link to one of those opens the page that says the account has
+  no access. A platform admin's link reads `namespace.get` first (above).
 - The rail's links carry no namespace: one opened in a new tab shows the saved pick.
 - Admin badges poll only for a confirmed admin of a memory namespace; a code or tracker
   namespace has no conflicts or budget to count.

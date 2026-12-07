@@ -347,7 +347,7 @@ describe("a link's namespace", () => {
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         const asked = calls[calls.length - 1].body?.namespace;
         if (path === "namespace.get" && typeof asked === "string" && asked in got) {
-          const answer = got[asked];
+          const answer = typeof got[asked] === "function" ? (got[asked] as () => unknown)() : got[asked];
           return typeof answer === "number" ? new Response("{}", { status: answer }) : json(answer);
         }
         return json(GENERIC);
@@ -661,6 +661,29 @@ describe("a link's namespace", () => {
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
     if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
+    // The open picker, past its own read, drops it too.
+    await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') === null);
+    expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
+  });
+
+  it("keeps and opens nothing namespace.get found once whoami lost the role while it was asked", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], {
+      // Another tab signs the same person in without the role before the answer lands.
+      "group-b-shared": () => {
+        const w = useStore.getState().whoami;
+        if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+        return { found: true, active: true, kind: "memory", visibility: "private" };
+      },
+    });
+    render(<App />);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);
+    expect(useStore.getState()).toMatchObject({
+      deniedNamespace: "group-b-shared",
+      reachedNamespaces: [],
+      reachRefused: null,
+    });
+    expect(calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared")).toBe(false);
   });
 
   it("opens a platform admin's link to a namespace its request to join waits on, when namespace.get finds it", async () => {

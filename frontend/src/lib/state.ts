@@ -591,14 +591,15 @@ export const useStore = create<AppState>((set, get) => ({
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
   setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
-  // Once per namespace: a second boot (StrictMode's) asks namespace.get again.
+  // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
+  // reach setter keeps anything once whoami lacks the role (gone while namespace.get was out).
   addReachedNamespace: (row) =>
     set((s) => {
-      if (s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
+      if (!hasPlatformAdminClaim(s.whoami) || s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
       const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  setReachRefused: (reachRefused) => set({ reachRefused }),
+  setReachRefused: (reachRefused) => set((s) => (hasPlatformAdminClaim(s.whoami) ? { reachRefused } : {})),
   // What platform reach found (its rows) or refused lasts only while whoami holds the role;
   // withReached put these very row objects in myNamespaces.
   setWhoami: (whoami) =>

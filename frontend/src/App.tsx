@@ -497,14 +497,16 @@ export default function App() {
         // A platform admin's link no claim or active grant opens (a pending request's too)
         // reads namespace.get first; so does the saved pick behind no link or a denied one.
         if (known && hasPlatformAdminClaim(w)) {
+          // The role can go while namespace.get is out (another tab's sign-in): then nothing opens.
+          const stillAdmin = () => hasPlatformAdminClaim(useStore.getState().whoami);
           const reachRow = async (ns: string) => {
             const row = await platformReachRow(effectiveOrg, ns);
             if (row) useStore.getState().addReachedNamespace(row);
-            return row !== null;
+            return row !== null && stillAdmin();
           };
           if (linked !== null && !readable) {
             // fail-quiet: the server answers each read of the link
-            readable = await reachRow(linked).catch(() => true);
+            readable = await reachRow(linked).catch(stillAdmin);
             if (!readable) useStore.getState().setReachRefused(linked);
           }
           if (

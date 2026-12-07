@@ -187,12 +187,12 @@ export function HeaderSearch({
       Promise.all([
         sharedMine(identity.org).catch(() => [] as MyNamespaceEntry[]),
         browseNamespaces(identity.org, { limit: 100, signal }).catch(() => [] as BrowseEntry[]),
-      ]).then(([mine, browse]) => {
+      ]).then(([listed, browse]) => {
         if (!live()) {
           if (nsFor.current === key) nsFor.current = null;
           return;
         }
-        setNsLists({ mine, browse });
+        setNsLists({ mine: listed, browse });
       });
     },
     [open, identity?.org],
@@ -203,17 +203,19 @@ export function HeaderSearch({
     // Repositories (kind = code) are not memory identities: they live in
     // the Repositories section and never appear as a namespace to switch
     // into or join from here. Nor does a collection: the Library opens it.
-    const mine = withReached(nsLists.mine, reached).filter((m) => m.kind !== "code" && !isCollectionName(m.namespace));
+    const joined = withReached(nsLists.mine, reached).filter(
+      (m) => m.kind !== "code" && !isCollectionName(m.namespace),
+    );
     const browse = nsLists.browse.filter((b) => b.kind !== "code"); // the server lists no collection here
-    const mineSet = new Set(mine.map((m) => m.namespace));
-    const all: NsRow[] = mine.map((m) => ({
+    const joinedSet = new Set(joined.map((m) => m.namespace));
+    const all: NsRow[] = joined.map((m) => ({
       namespace: m.namespace,
       visibility: m.visibility || "private",
       description: m.description || "",
       joined: true,
     }));
     for (const b of browse) {
-      if (mineSet.has(b.namespace)) continue;
+      if (joinedSet.has(b.namespace)) continue;
       all.push({
         namespace: b.namespace,
         visibility: "public",
