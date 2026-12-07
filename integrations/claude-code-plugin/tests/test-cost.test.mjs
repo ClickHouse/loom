@@ -1,7 +1,7 @@
 // The test cost note: what a pytest run of one test file cost, read from the
 // head of the session's result file; the row a session's end hands to memory
-// for a slow whole run; and the line a later bug report carries under its
-// pointers.
+// for a slow whole run; and the line a later bug report carries, under its
+// pointers or alone.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";

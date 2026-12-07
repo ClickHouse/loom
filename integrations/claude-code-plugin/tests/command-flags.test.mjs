@@ -1,7 +1,7 @@
 // The command conventions line: the runs read from a shell command, what a
 // session's runs say of a program and a flag, the repository's row of counts a
-// session's end revises, and the line a later bug report carries under its
-// pointers.
+// session's end revises, and the line a later bug report carries, under its
+// pointers or alone.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";

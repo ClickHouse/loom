@@ -363,24 +363,24 @@ in.
   of a search answer says of itself that its
   lines are candidates to check and that a search is for a task none fits,
   so a block would say it again on every request. A prompt that gets no such
-  block has no line there that names the search: one the hook sends nothing
-  for, and a named definition, callers or impact question, whose answer
-  opens with a line of its own. `loom-setup` writes none there and removes the
-  one the file holds, and then the one in the AGENTS.md Claude Code reads once
-  a CLAUDE.md that held only the block is gone. Where prompts get no pointers
-  it writes the block, and nothing in memory mode, in a checkout a lookup
-  found in no index, or with an invalid endpoint. SessionStart saves
-  the setting (the option, or `LOOM_PROMPT_PACK`) for the setup and status
-  scripts, whose shell gets no option. Under `on` a block the file holds
-  reads as one to remove: the setup line and `loom-status` say so. Under
-  `auto` both leave a current block alone: the file is one a clone of the
-  repository and a clone of a fork of it share, and the fork's prompts get
-  no pointers. They still name a block from an older plugin or with edits,
-  and a CLAUDE.md that holds only the block beside an AGENTS.md with text of
-  its own. `prompt_context` off changes neither the saved answer nor
-  the block: the block is a committed file, and a session that silences its
-  prompts leaves it as the repository holds it. Such a session has pointers
-  only where its pipeline put them in the prompt.
+  block has no line there that names the search: one the hook sends no
+  pointers for, and a named definition, callers or impact question, whose
+  answer opens with a line of its own. `loom-setup` writes none there and
+  removes the one the file holds, and then the one in the AGENTS.md Claude
+  Code reads once a CLAUDE.md that held only the block is gone. Where
+  prompts get no pointers it writes the block, and nothing in memory mode,
+  in a checkout a lookup found in no index, or with an invalid endpoint.
+  SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`) for the
+  setup and status scripts, whose shell gets no option. Under `on` a block
+  the file holds reads as one to remove: the setup line and `loom-status`
+  say so. Under `auto` both leave a current block alone: the file is one a
+  clone of the repository and a clone of a fork of it share, and the fork's
+  prompts get no pointers. They still name a block from an older plugin or
+  with edits, and a CLAUDE.md that holds only the block beside an AGENTS.md
+  with text of its own. `prompt_context` off changes neither the saved
+  answer nor the block: the block is a committed file, and a session that
+  silences its prompts leaves it as the repository holds it. Such a session
+  has pointers only where its pipeline put them in the prompt.
 
 ## Hooks
 

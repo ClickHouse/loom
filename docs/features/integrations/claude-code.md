@@ -504,9 +504,9 @@ would bring the client's framing of an instruction file with it.
 
 Not every prompt there gets that line. The answer to a named definition, callers or
 impact question opens with a line of its own, which names neither the check nor the
-search. The hook sends nothing, for example, for a self-contained request, a local-only
-change or a memory question, or where the index does not rate its search answer low-risk
-and no pick worded it `high` or `medium`
+search. The hook sends no pointers, for example, for a self-contained request, a
+local-only change or a memory question, or where the index does not rate its search
+answer low-risk and no pick worded it `high` or `medium`
 ([Claude does not call Loom tools](#claude-does-not-call-loom-tools) has the rest). On a
 server with no embedding model, or in a code namespace an administrator has not
 calibrated, that can be every search answer no pick stands behind: the checkout then has

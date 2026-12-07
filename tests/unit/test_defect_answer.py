@@ -201,6 +201,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Loom task inbox:",
         "# Loom memory primer",
         "Loom recall for this prompt",
+        "Test cost in this repository (measured in earlier sessions)",
+        "Command conventions in this repository (counted in earlier sessions",
         "tracker record (",
         "has no likely duplicate in the tracker index",
     ):
