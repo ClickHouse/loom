@@ -646,8 +646,10 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     if not pending:
         return 0
     # A prompt still waiting for its reply waits, unmarked, to be extracted with it.
+    # With no reply among the pending turns, every one of them waits: the reply
+    # they wait for is extracted with them on a later run.
     replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
-    waiting = pending[replied + 1 :] if replied >= 0 else []
+    waiting = pending[replied + 1 :]
     if any(t.role == "user" for t in waiting):
         pending = pending[: replied + 1]
     else:

@@ -967,3 +967,29 @@ def test_discover_skips_symlinked_session_files(
     monkeypatch.setattr(sys, "argv", ["loom", "ingest-transcript", "--discover"])
     assert cli_main() == 0
     assert "No Claude Code or Codex sessions found." in capsys.readouterr().out
+
+
+def test_prompts_left_after_the_last_mark_wait_for_their_reply(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two prompts after an extracted window, still unanswered, are not a window of
+    their own: they are extracted with the reply that follows them."""
+    path = _claude_fixture(tmp_path)
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    prompts = (
+        ("p-0", "user", "2026-10-03T09:00:00Z", "How is the signing key stored at rest?"),
+        ("p-1", "user", "2026-10-03T09:00:01Z", "And who can read it from the vault?"),
+    )
+    _append_turns(path, *prompts)
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    assert server.stored["ingest-cli"][-2:] == ["p-0", "p-1"]
+
+    reply = ("r-0", "assistant", "2026-10-03T09:00:02Z", "Encrypted under the KMS key.")
+    _append_turns(path, reply)
+    assert _run(monkeypatch, "--yes") == 0
+    assert [m["content"] for m in server.extracts[1]["messages"]] == [
+        *(t[3] for t in prompts),
+        reply[3],
+    ]
