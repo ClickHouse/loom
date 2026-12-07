@@ -357,6 +357,7 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
     from server.code.app.symbol import symbol
 
     started: list[str] = []
+    running: set[str] = set()
     read = symbol._edit_context_for_target
 
     async def first_fails(input, target, **kwargs):
@@ -364,8 +365,12 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
         if target.name == "pkg/a/x.py:1":
             await asyncio.sleep(0.01)  # the first round has started
             raise BackendUnavailableError("the index did not answer")
-        await asyncio.sleep(0.05)
-        return await read(input, target, **kwargs)
+        running.add(target.name)
+        try:
+            await asyncio.sleep(0.05)
+            return await read(input, target, **kwargs)
+        finally:
+            running.discard(target.name)
 
     monkeypatch.setattr(symbol, "_edit_context_for_target", first_fails)
     rows = [
@@ -373,9 +378,15 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
+    left: list[set[str]] = []
     with pytest.raises(BackendUnavailableError):
-        run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+        run_edit_context(
+            EditRepo(rows),
+            after=lambda: left.append(set(running)),
+            diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+        )
     assert len(started) <= 9  # the first round, and one a freed slot may start
+    assert left == [set()]  # none still running once the call has failed
 
 
 def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -> None:
@@ -461,6 +472,8 @@ def test_a_failed_file_read_cancels_the_queued_files() -> None:
     """A diff over 20 files whose first file's read fails fails the call with that error,
     and at most one file past the first eight starts."""
 
+    running: set[str] = set()
+
     class FirstFails(EditRepo):
         started: list[str] = []
 
@@ -469,8 +482,12 @@ def test_a_failed_file_read_cancels_the_queued_files() -> None:
             if paths == ["pkg/m0.py"]:
                 await asyncio.sleep(0.01)
                 raise BackendUnavailableError("the index did not answer")
-            await asyncio.sleep(1)
-            return await super().functions_for_paths(org, ns, paths, **kw)
+            running.update(paths)
+            try:
+                await asyncio.sleep(1)
+                return await super().functions_for_paths(org, ns, paths, **kw)
+            finally:
+                running.difference_update(paths)
 
     rows = [
         {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
@@ -479,6 +496,8 @@ def test_a_failed_file_read_cancels_the_queued_files() -> None:
     diff = "".join(
         f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
     )
+    left: list[set[str]] = []
     with pytest.raises(BackendUnavailableError):
-        run_edit_context(FirstFails(rows), diff=diff)
+        run_edit_context(FirstFails(rows), after=lambda: left.append(set(running)), diff=diff)
     assert len(FirstFails.started) <= 9  # the first round, and one a freed slot may start
+    assert left == [set()]  # none still running once the call has failed

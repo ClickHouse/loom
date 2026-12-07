@@ -42,6 +42,7 @@ from server.code.app.spans import (
 )
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.hierarchy import _symbol_hierarchy
 from server.code.app.symbol.named_examples import named_test_examples, owning_type
 from server.code.app.symbol.neighbours import (
@@ -1140,7 +1141,6 @@ async def _read_edit_targets(
     definitions read them once (`_shared_read_key`). A failed read cancels the others
     (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
-    from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 
     async def read_target(name: str) -> CodeSymbolOutput:
         with code_span("edit_context.target"):

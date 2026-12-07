@@ -622,7 +622,13 @@ def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
             reading -= 1
 
     monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", first_fails)
-    with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
-        asyncio.run(lines_at.names_at_head(at, names))
+
+    async def fails() -> int:
+        with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
+            await lines_at.names_at_head(at, names)
+        await asyncio.sleep(0)
+        return reading  # before the loop's shutdown cancels anything left running
+
+    assert asyncio.run(fails()) == 0
     # the slot f0 frees may start one more before the cancel lands; the rest never start
-    assert len(started) <= EDIT_CONTEXT_MAX_NAMES + 1 and reading == 0
+    assert len(started) <= EDIT_CONTEXT_MAX_NAMES + 1
