@@ -51,9 +51,9 @@ const MIN_WHOLE_TESTS = 2;
 // a call can ask for by default.
 const CALL_TIMEOUT_SECONDS = 120;
 const MAX_CALL_TIMEOUT_SECONDS = 600;
-// The timeout a whole run is given, over its measured seconds: pytest's
+// The timeout a whole run needs is its measured seconds times this: pytest's
 // clock leaves out the interpreter's start, and a busy machine runs slower.
-const CALL_MARGIN = 1.5;
+const TIMEOUT_FACTOR = 1.5;
 // A run that skipped a larger share of its cases did not run them.
 // The report counts an expected failure (xfail) as skipped, the summary line
 // does not: a run that outlived its call has the report's count only.
@@ -301,18 +301,22 @@ export function parseClaim(repo, value) {
 /** The line a prompt carries. It is made of the claim's parts and never of
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
-  const fits = Math.ceil((seconds * CALL_MARGIN) / 10) * 10;
-  const slow =
-    seconds <= CALL_TIMEOUT_SECONDS
-      ? ""
-      : ` A whole run does not end within the default ${CALL_TIMEOUT_SECONDS} s timeout of a shell call` +
-        (fits <= MAX_CALL_TIMEOUT_SECONDS ? `; it ends within one call given a timeout of ${fits * 1000} ms.` : ".");
+  // Up to a multiple of ten seconds.
+  const timeoutSeconds = Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
+  const over =
+    timeoutSeconds <= MAX_CALL_TIMEOUT_SECONDS
+      ? `the default ${CALL_TIMEOUT_SECONDS * 1000} ms`
+      : `the longest a call can ask for, ${MAX_CALL_TIMEOUT_SECONDS * 1000} ms`;
+  const closing =
+    timeoutSeconds > CALL_TIMEOUT_SECONDS
+      ? ` A whole run needs a shell call timeout of about ${timeoutSeconds * 1000} ms, over ${over}.`
+      : "";
   return (
     `Test cost in this repository (measured in earlier sessions): a whole run of ${file} collects about ${tests} ` +
     `cases and takes about ${seconds} s.` +
     (filtered ? ` A run filtered with -k takes about ${filtered} s.` : "") +
     " Check a change with -k selections of the cases it affects." +
-    slow
+    closing
   );
 }
 

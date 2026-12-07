@@ -978,15 +978,16 @@ in.
   `Test cost in this repository (measured in earlier sessions): a whole run
 of <path> collects about <N> cases and takes about <S> s. A run filtered
 with -k takes about <s> s. Check a change with -k selections of the cases
-it affects. A whole run does not end within the default 120 s timeout of a
-shell call; it ends within one call given a timeout of <T> ms.` The
-  middle sentence is printed where a filtered run was measured, and the
-  last one for a run over 120 s, the default of a shell call under Claude
-  Code. `<T>` is one and a half times the run's seconds, up to the next
-  ten: pytest's seconds leave out the interpreter's start, and a busy
-  machine runs slower. Over 600 s, the longest a call can ask for by
-  default, the sentence ends after its first clause (`renderCost` in
-  lib/test-cost.mjs). The hook reads the
+it affects. A whole run needs a shell call timeout of about <T> ms, over
+the default 120000 ms.` The sentence on a filtered run is printed where
+  one was measured. `<T>` is one and a half times the run's seconds,
+  rounded up to a multiple of ten seconds, in milliseconds: pytest's
+  seconds leave out the interpreter's start, and a busy machine runs
+  slower. The last sentence is printed where that timeout is over 120 s,
+  the default of a shell call under Claude Code (a run over 80 s). Where
+  it is over 600 s, the longest a call can ask for by default (a run over
+  400 s), it ends `over the longest a call can ask for, 600000 ms.`
+  (`renderCost` in lib/test-cost.mjs). The hook reads the
   row by its key with one `memory.get`, sent beside the search and inside
   its bound, and never waits for it past the search's answer: an answer
   that has not come by then, an error and a miss print nothing, and the

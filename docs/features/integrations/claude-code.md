@@ -1906,33 +1906,39 @@ checkout's, and one git ignores is not the repository's.
 alone where the search sends none:
 
 ```text
-Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects. A whole run does not end within the default 120 s timeout of a shell call; it ends within one call given a timeout of 210000 ms.
+Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects. A whole run needs a shell call timeout of about 210000 ms, over the default 120000 ms.
 ```
 
-The middle sentence is printed where a filtered run was measured, and the last one for a
-run over 120 s, the default of a shell call under Claude Code. The timeout it names is one
-and a half times the run's seconds, up to the next ten: pytest's seconds leave out the
-interpreter's start, and a busy machine runs slower. Over 600 s, the longest a call can
-ask for by default, the sentence ends after the first clause. The row is read with one
-`memory.get`, sent beside the prompt's search and never waited for past its answer: a read
-that fails or is slow adds nothing, and the pointers are printed as they are. The session
-keeps the row it read last, with the checkout it was read in: a later bug report in that
-checkout sends no read, and one in another checkout reads that repository's row in its
-place. `namespace.audit` leaves reads of the row's key out of its exact-key count
-(`exact_key_store` from rule version 3) and the mentor out of the agent's exact-key reads,
-so the sessions that run the plugin make neither their namespace read as a key-value store
-nor their agent as one that recalls by key alone; an older server counts one read a
-session and checkout in both. Before the read is sent the hook names the repository from
-the checkout's git remote. Where no other hook of the prompt has done so, that is one
-`git config` call as a rule, bounded at 1,500 ms, and the search's answer is taken after
-it. The line is made of the row's path and numbers, so a value someone rewrote is neither
-printed nor overwritten. A row whose whole run is under 60 s, or whose file the checkout
-does not hold, prints nothing.
+The sentence on a filtered run is printed where one was measured. The timeout of the last
+sentence is one and a half times the run's seconds, rounded up to a multiple of ten
+seconds, in milliseconds: pytest's seconds leave out the interpreter's start, and a busy
+machine runs slower. The sentence is printed where that timeout is over 120 s, the default
+of a shell call under Claude Code (a run over 80 s). Where it is over 600 s, the longest a
+call can ask for by default (a run over 400 s), the sentence ends
+`over the longest a call can ask for, 600000 ms.` The row is
+read with one `memory.get`, sent beside the prompt's search and never waited for past its
+answer: a read that fails or is slow adds nothing, and the pointers are printed as they
+are. The session keeps the row it read last, with the checkout it was read in: a later bug
+report in that checkout sends no read, and one in another checkout reads that repository's
+row in its place. `namespace.audit` leaves reads of the row's key out of its exact-key
+count (`exact_key_store` from rule version 3) and the mentor out of the agent's exact-key
+reads, so the sessions that run the plugin make neither their namespace read as a
+key-value store nor their agent as one that recalls by key alone; an older server counts
+one read a session and checkout in both. Before the read is sent the hook names the
+repository from the checkout's git remote. Where no other hook of the prompt has done so,
+that is one `git config` call as a rule, bounded at 1,500 ms, and the search's answer
+is taken after it. The line is made of the row's path and numbers, so a value someone
+rewrote is neither printed nor overwritten. A row whose whole run is under 60 s, or whose
+file the checkout does not hold, prints nothing.
 
 What it does not do:
 
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
+- the timeout is the stored seconds times one and a half, whatever the machine and however
+  the measured run was started: a run that takes longer than that, such as one without the
+  xdist workers the measured run had, is cut by it, and a host that sets another longest
+  timeout gets a sentence computed against 600 s;
 - the session's state holds eight test files, the one with the costliest whole run and
   the seven others run last: the runs of any other file are dropped;
 - a whole run started with xdist workers (`-n`) counts with the seconds it took, and the
