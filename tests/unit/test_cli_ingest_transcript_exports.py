@@ -1708,3 +1708,13 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     out_overflow = await h._append_turn(req, ts=overflow_ts, source_class="imported")
     assert out_overflow.stored is True
     assert out_overflow.ts <= datetime.now(UTC).replace(tzinfo=None)
+
+
+@pytest.mark.parametrize("sep", ["\r\n", "\n", "\r"], ids=["crlf", "lf", "cr"])
+def test_plain_text_after_many_blank_lines_redacts_in_linear_time(sep: str) -> None:
+    # Each break has one way to match, so a failed quote check after a long run
+    # of blank lines backtracks once per line instead of once per partition.
+    text = "password:" + sep * 5000 + "plain prose follows"
+    assert redact_secrets(text) == text
+    quoted = "password:" + sep * 5000 + '"far_value_secret"'
+    assert "far_value_secret" not in redact_secrets(quoted)

@@ -27,7 +27,9 @@ _SECRET_ASSIGNMENT_RE = re.compile(
     r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*"""
     # A quoted value may start on a later line, past blank lines and any line
     # break (CRLF, LF or a lone CR), as valid JSON allows.
-    r"""(?:(?:(?:\r\n|[\r\n])(?:[^\S\r\n]|\ufeff)*)+(?=["']))?)"""
+    # One character class spans the blank lines, so a run of them has one way
+    # to match and a failed quote check backtracks in linear time.
+    r"""(?:[\r\n][\s\ufeff]*(?=["']))?)"""
     # An unfinished quoted value may end in a lone backslash.
     r"""("(?:\\[^\r\n]|[^"\\\r\n])*\\?(?:"|(?=\r|\n|$))"""
     r"""|'(?:\\[^\r\n]|[^'\\\r\n])*\\?(?:'|(?=\r|\n|$))"""
