@@ -118,7 +118,8 @@ def _parser(sid: str, name: str, path: str, start: int, end: int, kind: str) -> 
 
 class _TeardownRepo(_Repo):
     """`_Repo` with parser-tier rows of the test files, read with `source_only`, and the
-    nodes' own rows (`compiled`, then `parser`), read by id."""
+    nodes' own rows by id: one per id, a `compiled` row before a `parser` one, as the
+    store keeps one row across the tiers."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -132,7 +133,11 @@ class _TeardownRepo(_Repo):
         self.compiled.append(_sym(sid, sid, "-", start, start))
 
     async def symbols_by_ids(self, org, ns, symbol_ids):
-        return [r for r in [*self.compiled, *self.parser] if r["symbol_id"] in symbol_ids]
+        rows: dict[str, dict[str, Any]] = {}
+        for r in [*self.compiled, *self.parser]:
+            if r["symbol_id"] in symbol_ids:
+                rows.setdefault(r["symbol_id"], r)
+        return list(rows.values())
 
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), source_only=False, **kw):
         if not source_only:
@@ -434,3 +439,8 @@ async def test_a_parser_row_starting_off_the_nodes_line_decides_no_use(intel) ->
     repo.parser = [_parser("p2", "Fx::a", path, 32, 36, "test")]
     [named] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
     assert named["evidence"] == "Fx::a reaches the change in 1 hop(s)"
+    # a node with no row of its own (one past the read's cap) keeps its name
+    repo.compiled = []
+    [unread] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert unread["must_run"] is True
+    assert unread["evidence"] == "Fx_a_Test::~Fx_a_Test reaches the change in 1 hop(s)"

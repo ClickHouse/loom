@@ -65,7 +65,8 @@ class Links:
     # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when a
     # parser-tier teardown holds every one of its direct uses, else names in `caller` the
     # first definition that holds one and is no teardown, and says neither when the uses no
-    # teardown holds fall in no parser row (`_teardowns`).
+    # teardown holds fall in no parser row that starts on the node's own line
+    # (`_teardowns`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -275,10 +276,8 @@ async def _teardowns(
         repo.symbols_by_ids(org, ns, list(lines)),
     )
     by_path = _by_path(rows)
-    # the node's own row: a compiler row where the file has one, else the parser's own
-    starts: dict[str, int] = {}
-    for r in sorted(own, key=_parsed):
-        starts.setdefault(str(r["symbol_id"]), int(r["start_line"] or 0))
+    # the start of the row `symbols_by_ids` keeps for the node across the two tiers
+    starts = {str(r["symbol_id"]): int(r["start_line"] or 0) for r in own}
     for sid, at in lines.items():
         node = impacted[sid]
         held = [
@@ -291,10 +290,6 @@ async def _teardowns(
         caller = next((h for h in held if h and not _tears_down(h)), None)
         if caller is not None:
             node["caller"] = str(caller["qualified_name"])
-
-
-def _parsed(row: dict[str, Any]) -> bool:
-    return str(row.get("tier") or "") == "treesitter"
 
 
 def _by_path(rows: Any) -> dict[str, list[dict[str, Any]]]:
