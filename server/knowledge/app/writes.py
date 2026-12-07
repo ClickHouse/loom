@@ -1028,24 +1028,44 @@ async def _retire_replaced(
     org: str, namespace: str, own: dict[str, int], now: datetime, embedding_model: str
 ) -> None:
     """Under the ClickHouse authority, retire a replacing load's chunks (`own`: the
-    version it wrote of each source) at the sources a later write replaced while it ran.
-    That write retired what loom.chunks held when its row landed, which misses chunks
-    this load inserted after; its row is live and newer, so this load reads it here. A
-    newer row that holds no chunks of its own version is a metadata edit of this load's
-    document, whose chunks stay."""
+    version it wrote of each source) at the sources a later write replaced or deleted
+    while it ran. That write retired what loom.chunks held when its row landed, which
+    misses chunks this load inserted after; its row is newer, so this load reads it
+    here, sequentially consistent: the write may have landed on another replica.
+
+    A newer live row retires them when it holds chunks of its own version; one that
+    holds none is a metadata edit of this load's document, whose chunks stay. A newer
+    tombstone retires them while they are live: the ones its delete retired stay that
+    delete's alone, which a restore brings back."""
+    from server.core.ch import own_write_reads
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
     try:
-        live = await documents_repo.live_versions(org, namespace, list(own))
-        newer = {uri: v for uri, v in live.items() if v > own[uri]}
-        chunked = await knowledge_repo.live_versions_by_uri(
-            org, namespace, list(newer), embedding_model=embedding_model
-        )
+        with own_write_reads():
+            live = await documents_repo.live_versions(org, namespace, list(own))
+            # The rest have no live row and are read whatever their state. That read
+            # takes each row's text, so it reads them alone: none, unless a delete raced.
+            rest = await documents_repo.get_many_by_uris(
+                org, namespace, [u for u in own if u not in live], include_superseded=True
+            )
+            # One written again between the two reads is live by now.
+            live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
+            newer = {u: v for u, v in live.items() if v > own[u]}
+            deleted = {
+                d.source_uri: own[d.source_uri]
+                for d in rest
+                if d.superseded_at is not None and d.version > own[d.source_uri]
+            }
+            # The version whose live chunks decide: the newer row's, or this load's own.
+            decides = newer | deleted
+            chunked = await knowledge_repo.live_versions_by_uri(
+                org, namespace, list(decides), embedding_model=embedding_model
+            )
         await knowledge_repo.retire_versions(
             org,
             namespace,
-            [(uri, own[uri]) for uri, v in newer.items() if v in chunked.get(uri, ())],
+            [(uri, own[uri]) for uri, v in decides.items() if v in chunked.get(uri, ())],
             embedding_models=[embedding_model],
             when=now,
         )

@@ -2091,7 +2091,9 @@ A repeat of a call whose answer was lost is safe: the entries that landed are un
 and the rest are written. A 503 that says an earlier version still serves means the new
 version is stored and the retirement did not finish; the repeat finishes it. Under the
 ClickHouse authority, loads of one address that run at the same time leave the newest
-one's version live. Under the Postgres authority the second of them is refused (409
+one's version live, and a delete of an address that lands while a load of it runs wins
+when its row is the newer one: the address stays deleted and none of the load's chunks
+are searched. Under the Postgres authority the second of two such writes is refused (409
 `PRECONDITION_FAILED`) and its script sends the batch again.
 
 Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -39,15 +40,16 @@ class _Embedder:
 
 class _Store:
     """Documents and chunks in memory, with the stores' rules: the newest version row of
-    a source is its document, a write retires a source's older chunk versions only when
-    asked, and under the Postgres authority a write over a version that is no longer
-    the head is refused."""
+    a source is its document, live or a tombstone, a write retires a source's older
+    chunk versions only when asked, and under the Postgres authority a write over a
+    version that is no longer the head is refused."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
         self.documents: dict[str, documents_repo.DocumentRow] = {}
         self.chunks: list[dict[str, Any]] = []
         self.retired: set[tuple[str, int]] = set()
+        self.own_retirements: list[tuple[str, int]] = []  # what a load retired of its own
         self.document_inserts = 0
         self.retirement_fails = False
         self.embedder = _Embedder()
@@ -68,7 +70,8 @@ class _Store:
     async def get_many_by_uris(
         self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
     ) -> list[documents_repo.DocumentRow]:
-        return [self.documents[u] for u in uris if u in self.documents]
+        found = [self.documents[u] for u in uris if u in self.documents]
+        return [d for d in found if include_superseded or d.superseded_at is None]
 
     async def insert_many(
         self,
@@ -99,7 +102,8 @@ class _Store:
         return len(rows)
 
     async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
-        return {u: self.documents[u].version for u in uris if u in self.documents}
+        live = await self.get_many_by_uris(org, namespace, uris)
+        return {d.source_uri: d.version for d in live}
 
     async def insert_chunks(self, rows: list[Any]) -> int:
         self.chunks.extend(rows)
@@ -113,7 +117,22 @@ class _Store:
     async def retire_versions(
         self, org: str, namespace: str, versions: Any, *, embedding_models: Any, when: Any
     ) -> None:
-        self.retired |= {(u, int(v)) for u, v in versions}
+        self.own_retirements += [(u, int(v)) for u, v in versions]
+        self.retired |= set(self.own_retirements)
+
+    def delete(self, uri: str, *, past: int) -> None:
+        """A delete of `uri` as it lands under the ClickHouse authority: the chunk
+        versions stored at that moment and older than its tombstone are retired, then
+        the tombstone, newer than `past`, is the source's row."""
+        held = self.documents[uri]
+        version = max(held.version, past) + 1
+        self.retired |= {
+            (uri, c["doc_version"])
+            for c in self.chunks
+            if c["source_uri"] == uri and c["doc_version"] < version
+        }
+        tombstone = {"version": version, "superseded_at": datetime(2024, 5, 1, 10)}
+        self.documents[uri] = held.model_copy(update=tombstone)
 
     def live(self, uri: str) -> set[int]:
         """The versions of `uri` that hold live chunks."""
@@ -336,6 +355,51 @@ def test_a_metadata_edit_after_a_load_keeps_its_chunks(monkeypatch: pytest.Monke
     again = _load(_entry(title="Edited"))
     assert [w.source_uri for w in again.written] == ["doc-a"] and again.unchanged == []
     assert store.live("doc-a") == {store.documents["doc-a"].version}
+
+
+def test_a_delete_that_overtakes_a_load_retires_the_loads_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a load leaves its chunks live at an address a delete took while the
+    load ran: the tombstone is newer than the load's version and retired only the chunks
+    stored before the load's, so search would serve a deleted document. The batch's
+    other addresses keep their chunks."""
+    store = _Store(monkeypatch)
+    _load(_entry(), _entry("doc-b"))
+    insert_chunks = store.insert_chunks
+
+    async def deleted_before(rows: list[Any]) -> int:
+        # The delete lands once the load has stamped its version, before its chunks.
+        store.delete("doc-a", past=max(r["doc_version"] for r in rows))
+        return await insert_chunks(rows)
+
+    monkeypatch.setattr(knowledge_repo, "insert_chunks", deleted_before)
+    out = _load(_entry(content="second text"), _entry("doc-b", content="second text"))
+    assert [w.source_uri for w in out.written] == ["doc-a", "doc-b"]
+    assert store.documents["doc-a"].superseded_at is not None
+    assert store.live("doc-a") == set()
+    assert store.live("doc-b") == {store.documents["doc-b"].version}
+    assert store.live_text("doc-b") == {"second text"}
+
+
+def test_a_delete_after_a_loads_row_is_the_only_retirement_of_its_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a load retires its chunks again at an address a delete took after the
+    load's row: the delete retired them, and a restore removes the delete's retirement
+    alone, so a second one would leave the restored document with no searchable chunk."""
+    store = _Store(monkeypatch)
+    insert_many = store.insert_many
+
+    async def deleted_after(rows: list[Any], **kw: Any) -> int:
+        written = await insert_many(rows, **kw)
+        store.delete("doc-a", past=0)  # between the load's row and its last read
+        return written
+
+    monkeypatch.setattr(documents_repo, "insert_many", deleted_after)
+    _load(_entry())
+    assert store.documents["doc-a"].superseded_at is not None
+    assert store.live("doc-a") == set() and store.own_retirements == []
 
 
 def test_a_synced_documents_address_is_refused_with_the_flag(
