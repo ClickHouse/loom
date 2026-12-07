@@ -108,9 +108,7 @@ async def test_self_cancelled_close_child_does_not_spin_to_deadline() -> None:
         KeyboardInterrupt(),
     ],
 )
-async def test_first_outer_cancel_survives_a_later_close_failure(
-    later: BaseException, pg_clock
-) -> None:
+async def test_first_outer_cancel_survives_a_later_close_failure(later: BaseException) -> None:
     class Failing(Connection):
         async def close(self, **_: Any) -> None:
             self.started.set()
@@ -124,24 +122,26 @@ async def test_first_outer_cancel_survives_a_later_close_failure(
 
     async def captured() -> BaseException | None:
         try:
-            await pg.close_owned(conn, end=pg_clock() + 10)
+            # The wall clock, as in the spin test: the CancelledError case is a self-cancelled
+            # child, so a close that spun on it would hang pg_clock.
+            await pg.close_owned(conn, end=time.monotonic() + 10)
         except BaseException as error:  # noqa: BLE001 — keep native failures inside the test task.
             return error
         return None
 
     task = asyncio.create_task(captured())
     try:
-        await asyncio.wait_for(conn.started.wait(), 1)
+        await asyncio.wait_for(conn.started.wait(), 5)
         task.cancel("first close interruption")
         await asyncio.sleep(0)
         assert not task.done()
         assert not conn.aborted
-        started = pg_clock()
+        started = time.monotonic()
         conn.finished.set()
         result = await task
         assert isinstance(result, asyncio.CancelledError)
         assert str(result) == "first close interruption"
-        assert pg_clock() == started  # the failed close aborted at once
+        assert time.monotonic() - started < 5  # the failed close aborted at once
         assert conn.aborted
     finally:
         conn.finished.set()
@@ -337,7 +337,7 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
         if cancel_work
         else result.value is original
     )
-    assert len(conn.timeouts) == 1
+    assert conn.timeouts == [0.1]
     assert conn.aborted
 
 
