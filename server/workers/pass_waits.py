@@ -1,9 +1,10 @@
 """Where a pass waits: the await chain of every task that runs for one pass.
 
 A pass cancelled at its deadline names only the deadline. The tasks still running then
-are the evidence of what it waited on: the supervisor logs each one's chain of awaits
-just before it cancels them. A pass's tasks are the supervisor's own and every task
-started under it (gather, TaskGroup, create_task), which inherit its pass context.
+are the evidence of what it waited on: the supervisor logs their chains of awaits just
+before it cancels them, one line per distinct chain. A pass's tasks are the supervisor's
+own and every task started under it (gather, TaskGroup, create_task), which inherit its
+pass context.
 
 A chain ends at the last coroutine frame Python links to: the one awaiting a future (an
 event, a lock, a sleep, a socket read, another task, a thread hand-off by `to_thread`), or
@@ -20,7 +21,7 @@ from typing import Any
 from server.workers import pass_context
 
 _MAX_DEPTH = 64  # the innermost frames are kept: they name what the task waits on
-_MAX_TASKS = 32  # the supervisor's task, then the others by name
+_MAX_LINES = 32  # distinct await chains logged; the rest are counted
 
 
 def await_chain(task: asyncio.Task[Any]) -> list[str]:
@@ -45,16 +46,22 @@ def await_chain(task: asyncio.Task[Any]) -> list[str]:
 def pass_waits(
     ctx: pass_context.PassContext, first: asyncio.Task[Any] | None
 ) -> tuple[list[str], int]:
-    """One line per running task of the pass `ctx` names, `first` (the supervisor's task)
-    first, each the task's name and its await chain; and how many tasks past
-    `_MAX_TASKS` it leaves out."""
-    mine = sorted(
-        (
-            t
-            for t in asyncio.all_tasks()
-            if not t.done() and pass_context.of(t.get_context()) is ctx
-        ),
-        key=lambda t: (t is not first, t.get_name()),
-    )
-    lines = [f"{t.get_name()}: {' -> '.join(await_chain(t))}" for t in mine[:_MAX_TASKS]]
-    return lines, max(0, len(mine) - _MAX_TASKS)
+    """One line per distinct await chain among the running tasks of the pass `ctx` names:
+    how many tasks wait there, up to three of their names, and the chain. The chain of
+    `first` (the supervisor's task) comes first, then the others by how many tasks share
+    them. Also how many chains past `_MAX_LINES` it leaves out."""
+    by_chain: dict[tuple[str, ...], list[str]] = {}
+    lead: tuple[str, ...] | None = None
+    for t in asyncio.all_tasks():
+        if t.done() or pass_context.of(t.get_context()) is not ctx:
+            continue
+        chain = tuple(await_chain(t))
+        by_chain.setdefault(chain, []).append(t.get_name())
+        if t is first:
+            lead = chain
+    ordered = sorted(by_chain.items(), key=lambda kv: (kv[0] != lead, -len(kv[1]), kv[1]))
+    lines = []
+    for chain, names in ordered[:_MAX_LINES]:
+        shown = ", ".join(sorted(names)[:3]) + (", ..." if len(names) > 3 else "")
+        lines.append(f"{len(names)} task(s) ({shown}): {' -> '.join(chain)}")
+    return lines, max(0, len(ordered) - _MAX_LINES)

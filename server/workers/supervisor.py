@@ -75,15 +75,17 @@ _WAITS_LEAD_S = 1.0
 
 
 def _log_waits(name: str, ctx: pass_context.PassContext, first: asyncio.Task[Any] | None) -> None:
-    """Log the await chain of each task still running for the pass `ctx`. A private pass
-    logs nothing: its work stays out of shared diagnostics."""
+    """Log where the tasks still running for the pass `ctx` wait, one line per distinct
+    await chain, at WARNING: the pass may still finish in time, and the deadline's own
+    line is the ERROR. A private pass logs nothing: its work stays out of shared
+    diagnostics."""
     if ctx.private_work:
         return
     lines, more = pass_waits(ctx, first)
     for line in lines:
-        log.error("%s: pass a second before its deadline waits in %s", name, line)
+        log.warning("%s: pass near its deadline waits in %s", name, line)
     if more:
-        log.error("%s: pass a second before its deadline has %d more tasks", name, more)
+        log.warning("%s: pass near its deadline waits in %d more chains", name, more)
 
 
 async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:

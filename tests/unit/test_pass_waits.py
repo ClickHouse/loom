@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator
 
 import pytest
 
@@ -13,15 +12,13 @@ from server.workers import pass_context, supervisor
 from server.workers.pass_waits import pass_waits
 from server.workers.registry import WorkerSpec
 
-WAIT_LINE = "pass a second before its deadline waits in"
+WAIT_LINE = "pass near its deadline waits in"
 LEAD = 0.1  # the lead before the deadline, shortened from a second for the test
 
 
 @pytest.fixture(autouse=True)
-def _short_lead(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _short_lead(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(supervisor, "_WAITS_LEAD_S", LEAD)
-    yield
-    pass_context.clear()
 
 
 async def _stuck_read(gate: asyncio.Event) -> None:
@@ -54,29 +51,69 @@ def _waits(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if WAIT_LINE in r.getMessage()]
 
 
-async def test_a_pass_at_its_deadline_logs_each_task_and_its_await_chain(
+async def _other_pass(gate: asyncio.Event) -> None:
+    pass_context.begin("other-worker")  # another worker's pass, running at the same time
+    await gate.wait()
+
+
+async def test_a_pass_at_its_deadline_logs_where_its_tasks_wait(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     gate = asyncio.Event()
-    other = asyncio.create_task(asyncio.sleep(3600), name="not-the-pass")
-    caplog.set_level(logging.ERROR, logger=supervisor.log.name)
+    other = asyncio.create_task(_other_pass(gate), name="other-pass")
+    caplog.set_level(logging.WARNING, logger=supervisor.log.name)
     with pytest.raises(TimeoutError):
         await asyncio.create_task(_run(_stuck_pass(gate), 0.3), name="supervisor")
-    other.cancel()
-    lines = _waits(caplog)
-    tasks = [line.split(WAIT_LINE, 1)[1].split(":", 1)[0].strip() for line in lines]
-    # the supervisor's task first, then the pass's others by name; none outside the pass
-    assert tasks == ["supervisor", "lane-1", "lane-2"]
-    # outermost first, down to the coroutine that awaits the primitive
-    chain = lines[1].split(" -> ")
-    assert [c.rsplit(" ", 1)[-1] for c in chain] == ["_lane", "_stuck_read", "Event.wait"]
+    gate.set()
+    await other
+    lines = [line.split(WAIT_LINE, 1)[1].strip() for line in _waits(caplog)]
+    # the supervisor's chain first; one line per chain; no task of the other pass
+    assert [line.split(":", 1)[0] for line in lines] == [
+        "1 task(s) (supervisor)",
+        "1 task(s) (lane-1)",
+        "1 task(s) (lane-2)",
+    ]
     assert "_stuck_pass.<locals>.run" in lines[0]
+    # outermost first, down to the coroutine that awaits the primitive
+    chain = lines[1].split(": ", 1)[1].split(" -> ")
+    assert [c.rsplit(" ", 1)[-1] for c in chain] == ["_lane", "_stuck_read", "Event.wait"]
+
+
+async def test_tasks_waiting_in_one_place_share_a_line_and_the_chains_are_capped(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.workers import pass_waits as waits
+
+    monkeypatch.setattr(waits, "_MAX_LINES", 3)
+    gate = asyncio.Event()
+
+    async def at(depth: int) -> None:
+        if depth:
+            await at(depth - 1)
+        else:
+            await gate.wait()
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as tg:
+            for n in range(40):  # 40 lanes waiting in one place
+                tg.create_task(_lane(gate), name=f"lane-{n:02}")
+            for depth in range(1, 5):  # four lanes, each waiting somewhere else
+                tg.create_task(at(depth), name=f"deep-{depth}")
+
+    caplog.set_level(logging.WARNING, logger=supervisor.log.name)
+    with pytest.raises(TimeoutError):
+        await asyncio.create_task(_run(WorkerSpec("demo", 3600, run), 0.3), name="supervisor")
+    lines = [line.split(WAIT_LINE, 1)[1].strip() for line in _waits(caplog)]
+    assert lines[0].startswith("1 task(s) (supervisor)")
+    assert lines[1].startswith("40 task(s) (lane-00, lane-01, lane-02, ...)")
+    assert lines[2].startswith("1 task(s) (deep-")
+    assert lines[3] == "3 more chains"
 
 
 async def test_a_pass_that_ends_in_time_or_is_private_logs_no_waits(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.ERROR, logger=supervisor.log.name)
+    caplog.set_level(logging.WARNING, logger=supervisor.log.name)
 
     async def quick() -> None:
         return None
@@ -109,10 +146,10 @@ async def test_a_deep_chain_keeps_its_innermost_frames() -> None:
         task = asyncio.create_task(run(), name="deep")
         await asyncio.sleep(0)
         lines, more = pass_waits(ctx, task)
-        assert more == 0 and lines[0].startswith("deep: ")
-        chain = lines[0].split(" -> ")
+        assert more == 0 and lines[0].startswith("1 task(s) (deep): ")
+        chain = lines[0].split(": ", 1)[1].split(" -> ")
         # 1 + 101 + Event.wait frames: the outermost 39 are left out, named by a marker
-        assert chain[0] == "deep: ... 39 outer frames" and len(chain) == 65
+        assert chain[0] == "... 39 outer frames" and len(chain) == 65
         assert chain[-1].endswith("Event.wait")
         gate.set()
         await task

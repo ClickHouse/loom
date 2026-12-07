@@ -487,17 +487,18 @@ lists the checks that prove a call reached the intended provider.
 - **Check:** `GET /v1/admin/workers.status` for the worker's last error, and
   `docker logs loom-workers 2>&1 | grep -E '<name>: (pass|DEGRADED)'` for the traceback.
 - **Fix:** follow the exception. A second before a deadline cancels a pass, the log names
-  each of its tasks still running and the chain of awaits each one is suspended in, one
-  line per task that the grep above matches:
-  `<name>: pass a second before its deadline waits in <task>: ...`. The innermost frame is
-  the call the task waits on, or the async generator or context manager that call is
-  behind. The same call on the same item at each deadline, with no progress lines before
-  it, is a hung call: check the statement, provider or subprocess it names. Progress lines
-  up to the deadline mean the pass is too large for its interval (a big backlog, a slow
-  provider). A provider error usually means a missing key or quota. For an LLM worker on
-  the fake provider, disable the worker or configure a real one. To stop one worker while
-  you investigate, set its flag to false and recreate the workers container; the others
-  keep running.
+  where its tasks still running wait, at WARNING, one line per distinct chain of awaits with
+  how many tasks wait there; the grep above matches them:
+  `<name>: pass near its deadline waits in <n> task(s) (<names>): ...`. The innermost frame
+  is the call the tasks wait on, or the async generator or context manager that call is
+  behind. Lines with no `pass exceeded its deadline` after them belong to a pass that
+  finished in that last second. The same call at each deadline, with no progress lines
+  before it, is a hung call: check the statement, provider or subprocess it names. Progress
+  lines up to the deadline mean the pass is too large for its interval (a big backlog, a
+  slow provider). A provider error usually means a missing key or quota. For an LLM worker
+  on the fake provider, disable the worker or configure a real one. To stop one worker while
+  you investigate, set its flag to false and recreate the workers container; the others keep
+  running.
 
 ### No worker runs at all
 
