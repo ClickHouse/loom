@@ -17,7 +17,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE, isCollectionName, withdrawWords } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
@@ -685,7 +685,7 @@ function NamespaceRow({
   kindRow?: boolean;
 }) {
   const active = r.namespace === current;
-  const pendingRole = r.pending_role;
+  const pendingRole = r.pending_role && roleWord(r.kind, r.pending_role);
   const name = kindRow ? <code className="font-mono">{r.namespace}</code> : r.namespace;
   const [first, second] = kindRow && r.description ? [r.description, name] : [name, r.description];
   return (
@@ -710,8 +710,8 @@ function NamespaceRow({
         <Tip
           content={
             r.pending_admins && r.pending_admins.length > 0
-              ? `${r.pending_role} request awaiting approval from: ${r.pending_admins.join(", ")} — click to withdraw`
-              : `${r.pending_role} request awaiting admin approval — click to withdraw`
+              ? `${pendingRole} request awaiting approval from: ${r.pending_admins.join(", ")} — click to withdraw`
+              : `${pendingRole} request awaiting admin approval — click to withdraw`
           }
         >
           <Button
@@ -721,7 +721,7 @@ function NamespaceRow({
             // 4 px of room on its right for its focus ring: the list clips its overflow.
             className="shrink-0 mr-1"
           >
-            {`pending ${r.pending_role}`}
+            {`pending ${pendingRole}`}
           </Button>
         </Tip>
       )}

@@ -7,7 +7,7 @@ import { MembersDialog } from "./MembersDialog";
 import { useStore } from "../lib/state";
 import * as api from "../api";
 
-const confirm = vi.hoisted(() => vi.fn(async (_opts: { title: string }) => true));
+const confirm = vi.hoisted(() => vi.fn(async (_opts: { title: string; message?: string }) => true));
 vi.mock("../components/ConfirmDialog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/ConfirmDialog")>()),
   confirmAction: confirm,
@@ -102,5 +102,8 @@ describe("MembersDialog on a repository", () => {
     await user.click(await screen.findByRole("button", { name: "Withdraw" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Withdrew maintainer request", "ok"));
     expect(confirm.mock.calls[0][0].title).toMatch(/^Withdraw your maintainer request on /);
+    expect(confirm.mock.calls[0][0].message).toBe(
+      "Keeps your current access; the request just leaves the admin queue.",
+    );
   });
 });

@@ -33,6 +33,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 import { cancelNamespaceRequest, listMine } from "../api";
+import { confirmAction } from "./ConfirmDialog";
 
 const whoami: WhoAmI = {
   authenticated: true,
@@ -91,6 +92,33 @@ describe("NamespacePicker withdraw", () => {
     await withdraw();
     await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^pending writer$/ })).toBeNull());
+  });
+
+  it("names a repository's request in its roles, and says the member keeps their role", async () => {
+    const repo: MyNamespaceEntry = { ...pending, namespace: "code-x", kind: "code", pending_role: "admin" };
+    vi.mocked(listMine).mockResolvedValueOnce([repo]).mockResolvedValueOnce([]);
+    vi.mocked(cancelNamespaceRequest).mockResolvedValueOnce({} as never);
+    useStore.setState({
+      whoami: { ...whoami, namespaces: ["code-x"] },
+      myNamespaces: [repo],
+      identity: { org: "dev", namespace: "code-x", agent: "loom-ui" },
+    });
+    render(
+      <>
+        <NamespacePicker />
+        <ToastViewport />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /code-x/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^pending maintainer$/ }));
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith({
+        title: "Withdraw your maintainer request on code-x?",
+        message: "Keeps your current access; the request just leaves the admin queue.",
+        confirmLabel: "Withdraw",
+      }),
+    );
+    expect(await screen.findByText("Withdrew maintainer request")).toBeInTheDocument();
   });
 
   it("keeps the withdraw's read over the panel's first read that fails after it", async () => {

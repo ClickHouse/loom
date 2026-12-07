@@ -1015,7 +1015,7 @@ function JoinDialog({
   onCancel: () => void;
   onConfirm: (role: JoinRole) => void;
 }) {
-  const keepsAccess = currentRole === "viewer" || currentRole === "writer";
+  const holdsGrant = currentRole === "viewer" || currentRole === "writer";
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
@@ -1023,12 +1023,11 @@ function JoinDialog({
     if (target) setRole(defaultRole);
   }, [target?.ns, defaultRole]);
   // Only the roles above the one held: asking for one held changes nothing.
-  const visibleRoles = keepsAccess ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
+  const visibleRoles = holdsGrant ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
   const willPend = (r: JoinRole) => {
-    // An elevation needs an admin's approval only above the role held; asking for a role
-    // held changes nothing.
-    if (keepsAccess && RANK[r] > RANK[currentRole]) return true;
+    // An elevation above the role held needs an admin's approval.
+    if (holdsGrant && RANK[r] > RANK[currentRole]) return true;
     const pending = JOIN_ROLES.find((x) => x.value === r)?.pending;
     return pending === "always" || (pending === "if-required" && requiresApproval);
   };
@@ -1038,11 +1037,11 @@ function JoinDialog({
       onOpenChange={(v) => {
         if (!v) onCancel();
       }}
-      title={`${keepsAccess ? "Request elevation on" : "Join"} ${target.ns}`}
+      title={`${holdsGrant ? "Request elevation on" : "Join"} ${target.ns}`}
       description={
         currentRole === "jwt"
           ? "Your token gives you access here. Pick the role you want."
-          : keepsAccess
+          : holdsGrant
             ? `You are currently ${currentRole}. Pick the role you want.`
             : "Pick the role you want."
       }
@@ -1069,7 +1068,7 @@ function JoinDialog({
               approved.
               {/* A token's claim is told below what a request does to it. */}
               {currentRole !== "jwt" &&
-                (keepsAccess
+                (holdsGrant
                   ? " You keep your current access meanwhile."
                   : " The request itself gives no access until an admin approves it.")}
             </>

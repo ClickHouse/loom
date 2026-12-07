@@ -288,6 +288,7 @@ describe("boot order", () => {
         member("docs", "viewer"),
         member("lab2", "writer"),
         member("docs2", "viewer"),
+        member("tok", "jwt"),
       ],
       {
         lab: { role: "writer", by: "ann" },
@@ -299,8 +300,8 @@ describe("boot order", () => {
       // Approved; an elevation rejected (alice's own row stays); a grant below the role asked
       // for (an approval at a lower role, or a role an admin set before a rejection); approved
       // with its granter unread; a request rejected with no grant left; a grant below the
-      // role asked for with its granter unread.
-      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer", "docs2::admin"],
+      // role asked for with its granter unread; a request gone beside the token's claim alone.
+      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer", "docs2::admin", "tok::viewer"],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
     // An approval at a lower role and a role an admin set before a rejection read alike.
@@ -311,9 +312,11 @@ describe("boot order", () => {
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
     await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
     // A grant below the request whose granter is unread may be the requester's own row.
-    expect(screen.queryByText(/ on (ops|gone|docs2)\b/)).toBeNull();
-    // A namespace with no row is not asked about: grants.list would refuse the caller there.
+    expect(screen.queryByText(/ on (ops|gone|docs2|tok)\b/)).toBeNull();
+    // A namespace with no row, or only the token's claim, is not asked about: a claim is no
+    // grant, and grants.list would refuse the caller there.
     expect(grantsRead(read, "gone")).toBe(false);
+    expect(grantsRead(read, "tok")).toBe(false);
   });
 
   it("names a repository's roles in its own words", async () => {
