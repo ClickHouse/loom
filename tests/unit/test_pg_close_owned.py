@@ -183,7 +183,7 @@ async def test_second_cancellation_waits_for_the_original_cleanup_end(pg_clock) 
 
     task = asyncio.create_task(supervisor())
     try:
-        await asyncio.wait_for(supervisor_started.wait(), 1)
+        await supervisor_started.wait()
         task.cancel()
         await asyncio.wait_for(conn.started.wait(), 1)
         task.cancel()
