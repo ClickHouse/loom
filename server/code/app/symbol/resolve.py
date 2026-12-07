@@ -120,12 +120,17 @@ async def symbols_at_locations(
     paths = list(dict.fromkeys(path for path, _ in locations))
     gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch spans many files
 
-    async def read(path: str) -> list[dict[str, Any]]:
+    async def read_file(path: str) -> list[dict[str, Any]]:
         async with gate:
             return await definitions_at_head(repo, org, ns, [path])
 
-    reads = await asyncio.gather(*(read(path) for path in paths))
-    by_path = dict(zip(paths, reads, strict=True))
+    # a failed read cancels the reads still queued at the gate
+    try:
+        async with asyncio.TaskGroup() as group:
+            reads = [group.create_task(read_file(path)) for path in paths]
+    except ExceptionGroup as e:
+        raise e.exceptions[0] from e.exceptions[0].__cause__
+    by_path = {path: read.result() for path, read in zip(paths, reads, strict=True)}
     return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 
 

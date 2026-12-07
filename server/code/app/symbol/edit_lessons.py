@@ -82,7 +82,7 @@ async def attach_verified_caller_lessons(
         async with gate:
             left = deadline - time.monotonic()  # a queued read gets what time is left
             if left <= 0:
-                return []
+                return None  # as a read its bound cut
             return await enrich.lessons_for_symbol(
                 org,
                 ns,
