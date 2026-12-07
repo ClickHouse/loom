@@ -1767,7 +1767,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `obligations` | `bool` | True while `tests` or `untested` is non-empty: run the tests, whose green says as much as each row's `why` (a `coverage` test was measured executing a touched definition; a `static_call` test is linked to one by a call chain and usually… |
 | `tests_total` | `int` | Rows of `tests` before `limit`. |
 | `must_run_total` | `int` | Rows of `tests` before `limit` that say `must_run: true`: the tests to run first. |
-| `tests_unnamed` | `int` | At least this many test files are left out of `tests` as leads: a `static_call` row whose test uses no touched definition, itself or through a test helper, a `test_map` row or a `file_neighbor` row, as for a base class every test reaches… |
+| `tests_unnamed` | `int` | At least this many test files are left out of `tests` as leads: a `static_call` row whose test uses a touched definition only through another definition, a `test_map` row or a `file_neighbor` row, as for a base class every test reaches… |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
 | `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`) takes and `at_commit` left some of those… |
