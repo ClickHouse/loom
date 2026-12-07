@@ -31,6 +31,13 @@ async def _lane(gate: asyncio.Event) -> None:
     await _stuck_read(gate)
 
 
+async def _nested(gate: asyncio.Event, depth: int) -> None:
+    if depth:
+        await _nested(gate, depth - 1)
+    else:
+        await gate.wait()
+
+
 def _stuck_pass(gate: asyncio.Event, private: bool = False) -> WorkerSpec:
     async def private_lane() -> None:
         with private_sync.scope():
@@ -89,18 +96,12 @@ async def test_tasks_waiting_in_one_place_share_a_line_and_the_chains_are_capped
     monkeypatch.setattr(waits, "_MAX_LINES", 3)
     gate = asyncio.Event()
 
-    async def at(depth: int) -> None:
-        if depth:
-            await at(depth - 1)
-        else:
-            await gate.wait()
-
     async def run() -> None:
         async with asyncio.TaskGroup() as tg:
             for n in range(40):  # 40 lanes waiting in one place
                 tg.create_task(_lane(gate), name=f"lane-{n:02}")
             for depth in range(1, 5):  # four lanes, each waiting somewhere else
-                tg.create_task(at(depth), name=f"deep-{depth}")
+                tg.create_task(_nested(gate, depth), name=f"deep-{depth}")
 
     caplog.set_level(logging.WARNING, logger=supervisor.log.name)
     with pytest.raises(TimeoutError):
@@ -143,14 +144,8 @@ async def test_a_deadline_within_the_lead_logs_no_waits(caplog: pytest.LogCaptur
 async def test_a_deep_chain_keeps_its_innermost_frames() -> None:
     gate = asyncio.Event()
 
-    async def nest(n: int) -> None:
-        if n:
-            await nest(n - 1)
-        else:
-            await gate.wait()
-
     async def run() -> None:
-        await nest(100)
+        await _nested(gate, 100)
 
     async def pass_() -> None:
         ctx = pass_context.begin("demo")
