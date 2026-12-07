@@ -40,6 +40,7 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
+from server.code.app.symbol.edit_calls import edit_calls
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
@@ -266,6 +267,12 @@ class _SymbolLegs:
             if want_brief and not self.brief_declined
             else None
         )
+        # an edit read's production callers and own callees
+        self.calls = (
+            asyncio.ensure_future(_staged("symbol.edit_calls", edit_calls(repo, org, ns, head)))
+            if for_edit
+            else None
+        )
         # the budget shape the call is priced by, known before the lead legs start
         self.shape = _call_shape(input, brief_started=self.brief is not None)
         # the lead block (callers through overrides, coverage, the PRs that changed it)
@@ -328,6 +335,7 @@ class _SymbolLegs:
             self.lead,
             self.uses,
             self.brief,
+            self.calls,
             self.enrich,
             self.documented_in,
             self.block,
@@ -767,6 +775,28 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
                 unit.examples = examples
                 tokens += extra
     return kept, tokens, left_out
+
+
+def _budget_with_calls(
+    units: list[Any], calls: dict[str, Any], token_budget: int, uses_tokens: int
+) -> tuple[list[Any], int, int, int]:
+    """(definitions, their tokens, lessons left out, the tokens of the uses brief and the
+    calls). An edit read's calls are budgeted as the uses brief is, before the definitions,
+    and ride on the definition served first: the only one, since they are read for one
+    declaration."""
+    from server.code.domain.units import estimate_json_tokens, remaining_token_budget
+
+    calls_tokens = estimate_json_tokens(calls) if calls else 0
+    if token_budget and uses_tokens + calls_tokens > token_budget:
+        calls, calls_tokens = {}, 0
+    budgeted, tokens, lessons_left_out = _budget_definitions(
+        units, remaining_token_budget(token_budget, uses_tokens + calls_tokens)
+    )
+    if not budgeted:
+        return budgeted, tokens, lessons_left_out, uses_tokens
+    for field, value in calls.items():
+        setattr(budgeted[0], field, value)
+    return budgeted, tokens, lessons_left_out, uses_tokens + calls_tokens
 
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -1337,6 +1367,7 @@ async def handle_code_symbol(
         lead_rows, lead_ran = await legs.lead if legs.lead is not None else ([], False)
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
+        calls: dict[str, Any] = await legs.calls if legs.calls is not None else {}
     except BaseException:
         legs.cancel()
         raise
@@ -1344,20 +1375,19 @@ async def handle_code_symbol(
     if standalone_edit:
         await attach_verified_caller_lessons(input, org, ns, units, started=started)
 
-    from server.code.domain.units import estimate_json_tokens, remaining_token_budget
+    from server.code.domain.units import estimate_json_tokens
 
-    # the uses brief is budgeted first, the definitions in what it leaves and the lead
-    # block in what both leave
+    # the uses brief and calls first, the definitions in what they leave, then the lead
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
     with code_span("symbol.budget"):
-        budgeted, tokens, lessons_left_out = _budget_definitions(
-            units, remaining_token_budget(input.token_budget, uses_tokens)
+        budgeted, tokens, lessons_left_out, spent = _budget_with_calls(
+            units, calls, input.token_budget, uses_tokens
         )
-    lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, uses_tokens + tokens)
-    tokens += uses_tokens + lead_tokens
+    lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, spent + tokens)
+    tokens += spent + lead_tokens
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens

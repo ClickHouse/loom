@@ -105,6 +105,8 @@ _OPTIONAL_WHEN_EMPTY: frozenset[str] = frozenset(
         "amp",
         "tested",
         "callees",
+        "callees_truncated",
+        "callers",
         "granularity",
         "next",
         "outline",
@@ -179,7 +181,18 @@ class CodeUnit(BaseModel):
     churn: int = 0
     amp: int = 0
     tested: bool = False
+    # code.search: {name, path, line} per callee the repository defines, `path` and
+    # `line` the call site. code.edit_context, for a name that resolved to one
+    # declaration: at most eight, in call order, each with the callee's `signature` too.
     callees: list[dict[str, Any]] = Field(default_factory=list)
+    # code.edit_context: True when the definition calls more of the repository's own
+    # functions than `callees` lists.
+    callees_truncated: bool = False
+    # code.edit_context, for a name that resolved to one declaration: the production call
+    # sites into it, test paths left out, as code.symbol's `uses_brief` block {count,
+    # files, top, truncated, epistemic}, or {count_floor, skipped: "hub", epistemic}
+    # for a hub, whose callers code.callers lists.
+    callers: dict[str, Any] = Field(default_factory=dict)
     # how the body was served: "unit" (whole semantic unit), "card"
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or

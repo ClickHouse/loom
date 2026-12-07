@@ -37,6 +37,7 @@ from server.code.app.candidates import (
 )
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
+from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
 from server.observability import degradations
 from server.settings import settings
@@ -278,12 +279,15 @@ async def uses_brief(
     rows: list[dict[str, Any]],
     *,
     mention_leg: MentionLeg | None = None,
+    production_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The leg: fan-in gate from the stats table, then the two keyed reads
     concurrently — or, for a type, the mention read (`mention_leg`, the `uses: true`
     grep, handed in by the handler). Returns (block, stats) — the stats are
     handed on so the definitions' `fan_in` field does not read the table
-    twice. Never raises: a read that did not answer yields the noted block."""
+    twice. Never raises: a read that did not answer yields the noted block.
+    `production_only` leaves out the sites in test paths, after the cap check: a capped
+    read is still a hub, and its floor counts the production sites it read."""
     from server.code.app import fan_in as code_fan_in
     from server.code.app.symbol.resolve import walk_ids
 
@@ -308,6 +312,8 @@ async def uses_brief(
             lines, truncated, skipped = None, False, "read_failed"
         if lines is None:
             return unread_block(skipped), stats
+        if production_only:
+            lines = _production(lines)
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
@@ -319,10 +325,18 @@ async def uses_brief(
         degradations.partial("code_index", "uses_leg_dropped", e)
         logger.debug("code.symbol uses leg failed: %s", e)
         return unread_block(), stats
-    if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
+    capped = len(edges) >= READ_CAP or len(misses) >= READ_CAP
+    if production_only:
+        edges, misses = _production(edges), _production(misses)
+    if capped:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
     return build_block(edges, misses, rows, floor=floor), stats
+
+
+def _production(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # the paths `examples` reads its test call sites from (`edges_for_symbols(tests_only)`)
+    return [r for r in rows if not is_test_path(str(r.get("path") or ""))]
 
 
 async def _none() -> list[dict[str, Any]]:
