@@ -855,6 +855,50 @@ async def test_an_import_losing_a_key_to_a_peer_turn_in_flight_writes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_save_losing_a_key_to_a_peer_turn_in_flight_writes_nothing(
+    agent, ch_client
+) -> None:
+    """A save of a different turn while a peer's import is still embedding refuses
+    with 409, so the import's vector, written next, takes the key it checked."""
+    from loom.errors import LoomError
+
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    nonce = uuid.uuid4().hex[:10]
+    peer = f"{agent.agent}-peer"
+    await agent.call(
+        "conversation.import",
+        {"thread_id": tid, "msg_id": mid, "role": "user", "content": f"tapir peer {nonce}"},
+        agent_id=peer,
+        idempotency_key=uuid.uuid4().hex,
+    )
+    params = {"org": agent.org, "ns": agent.namespace, "tid": tid, "mid": mid}
+    # The peer's turn as it stands while its vector is still being built.
+    ch_client.command(
+        "DELETE FROM loom.conversation_embeddings WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND thread_id = {tid:String} AND msg_id = {mid:String}",
+        parameters=params,
+    )
+
+    with pytest.raises(LoomError) as e:
+        await agent.call(
+            "conversation.save_message",
+            _save_body(tid, mid, f"tapir mine {nonce}"),
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert e.value.status == 409, e.value.detail
+    assert e.value.detail.get("code") == "EMBEDDING_KEY_CONFLICT", e.value.detail
+    for table in ("conversations", "conversation_embeddings"):
+        rows = ch_client.query(
+            f"SELECT agent FROM loom.{table} WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND thread_id = {tid:String} "
+            "AND msg_id = {mid:String}",
+            parameters=params,
+        ).result_rows
+        assert [r[0] for r in rows] == ([peer] if table == "conversations" else []), rows
+
+
+@pytest.mark.asyncio
 async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_retention(
     agent, control_plane_url: str, ch_client, mint_test_token
 ) -> None:

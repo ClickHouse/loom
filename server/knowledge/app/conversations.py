@@ -648,9 +648,11 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
     # it holds.
     if emb.foreign or emb.key_foreign:
         return _save_refused(input, "owner_mismatch")
-    # Another agent indexes a different turn under this key; an identical turn it
-    # logged too shares the row, and the save re-embeds it under this agent below.
-    if emb.key_other_agent > 0:
+    # Another agent indexes a different turn under this key, or logged one whose
+    # vector is still on its way (as an import checks under the same lease); an
+    # identical turn it logged too shares the row, and the save re-embeds it under
+    # this agent below.
+    if emb.key_other_agent > 0 or emb.key_other_turn > 0:
         _raise_embedding_key_conflict(key.thread_id, key.msg_id)
 
     if stored is None:

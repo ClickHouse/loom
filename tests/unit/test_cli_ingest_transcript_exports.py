@@ -1475,6 +1475,8 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     # followed by prose on the next line keeps the prose.
     s21 = redact_secrets('{\n  "password":\n    "hunter2-secret"\n}')
     assert "hunter2" not in s21
+    for brk in ("\n\n", "\r\n\r\n", "\r", "\n  \n"):
+        assert "hunter2" not in redact_secrets(f'{{"password":{brk}  "hunter2-secret"}}')
     assert redact_secrets("password:\nOpen the settings page") == (
         "password:\nOpen the settings page"
     )
@@ -1482,6 +1484,13 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     for tail in ("", "\nnext line"):
         s22 = redact_secrets(f'password="abc-secret\\{tail}')
         assert "abc-secret" not in s22 and s22.endswith(tail)
+    # A value continued on the next line that ends there in a lone backslash or
+    # an escaped closing quote; a prose line after it is kept.
+    for q in ('"', "'"):
+        for cont in ("tail-secret\\", f"tail-secret\\{q}"):
+            s23 = redact_secrets(f"password={q}head-secret\n  {cont}\nThe build passed.")
+            assert "head-secret" not in s23 and "tail-secret" not in s23
+            assert s23.endswith("\nThe build passed.")
 
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
