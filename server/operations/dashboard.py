@@ -107,6 +107,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
+            "knowledge.corrections.open",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -255,13 +256,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.reports.evidence": (
-            "the reporter, an agent or client, adds evidence to its own report when a "
-            "maintainer asks for it"
-        ),
-        "knowledge.reports.update": (
-            "the Reports tab reads a report; a maintainer acts on one through the API, the "
-            "SDKs and the command line"
+        "knowledge.corrections.get": (
+            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
+            "dashboard page calls it until the Review queue shows corrections"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

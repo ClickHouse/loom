@@ -2041,6 +2041,9 @@ PROJECTED_TABLES: frozenset[str] = frozenset(
         # the credit's `consumer` column; a
         # build ahead of the service's schema keeps writing the credit.
         "loom.memory_usage_events",
+        # the receipt's `consumer` column; a build ahead of the service's schema
+        # keeps the receipt, which then reads as naming no consumer.
+        "loom.read_receipts",
     }
 )
 # (table, column) pairs already warned about — one line per process.

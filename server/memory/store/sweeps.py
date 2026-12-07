@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.store.rows import MemoryRow, _hydrate, next_version
+from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
 _NOT_TTL_MANAGED = (
@@ -404,7 +405,9 @@ async def find_memories_without_embedding_rows(
     lost the second, and a stub for it would land at the version of the vector the
     writer is about to store, with a fill above it that carries no conflict mark. The
     predicate is on the head's version, the writer's clock, in both forms of the scan
-    and in the read of the rows; a rewrite of a key carries `created_at` forward.
+    and in the read of the rows; a rewrite of a key carries `created_at` forward. A
+    delivery of the Postgres authority publishes a revision at any age: a head whose
+    search document one still owes is no orphan either (`_not_owed_a_document`).
 
     Distinct from `find_embedding_stubs`, which returns rows with
     `embedding_dim = 0`: those are queued and the worker drains them. These have no
@@ -527,7 +530,7 @@ async def find_memories_without_embedding_rows(
     # The memory row's version rides along as the stub's: a 'high' write that lands
     # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
     # The cutoff again: a key rewritten since phase 1 has a head in flight.
-    return await ch.query_all(
+    heads = await ch.query_all(
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -546,6 +549,23 @@ async def find_memories_without_embedding_rows(
             "keys": keys,
         },
     )
+    return await _not_owed_a_document(heads)
+
+
+async def _not_owed_a_document(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The orphan scan's heads less those a delivery of the Postgres authority still owes
+    a search document (`pg_memory.keys_owed_document`); all of them on the ClickHouse
+    authority. A delivery stores a revision's memory row, embeds its text, then stores
+    its document, however long ago the revision's version was drawn: the grace does not
+    cover it, and a stub between the two inserts is filled above that document, without
+    the conflict mark it carries. Read after the scan: a document stored since is found
+    by the queue's own keyed read (`queue_heads_for_embedding`)."""
+    from server.memory.store import pg_memory
+
+    if not heads or not pg.enabled():
+        return heads
+    owed = await pg_memory.keys_owed_document([identity_key(h) for h in heads])
+    return [h for h in heads if identity_key(h) not in owed]
 
 
 async def memory_mirror_rows_for_keys(

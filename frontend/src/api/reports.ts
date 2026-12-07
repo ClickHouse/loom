@@ -40,7 +40,14 @@ export interface ReportDetail extends ReportRow {
   evidence?: string[];
   related?: string[];
   reason?: string;
+  /** The revision that corrected the item, or the one the server read at the reference. */
   resolution_revision?: string;
+  /** What a resolved report with no target names; "" otherwise. A server one release
+   *  behind sends none of the three. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  resolution_key?: string;
+  /** The agent of a `memory` reference's row. */
+  resolution_agent?: string;
   /** False when the caller cannot read the target now, or it is gone. */
   target_readable?: boolean;
   // A server one release behind sends none of the four below.
@@ -121,4 +128,38 @@ export async function submitReport(
   report: NewReport,
 ): Promise<{ report_id: string; state: ReportState; version: number }> {
   return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report });
+}
+
+/** A maintainer's action on a report. Resolving is not among them: it names a revision or,
+ *  for a report with no target, a reference. */
+export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
+
+/** What a write to a report answers: its state and version after the write. */
+export interface ReportWritten {
+  report_id: string;
+  state: ReportState;
+  version: number;
+}
+
+/** POST /v1/knowledge.reports.update (admin): one action on a report, or report ids to link
+ *  to it, which the server adds to the links it holds. `expected_version` is the version
+ *  the caller read: a report changed since answers 409 `PRECONDITION_FAILED` and is not
+ *  written. */
+export async function updateReport(
+  id: Scope,
+  reportId: string,
+  change: { action?: ReportAction; reason?: string; related?: string[]; expected_version: number },
+): Promise<ReportWritten> {
+  return post("/v1/knowledge.reports.update", { org: id.org, namespace: id.namespace, report_id: reportId, ...change });
+}
+
+/** POST /v1/knowledge.reports.evidence (writer): the reporter adds evidence references
+ *  (`run:<id>`, `gap:<id>`) to their own report. Any other caller is answered 404. */
+export async function addEvidence(id: Scope, reportId: string, evidence: string[]): Promise<ReportWritten> {
+  return post("/v1/knowledge.reports.evidence", {
+    org: id.org,
+    namespace: id.namespace,
+    report_id: reportId,
+    evidence,
+  });
 }

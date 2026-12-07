@@ -17,6 +17,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsListInput,
     KnowledgeReportsListOutput,
 )
+from server.knowledge.app import record_writes
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.store import reports as reports_store
@@ -132,7 +133,7 @@ def test_assigned_to_me_compares_the_stored_person(
     async def folded(org: str, subject: str) -> str:
         return subject.lower()
 
-    monkeypatch.setattr(reports_app, "folded_person", folded)
+    monkeypatch.setattr(record_writes, "folded_person", folded)
     _target(monkeypatch, (3, "a" * 64))
     _as(monkeypatch, "alice")
     taken = _submit().report_id
@@ -205,7 +206,7 @@ def test_the_detail_says_who_filed_it(
         raise PersonUnresolved("the directory could not be read")
 
     # An admin whose person cannot be folded reads the report, unmatched as its reporter.
-    monkeypatch.setattr(reports_app, "folded_person", unfolded)
+    monkeypatch.setattr(record_writes, "folded_person", unfolded)
     assert _get(rid).report.filed_by_me is False
     # With auth off no token names a caller, so every caller is the reporter.
     _no_token(monkeypatch)
@@ -293,7 +294,7 @@ def test_a_caller_whose_person_cannot_be_resolved_gets_no_list(
         asked.append(subject)
         raise failure
 
-    monkeypatch.setattr(reports_app, "folded_person", unfolded)
+    monkeypatch.setattr(record_writes, "folded_person", unfolded)
     for subject, role, filters in (
         ("alice", Role.WRITER, {}),
         ("alice", Role.VIEWER, {"filed_by_me": True}),
@@ -317,7 +318,7 @@ def test_a_caller_below_administrator_with_no_person_is_refused(
     _as(monkeypatch, "alice")
     _submit()
     # The store reads an empty reporter as no filter, so an empty person never reaches it.
-    monkeypatch.setattr(reports_app, "_person", AsyncMock(return_value=""))
+    monkeypatch.setattr(record_writes, "person", AsyncMock(return_value=""))
     with pytest.raises(AuthInsufficientError):
         _list()
     assert listed.calls == []
@@ -333,7 +334,7 @@ def test_an_undecided_role_fails_the_list(
     # A grant or classification read failed: the role is neither admin nor less.
     monkeypatch.setattr("server.auth.authz.row_reach", AsyncMock(return_value=None))
     person = AsyncMock(return_value="alice")
-    monkeypatch.setattr(reports_app, "_person", person)
+    monkeypatch.setattr(record_writes, "person", person)
     _as(monkeypatch, "alice", role)
     for filters in ({}, {"filed_by_me": True}, {"reporter": "bob"}):
         with pytest.raises(BackendUnavailableError):
