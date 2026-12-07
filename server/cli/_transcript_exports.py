@@ -24,9 +24,12 @@ _TOKEN_SHAPES_RE = re.compile(
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*)"""
-    r"""("(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|\n|$))"""
-    r"""|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|\n|$))"""
+    r"""|access[_-]?key|private[_-]?key)[\w.-]{0,32}(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*"""
+    # A quoted value may start on the next line, as pretty-printed JSON puts it.
+    r"""(?:\r?\n(?:[^\S\r\n]|\ufeff)*(?=["']))?)"""
+    # An unfinished quoted value may end in a lone backslash.
+    r"""("(?:\\[^\r\n]|[^"\\\r\n])*\\?(?:"|(?=\r|\n|$))"""
+    r"""|'(?:\\[^\r\n]|[^'\\\r\n])*\\?(?:'|(?=\r|\n|$))"""
     r"""|(?:\\[^\r\n]|[^\s\ufeff"'\\,;}])+)""",
     re.IGNORECASE,
 )

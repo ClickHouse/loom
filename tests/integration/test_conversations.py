@@ -785,6 +785,76 @@ async def test_threads_offset_pages_neither_repeat_nor_drop_a_thread(agent) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_turn", [True, False], ids=["same-turn", "different-turn"])
+async def test_saving_a_key_another_user_owns_refuses_as_owner_mismatch(
+    agent, same_turn: bool
+) -> None:
+    """Ownership is judged before the turn: a peer's row owned by another user
+    refuses with owner_mismatch whether it holds this turn or a different one."""
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    nonce = uuid.uuid4().hex[:10]
+    peers = f"tapir owned {nonce}"
+    await agent.call(
+        "conversation.append",
+        {"thread_id": tid, "msg_id": mid, "role": "user", "content": peers},
+        user_id="u-2",
+        agent_id=f"{agent.agent}-peer",
+        idempotency_key=uuid.uuid4().hex,
+    )
+
+    out = await agent.call(
+        "conversation.save_message",
+        _save_body(tid, mid, peers if same_turn else f"tapir mine {nonce}"),
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert out["indexed"] is False, out
+    assert out["reason"] == "owner_mismatch", out
+
+
+@pytest.mark.asyncio
+async def test_an_import_losing_a_key_to_a_peer_turn_in_flight_writes_nothing(
+    agent, ch_client
+) -> None:
+    """A peer's different turn under the key whose vector is not written yet (its
+    import still embedding) refuses the import with 409 before any row is stored."""
+    from loom.errors import LoomError
+
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    nonce = uuid.uuid4().hex[:10]
+    peer = f"{agent.agent}-peer"
+    await agent.call(
+        "conversation.import",
+        {"thread_id": tid, "msg_id": mid, "role": "user", "content": f"tapir peer {nonce}"},
+        agent_id=peer,
+        idempotency_key=uuid.uuid4().hex,
+    )
+    params = {"org": agent.org, "ns": agent.namespace, "tid": tid, "mid": mid}
+    # The peer's turn as it stands while its vector is still being built.
+    ch_client.command(
+        "DELETE FROM loom.conversation_embeddings WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND thread_id = {tid:String} AND msg_id = {mid:String}",
+        parameters=params,
+    )
+
+    with pytest.raises(LoomError) as e:
+        await agent.call(
+            "conversation.import",
+            {"thread_id": tid, "msg_id": mid, "role": "user", "content": f"tapir mine {nonce}"},
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert e.value.status == 409, e.value.detail
+    assert e.value.detail.get("code") == "EMBEDDING_KEY_CONFLICT", e.value.detail
+    rows = ch_client.query(
+        "SELECT agent FROM loom.conversations WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND thread_id = {tid:String} AND msg_id = {mid:String}",
+        parameters=params,
+    ).result_rows
+    assert [r[0] for r in rows] == [peer], rows
+
+
+@pytest.mark.asyncio
 async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_retention(
     agent, control_plane_url: str, ch_client, mint_test_token
 ) -> None:
