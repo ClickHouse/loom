@@ -252,6 +252,17 @@ def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_th
     assert "namespace.worklist" not in NOT_IN_DASHBOARD
 
 
+def test_the_reports_tab_reads_reports_so_they_give_no_reason_to_be_off_the_dashboard():
+    """The Review queue's Reports tab lists reports and opens one
+    (frontend/src/api/reports.ts). Fails when either read still names a reason for having
+    no dashboard control, or when the tab no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.reports.list", "knowledge.reports.get"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 # ------------------------------------------------------------------ the exposed verbs
 
 
