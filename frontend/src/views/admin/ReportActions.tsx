@@ -137,8 +137,8 @@ export interface ReportActionsProps {
  * call refused as invalid (422), which names no version, so only a read shows whether the
  * report still waits for evidence. Any other refusal reads nothing again: the next update
  * still names the version on screen, so a change made meanwhile is refused and shown, not
- * written over, and the next evidence call is read again once it is written or refused as
- * invalid. An answer that comes after the dialog left the report shows nothing.
+ * written over, and the report is read again once the next evidence call succeeds or is
+ * refused as invalid. An answer that comes after the dialog left the report shows nothing.
  */
 export function ReportActions({ org, namespace, report, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
