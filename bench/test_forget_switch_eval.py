@@ -1,10 +1,14 @@
-"""Storage-free tests for bench/forget_switch_eval.py's scorer on the generated corpus."""
+"""Storage-free tests for bench/forget_switch_eval.py: its scorer on the generated
+corpus, and the token counts a case records."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
-from bench import pi_llm
+import pytest
+
+from bench import forget_switch_eval, pi_llm
 from bench.forget_switch_eval import CASES, EXISTING, corpus_cases, score
 
 
@@ -42,3 +46,29 @@ def test_the_hand_written_cases_keep_the_shared_store() -> None:
     editor = next(c for c in CASES if c.name == "nl_editor")
     ok, why = score(editor, {"user_city"}, [{"memory_key": "k", "value": "User uses Zed."}])
     assert not ok and why == ["over-retired ['user_city']"]
+
+
+async def test_output_tokens_are_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app import pipeline
+
+    # An extraction that reports its usage and extracts nothing, and no write.
+    async def extract(state: Any, _config: dict[str, Any]) -> Any:
+        state.tokens_in, state.tokens_out = 812, 57
+        return state
+
+    async def write(state: Any, _config: dict[str, Any]) -> Any:
+        return state
+
+    monkeypatch.setattr(pipeline, "_step_llm_extract", extract)
+    monkeypatch.setattr(pipeline, "_step_bulk_write", write)
+    # The storage fakes replace pipeline functions for the life of the process:
+    # neither step of this test reaches storage, so they are not installed.
+    monkeypatch.setattr(forget_switch_eval, "_PATCHED", True)
+    result = await forget_switch_eval.run_case(corpus_cases(1)[0], "compact")
+    # A provider prices completion tokens apart: a run's spend needs both counts.
+    assert (result["tokens_in"], result["tokens_out"]) == (812, 57)
+    other = {**result, "tokens_in": 600, "tokens_out": 20}
+    assert forget_switch_eval._token_means([result, other]) == {
+        "tokens_in_mean": 706,
+        "tokens_out_mean": 38,
+    }

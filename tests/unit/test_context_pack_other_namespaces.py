@@ -543,6 +543,40 @@ def test_served_rows_name_the_rows_own_namespace(world: _World) -> None:
     ]
 
 
+def _stored(row: NS) -> NS:
+    """`row` with the `model_dump` of a stored row, which the guidance read projects."""
+    fields = dict(vars(row))
+    row.model_dump = lambda: fields
+    return row
+
+
+def test_a_pin_of_another_namespace_carries_its_use_guidance(world: _World) -> None:
+    """Fails when a pinned row of a taken-up namespace is printed with no use guidance,
+    when its entry names another item's line, or when a guide line is given an entry."""
+    world.take_up(
+        "team",
+        guide="Guide.",
+        rows=[
+            _stored(_row("team", "disputed", "Rule A.", day=2, status="conflicted")),
+            _stored(_row("team", "settled", "Rule B.", day=1)),
+        ],
+    )
+    out = world.pack()
+    assert out.section_meta["other_namespaces"]["citations"] == [
+        "guide:team/3",
+        "memory:team/disputed",
+        "memory:team/settled",
+    ]
+    served = [g for g in out.use_guidance if g.section == "other_namespaces"]
+    assert [(g.citation, g.item_index) for g in served] == [
+        ("memory:team/disputed", 1),
+        ("memory:team/settled", 2),
+    ]
+    assert served[0].use_guidance.next_step == "clarify_dispute"
+    assert served[0].use_guidance.dispute == "unresolved"
+    assert served[1].use_guidance.lifecycle.status == "active"
+
+
 def test_the_section_is_in_the_stable_prefix(world: _World) -> None:
     """Fails when two packs with different `query` differ before the first
     query-shaped section."""
