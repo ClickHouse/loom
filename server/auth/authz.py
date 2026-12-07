@@ -244,8 +244,11 @@ async def check_authorized(
     known_grant: Role | None | _Unknown = _UNKNOWN_GRANT,
     grants: GrantMap | None = None,
     allow_repository_read: bool = True,
+    member_write: bool = False,
 ) -> None:
-    """Authorize an actual request principal with the common claim and live-grant rules."""
+    """Authorize an actual request principal with the common claim and live-grant rules.
+    `member_write`: the op is one a repository's member may call there
+    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there names the join."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -260,6 +263,7 @@ async def check_authorized(
         known_grant=known_grant,
         grants=grants,
         allow_repository_read=allow_repository_read,
+        member_write=member_write,
     )
 
 
@@ -274,6 +278,7 @@ async def _check_authorized_claims(
     known_grant: Role | None | _Unknown = _UNKNOWN_GRANT,
     grants: GrantMap | None = None,
     allow_repository_read: bool = True,
+    member_write: bool = False,
 ) -> None:
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
@@ -363,7 +368,9 @@ async def _check_authorized_claims(
         if role is not None and role.value >= required_role.value:
             return
         if not _code_namespace_read(required_role, org, namespace):
-            raise _scoped_refusal(auth, required_role, org, namespace, cap=cap)
+            raise _scoped_refusal(
+                auth, required_role, org, namespace, cap=cap, member_write=member_write
+            )
 
     covered, registry_unread = (
         await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
@@ -558,7 +565,7 @@ async def _check_delegated(
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
-            # The token's own ceiling refuses it, which neither a join nor a grant lifts.
+            # The token's own ceiling refuses it, which no grant of its creator's lifts.
             raise PermissionError(denied)
     grant = (
         known_grant
@@ -754,8 +761,18 @@ def _scoped_refusal(
     namespace: str,
     *,
     cap: int | None,
+    member_write: bool = False,
 ) -> PermissionError:
     own = _scoped_role(auth, required_role, org, namespace, cap=None)
+    if member_write and _is_code_namespace(org, namespace):
+        # A join makes the caller a member of the repository, and a member's own writes there
+        # need a read and a grant only (`member_writes`), whatever the token's role reaches.
+        return _refused(
+            f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
+            f"{own.name if own else 'no access'} there.",
+            org,
+            namespace,
+        )
     if cap is not None:
         # Either the grant or the token's own role may be the lower one here, and
         # raising one alone admits nothing while the other stays below the role. A join

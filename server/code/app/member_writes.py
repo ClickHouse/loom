@@ -86,10 +86,17 @@ async def authorize_op(
     from server.auth.authz import check_authorized
 
     _member_write.set(False)
+    name = str(getattr(op, "name", ""))
     try:
-        await check_authorized(auth, op.required_role, org=org, namespace=namespace, **flags)
+        await check_authorized(
+            auth,
+            op.required_role,
+            org=org,
+            namespace=namespace,
+            member_write=name in CODE_MEMBER_WRITE_OPS,
+            **flags,
+        )
     except PermissionError:
-        name = str(getattr(op, "name", ""))
         if await agents.owns(auth, name, org, namespace):
             return
         if not await code_member_may_write(auth, name, org, namespace):
