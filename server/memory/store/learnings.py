@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 
 
 async def list_by_status(
@@ -67,6 +67,31 @@ async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> li
         params={**params, "private_kinds": list(PRIVATE_CANDIDATE_KINDS)},
     )
     return [str(r["namespace"]) for r in rows]
+
+
+async def open_curator_drafts(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> int:
+    """The curator's drafted answers of the namespace that wait for review, counted up
+    to `limit`: a pending candidate of the kind that still holds its text. A rejected or
+    promoted draft is not open, and neither is one an erasure blanked."""
+    from server.core.ch import sequential_reads
+
+    # As of every write that landed: a draft this pass just wrote is counted.
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT count() AS n FROM (
+                SELECT 1 FROM loom.learnings_queue FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND source_kind = {kind:String} AND status = 'pending'
+                  AND proposed_value != ''
+                LIMIT {lim:UInt32}
+            )
+            """,
+            params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
+        )
+    return int(row["n"]) if row else 0
 
 
 async def quality_by_namespace(

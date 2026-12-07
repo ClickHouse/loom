@@ -727,6 +727,9 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
 ) -> None:
     """Fails when a question a shared document answers is not counted as `draftable`,
     when the count is not 1, or when the pass writes a fact for it."""
+    # On a deployment without a model provider the pass drafts no answer, so the
+    # question keeps the walk's code (the draft step: tests/integration/test_curator.py).
+    monkeypatch.setattr(curator_gates, "no_model_error", lambda: "no provider is set")
     team = await org.namespace("assist")
     await _document(org, team, "kb://refunds.md", ANSWERS)
     gap = await _asked(org, team, monkeypatch)
