@@ -270,6 +270,8 @@ def _string_literal(call: Any, source: bytes) -> str:
 # what `self` is where a node reads: a class, a singleton class, an instance, or an object
 # the file does not name, whose methods the index cannot name either
 _CLASS, _META, _INSTANCE, _UNNAMED = "class", "singleton class", "instance", "unnamed"
+_HIDDEN = "hidden"  # a singleton class no name reaches: `class X` in it is no constant of X's scope
+_NAMELESS = (_UNNAMED, _HIDDEN)
 # (owner names, a `def` is a singleton method, what `self` is)
 _Context = tuple[tuple[str, ...], bool, str]
 
@@ -313,13 +315,13 @@ class _Reader:
             # `class << Const` reads as `def Const.x`; an object's singleton class names nothing
             value = node.child_by_field_name("value")
             if value is not None and value.type == "self":
-                if self_is in (_INSTANCE, _UNNAMED):
-                    return names, True, _UNNAMED
+                if self_is in (_INSTANCE, *_NAMELESS):
+                    return names, True, _HIDDEN
                 return names, True, _META
             owner = self._owner(value, names)
-            return (owner, True, _META) if owner else (names, True, _UNNAMED)
+            return (owner, True, _META) if owner else (names, True, _HIDDEN)
         if t == "method":
-            if self_is == _UNNAMED:
+            if self_is in _NAMELESS:
                 return ctx
             self._method(node, names, single, doc)
             return names, single, _CLASS if single else _INSTANCE
@@ -341,23 +343,29 @@ class _Reader:
         name = node_text(method, self.source)
         receiver = call.child_by_field_name("receiver")
         if name == "define_method":
-            return ctx if self_is == _UNNAMED else (names, single, _INSTANCE)
+            return ctx if self_is in _NAMELESS else (names, single, _INSTANCE)
         builder = _const_parts(receiver, self.source)[0] if receiver is not None else []
         if len(builder) == 1 and (builder[0], name) in _CLASS_BUILDERS:
-            return self._built_class(call, names)
+            return self._built_class(call, ctx)
         if name not in _EVALS and name not in _INSTANCE_EVALS:
             return ctx
         on_singleton = name in _INSTANCE_EVALS
         if receiver is None or receiver.type == "self":
+            if self_is == _HIDDEN:
+                return ctx
             if self_is in (_INSTANCE, _UNNAMED):
                 return names, single, _UNNAMED
             return names, self_is == _META or on_singleton, self_is
         owner = self._owner(receiver, names)
-        return (owner, on_singleton, _CLASS) if owner else (names, single, _UNNAMED)
+        if owner:
+            return owner, on_singleton, _CLASS
+        return names, single, _HIDDEN if self_is == _HIDDEN else _UNNAMED
 
-    def _built_class(self, call: Any, names: tuple[str, ...]) -> _Context:
+    def _built_class(self, call: Any, ctx: _Context) -> _Context:
         """`Point = Struct.new(:x) do … end` defines in Point, through a call chained on the
         block (`end.freeze`) and `||=`; a class no constant names holds nothing to name."""
+        names = ctx[0]
+        unnamed = _HIDDEN if ctx[2] == _HIDDEN else _UNNAMED
         node = call
         while node.parent.type == "call":
             receiver = node.parent.child_by_field_name("receiver")
@@ -365,13 +373,15 @@ class _Reader:
             if receiver is None or receiver.id != node.id or method is None:
                 break
             if node_text(method, self.source) not in _RETURNS_SELF:
-                return names, False, _UNNAMED  # `end.new(0)`: the constant holds something else
+                return names, False, unnamed  # `end.new(0)`: the constant holds something else
             node = node.parent
         parent = node.parent
         left = parent.child_by_field_name("left") if parent.type in _ASSIGNMENTS else None
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
         if not parts:
-            return names, False, _UNNAMED
+            return names, False, unnamed
+        if ctx[2] == _HIDDEN and not rooted and len(parts) == 1:
+            return names, False, _HIDDEN
         built = self._declared(parts, rooted, names)
         self.defined.add(built)
         return built, False, _CLASS
@@ -421,6 +431,8 @@ class _Reader:
         )
         if not parts:
             return ctx
+        if ctx[2] == _HIDDEN and not rooted and len(parts) == 1:
+            return ctx[0], False, _HIDDEN
         inner = self._declared(parts, rooted, ctx[0])
         self.defined.add(inner)
         sup = node.child_by_field_name("superclass")
@@ -451,7 +463,7 @@ class _Reader:
         target = node.child_by_field_name("object")
         owner: tuple[str, ...] | None
         if target is None or target.type == "self":
-            owner = None if self_is in (_INSTANCE, _UNNAMED) or target is None else names
+            owner = None if self_is in (_INSTANCE, *_NAMELESS) or target is None else names
             body_self = self_is
         else:
             owner = self._owner(target, names) or None

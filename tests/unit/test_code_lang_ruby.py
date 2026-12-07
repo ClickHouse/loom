@@ -270,6 +270,44 @@ end
     assert pf.includes == ["helpers"]
 
 
+def test_a_class_in_the_singleton_class_of_an_unnamed_object_is_no_class_of_the_namespace() -> None:
+    # `class << obj` makes a lone `class X` or `X = Struct.new` a constant of the object's
+    # singleton class; `A::X` and `::X` still define in A and at the top. A block keeps its classes.
+    src = b"""module Admin
+  class << config
+    require "helpers"
+    class Panel
+      require "panel"
+      def draw; end
+    end
+    Point = Struct.new(:x) do
+      def norm; end
+    end
+    module Tools; end
+    class ::Top; end
+    class Admin::Rooted; end
+  end
+  def build
+    class << self
+      class Inner; end
+    end
+  end
+  helper.class_eval do
+    class Kept; end
+  end
+end
+"""
+    pf = parse_ruby("admin.rb", src)
+    assert [s.qualified_name for s in pf.symbols] == [
+        "root.admin::Admin",
+        "root.admin::Top",
+        "root.admin::Admin::Rooted",
+        "root.admin::Admin#build",
+        "root.admin::Admin::Kept",
+    ]
+    assert pf.includes == ["helpers", "panel"]
+
+
 def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
     src = b"""module Geo
   Point = Struct.new(:x, :y) do
