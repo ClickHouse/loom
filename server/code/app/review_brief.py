@@ -382,7 +382,8 @@ async def _rebuild(
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
-    if fresh is not None and _HELD_BUILD in _symbols_failed(fresh):
+    symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
+    if fresh is not None and _HELD_BUILD in (symbols.get("failed") or []):
         # a file the stored brief does not list was held: no marker, as above
         _HELD_REBUILDS.put(held_key, True)
         return _stale_served(stale, PLACEMENT_PENDING)
@@ -422,11 +423,6 @@ def _brief_paths(payload: dict[str, Any]) -> list[str] | None:
     if not rows or cut or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.SEED_FILES):
         return None
     return [str(r["path"]) for r in rows if r.get("path")]
-
-
-def _symbols_failed(payload: dict[str, Any]) -> list[str]:
-    """The reads a brief's symbols section names as failed."""
-    return list(((payload.get("sections") or {}).get("symbols") or {}).get("failed") or [])
 
 
 async def _merge_gap(git_dir: str, sha: str) -> str:
