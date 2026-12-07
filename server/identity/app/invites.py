@@ -90,8 +90,10 @@ _LISTED = 200
 # namespace admin or a requester (whom any sign-up can make): per org, which more sign-ups
 # do not multiply, per sender, and per mailbox. Past any of them the invitation is still
 # made, and its link is the inviter's to pass on; a grant is made without its notice, and
-# a request waits in the dashboard. A key is stored, so it keeps its name.
+# a request waits in the dashboard.
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
+# Each row stores its kind, so builds N-1 and N must name this one alike to count one
+# sender together.
 _mail_by_sender = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 # The most mailboxes one join request asks: one send per mail thread, so none queues
@@ -254,8 +256,9 @@ async def tell_admins(
         note_budget_shape("mail")  # the limits' reads, and any send, are mail work
     admitted: list[str] = []
     seen: set[str] = set()
-    # One email per mailbox, as the limits spell it, and one address at a time: each limit
-    # counts one address's attempt before the next is asked.
+    # One email per mailbox, as the limits spell it, and one address at a time, so the room
+    # left under a limit goes to the first addresses: attempts made side by side near a limit
+    # are all refused at its recount, and still count.
     for to in emails:
         if len(seen) == _MAILBOXES_ASKED:
             break

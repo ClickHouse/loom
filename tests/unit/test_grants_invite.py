@@ -1351,8 +1351,9 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
 async def test_the_mail_limits_are_asked_one_address_at_a_time(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each limit counts one address's attempt before the next is asked, so admins of one
-    request do not race each other past a sender's limit."""
+    """Each limit counts one address's attempt before the next is asked, so the room left
+    under a limit goes to the first addresses: attempts made side by side near a limit are
+    all refused at its recount, and still count."""
     asking: list[str] = []
     most = 0
 
