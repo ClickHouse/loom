@@ -1800,16 +1800,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `grants.list_invites` in the members dialog and a repository's Access tab, so while
      N-1 serves, an add or an acceptance can fail on an N-1 replica and the list can
      show "Couldn't load the invitations" with Retry; each succeeds on a retry that
-     reaches N. N-1's in-use check of a new name does not count an open invitation: a
-     name retired with one outstanding can be registered as new on an N-1 replica, and
-     the link would then grant on the new owner's namespace; cancel open invitations
-     before retiring a name during the rollout. N-1's user erasure does not take the
-     user off the invitations they made: one an N-1 replica runs leaves their
-     `user:<id>` as an invitation's `created_by` until the TTL drops the row, a week
-     after the link expires. Those links admit nobody, since the erasure revoked the
-     user's grants, and the erasure's residue check does not count the table. After a
-     rollback the table stays, its rows dropped by TTL a week after they expire. No gate
-     holds the rollout, and the mixed-version gate does not check this rule.
+     reaches N. N-1's user erasure does not take the user off the invitations they made:
+     one an N-1 replica runs leaves their `user:<id>` as an invitation's `created_by`
+     until the TTL drops the row, a week after the link expires. Those links admit
+     nobody, since the erasure revoked the user's grants, and the erasure's residue
+     check does not count the table. After a rollback the table stays, its rows dropped
+     by TTL a week after they expire. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

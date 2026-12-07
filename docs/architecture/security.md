@@ -1005,7 +1005,7 @@ which says only that a change is running. In use means a `loom.namespaces` row, 
 configured code-plane repository or tracker namespace, any row in a table the erasure
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
-open invitations, webhooks, task inboxes, sources and the like), or, on the Postgres
+webhooks, task inboxes, sources and the like), or, on the Postgres
 authority, a memory there (`steps_pg.pg_holds_namespace`). Every other table keyed by
 namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
 table cannot skip. A namespace can hold such rows without a registry row when

@@ -300,8 +300,8 @@ grant that a later read could tell from a revoked one, so they cannot make a lin
 admin through a grant invites the person. The open invitations name each maker, and
 `grants.list_invites` marks a link whose maker does not stand now `stopped`: it admits
 nobody while they do not, and again if they come to stand again, as a delegated token
-does; only a cutoff of the maker's tokens after the link was made ends it. It holds the
-name until it is cancelled or expires.
+does; only a cutoff of the maker's tokens after the link was made ends it. It stays listed
+until it is cancelled or expires.
 
 Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
 namespace of another org is accepted by an account an operator made there.
