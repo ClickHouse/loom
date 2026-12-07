@@ -1631,7 +1631,7 @@ export function MemoryInspector({
                     <div className="space-y-2 pl-2 border-l border-border">
                       {lineage.map((s, i) => (
                         <div key={i} className="text-xs -ml-[5px] pl-3 relative">
-                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-accent" />
+                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-border-strong" />
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-medium text-text">{s.step}</span>
                             <span className="text-text-muted">{s.actor}</span>

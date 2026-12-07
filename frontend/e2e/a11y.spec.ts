@@ -38,7 +38,7 @@ test.describe("a health warning on a 375 px touch screen", () => {
     await expect(headline).toBeVisible();
     expect(await violations(page)).toEqual([]);
     expect((await boxOf(headline)).height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
-    const box = await boxOf(banner.locator("[class*='alert']").first());
+    const box = await boxOf(banner.getByTestId("click-alert"));
     const dismiss = await boxOf(banner.getByRole("button", { name: "Dismiss for this session" }));
     expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
     // Its chevron turns while its own <details> is open, with no class on the <details>.

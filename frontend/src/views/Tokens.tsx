@@ -824,8 +824,7 @@ function TokenForm({
                 {eligibleCollections.map((n) => {
                   const title = offeredTitle(n.namespace);
                   const place = collectionPlace(n.namespace, collections);
-                  // An untitled one's title is its address: its tip shows it once.
-                  const titled = collectionTitleOf(n.namespace, collections, mine);
+                  const tipTitle = collectionTitleOf(n.namespace, collections, mine);
                   return (
                     <div key={n.namespace} className="flex items-center gap-2 px-3 py-1.5 text-sm">
                       <Checkbox
@@ -842,14 +841,15 @@ function TokenForm({
                         <TipTarget
                           tip={
                             <>
-                              {titled}
+                              {tipTitle}
                               {place.length > 0 && (
                                 <>
                                   {" · "}
                                   <PathSteps steps={place} />
                                 </>
                               )}
-                              {titled !== n.namespace && ` · ${n.namespace}`}
+                              {/* An untitled one's title is its address: its tip shows it once. */}
+                              {tipTitle !== n.namespace && ` · ${n.namespace}`}
                             </>
                           }
                           className="max-w-full self-start truncate rounded"

@@ -525,10 +525,22 @@ body {
   }
   .details-summary > .details-chevron {
     flex: none;
-    transition: rotate 150ms ease;
+    /* Click UI's Accordion icon timing, which has no token (Accordion.css). */
+    transition: rotate 200ms cubic-bezier(0.87, 0, 0.13, 1);
   }
   details[open] > .details-summary > .details-chevron {
     rotate: 90deg;
+  }
+  /* ui/DropZone, drawn as Click UI's FileUpload area: FileUpload draws its own title,
+     Browse button and file row, so it cannot hold a dialog's button and file list. Files
+     over it take FileUpload's drag fill, and the accent border that marks a drop target. */
+  .drop-zone {
+    border: 1px dashed var(--click-fileUpload-color-stroke-default);
+    border-radius: var(--click-fileUpload-md-radii-all);
+  }
+  .drop-zone[data-over] {
+    border-color: var(--color-accent);
+    background-color: var(--click-fileUpload-color-background-active);
   }
 }
 
