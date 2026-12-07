@@ -403,14 +403,16 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 
 class ReadableRow(NamedTuple):
-    """A row `readable_version` found: its version, its served content hash and the
-    identity tuple it is stored under, never its value."""
+    """A row `readable_version` found: its version, its served content hash, the identity
+    tuple it is stored under, its status and whether it awaits review, never its value."""
 
     version: int
     content_sha256: str
     agent: str
     user_id: str
     session_id: str
+    status: str
+    requires_review: bool
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -441,6 +443,8 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         row.agent,
         row.user_id,
         row.session_id,
+        row.status,
+        row.requires_review,
     )
 
 

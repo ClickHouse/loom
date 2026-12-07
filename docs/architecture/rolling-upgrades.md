@@ -2025,7 +2025,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate sends the request to each build: neither refuses it, and a build that answers
      no unscored hit names `order` in `ignored_args`.
 
-118. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+118. **A report about a memory is resolved only by a revision served as accepted**
+     (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
+     resolve while the head of the reported row awaits review or is not served, or while
+     the shared copy promoted from it under the same key holds other text, and each
+     refusal of a resolution carries `reason` in the error's detail
+     ([knowledge reports](knowledge-reports.md#maintainers-actions)). N-1 resolves the
+     report with any head revision newer than the reported one and sends no `reason`.
+     So a resolve an N-1 replica answers can close a report whose correction awaits
+     review or promotion; a maintainer who finds one reopens it. A client reads a 422
+     without `reason` as not a refusal of the resolution and shows its message. Both
+     builds store the same columns with the same meaning, so no gate holds the rollout
+     and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
+119. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
      `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
      migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
      which both builds fill, and stores nothing, so nothing a replica keeps differs

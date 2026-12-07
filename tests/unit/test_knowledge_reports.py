@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,7 +33,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import sha256_document_text
+from server.core.hashing import served_content_sha256, sha256_document_text
 from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
@@ -48,6 +49,9 @@ from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import documents
 from server.knowledge.store import reports as reports_store
+from server.memory.app.handlers import ReadableRow
+from server.memory.domain.promotion_source import promotion_source
+from server.memory.store import shared as shared_repo
 from server.operations.base import Role, grant_rank
 
 _EVERY_REPLICA = reports_app.every_replica_stores_reports
@@ -71,6 +75,9 @@ class _Store:
         # References nothing points at; a gap is read only by an admin.
         self.missing: set[str] = set()
         self.marks: list[bool] = []
+        # loom.shared by key (a row, or the error its read raises) and the keys read.
+        self.shared: dict[str, Any] = {}
+        self.shared_reads: list[str] = []
 
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
         row = self.rows.get(report_id)
@@ -107,6 +114,13 @@ class _Store:
         docs = (r for r in self.rows.values() if r["target_kind"] == "document")
         return sorted({r["target_copy"] for r in docs if r["target_key"] == target_key})
 
+    async def fetch_shared(self, org: str, namespace: str, memory_key: str, **_: Any) -> Any:
+        self.shared_reads.append(memory_key)
+        found = self.shared.get(memory_key)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
@@ -114,6 +128,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     for name in ("latest", "latest_many", "insert_version", "list_reports", "copies_at"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    monkeypatch.setattr(shared_repo, "fetch_shared", s.fetch_shared)
 
     @asynccontextmanager
     async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
@@ -169,9 +184,15 @@ def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER)
 DOC_ID = "5f0c8b52-7d4e-4c55-9a51-0d1c2b3a4f5e"
 
 
-def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
-    """The target reads as `state`; a memory key is found in the row the report names, a
-    document as `DOC_ID`."""
+def _target(
+    monkeypatch: pytest.MonkeyPatch,
+    state: tuple[int, str] | None,
+    *,
+    status: str = "active",
+    requires_review: bool = False,
+) -> None:
+    """The target reads as `state`; a memory key is found in the row the report names,
+    with `status` and `requires_review`, a document as `DOC_ID`."""
 
     async def now(row: dict[str, Any], *, exact: bool = True, publish: bool = False) -> Any:
         if not row["target_kind"]:
@@ -180,9 +201,16 @@ def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> N
             return None
         if row["target_kind"] == "document":
             return reports_app._Target(*state, doc_id=DOC_ID)
-        return reports_app._Target(*state, (row["agent"], row["user_id"], row["session_id"]))
+        identity = (row["agent"], row["user_id"], row["session_id"])
+        head = ReadableRow(*state, *identity, status, requires_review)
+        return reports_app._Target(*state, identity, row=head)
 
     monkeypatch.setattr(reports_app, "_target_now", now)
+
+
+def _stored_row(**columns: Any) -> SimpleNamespace:
+    """A memory row as the point lookup returns it: served, awaiting no review."""
+    return SimpleNamespace(**{"status": "active", "requires_review": False, **columns})
 
 
 def _submit(**kw: Any) -> Any:
@@ -375,12 +403,10 @@ def test_the_same_key_in_two_rows_is_two_reports(
 def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from types import SimpleNamespace
-
     from server.memory.app import handlers
 
     # bob's only row at the key, written by the mcp agent in session s1.
-    stored = SimpleNamespace(
+    stored = _stored_row(
         version=4, value={"text": "x"}, agent="mcp", user_id="bob", session_id="s1"
     )
     lookups: list[tuple[str, str, bool]] = []
@@ -408,14 +434,10 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
 def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from types import SimpleNamespace
-
     from server.memory.app import handlers
 
     # bob's row under the mcp agent, which memory.get falls back to for claude-code.
-    mcp = SimpleNamespace(
-        version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-"
-    )
+    mcp = _stored_row(version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-")
     rows = {"mcp": mcp}
 
     async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
@@ -427,7 +449,7 @@ def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
     body = {"agent": "claude-code", "user_id": "bob", "target_version": 100}
     first = _submit(**body)
     # claude-code then writes its own row at the key, which memory.get now finds first.
-    rows["claude-code"] = SimpleNamespace(
+    rows["claude-code"] = _stored_row(
         version=200, value={"t": "$12"}, agent="claude-code", user_id="bob", session_id="-"
     )
     for problem in ("The plan price changed in March.", "The $10 is wrong."):
@@ -443,14 +465,10 @@ def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
 def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from types import SimpleNamespace
-
     from server.memory.app import handlers
 
-    carol = SimpleNamespace(
-        version=6, value={"t": "c"}, agent="mcp", user_id="carol", session_id="s9"
-    )
-    bob = SimpleNamespace(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
+    carol = _stored_row(version=6, value={"t": "c"}, agent="mcp", user_id="carol", session_id="s9")
+    bob = _stored_row(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
     newest = [carol]
 
     async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
@@ -1355,15 +1373,18 @@ def test_a_service_account_s_version_names_the_person_behind_it(
 
 
 @pytest.mark.parametrize(
-    ("served", "revision", "message"),
+    ("served", "revision", "reason", "message"),
     [
-        ((3, "a" * 64), "3", "no revision newer"),  # the target is unchanged
-        ((7, "b" * 64), "draft-8", "revision number"),
-        ((7, "b" * 64), "²", "revision number"),  # a digit to isdigit(), not to int()
-        ((7, "b" * 64), "8", "readers are served revision 7"),
+        # The target is unchanged.
+        ((3, "a" * 64), "3", "not_newer", "no revision newer than reported revision 3"),
+        ((7, "b" * 64), "draft-8", "not_a_revision", "revision number"),
+        # A digit to isdigit(), not to int().
+        ((7, "b" * 64), "²", "not_a_revision", "revision number"),
+        ((7, "b" * 64), "8", "not_served_revision", "readers are served revision 7, not 8"),
         # Memory versions come from the clock, so one between the two may never have existed.
-        ((7, "b" * 64), "5", "readers are served revision 7"),
-        (None, "7", "target is gone"),
+        ((7, "b" * 64), "5", "not_served_revision", "readers are served revision 7, not 5"),
+        # A target the caller cannot read is answered as a deleted one.
+        (None, "7", "target_gone", "target is gone"),
     ],
 )
 def test_a_resolution_names_a_published_correcting_revision(
@@ -1371,6 +1392,7 @@ def test_a_resolution_names_a_published_correcting_revision(
     monkeypatch: pytest.MonkeyPatch,
     served: tuple[int, str] | None,
     revision: str,
+    reason: str,
     message: str,
 ) -> None:
     _as(monkeypatch, "alice")
@@ -1378,11 +1400,198 @@ def test_a_resolution_names_a_published_correcting_revision(
     rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     _target(monkeypatch, served)
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValidationError, match=message) as refused:
         _update(report_id=rid, action="resolve", resolution_revision=revision)
-    assert store.rows[rid]["state"] == "open"
+    assert refused.value.to_detail()["reason"] == reason
+    # Refused before anything is asked about the head: no version, no shared read.
+    assert (store.rows[rid]["state"], len(store.inserts), store.shared_reads) == ("open", 1, [])
     _target(monkeypatch, (9, "c" * 64))
     assert _update(report_id=rid, action="resolve", resolution_revision="9").state == "resolved"
+
+
+def _unread(*_a: Any, **_k: Any) -> Any:
+    raise AssertionError("read before the refusal")
+
+
+def test_a_resolve_with_no_revision_is_refused_before_any_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With or without a target: the report is not read, so the refusal says nothing of it."""
+    _as(monkeypatch, "maria", Role.ADMIN)
+    monkeypatch.setattr(reports_store, "latest", _unread)
+    monkeypatch.setattr(reports_app, "_target_now", _unread)
+    for revision in ("", "  "):
+        with pytest.raises(ValidationError, match="published revision") as refused:
+            _update(report_id="no-such-report", action="resolve", resolution_revision=revision)
+        assert refused.value.extra == {"reason": "revision_missing"}
+
+
+def test_a_closed_report_refuses_a_resolve_with_no_reason(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report's state is checked before its target is read, and its refusal is not one
+    of the resolution: a caller that reads `reason` must not take it for one."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="dismiss", reason="Not a problem.")
+    monkeypatch.setattr(reports_app, "_target_now", _unread)
+    with pytest.raises(ValidationError, match="only by reopen") as refused:
+        _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert "reason" not in refused.value.to_detail()
+    assert (store.rows[rid]["state"], store.rows[rid]["version"]) == ("dismissed", 2)
+
+
+def _unaccepted(store: _Store, monkeypatch: pytest.MonkeyPatch, **head: Any) -> str:
+    """File a report on revision 3 and resolve it with revision 7, a head read as `head`;
+    returns the report after the refusal, which wrote nothing."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, "b" * 64), **head)
+    with pytest.raises(ValidationError, match="not accepted: it awaits review") as refused:
+        _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert refused.value.extra == {"reason": "not_accepted"}
+    assert (store.rows[rid]["state"], len(store.inserts), store.shared_reads) == ("open", 1, [])
+    return rid
+
+
+def test_a_proposed_revision_resolves_no_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proposal is in no search result: readers are still served what was reported."""
+    rid = _unaccepted(store, monkeypatch, status="proposed", requires_review=True)
+    # Accepted, the same revision resolves the report.
+    _target(monkeypatch, (7, "b" * 64))
+    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
+
+
+def test_an_active_revision_awaiting_review_resolves_no_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review flag alone holds a head back, whatever its status says."""
+    _unaccepted(store, monkeypatch, status="active", requires_review=True)
+
+
+@pytest.mark.parametrize("status", ["duplicate", "superseded", "rejected"])
+def test_a_revision_that_is_not_served_resolves_no_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    _unaccepted(store, monkeypatch, status=status)
+
+
+def test_a_conflicted_revision_resolves_a_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conflicted row is what readers are served; its dispute has its own queue."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, "b" * 64), status="conflicted")
+    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
+
+
+REPORTED, CORRECTED = "The plan is $20 a month.", "The plan is $25 a month."
+
+
+def _shared_copy(value: Any, *, agent: str = "claude-code", **kw: Any) -> dict[str, Any]:
+    """The shared row at the report's key as `fetch_shared` returns it, promoted from
+    `agent`'s row."""
+    source = promotion_source(ORG, NS, agent, "-", "-", "pricing/plan")
+    return {
+        "value": json.dumps(value),
+        "promoted_from": [source],
+        "tombstoned_at": None,
+        "version": 4,
+        **kw,
+    }
+
+
+def test_a_revision_awaiting_promotion_resolves_no_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source row is corrected and the shared copy promoted from it still holds the
+    reported text: the report stays open until the copy holds the correction."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, served_content_sha256(REPORTED)))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, served_content_sha256(CORRECTED)))
+    store.shared["pricing/plan"] = _shared_copy(REPORTED)
+    with pytest.raises(ValidationError, match="not promoted: the shared copy") as refused:
+        _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert refused.value.extra == {"reason": "awaits_promotion"}
+    assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
+    assert store.shared_reads == ["pricing/plan"]
+    # The copy holds the corrected text at a version of its own: text decides, no version.
+    store.shared["pricing/plan"] = _shared_copy(CORRECTED, version=11)
+    out = _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert (out.state, store.rows[rid]["resolution_revision"]) == ("resolved", "7")
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        None,
+        _shared_copy(REPORTED, agent="another-agent"),
+        _shared_copy(REPORTED, tombstoned_at=datetime(2026, 1, 5)),
+    ],
+    ids=["no copy", "another row's copy", "a demoted copy"],
+)
+def test_an_unpromoted_private_row_needs_no_shared_copy(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, copy: dict[str, Any] | None
+) -> None:
+    """A row that was never promoted is corrected by its own new revision."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, served_content_sha256(REPORTED)))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, served_content_sha256(CORRECTED)))
+    if copy is not None:
+        store.shared["pricing/plan"] = copy
+    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
+    assert store.shared_reads == ["pricing/plan"]
+
+
+def test_a_document_resolve_reads_no_shared_copy(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document's served revision is the one `document_copy` answers: no memory check."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(target_kind="document", target_key="docs/plan.md", target_doc_id=DOC_ID).report_id
+    missing = _submit(kind="missing", target_kind="", target_key="").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (5, "b" * 64))
+    store.shared["docs/plan.md"] = RuntimeError("loom.shared was read")
+    assert _update(report_id=rid, action="resolve", resolution_revision="5").state == "resolved"
+    # A report with no target reads neither a target nor a shared copy.
+    monkeypatch.setattr(reports_app, "_target_now", _unread)
+    out = _update(report_id=missing, action="resolve", resolution_revision="See the FAQ.")
+    assert (out.state, store.shared_reads) == ("resolved", [])
+
+
+def test_a_resolve_fails_when_the_shared_copy_cannot_be_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read of the shared copy is never agreement and never a refusal of the
+    resolution: the call fails and the report keeps its state and version."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, served_content_sha256(REPORTED)))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, served_content_sha256(CORRECTED)))
+    store.shared["pricing/plan"] = BackendUnavailableError("loom.shared could not be read")
+    with pytest.raises(BackendUnavailableError, match="could not be read"):
+        _update(report_id=rid, action="resolve", resolution_revision="7")
+    store.shared["pricing/plan"] = {**_shared_copy(CORRECTED), "value": "{not json"}
+    with pytest.raises(json.JSONDecodeError):
+        _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert (store.rows[rid]["state"], store.rows[rid]["version"]) == ("open", 1)
+    assert len(store.inserts) == 1
 
 
 def test_a_reason_names_the_maintainer_who_wrote_it(
@@ -1682,6 +1891,7 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
         version = 4
         value = {"text": "x"}
         agent, user_id, session_id = "mcp", "-", "-"
+        status, requires_review = "proposed", True
 
     seen: list[str] = []
 
@@ -1696,6 +1906,8 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     assert got is not None and got.version == 4 and len(got.content_sha256) == 64
     # The identity of the row found, which may be another agent's than the one asked under.
     assert (got.agent, got.user_id, got.session_id) == ("mcp", "-", "-")
+    # What a resolve reads to tell an accepted head from one that awaits review.
+    assert (got.status, got.requires_review) == ("proposed", True)
     chunk = MemoryGetInput(memory_key="chunk:1", **body)
     assert asyncio.run(handlers.readable_version(chunk)) is None
     assert seen == ["k"]
