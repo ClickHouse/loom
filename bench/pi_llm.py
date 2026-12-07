@@ -29,7 +29,30 @@ after its wh-word. The question a pair shares holds one ("of"), the two-fact
 subject adds the second ("by") and the instruction after it holds none, so it
 reads the two-fact questions, and no other, as a chain.
 
-Metrics per PI depth n and kind:
+Each episode is asked twice on the one ingest, in two arms. The conflict
+resolver judges a write after it is answered, and a row it has not judged is
+still served, so an ask sent right after the last write reads a store the
+resolver may not have reached. Per depth the run has three phases, every
+request inside `--concurrency`:
+  1  per episode, in one slot: register, write, then the `at_once` round
+  2  settle: one `memory.statuses` read per namespace, over the ids its update
+     writes returned, every 5 s until the namespace is settled or 600 s have
+     passed since the depth's last write
+  3  per episode, in one slot: the `settled` round of the same questions
+A namespace is settled when every row an update write returned, except those
+of the newest update, reads `superseded` or `deleted`. A round reads the
+statuses just before and just after its asks, and each of its rows keeps
+`arm`, `settled` (what the read before the round said, never a timer) and
+`store`: the earlier update rows and the newest update's rows by status, the
+rows retired behind a row that is no later update of the episode
+(`wrong_retirements`), and whether the two reads agree. A namespace not
+settled at the timeout is asked anyway, with `settled: false`; `settled` and
+`store` are null when no read answered or the writes returned no id. Inside a
+round the order alternates by episode: the two-fact question before its
+one-fact twin on odd episodes, the as-of pair before the pair asked today on
+every other pair of episodes.
+
+Metrics per PI depth n, arm and kind:
   answered       the questions that got an answer / the questions planned
   accuracy       answer contains the gold value, over the answered questions
   acc_planned    the same over the planned questions: one with no answer is wrong
@@ -42,61 +65,81 @@ Metrics per PI depth n and kind:
                  the asks on which the second hop ran
   acc_hop        accuracy of those asks, and `acc_no_hop` of the others; both
                  are "-" when every ask of the kind is on one side
+  settled        the answered questions asked on a settled store / the answered
+  acc_settled    accuracy over those; "-" when there is none
 
 `--repeats N` asks each question N times; an item keeps the majority of its
-`clean_correct` labels, so an abstention is a wrong answer. `--gate` pairs each
-one-fact question (arm A) with the two-fact question of the same episode, depth
-and time (arm B) and prints the paired bootstrap verdict of `bench/_gate.py`,
-resampling whole episodes. A question whose requests failed is a broken run of
-its arm and leaves the pair; the verdict is `withheld`, with no accuracy or
-delta, when a planned question has no row or an arm's broken share is above
-`--gate-failure-limit`. The table per depth and kind is each kind's own report,
-not the comparison's: it prints as each depth finishes, whatever the verdict.
+`clean_correct` labels, so an abstention is a wrong answer. `--gate` pairs,
+in each arm, each one-fact question (A) with the two-fact question of the same
+episode, depth and time (B) and prints the paired bootstrap verdict of
+`bench/_gate.py`, resampling whole episodes. The gating comparison is the
+`settled` arm's, over all its rows: the run names it before its first write
+and the exit code follows it. The `at_once` arm's gate is printed with its
+stale rate and the store its rows read, and sets no exit code; a third paired
+comparison, `settled` minus `at_once` on the same questions, is descriptive
+and has no verdict. A question whose requests failed is a broken run of
+its side and leaves the pair; the verdict is `withheld`, with no accuracy or
+delta, when a planned question has no row or a side's broken share is above
+`--gate-failure-limit`. The table per depth, arm and kind is each kind's own
+report, not the comparison's: an arm's lines print as its round of the depth
+finishes, whatever the verdict.
 Its rates are over the questions that were answered (`errs` counts the rest),
 and `acc_planned` beside them is over every planned question. `--out` writes
-JSONL: a header (flags, the server's instrument, the gate's record under
-`--gate`, each depth and kind's `hop_share_pct` with the phrasing the ask
-path reads as a chain, and `treatment`), then one line per namespace and
+JSONL: a header (flags, the server's instrument, `gating_arm`, under `--gate`
+the gating arm's record as `gate`, the other's as `gate_at_once` and
+`settled_minus_at_once`, `arms`, `settle`, each depth, arm and kind's
+`hop_share_pct` with the phrasing the ask path reads as a chain, and
+`treatment`), then one line per namespace, arm and
 question with every repeat's answer and label and the reply's `REPLY_FIELDS`,
 and the episode's writes with the facts each wrote and its `WRITE_FIELDS`.
+`arms` holds, per arm, its answered rows, its stale rate, the rows asked on a
+settled store and the statuses its namespaces read. `settle` holds the poll
+interval and the timeout, per depth the namespaces polled, the rounds of
+polls, the seconds from the depth's last write to the end of its polls and the
+namespaces not settled by then, and the run's `wrong_retirements`.
 `treatment` is what the run measured, read from the replies and the health
-endpoint: the rows planned, answered and broken by receipt; per kind, the
-share of answered asks with an `entity_followed`, with `depth` "raw" and with
+endpoint: the rows planned, answered and broken by receipt; per arm and kind,
+the share of answered asks with an `entity_followed`, with `depth` "raw" and with
 a second synthesis read (`when_evidence_turns` above 0); the extraction
 completions replayed from the server's exact-prompt cache; and `server_drops`,
 the `events` block of `GET /v1/health?include=events` read when the run ends,
 or null with a warning when the server does not answer it. `--no-llm-cache`
 sends `llm_cache: false` on every write, so no extraction completion is a
 replay. `--audit-out` runs `supersession_audit.audit` over the
-run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
+run's namespaces after the last depth's settled round and before they are
+erased; it needs `OPENAI_API_KEY` for the
 audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
 its first write without either. `--dry` contacts no server: two scripted readers
-check the scorer, and the gate and `--out` run as in a real run.
+check the scorer on a scripted store whose earlier rows read `superseded`, both
+rounds run, and the gate and `--out` run as in a real run.
 
 Each (depth, episode) gets its own namespace under `--namespace` plus a per-run id,
 registered as bench and erased when the run ends (`--keep-namespaces` keeps them).
 `--concurrency` episodes run at once and each sends one request at a time, its
-registration first, so the run has no more requests in flight than that. An
+registration first, and a poll takes a slot too, so the run has no more
+requests in flight than that. An
 episode whose registration is not confirmed sends no write: each of its
-questions is a broken run with the receipt `namespace_not_registered`.
+questions is a broken run of both arms with the receipt `namespace_not_registered`.
 
 Requests follow `bench/_http.py`'s policy. `memory.set_from_messages` is not
 idempotent and is not resent after a 5xx or a transport error;
-`namespace.register`, `memory.ask` and `erasure.request` are sent up to four
-times on a 5xx; a 429 on any call waits out `Retry-After`. A refused write
+`namespace.register`, `memory.ask`, `memory.statuses` and `erasure.request` are
+sent up to four times on a 5xx; a 429 on any call waits out `Retry-After`. A
+status read with no answer never reads as settled. A refused write
 ends its episode and a refused ask is a failed repeat. The `error` each leaves
 is `{"status", "code", "retryable"}`, read from the response's JSON detail, or
 `{"status": 0, "code": "NETWORK"}` for a transport error, which no call
 resends. A broken run's receipt is that code, or `request_error` when the
 answer carried none.
 
-The exit code follows the gate, so a caller reads the comparison from it:
-  0  the gate reads `pass`, or the run makes no comparison (no `--gate`, or
+The exit code follows the settled arm's gate, so a caller reads the gating
+comparison from it:
+  0  that gate reads `pass`, or the run makes no comparison (no `--gate`, or
      kinds that pair no question)
-  1  the gate reads `fail`, or every episode of the run errored
+  1  that gate reads `fail`, or every episode of the run errored
   2  the run did not start: no token, an unhealthy server, or `--audit-out`
      without its judge key or ClickHouse
-  3  the gate reads `unresolved` or `withheld`: the run could not say
+  3  that gate reads `unresolved` or `withheld`: the run could not say
 `--dry` exits 1 when its self-check fails, else by the same rule.
 
 Usage:
@@ -113,6 +156,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -126,11 +170,14 @@ import httpx
 try:
     from bench import supersession_audit
     from bench._gate import (
+        GateResult,
+        WithheldResult,
         add_gate_arguments,
         flip_rate,
         gate_from_args,
         majority_label,
         measurement_fields,
+        paired_gate,
     )
     from bench._http import apost
     from bench.bench_namespaces import (
@@ -142,11 +189,14 @@ try:
 except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sys.path
     import supersession_audit  # type: ignore[no-redef]
     from _gate import (  # type: ignore[no-redef]
+        GateResult,
+        WithheldResult,
         add_gate_arguments,
         flip_rate,
         gate_from_args,
         majority_label,
         measurement_fields,
+        paired_gate,
     )
     from _http import apost  # type: ignore[no-redef]
     from bench_namespaces import (  # type: ignore[no-redef]
@@ -345,6 +395,64 @@ def questions(ep: int, depth: int, kinds: Iterable[str], base_day: int = 1) -> l
     return out
 
 
+# The two rounds of asks an episode gets on its one ingest: right after its
+# last write, and after the store was polled until it settled or timed out.
+ARMS = ("at_once", "settled")
+# The arm whose gate the exit code follows. Fixed here, so no result picks it.
+GATING_ARM = "settled"
+# The pause between two polls of a namespace, and how long after a depth's
+# last write its namespaces are polled before they are asked unsettled.
+SETTLE_POLL_S = 5.0
+SETTLE_TIMEOUT_S = 600.0
+# The statuses of a row an ask no longer serves as current.
+RETIRED = ("superseded", "deleted")
+# The status of an id the reply left out: the namespace does not hold it.
+ABSENT = "absent"
+# The run's clock, read through one name so a test can move it.
+_monotonic = time.monotonic
+
+
+def ask_order(ep: int, asked: Iterable[Question]) -> list[Question]:
+    """The order an episode's questions are asked in, the same in both rounds.
+    A fixed order would put each kind on a store of its own age: the two-fact
+    question goes before its one-fact twin on odd episodes, and the as-of
+    pair before the pair asked today on every other pair of episodes."""
+
+    def rank(q: Question) -> tuple[bool, bool]:
+        asof, two_fact = q.kind.startswith("asof"), q.kind.endswith("_2hop")
+        return (asof != bool((ep // 2) % 2), two_fact != bool(ep % 2))
+
+    return sorted(asked, key=rank)
+
+
+def store_state(chain: Sequence[Sequence[str]], rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What one `memory.statuses` reply says of an episode's chain of updates
+    (pure). `chain` holds the ids each update write returned, oldest update
+    first; an id two updates returned is the later one's. The reply's rows are
+    counted by status, the newest update's apart from the earlier ones, with
+    an id the reply left out as `ABSENT`. `settled`: every earlier row is
+    `RETIRED`; the newest update's rows are counted, not required. A
+    `superseded` row whose `superseded_by` is no row of a later update of the
+    chain is a wrong retirement."""
+    update_of = {row: k for k, ids in enumerate(chain) for row in ids}
+    read = {str(r.get("memory_id")): r for r in rows}
+    earlier: Counter[str] = Counter()
+    newest: Counter[str] = Counter()
+    wrong = 0
+    for row, k in update_of.items():
+        status = str(read[row].get("status") or ABSENT) if row in read else ABSENT
+        (newest if k == len(chain) - 1 else earlier)[status] += 1
+        behind = str(read[row].get("superseded_by") or "") if status == "superseded" else ""
+        if behind and update_of.get(behind, -1) <= k:
+            wrong += 1
+    return {
+        "earlier": dict(earlier),
+        "newest": dict(newest),
+        "settled": all(status in RETIRED for status in earlier),
+        "wrong_retirements": wrong,
+    }
+
+
 # What `score_answer` returns, and what a question's row keeps of it.
 FLAGS = ("has_gold", "has_stale", "has_later", "clean_correct", "abstain")
 # What a repeat keeps of the reply, as the reply gives it: the rows the answer
@@ -395,7 +503,12 @@ def score_answer(answer: str, q: Question) -> dict[str, bool]:
 # safe to repeat is listed; any other is sent once. `memory.set_from_messages`
 # runs extraction and writes versions on every call, and a 5xx may follow the
 # write, so a second request would store the session twice.
-ATTEMPTS = {"namespace.register": 4, "memory.ask": 4, "erasure.request": 4}
+ATTEMPTS = {
+    "namespace.register": 4,
+    "memory.ask": 4,
+    "memory.statuses": 4,
+    "erasure.request": 4,
+}
 
 
 def _refusal(r: httpx.Response) -> dict[str, Any]:
@@ -435,35 +548,58 @@ async def _send(
     return reply
 
 
-async def run_episode(
+@dataclass
+class Ingest:
+    """One episode once its writes ended: what both rounds ask, and the
+    answered writes each of its rows keeps."""
+
+    ns: str
+    org: str
+    ep: int
+    depth: int
+    asked: list[Question]
+    writes: list[dict[str, Any]]
+    # The refusal that ended the episode before its first ask: its questions
+    # are broken runs of both arms.
+    error: dict[str, Any] | None = None
+    # The clock when its last write was answered.
+    wrote_at: float | None = None
+
+    def chain(self) -> list[list[str]]:
+        """The ids each update write returned, oldest update first. The
+        ownership fact is no update: nothing retires it."""
+        return [
+            [str(fact["memory_id"]) for fact in write["written"] if fact["memory_id"]]
+            for write in self.writes
+            if not write["session_id"].endswith("-bridge")
+        ]
+
+
+async def write_episode(
     post: Post,
     ns: str,
     org: str,
     ep: int,
     depth: int,
     base_day: int = 1,
-    credit: bool = False,
     kinds: Iterable[str] = ("current",),
-    repeats: int = 1,
     llm_cache: bool = True,
-) -> list[dict[str, Any]]:
-    """Write one episode and ask its questions of `kinds`, each `repeats` times
-    on the one ingest: one row per question, each with the episode's answered
-    writes. `llm_cache=False` sends `llm_cache: false` on the writes; an ask
-    keeps its own rule. An episode with no question at its depth sends
-    nothing: its writes would be on no row, and their completions would fill
-    the server's cache uncounted."""
+) -> Ingest:
+    """Write one episode, once, for the questions of `kinds` both rounds ask.
+    `llm_cache=False` sends `llm_cache: false` on the writes. A refused write
+    ends the episode with the refusal as its `error`. An episode with no
+    question at its depth sends nothing: its writes would be on no row, and
+    their completions would fill the server's cache uncounted."""
     entity = entity_of(ep)
-    asked = questions(ep, depth, kinds, base_day)
-    if not asked:
-        return []
+    written = Ingest(ns, org, ep, depth, questions(ep, depth, kinds, base_day), [])
+    if not written.asked:
+        return written
     # n updates to the same entity attribute, oldest -> newest.
     writes = [
         (f"ep{ep}-s{k}", *update_text(entity, k, _val(ep, k), base_day)) for k in range(depth)
     ]
-    if any("bridge" in q.gold_facts for q in asked):
+    if any("bridge" in q.gold_facts for q in written.asked):
         writes.insert(0, (f"ep{ep}-bridge", *bridge_text(entity, owner_of(ep), base_day)))
-    answered: list[dict[str, Any]] = []
     for session_id, obs_date, text in writes:
         body: dict[str, Any] = {
             "org": org,
@@ -479,13 +615,45 @@ async def run_episode(
             body["llm_cache"] = False
         res = await post("/v1/memory.set_from_messages", body)
         if res.get("_err"):
-            return _unasked(ns, ep, depth, asked, res["_err"], answered)
-        answered.append(_write(session_id, res))
-    rows = []
-    for q in asked:
+            written.error = res["_err"]
+            break
+        written.writes.append(_write(session_id, res))
+        written.wrote_at = _monotonic()
+    return written
+
+
+async def read_store(post: Post, written: Ingest) -> dict[str, Any] | None:
+    """One `memory.statuses` read of the rows the episode's update writes
+    returned, as `store_state` reads it. None when the writes returned no id
+    or the read got no answer: neither says the store is settled."""
+    chain = written.chain()
+    ids = [row for update in chain for row in update]
+    if not ids:
+        return None
+    body = {"org": written.org, "namespace": written.ns, "memory_ids": ids}
+    res = await post("/v1/memory.statuses", body)
+    return None if res.get("_err") else store_state(chain, res.get("rows") or [])
+
+
+async def ask_round(
+    post: Post, written: Ingest, arm: str, credit: bool = False, repeats: int = 1
+) -> list[dict[str, Any]]:
+    """One round of the episode's questions, each asked `repeats` times in
+    `ask_order`, between two reads of the store: one row per question, in the
+    order of `KINDS`, each with `arm`, `settled`, `store` and the episode's
+    answered writes. The harness reads the store and changes nothing in it."""
+    ns, ep, depth = written.ns, written.ep, written.depth
+    if written.error:
+        broken = _unasked(ns, ep, depth, written.asked, written.error, written.writes)
+        return [{**row, "arm": arm, "settled": None, "store": None} for row in broken]
+    if not written.asked:
+        return []
+    before = await read_store(post, written)
+    runs: dict[str, list[dict[str, Any]]] = {}
+    for q in ask_order(ep, written.asked):
         ask = {
             **measurement_fields("ask", credit=credit),
-            "org": org,
+            "org": written.org,
             "namespace": ns,
             "query": q.text,
         }
@@ -495,9 +663,16 @@ async def run_episode(
             # A cached completion or a served precedent repeats the first answer's
             # bytes: the repeats would agree whatever the reader does.
             ask.update(llm_cache=False, precedents=False)
-        runs = [_repeat(await post("/v1/memory.ask", ask), q) for _ in range(repeats)]
-        rows.append(_item(ns, ep, depth, q, runs, answered))
-    return rows
+        runs[q.kind] = [_repeat(await post("/v1/memory.ask", ask), q) for _ in range(repeats)]
+    after = await read_store(post, written)
+    # `settled` is the read before the round: the store its first ask met.
+    asked_on: dict[str, Any] = {"arm": arm, "settled": None, "store": None}
+    if before:
+        state = {k: v for k, v in before.items() if k != "settled"}
+        asked_on.update(settled=before["settled"], store={**state, "reads_agree": before == after})
+    return [
+        {**_item(ns, ep, depth, q, runs[q.kind], written.writes), **asked_on} for q in written.asked
+    ]
 
 
 def _write(session_id: str, res: dict[str, Any]) -> dict[str, Any]:
@@ -677,21 +852,29 @@ def treatment(
     drops: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """What the run measured, for its header: the rows planned, answered and
-    broken by receipt; per kind, the share of answered asks that followed a
+    broken by receipt, a question's row in each arm counted apart; per arm and
+    kind, the share of answered asks that followed a
     bridge entity, read the raw source turns, or made a second synthesis read;
     the extraction completions replayed from the exact-prompt cache; and
     `drops`, what `server_drops` read. Every figure comes from a reply or the
     health endpoint: the harness reads no table of the server. A share or a
     count is over the replies that carried its field, and None when none did."""
     asked_kinds = list(kinds)
-    planned = sum(
+    planned = len(ARMS) * sum(
         len(questions(ep, depth, asked_kinds)) for depth in depths for ep in range(episodes)
     )
     asks = []
-    for kind in (k for k in KINDS if k in asked_kinds):
-        answered = [a for r in items if r["kind"] == kind for a in r["repeats"] if "error" not in a]
+    for arm, kind in ((arm, k) for arm in ARMS for k in KINDS if k in asked_kinds):
+        answered = [
+            a
+            for r in items
+            if (r["arm"], r["kind"]) == (arm, kind)
+            for a in r["repeats"]
+            if "error" not in a
+        ]
         asks.append(
             {
+                "arm": arm,
                 "kind": kind,
                 "asks": len(answered),
                 "entity_followed_pct": _share_where(answered, "entity_followed", bool),
@@ -701,7 +884,7 @@ def treatment(
                 ),
             }
         )
-    # An episode's writes are on each of its rows: one list per namespace.
+    # An episode's writes are on each of its rows, in both arms: one list per namespace.
     writes = [w for ws in {r["namespace"]: r["writes"] for r in items}.values() for w in ws]
     counted = [_carried(writes, f) for f in ("llm_cache_hits", "llm_cache_misses")]
     hits, misses = (sum(counts) if counts else None for counts in counted)
@@ -783,7 +966,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
+def _row(depth: int, res: list[dict], kind: str = "current", arm: str = ARMS[0]) -> dict:
     ok = [r for r in res if not r.get("error")]
     n = max(1, len(ok))
 
@@ -799,10 +982,16 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
         # With every ask on one side there is nothing to compare.
         return 100 * sum(a["has_gold"] for a in side) / len(side) if hop and no_hop else None
 
+    # The rows a read said were asked on a settled store: an arm's accuracy
+    # over them stands beside its accuracy over all its rows.
+    settled = [r for r in ok if r.get("settled") is True]
     return {
         "depth": depth,
+        "arm": arm,
         "kind": kind,
         "n": len(ok),
+        "settled_rows": len(settled),
+        "accuracy_settled": _share(sum(r["has_gold"] for r in settled), len(settled)),
         # Every planned question has a row, answered or broken.
         "planned": len(res),
         "errors": len(res) - len(ok),
@@ -823,8 +1012,8 @@ def _row(depth: int, res: list[dict], kind: str = "current") -> dict:
 
 
 _HEAD = (
-    "depth  kind          answered  accuracy  acc_planned  stale_rate  later_rate  clean_correct"
-    "  abstain  flip_rate  hop_share  acc_hop  acc_no_hop"
+    "depth  arm      kind          answered  accuracy  acc_planned  stale_rate  later_rate  "
+    "clean_correct  abstain  flip_rate  hop_share  acc_hop  acc_no_hop    settled  acc_settled"
 )
 
 
@@ -835,40 +1024,226 @@ def _pct(rate: float | None) -> str:
 def _line(row: dict) -> str:
     flip = None if row["flip_rate"] is None else 100 * row["flip_rate"]
     answered = f"{row['n']}/{row['planned']}"
+    settled = f"{row['settled_rows']}/{row['n']}"
     return (
-        f"{row['depth']:5d}  {row['kind']:<12}  {answered:>8}  {row['accuracy']:7.1f}%  "
-        f"{row['accuracy_planned']:10.1f}%  "
+        f"{row['depth']:5d}  {row['arm']:<7}  {row['kind']:<12}  {answered:>8}  "
+        f"{row['accuracy']:7.1f}%  {row['accuracy_planned']:10.1f}%  "
         f"{row['stale_rate']:9.1f}%  {row['later_rate']:9.1f}%  {row['clean_correct']:12.1f}%  "
         f"{row['abstain']:6.1f}%  {_pct(flip):>9}  {_pct(row['hop_share']):>9}  "
-        f"{_pct(row['accuracy_hop']):>7}  {_pct(row['accuracy_no_hop']):>10}   errs={row['errors']}"
+        f"{_pct(row['accuracy_hop']):>7}  {_pct(row['accuracy_no_hop']):>10}  {settled:>9}  "
+        f"{_pct(row['accuracy_settled']):>11}   errs={row['errors']}"
     )
 
 
-Episode = Callable[[int, int], Awaitable[list[dict[str, Any]]]]
+# Confirms the registration of an episode's namespace: (namespace, episode, depth).
+Register = Callable[[str, int, int], Awaitable[bool]]
 
 # The exit code of a run by its gate's verdict. 3 and not 1 for a gate with no
 # verdict: a caller tells "the comparison failed" from "the run could not say".
 GATE_EXIT = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
 
 
+async def settle(poll: Callable[[Ingest], Awaitable[bool]], written: list[Ingest]) -> dict:
+    """The wait between a depth's two rounds: `poll` reads each namespace whose
+    update writes returned an id, every `SETTLE_POLL_S` until it reads as
+    settled or `SETTLE_TIMEOUT_S` have passed since the depth's last write.
+    Only a read ends a namespace's wait: one with no answer is read again.
+    Returns the depth's entry of the header's `settle`."""
+    waiting = [w for w in written if not w.error and any(w.chain())]
+    namespaces = len(waiting)
+    # An episode with an id to read had a write answered.
+    last_write = max((w.wrote_at for w in waiting if w.wrote_at is not None), default=0.0)
+    polls = 0
+    waited: float | None = None
+    while waiting:
+        polls += 1
+        settled = await asyncio.gather(*[poll(w) for w in waiting])
+        waiting = [w for w, done in zip(waiting, settled, strict=True) if not done]
+        waited = _monotonic() - last_write
+        if not waiting or waited >= SETTLE_TIMEOUT_S:
+            break
+        await asyncio.sleep(SETTLE_POLL_S)
+    return {
+        "namespaces": namespaces,
+        "polls": polls,
+        "seconds": None if waited is None else round(waited, 1),
+        "timed_out": len(waiting),
+    }
+
+
 async def _run_depths(
-    args: argparse.Namespace, depths: list[int], episode: Episode
-) -> tuple[list[dict[str, Any]], list[dict]]:
-    """Each depth's episodes through `episode(ep, depth)`, with the depth's table
-    lines printed as it finishes: (question rows, table rows)."""
+    args: argparse.Namespace,
+    depths: list[int],
+    run_id: str,
+    post: Post,
+    register: Register | None = None,
+) -> tuple[list[dict[str, Any]], list[dict], list[dict]]:
+    """Each depth in three phases, every request in one of `--concurrency`
+    slots: per episode its registration, its writes and the `at_once` round;
+    the polls of `settle`; per episode the `settled` round. A waiting episode
+    holds no slot, so the rounds of a depth are apart by its settle time and
+    not by a queue. An arm's table lines print as its round finishes:
+    (question rows, table rows, the depths' `settle` entries)."""
+    sem = asyncio.Semaphore(args.concurrency)
     print(_HEAD)
     items: list[dict[str, Any]] = []
     table: list[dict] = []
-    for depth in depths:
-        done = await asyncio.gather(*[episode(ep, depth) for ep in range(args.episodes)])
-        at_depth = [row for rows in done for row in rows]
-        items.extend(at_depth)
+    settles: list[dict] = []
+
+    def report(depth: int, arm: str, rounds: Iterable[list[dict[str, Any]]]) -> None:
+        rows = [row for episode in rounds for row in episode]
+        items.extend(rows)
         for kind in KINDS:
-            of_kind = [r for r in at_depth if r["kind"] == kind]
+            of_kind = [r for r in rows if r["kind"] == kind]
             if of_kind:
-                table.append(_row(depth, of_kind, kind))
+                table.append(_row(depth, of_kind, kind, arm))
                 print(_line(table[-1]))
-    return items, table
+
+    async def first(ep: int, depth: int) -> tuple[Ingest, list[dict[str, Any]]]:
+        ns = f"{args.namespace}-{run_id}-d{depth}-e{ep}"
+        # The registration is inside the limit: every episode of a depth
+        # starts at once, and a request sent before the slot is unbounded.
+        async with sem:
+            if register is None or await register(ns, ep, depth):
+                written = await write_episode(
+                    post, ns, args.org, ep, depth, 1, args.kinds, not args.no_llm_cache
+                )
+            else:
+                # A first write would make the server register the namespace
+                # with its own defaults, not the settings this run measures.
+                asked = questions(ep, depth, args.kinds)
+                refused = {"status": 0, "code": NOT_REGISTERED}
+                written = Ingest(ns, args.org, ep, depth, asked, [], refused)
+            return written, await ask_round(post, written, ARMS[0], args.credit, args.repeats)
+
+    async def poll(written: Ingest) -> bool:
+        async with sem:
+            state = await read_store(post, written)
+        return bool(state and state["settled"])
+
+    async def second(written: Ingest) -> list[dict[str, Any]]:
+        async with sem:
+            return await ask_round(post, written, ARMS[1], args.credit, args.repeats)
+
+    for depth in depths:
+        done = await asyncio.gather(*[first(ep, depth) for ep in range(args.episodes)])
+        report(depth, ARMS[0], [rows for _, rows in done])
+        settles.append({"depth": depth, **await settle(poll, [written for written, _ in done])})
+        report(depth, ARMS[1], await asyncio.gather(*[second(written) for written, _ in done]))
+    return items, table, settles
+
+
+def arm_report(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """An arm's answered rows, its stale rate and the store they were asked
+    on: the rows a read said were on a settled store, and the statuses its
+    namespaces read before their round, each namespace counted once."""
+    ok = [r for r in rows if not r.get("error")]
+    settled = sum(r["settled"] is True for r in ok)
+    stores = {r["namespace"]: r["store"] for r in ok if r["store"]}
+    by_status: dict[str, Counter[str]] = {"earlier": Counter(), "newest": Counter()}
+    for store in stores.values():
+        for rows_of, statuses in by_status.items():
+            statuses.update(store[rows_of])
+    return {
+        "rows": len(ok),
+        "stale_rate_pct": _share(sum(r["has_stale"] for r in ok), len(ok)),
+        "settled_rows": settled,
+        "settled_pct": _share(settled, len(ok)),
+        "namespaces_read": len(stores),
+        **{rows_of: dict(statuses) for rows_of, statuses in by_status.items()},
+    }
+
+
+def arm_delta(args: argparse.Namespace, items: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The settled arm minus the at-once arm on the same questions: a paired
+    comparison over every question of the run, resampling whole episodes. It
+    describes what the wait changed and has no threshold and no verdict."""
+    labels: dict[str, dict[Any, list[str]]] = {arm: {} for arm in ARMS}
+    broken: dict[str, dict[Any, str]] = {arm: {} for arm in ARMS}
+    for r in items:
+        key = (r["ep"], r["depth"], r["kind"])
+        if r.get("error"):
+            broken[r["arm"]][key] = _receipt(r)
+        else:
+            labels[r["arm"]][key] = r["labels"]
+    keys = {key for arm in ARMS for key in (*labels[arm], *broken[arm])}
+    pair = paired_gate(
+        labels[ARMS[0]],
+        labels[ARMS[1]],
+        clusters={key: str(key[0]) for key in keys},
+        broken_a=broken[ARMS[0]],
+        broken_b=broken[ARMS[1]],
+        failure_limit=args.gate_failure_limit,
+    )
+    if isinstance(pair, WithheldResult):
+        return {"withheld": pair.reason, "excluded": pair.excluded}
+    return {
+        "n": pair.n,
+        "clusters": pair.clusters,
+        "excluded": pair.excluded,
+        "accuracy_at_once": pair.accuracy_a,
+        "accuracy_settled": pair.accuracy_b,
+        "delta_pp": pair.delta_pp,
+        "lb_pp": pair.lb_pp,
+        "ub_pp": pair.ub_pp,
+        "wins": pair.wins,
+        "ties": pair.ties,
+        "losses": pair.losses,
+    }
+
+
+def _arm_gate(
+    args: argparse.Namespace, rows: list[dict[str, Any]], planned: list[PairKey]
+) -> GateResult | WithheldResult:
+    """One arm's paired gate: its two-fact questions against its one-fact ones."""
+    a, b, clusters = gate_pairs(rows, planned)
+    broken_a, broken_b = gate_receipts(rows, planned)
+    return gate_from_args(
+        args, a, b, clusters=clusters, expected=planned, broken_a=broken_a, broken_b=broken_b
+    )
+
+
+def _gates(
+    args: argparse.Namespace, depths: list[int], items: list[dict[str, Any]], arms: dict[str, Any]
+) -> tuple[dict[str, GateResult | WithheldResult], dict[str, Any] | None]:
+    """The run's comparisons under `--gate`, printed: the at-once arm's paired
+    gate, the descriptive `arm_delta`, then the gating arm's gate. Each arm's
+    block ends with its stale rate and the store its rows read."""
+    planned = planned_pairs(args.episodes, depths, args.kinds)
+    if not planned:
+        print("\ngate: the run asks no item as both a one-fact and a two-fact question")
+        return {}, None
+    gates = {arm: _arm_gate(args, [r for r in items if r["arm"] == arm], planned) for arm in ARMS}
+
+    def block(arm: str) -> None:
+        gating = arm == GATING_ARM
+        role = "gating: the exit code follows it" if gating else "descriptive: sets no exit code"
+        of = arms[arm]
+        print(f"\nthe {arm} arm ({role})")
+        print("A = the one-fact question, B = the two-fact question of the same item")
+        print("\n".join(gates[arm].lines()))
+        print(
+            f"  stale_rate {_pct(of['stale_rate_pct'])}   asked on a settled store "
+            f"{of['settled_rows']}/{of['rows']} rows   earlier update rows {of['earlier']}   "
+            f"newest update rows {of['newest']}"
+        )
+
+    block(ARMS[0])
+    delta = arm_delta(args, items)
+    print(f"\n{ARMS[1]} minus {ARMS[0]} on the same questions (descriptive: no verdict)")
+    if "withheld" in delta:
+        print(f"  withheld: {delta['withheld']}")
+    else:
+        print(
+            f"  n={delta['n']} clusters={delta['clusters']}  accuracy {ARMS[0]} "
+            f"{100 * delta['accuracy_at_once']:.2f}  {ARMS[1]} "
+            f"{100 * delta['accuracy_settled']:.2f}  delta {delta['delta_pp']:+.2f} pp  "
+            f"95% CI [{delta['lb_pp']:+.2f}, {delta['ub_pp']:+.2f}]  "
+            f"W/T/L {delta['wins']}/{delta['ties']}/{delta['losses']}"
+        )
+    # The gating arm's verdict is the last one printed.
+    block(GATING_ARM)
+    return gates, delta
 
 
 def _finish(
@@ -878,35 +1253,31 @@ def _finish(
     instrument: dict[str, object],
     items: list[dict[str, Any]],
     table: list[dict],
+    settles: list[dict],
     drops: dict[str, Any] | None = None,
 ) -> int:
-    """The headline, the gate and `--out` of a run's rows. Returns the run's
-    exit code: 1 when every episode errored, else `GATE_EXIT` of the gate's
-    verdict, and 0 for a run with no comparison. `drops` is what
-    `server_drops` read; the exit code does not depend on it."""
-    hi = [r for r in table if r["kind"] == "current" and r["depth"] >= 10]
-    if hi:
-        avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
-        print(f"\nPI stale-retrieval rate at depth>=10 (mean): {avg_stale:.1f}%")
-    gate = None
+    """The headline, the gates and `--out` of a run's rows. Returns the run's
+    exit code: 1 when every episode errored, else `GATE_EXIT` of the verdict
+    of the gating arm's gate, and 0 for a run with no comparison. `settles`
+    are the depths' `settle` entries and `drops` is what `server_drops` read;
+    the exit code depends on neither, nor on the other arm's gate."""
+    for arm in ARMS:
+        hi = [r for r in table if (r["arm"], r["kind"]) == (arm, "current") and r["depth"] >= 10]
+        if hi:
+            avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
+            print(f"\nPI stale-retrieval rate at depth>=10 (mean), {arm}: {avg_stale:.1f}%")
+    arms = {arm: arm_report(r for r in items if r["arm"] == arm) for arm in ARMS}
+    # A row retired behind a row that is no later update of its episode, as
+    # each namespace's last round read it.
+    last = {r["namespace"]: r["store"] for r in items if r["store"]}
+    wrong = sum(store["wrong_retirements"] for store in last.values())
+    if wrong:
+        print(f"\n{wrong} row(s) retired behind a row that is no later update of their episode")
+    gates: dict[str, GateResult | WithheldResult] = {}
+    delta = None
     if args.gate:
-        planned = planned_pairs(args.episodes, depths, args.kinds)
-        if planned:
-            a, b, clusters = gate_pairs(items, planned)
-            broken_a, broken_b = gate_receipts(items, planned)
-            gate = gate_from_args(
-                args,
-                a,
-                b,
-                clusters=clusters,
-                expected=planned,
-                broken_a=broken_a,
-                broken_b=broken_b,
-            )
-            print("\nA = the one-fact question, B = the two-fact question of the same item")
-            print("\n".join(gate.lines()))
-        else:
-            print("\ngate: the run asks no item as both a one-fact and a two-fact question")
+        gates, delta = _gates(args, depths, items, arms)
+    gate = gates.get(GATING_ARM)
     if args.out:
         # The header records what was measured: not the credential, the
         # server's address or this machine's paths.
@@ -917,13 +1288,24 @@ def _finish(
             "run_id": run_id,
             "flags": flags,
             "instrument": instrument,
+            "gating_arm": GATING_ARM,
             "gate": gate.as_dict() if gate else None,
+            "gate_at_once": gates[ARMS[0]].as_dict() if gates else None,
+            "settled_minus_at_once": delta,
+            "arms": arms,
+            "settle": {
+                "poll_s": SETTLE_POLL_S,
+                "timeout_s": SETTLE_TIMEOUT_S,
+                "depths": settles,
+                "wrong_retirements": wrong,
+            },
             "entity_followed": {
                 "note": HOP_NOTE,
                 # The key names the unit: the gate's shares beside it are 0-1.
                 "shares": [
                     {
                         "depth": r["depth"],
+                        "arm": r["arm"],
                         "kind": r["kind"],
                         "asks": r["asks"],
                         "hop_share_pct": r["hop_share"],
@@ -949,52 +1331,65 @@ def _finish(
 
 
 def _scripted_post(
-    ep: int, depth: int, kinds: Iterable[str], pick: Callable[[Question], str]
+    args: argparse.Namespace, depths: list[int], run_id: str, pick: Callable[[Question], str]
 ) -> Post:
-    """The server of a `--dry` episode: every write succeeds and every ask is
-    answered with the value `pick` names for its question."""
-    asked = {(q.text, q.as_of): q for q in questions(ep, depth, kinds)}
+    """The server of a `--dry` run: every write stores one row under its own
+    id, every status read finds each earlier update's row superseded behind
+    the next update and the newest active, and every ask is answered with the
+    value `pick` names for its question."""
+    asked = {
+        (f"{args.namespace}-{run_id}-d{depth}-e{ep}", q.text, q.as_of): q
+        for depth in depths
+        for ep in range(args.episodes)
+        for q in questions(ep, depth, args.kinds)
+    }
+    chains: dict[str, list[str]] = {}
 
     async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        if path != "/v1/memory.ask":
-            return {}
-        q = asked[(body["query"], body.get("as_of"))]
-        return {"answer": f"The assigned module is {pick(q)}.", "source": "scripted"}
+        ns = body["namespace"]
+        if path == "/v1/memory.ask":
+            q = asked[(ns, body["query"], body.get("as_of"))]
+            return {"answer": f"The assigned module is {pick(q)}.", "source": "scripted"}
+        if path == "/v1/memory.statuses":
+            chain = chains[ns]
+            behind = dict(zip(chain, chain[1:], strict=False))
+            return {
+                "rows": [
+                    {
+                        "memory_id": row,
+                        "status": "superseded" if row in behind else "active",
+                        "superseded_by": behind.get(row, ""),
+                    }
+                    for row in body["memory_ids"]
+                ]
+            }
+        session = body["session_id"]
+        row = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{ns}/{session}"))
+        if not session.endswith("-bridge"):
+            chains.setdefault(ns, []).append(row)
+        return {"written": [{"memory_key": session, "version": 1, "memory_id": row}]}
 
     return post
 
 
 async def _dry(args: argparse.Namespace, depths: list[int], run_id: str) -> int:
-    """`--dry`: the run with scripted readers in place of the server. The first
+    """`--dry`: the run with scripted readers in place of the server, both
+    rounds on a scripted store that reads as settled. The first reader
     answers every question with its gold and must score clean on all of them;
     the second answers with another value of the episode and must score clean on
-    none at depth 2 and up (depth 1 has no other value). The gate and `--out`
+    none at depth 2 and up (depth 1 has no other value). The gates and `--out`
     read the first reader's rows."""
 
-    def reader(pick: Callable[[Question], str]) -> Episode:
-        async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
-            return await run_episode(
-                _scripted_post(ep, depth, args.kinds, pick),
-                f"{args.namespace}-{run_id}-d{depth}-e{ep}",
-                args.org,
-                ep,
-                depth,
-                1,
-                args.credit,
-                args.kinds,
-                args.repeats,
-                not args.no_llm_cache,
-            )
-
-        return episode
+    def reader(pick: Callable[[Question], str]) -> Post:
+        return _scripted_post(args, depths, run_id, pick)
 
     print("dry run: no server. Scripted reader 1 answers the gold value:")
-    gold, table = await _run_depths(args, depths, reader(lambda q: q.gold))
+    gold, table, settles = await _run_depths(args, depths, run_id, reader(lambda q: q.gold))
     print("\nScripted reader 2 answers another value of the episode:")
-    other, _ = await _run_depths(
-        args, depths, reader(lambda q: next(iter(q.earlier + q.later), ""))
+    other, _, _ = await _run_depths(
+        args, depths, run_id, reader(lambda q: next(iter(q.earlier + q.later), ""))
     )
-    code = _finish(args, depths, run_id, run_metadata({}), gold, table)
+    code = _finish(args, depths, run_id, run_metadata({}), gold, table, settles)
     missed = sum(not r["clean_correct"] for r in gold)
     passed = sum(r["clean_correct"] for r in other if r["depth"] >= 2)
     if missed or passed:
@@ -1047,6 +1442,12 @@ async def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     depths = [int(x) for x in args.depths.split(",") if x.strip()]
     run_id = uuid.uuid4().hex[:6]
+    if args.gate:
+        # Named before the first write: no result chooses the arm that gates.
+        print(
+            f"gating comparison: the {GATING_ARM} arm's two-fact minus one-fact accuracy; "
+            f"the {ARMS[0]} arm's is descriptive"
+        )
     if args.dry:
         return await _dry(args, depths, run_id)
     tok = args.token
@@ -1056,8 +1457,6 @@ async def main(argv: list[str] | None = None) -> int:
     if args.audit_out and (blocker := await _audit_blocker()):
         print(blocker, file=sys.stderr)
         return 2
-    sem = asyncio.Semaphore(args.concurrency)
-
     async with httpx.AsyncClient() as cl:
         health = await cl.get(args.base_url + "/v1/health", timeout=5.0)
         if health.status_code != 200:
@@ -1079,46 +1478,26 @@ async def main(argv: list[str] | None = None) -> int:
         # different entities in one namespace sit above the conflict
         # threshold (only the subject differs) and flag each other,
         # which is a bench artifact, not same-entity interference.
-        async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
-            ns = f"{args.namespace}-{run_id}-d{depth}-e{ep}"
+        async def register(ns: str, ep: int, depth: int) -> bool:
             # Before the registration: one that landed without its reply is erased too.
             remember_bench_namespace(args.org, ns)
-            # The registration is inside the limit: every episode of a depth
-            # starts at once, and a request sent before the slot is unbounded.
-            async with sem:
-                registered = await register_bench_namespace(
-                    post,
-                    org=args.org,
-                    namespace=ns,
-                    description=f"PI depth {depth} episode {ep}",
-                    keep=args.keep_namespaces,
-                )
-                if not registered:
-                    # A first write would make the server register the namespace
-                    # with its own defaults, not the settings this run measures.
-                    asked = questions(ep, depth, args.kinds)
-                    return _unasked(ns, ep, depth, asked, {"status": 0, "code": NOT_REGISTERED})
-                return await run_episode(
-                    send,
-                    ns,
-                    args.org,
-                    ep,
-                    depth,
-                    1,
-                    args.credit,
-                    args.kinds,
-                    args.repeats,
-                    not args.no_llm_cache,
-                )
+            return await register_bench_namespace(
+                post,
+                org=args.org,
+                namespace=ns,
+                description=f"PI depth {depth} episode {ep}",
+                keep=args.keep_namespaces,
+            )
 
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
-            items, table = await _run_depths(args, depths, episode)
+            items, table, settles = await _run_depths(args, depths, run_id, send, register)
             # Read for the header alone: a run that writes none does not ask.
             drops = await server_drops(cl, args.base_url) if args.out else None
             # The table, the gate and --out come first: a failed audit keeps the answers.
-            code = _finish(args, depths, run_id, instrument, items, table, drops)
+            code = _finish(args, depths, run_id, instrument, items, table, settles, drops)
             if args.audit_out:
-                # Inside the block: its exit erases the versions the audit reads.
+                # After the last depth's settled round, and inside the block:
+                # its exit erases the versions the audit reads.
                 record = await supersession_audit.audit(
                     args.org, sorted({r["namespace"] for r in items}), sample=0
                 )
