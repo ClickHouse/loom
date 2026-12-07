@@ -130,7 +130,8 @@ async def _run(transfer_id: str) -> bool:
         # A rollback since this run began undoes its attempt; one cut off before it, which
         # a delete would refuse as running, goes back to the queue too.
         if row is not claimed or claimed["status"] == "running":
-            await _end(row, {"status": "queued", "attempts": claimed["attempts"]})
+            undone = {"attempts": claimed["attempts"], "error": claimed["error"]}
+            await _end(row, {"status": "queued", **undone})
         return False
     except Exception as e:  # one failing transfer must not stop the others
         # A refusal is settled only by the admin; anything else (an outage) runs again.
@@ -302,7 +303,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # Named again, as the write at queue time may have failed: an erasure of an org the
     # map names finds the import from now on, and one requested since it was queued,
     # whose step may not have, ends it with no map. `instance.import` checked the map.
-    rules = load_map(row["map_yaml"])
+    rules = await in_thread(load_map, row["map_yaml"])
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):

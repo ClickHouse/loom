@@ -640,6 +640,24 @@ async def _imported(
     return ledger.rows[t.id]
 
 
+async def test_a_map_is_parsed_off_the_event_loop(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A map runs to 1,000,000 characters, which PyYAML parses for about a second: the
+    handler that queues the import and the worker that runs it parse it in a thread."""
+    parsed_in: list[threading.Thread] = []
+    real = h.load_map
+
+    def load_map(text: str) -> Any:
+        parsed_in.append(threading.current_thread())
+        return real(text)
+
+    monkeypatch.setattr(h, "load_map", load_map)
+    monkeypatch.setattr(instance_jobs, "load_map", load_map)
+    assert (await _imported(ledger, monkeypatch, tmp_path, _planned([])))["status"] == "done"
+    assert len(parsed_in) == 2 and threading.main_thread() not in parsed_in
+
+
 async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -971,12 +989,13 @@ async def test_a_run_keeps_its_lease_through_a_step_longer_than_half_of_it(
     assert max(b - a for a, b in pairwise(during)) < 0.3
 
 
-@pytest.mark.parametrize("cancels", [1, 2])
+@pytest.mark.parametrize("cancel", ["once", "twice", "every task"])
 async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_step_ends(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cancels: int
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cancel: str
 ) -> None:
     """A thread cannot be stopped: a cancelled run (its lease lost, then its pass's deadline,
-    then a shutdown) waits for the step before it removes the scratch the step writes."""
+    or every task, as a loop's shutdown cancels them) waits for the step before it removes
+    the scratch the step writes."""
     started, ended = threading.Event(), threading.Event()
     real = instance_jobs.unpack
 
@@ -988,9 +1007,13 @@ async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_ste
 
     monkeypatch.setattr(instance_jobs, "unpack", unpack)
     await _upload(_tar(tmp_path, ["a"]), 4096)
+    before = asyncio.all_tasks()
     run = asyncio.create_task(_pass())
     await asyncio.to_thread(started.wait)
-    for _ in range(cancels):
+    if cancel == "every task":
+        for task in asyncio.all_tasks() - before:
+            task.cancel()
+    for _ in range({"once": 1, "twice": 2}.get(cancel, 0)):
         run.cancel()
         await asyncio.sleep(0.05)
     with pytest.raises(asyncio.CancelledError):
@@ -1315,8 +1338,10 @@ async def test_a_rollback_during_a_run_puts_it_back_and_the_queue_moves_on(
     assert ledger.rows[left.id]["status"] == "failed"
     assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
     ledger.fleet = h.TRANSFERS_MIGRATION
+    ledger.rows[t.id]["error"] = "ConnectionError"  # what an earlier run stopped with
     assert await _pass() == 0  # the export ran into the rollback and went back
-    assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
+    row = ledger.rows[t.id]
+    assert (row["status"], row["attempts"], row["error"]) == ("queued", 0, "ConnectionError")
     assert ledger.parts == {}
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
 

@@ -421,9 +421,14 @@ function TransferDetails({
         )}
         <p className="text-sm text-text-muted">
           Requested by {t.requested_by}; {t.attempts} run(s)
-          {t.kind !== "import" && (
+          {(t.status === "ready" || (t.kind === "upload" && t.status === "receiving")) && (
             <>
               ; the stored bundle expires <ListTime time={t.expires_at} />
+            </>
+          )}
+          {t.status === "expired" && (
+            <>
+              ; the bundle expired <ListTime time={t.expires_at} />
             </>
           )}
           .

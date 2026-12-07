@@ -97,6 +97,22 @@ describe("Transfers", () => {
     expect(items).toEqual(["Details", "Delete"]);
   });
 
+  it("names an expiry only for a bundle that is stored", async () => {
+    api.listTransfers.mockResolvedValue([transfer({ status: "running" })]);
+    api.getTransfer.mockResolvedValue(transfer({ status: "running" }));
+    render(<Transfers />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
+    expect(await screen.findByText(/Requested by/)).not.toHaveTextContent("expires");
+    cleanup();
+    api.listTransfers.mockResolvedValue([transfer({})]);
+    api.getTransfer.mockResolvedValue(transfer({}));
+    render(<Transfers />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
+    expect(await screen.findByText(/Requested by/)).toHaveTextContent("the stored bundle expires");
+  });
+
   it("shows an import's plan and applies the plan reviewed", async () => {
     render(<Transfers />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for import t2" }));

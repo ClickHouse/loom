@@ -5,6 +5,7 @@ holds whole orgs."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -148,7 +149,9 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
 async def handle_import(inp: InstanceImportInput) -> Transfer:
     """Queue an import of a stored bundle: a plan, or with `apply` the plan `expect_plan` names."""
     actor = _admin()
-    rules = load_map(inp.map_yaml)  # a map that does not parse is refused here (422)
+    # A map that does not parse is refused here (422). PyYAML parses one near the size cap
+    # for about a second: off the event loop.
+    rules = await asyncio.to_thread(load_map, inp.map_yaml)
     await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
