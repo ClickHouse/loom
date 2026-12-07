@@ -603,7 +603,7 @@ def unwritten_builds(results: Iterable[ItemResult]) -> set[str]:
     }
 
 
-def _receipt(r: ItemResult, unwritten: Collection[str] = ()) -> str:
+def _receipt(r: ItemResult, unwritten: Collection[str]) -> str:
     """Why a judged row is a broken run of its arm, or "": the item raised
     before it was answered, its question is one of `unwritten`
     (`unwritten_builds`), or its one judge call failed after the retries. A
@@ -631,7 +631,7 @@ def _paired_cells(
     *,
     seed: int,
     gate_args: argparse.Namespace | None,
-    unwritten: Collection[str] = (),
+    unwritten: Collection[str],
 ) -> dict:
     """The cells of an arm's row that compare it with the first arm, by the
     state of the pair (`bench/_gate.py`). Not judged: the count of items with

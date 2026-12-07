@@ -195,14 +195,15 @@ that the plan was not recorded.
 | `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
 | `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
 | `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
-| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    | None: a failed write is its `request_error`                                                                                                                |
+| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    | None: a write that returns no written row is read as an ordinary answer, and a failed write is its `request_error`                                         |
 | `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
 | `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
 
 An item is a broken run with the reason `zero_evidence` when the run built its
 namespace, its history had something to ingest, and the build wrote no memory:
-the item is answered from an empty namespace. The three harnesses that ingest
-record it, each in the field the table names:
+the item is answered from an empty namespace. The three harnesses that build a
+namespace from a dataset's history, `locomo_qa.py`, `longmemeval.py` and
+`membench.py`, record it, each in the field the table names:
 
 - The reason is recorded where the build is: on each arm of
   `longmemeval.py --ask-arms`, which share one ingest, and under `--compare` in
@@ -217,6 +218,11 @@ record it, each in the field the table names:
   run: it had no evidence to write.
 - An item has one reason. A failed ingest or a run that raised keeps its own
   (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
+
+`pi_llm.py` builds its namespaces from the episodes it generates, one
+`memory.set_from_messages` call per update, and has no such receipt: an episode
+whose writes all return no written row is asked from an empty namespace, scored
+as an ordinary answer and kept in both denominators.
 
 The receipt reads what the build wrote, not what a search recalled: an arm that
 recalls nothing has a wrong answer, not a broken run. The count is the rows the
