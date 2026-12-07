@@ -189,7 +189,8 @@ the call and writes nothing. Writers that store a memory without its vector
 (`memory.promote` on an embed failure, `namespace.rollback`, `memory.copy_to`,
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
 call: `embedding_dim = 0` and a zero vector. The orphan scan of `embedding_worker`
-queues a memory stored without one, such as a write that stopped before its stub.
+queues a memory whose key holds no embedding row, such as a write that stopped before
+its stub.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is

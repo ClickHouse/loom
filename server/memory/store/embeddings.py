@@ -504,6 +504,9 @@ def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> di
     )
 
 
+_STUB_SCOPE = EMBEDDING_PERSISTED_COLS["scope"]
+
+
 async def queue_for_embedding(
     keys: Sequence[IdentityKey], *, embedding_model: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -560,10 +563,6 @@ async def queue_for_embedding(
             built,
         )
     return queued
-
-
-# The scope `embedding_stub_row` writes: the row builder's default.
-_STUB_SCOPE = "private"
 
 
 def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:

@@ -198,7 +198,11 @@ class _Store:
         return [h for h in self.heads if memory_repo.identity_key(h) in set(keys)]
 
     async def live(self, ch: Any, keys: list[Any], **kw: Any) -> list[dict[str, Any]]:
-        return [v for v in self.vectors if memory_repo.identity_key(v) in set(keys)]
+        return [
+            {c: v[c] for c in kw["columns"]}
+            for v in self.vectors
+            if memory_repo.identity_key(v) in set(keys)
+        ]
 
     async def insert(self, rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
         self.inserted += rows
