@@ -137,6 +137,7 @@ def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SimpleName
         created_by="private-creator",
         created_at=None,
         worker_history=None,
+        mine_decisions=True,
     )
 
     async def listed(org: str, namespace: str) -> list[Any]:
