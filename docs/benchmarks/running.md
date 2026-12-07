@@ -352,10 +352,19 @@ carried none.
 `pi_llm.py` asks four kinds of question on one ingest: the project's module today
 (`current`); the module of "the project owned by team …" (`current_2hop`), which never
 names the project and so needs the ownership fact and the latest update; and both again
-as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). An answer is
-scored by token match, and an item keeps the majority of its repeats' labels, so an
-abstention is wrong. The gate pairs each one-fact question with the two-fact question of
-the same episode, depth and time and resamples whole episodes
+as of the day of a middle update (`asof`, `asof_2hop`, sent with `as_of`). The two
+questions of a pair share one sentence and differ only in the subject:
+
+| Kind           | Question                                                                                                         |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `current`      | What is the current module of `<entity>`? Give the current module only.                                          |
+| `current_2hop` | What is the current module of the project owned by team `<owner>`? Give the current module only.                 |
+| `asof`         | What was the module of `<entity>` on `<day>`? Give the module assigned on `<day>` only.                          |
+| `asof_2hop`    | What was the module of the project owned by team `<owner>` on `<day>`? Give the module assigned on `<day>` only. |
+
+An answer is scored by token match, and an item keeps the majority of its repeats'
+labels, so an abstention is wrong. The gate pairs each one-fact question with the
+two-fact question of the same episode, depth and time and resamples whole episodes
 ([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
 episode's namespace was not registered, is a broken run of its arm and leaves the pair.
 The gate reads `withheld`, with no accuracy or delta, when a planned question has no row
@@ -381,6 +390,32 @@ target exits non-zero.
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
 ran.
+
+A non-empty `entity_followed` means the ask followed a bridge entity into one more
+retrieval. `memory.ask` does that only for a question it reads as a chain: a wh-word
+followed by at least two of the link words `of`, `for`, `by`, `from`, `whose`, `whom`,
+`where`, `which`, `that` and `with`. A two-fact question holds two in its subject (`of`
+and `by`) and a one-fact question one, and the instruction sentence holds none. An empty
+`entity_followed` on a two-fact question means the hop did not run: a correct answer
+there does not show that the hop works. The harness sends no field that forces the hop,
+so the wording decides, as for any caller. The ask path does not read every two-fact
+phrasing as a chain: "What module is the project owned by team X currently assigned to?"
+has one link word and gets no second hop.
+
+The table adds three columns per depth and kind, counted over answered asks, so a
+question's repeats count apart:
+
+| Column       | Reads                                                        |
+| ------------ | ------------------------------------------------------------ |
+| `hop_share`  | the share of asks with a non-empty `entity_followed`         |
+| `acc_hop`    | the share of those asks whose answer holds the gold value    |
+| `acc_no_hop` | the same share over the asks with an empty `entity_followed` |
+
+`acc_hop` and `acc_no_hop` print `-` when every ask of the kind is on one side, as in a
+run of one-fact kinds, whose `hop_share` is 0. The header of `pi_llm.jsonl` records each
+depth and kind's `asks` and `hop_share` under `entity_followed`, beside a `note` that
+names the phrasing the ask path reads. The scripted readers of `--dry` name no
+`entity_followed`, so every `hop_share` of a dry run is 0.
 
 The audit pairs versions of one key, across sessions: a value retired behind another key
 is not a pair. A stored row is one session's row of a key, and a change of its status
