@@ -1084,7 +1084,7 @@
           "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. At most 64, which its `diff_batch` budget prices."
+          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
