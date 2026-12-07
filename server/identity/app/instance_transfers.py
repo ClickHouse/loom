@@ -269,7 +269,7 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     version = int(row["version"]) + gained
     row = {**row, **last, "parts": parts, "version": version, "updated_at": naive_utc_now()}
     await store.write(row)
-    if (now := await store.get(row["id"])) is None or now["status"] == "deleted":
+    if (current := await store.get(row["id"])) is None or current["status"] == "deleted":
         await store.drop_parts(row["id"])  # deleted while this part was stored
         raise NotFoundError(f"no transfer {row['id']!r}")
     return transfer(row)

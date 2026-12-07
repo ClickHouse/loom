@@ -3819,7 +3819,7 @@ export interface InstanceBundleGetPartOutput {
 export interface InstanceBundlePutPartInput {
   /** The upload to add the part to; empty with `seq` 0 starts a new upload. */
   transfer_id?: string;
-  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. Sent in order; resend one freely. */
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar, sent in order; resend one freely. */
   seq: number;
   /** The part's bytes, base64; 1 byte to 4 MiB before encoding. */
   data_b64: string;
@@ -3844,7 +3844,7 @@ export interface Transfer {
   namespaces: string[];
   /** An import's bundle: the export or upload that stored it. */
   bundle_id: string;
-  /** An import's map file (YAML): how source orgs, namespaces and subjects land. Empty in a list. */
+  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
   map_yaml: string;
   /** An import that writes once its plan is `expect_plan`. */
   apply: boolean;
@@ -3856,7 +3856,7 @@ export interface Transfer {
   size: number;
   /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
   sha256: string;
-  /** An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. Empty in a list. */
+  /** An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. */
   result: Record<string, unknown>;
   /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
   error: string;

@@ -687,8 +687,8 @@ on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in
 `memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
-with `purge=true`, stale vector caches, runner state, and the supersession rows
-`knowledge.restore` removes.
+with `purge=true`, stale vector caches, runner state, the supersession rows
+`knowledge.restore` removes, and an instance transfer's stored bundle and older versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -708,6 +708,16 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   The mutation rewrites each part that holds a removed row, so its cost follows the
   table's size, and the op's rate class bounds how many a namespace queues
   ([what a delete costs](skills.md#a-delete)).
+
+- **Instance transfers** remove a transfer's stored bundle with a lightweight
+  `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
+  with one on `loom.instance_transfers` below a version
+  (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both;
+  a part stored after its upload was deleted, a stored bundle an erasure of its orgs
+  reached (on `instance.bundle.get_part`, an import, or the end of an export or upload)
+  and a failed run drop the parts; the worker's pass drops what a run cut off left, and
+  the erasure step `instance_transfers.drop` issues both for every transfer that names
+  the org, at any scope. A part is up to 4 MiB, so the bundle is never rewritten in place.
 
 - **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
   `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of

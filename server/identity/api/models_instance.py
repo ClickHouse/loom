@@ -46,7 +46,7 @@ class Transfer(BaseModel):
     bundle_id: str = Field(description="An import's bundle: the export or upload that stored it.")
     map_yaml: str = Field(
         description="An import's map file (YAML): how source orgs, namespaces and subjects "
-        "land. Empty in a list."
+        "land; empty in a list."
     )
     apply: bool = Field(description="An import that writes once its plan is `expect_plan`.")
     expect_plan: str = Field(description="The plan digest an applying import was reviewed as.")
@@ -54,8 +54,8 @@ class Transfer(BaseModel):
     size: int = Field(description="The stored bundle's tar size in bytes, once `ready`.")
     sha256: str = Field(description="The SHA-256 (hex) of the stored bundle's tar, once `ready`.")
     result: dict[str, Any] = Field(
-        description="An export's or upload's manifest summary; an import's plan lines, digest "
-        "and, once written, receipt. Empty in a list."
+        description="An export's or upload's manifest summary, or an import's plan lines, "
+        "digest and, once written, receipt; empty in a list."
     )
     error: str = Field(
         description="Why it failed, or the error its last run stopped with; empty while a "
@@ -134,7 +134,11 @@ class BundlePutPartInput(BaseModel):
         max_length=64,
         description="The upload to add the part to; empty with `seq` 0 starts a new upload.",
     )
-    seq: int = Field(ge=0, le=1_000_000, description=_SEQ + " Sent in order; resend one freely.")
+    seq: int = Field(
+        ge=0,
+        le=1_000_000,
+        description=_SEQ.removesuffix(".") + ", sent in order; resend one freely.",
+    )
     data_b64: str = Field(
         min_length=1,
         max_length=(BUNDLE_PART_BYTES // 3 + 1) * 4,

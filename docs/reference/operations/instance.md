@@ -35,7 +35,7 @@ Store one part of an uploaded bundle's tar; the last queues its check (platform 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `transfer_id` | `str` | `''` | The upload to add the part to; empty with `seq` 0 starts a new upload. |
-| `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
+| `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar, sent in order; resend one freely. |
 | `data_b64` | `str` | required | The part's bytes, base64; 1 byte to 4 MiB before encoding. |
 | `last` | `bool` | `False` | The last part: the server then checks and stores the bundle. |
 | `sha256` | `str` | `''` | With `last`, optional: the SHA-256 (hex) of the whole tar, checked. |
@@ -49,13 +49,13 @@ Store one part of an uploaded bundle's tar; the last queues its check (platform 
 | `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
 | `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
 | `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
-| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
+| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. |
 | `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
 | `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
 | `parts` | `int` | The stored bundle's part count, once stored or received. |
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
-| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. |
 | `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
@@ -82,13 +82,13 @@ Queue an export of whole orgs into a bundle the server stores (platform admin).
 | `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
 | `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
 | `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
-| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
+| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. |
 | `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
 | `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
 | `parts` | `int` | The stored bundle's part count, once stored or received. |
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
-| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. |
 | `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
@@ -117,13 +117,13 @@ Queue an import of a stored bundle: a plan, or the reviewed plan written (platfo
 | `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
 | `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
 | `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
-| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
+| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. |
 | `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
 | `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
 | `parts` | `int` | The stored bundle's part count, once stored or received. |
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
-| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. |
 | `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
@@ -149,13 +149,13 @@ Drop an instance transfer's stored bundle, map and result (platform admin).
 | `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
 | `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
 | `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
-| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
+| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. |
 | `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
 | `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
 | `parts` | `int` | The stored bundle's part count, once stored or received. |
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
-| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. |
 | `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
@@ -181,13 +181,13 @@ One instance transfer, with its map and result (platform admin).
 | `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
 | `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
 | `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
-| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
+| `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. |
 | `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
 | `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
 | `parts` | `int` | The stored bundle's part count, once stored or received. |
 | `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
 | `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
-| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. |
 | `error` | `str` | Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. |
 | `attempts` | `int` | How many runs it took; the third that stops fails it. |
 | `created_at` | `datetime` | When it was asked for (UTC). |
