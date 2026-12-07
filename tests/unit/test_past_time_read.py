@@ -569,6 +569,87 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
     assert probed == [["v"]]
 
 
+async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -> None:
+    """One statement answers the erasure ledger and the sizes of each refusal probe: a
+    row of leg -1 is an erasure, and a row of leg N is a size the N-th probe's scope
+    holds (0 for an anchor). A size that reached no probe would leave the digest match
+    no passage length to look for, and a text that contains a deleted passage would be
+    served."""
+    from server.memory.store import past_time as store
+    from server.memory.store.refusals import read_probe
+
+    rows = [
+        {"probe": -1, "units": -1, "scope_type": "user_id", "scope_value": "bob"},
+        {"probe": 0, "units": 3, "scope_type": "", "scope_value": ""},
+        {"probe": 1, "units": 0, "scope_type": "", "scope_value": ""},
+    ]
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return rows
+
+    probes = [
+        read_probe(("o", "ns", "alice"), ["one text"], erasure_only=False),
+        read_probe(("o", "ns", "-"), ["another text"], erasure_only=True),
+    ]
+    read = await store.ledger_and_sizes("o", "ns", 100, 5, probes, ch=_CH())  # type: ignore[arg-type]
+    assert read == ([("user_id", "bob")], [[3], [0]])
+    assert len(sent) == 1
+    sql, params = sent[0]
+    # Each probe's legs carry its position and bind its own user.
+    assert "toInt32(0) AS probe" in sql and "toInt32(1) AS probe" in sql
+    assert (params["uid_0"], params["uid_1"]) == ("alice", "-")
+
+
+async def test_a_group_beyond_the_folded_statement_is_probed_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The statement that reads the ledger carries the sizes of at most
+    `PROBES_PER_STATEMENT` groups. A read that serves keys of more users probes each
+    further group whole, so its text is matched as the others are."""
+    from server.memory.store import past_time as store
+
+    _stub(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    users = store.PROBES_PER_STATEMENT + 1
+    ids = {f"k{n}": ("a", f"u{n}", "-", f"k{n}") for n in range(users)}
+    last = f"k{users - 1}"
+    probed: list[tuple[Any, list[Any], bool]] = []
+
+    async def _holders(*_a: Any, **_k: Any) -> Any:
+        return ids
+
+    async def _versions(*_a: Any, **_k: Any) -> Any:
+        return {
+            key_id: [_row(version, user_id=key_id[1], memory_key=key, value=f"text of {key}")]
+            for key, key_id in ids.items()
+        }
+
+    async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
+        keys = list(ids.values())
+        return dict.fromkeys(keys, _bounds(version)), dict.fromkeys(keys, _head(version)), None
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        assert [p.key[2] for p in probes] == [f"u{n}" for n in range(store.PROBES_PER_STATEMENT)]
+        return [], [[] for _ in probes]
+
+    async def _whole(_ch: Any, key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        probed.append((key, list(values), erasure_only))
+        return True
+
+    monkeypatch.setattr(past_time.store, "holders_at", _holders)
+    monkeypatch.setattr(past_time.store, "versions_at", _versions)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _whole)
+    read = await past_time.read_keys("o", "ns", ("*", "-", "-"), list(ids), INSTANTS)
+    assert probed == [(("o", "ns", f"u{users - 1}"), [f"text of {last}"], False)]
+    assert read.answers[last].refused is True and read.answers[last].serves_value is False
+    assert [k for k, answer in read.answers.items() if answer.serves_value] == list(ids)[:-1]
+
+
 async def test_the_read_answers_when_every_statement_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

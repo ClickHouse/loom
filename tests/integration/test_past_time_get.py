@@ -697,6 +697,38 @@ async def test_refused_value_withheld(client, me, ch_client) -> None:
     assert (own["value"], own["since"], own["withheld"]) == (secret, "deleted", None)
 
 
+@pytest.mark.parametrize(
+    "passage",
+    [
+        # At most eight tokens: found by its length, at every position of the text.
+        "the vault code is tangerine",
+        # Longer: found through the anchor its deletion recorded.
+        "the spare key to the north gate is kept under the blue planter by the door",
+    ],
+)
+async def test_text_containing_a_deleted_passage_withheld(client, me, passage: str) -> None:
+    """A deleted passage inside a longer text refuses that text at another time. Only
+    the sizes of the refusal scope find it: the text's own hash matches no deletion."""
+    body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
+    passage = f"{passage} {uuid.uuid4().hex[:8]}"
+    text = f"Notes of the handover. {passage}. Nothing else was said."
+    r = await _post(client, "memory.set", {**body, "memory_key": "notes", "value": text})
+    assert r.status_code == 200, r.text
+    version = r.json()["version"]
+    r = await _post(client, "memory.set", {**body, "memory_key": "notes", "value": "replaced"})
+    assert r.status_code == 200, r.text
+    r = await _post(client, "memory.set", {**body, "memory_key": "passage", "value": passage})
+    assert r.status_code == 200, r.text
+    served = await _get(client, me, "notes", version=version)
+    assert served["value"] == text and served["withheld"] is None
+    r = await _post(client, "memory.delete", {**body, "memory_key": "passage"})
+    assert r.status_code == 200 and r.json()["tombstoned"] is True, r.text
+
+    out = await _get(client, me, "notes", version=version)
+    assert (out["found"], out["verdict"], out["withheld"]) == (True, "value", "refused"), out
+    assert out["value"] is None and passage not in str(out)
+
+
 async def test_high_label_is_stricter_of_then_and_now(client, me, ch_client) -> None:
     """A version labelled lower, of a key that is `high` in any version, is served as a
     `high` one: with the audit row, and without its value where the caller asked to
