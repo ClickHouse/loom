@@ -23,6 +23,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
@@ -3114,7 +3115,6 @@ export function AccessTab({
     return manageLine(whoami, !!myGrant, true, repoName);
   };
   const manageReason = manageNeeds();
-  const roleWord = (r: string) => (r === "viewer" ? "reader" : r === "admin" ? "maintainer" : r);
   const active = (grants || []).filter((g) => g.status === "active");
   // Two shapes of "waiting" (namespace.join): no access yet (status pending),
   // or a reader asking to become a maintainer (active + pending_role).
@@ -3210,7 +3210,7 @@ export function AccessTab({
         granted = out.subject; // the handle the server granted, which may differ from what was typed
         if (out.emailed) told = ", and was emailed";
       } else await createGrant(id, s, role);
-      toast(`${granted} is now a ${roleWord(role)}${told}`, "ok");
+      toast(`${granted} is now a ${repoRoleWord(role)}${told}`, "ok");
       setSubject("");
       load();
     } catch (err) {
@@ -3531,7 +3531,7 @@ export function AccessTab({
                   {
                     label: (
                       <Badge
-                        text={`${roleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
+                        text={`${repoRoleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
                         state="neutral"
                         size="sm"
                       />
@@ -3622,6 +3622,7 @@ export function AccessTab({
               version={invited}
               onJoined={() => load()}
               onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
+              roleWord={repoRoleWord}
             />
           )}
         </section>

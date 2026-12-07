@@ -7,7 +7,7 @@ import { toast } from "../components/Toast";
 import { dropInviteLink as drop, keptInviteLink, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
-import { isCollectionName, isReferenceKind, NAMESPACE_NAME } from "../lib/namespace";
+import { isCollectionName, isReferenceKind, NAMESPACE_NAME, repoRoleWord } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
@@ -82,7 +82,7 @@ export function InvitationCard() {
       const onScreen = shown.current?.secret === current.secret;
       drop(current.secret);
       setLink((s) => (s?.secret === current.secret ? null : s));
-      toast(`Joined ${out.namespace} as ${out.role}`, "ok");
+      toast(`Joined ${out.namespace} as ${out.kind === "code" ? repoRoleWord(out.role) : out.role}`, "ok");
       invalidateShared("mine:");
       if (!onScreen) return;
       // A collection, repository or tracker opens where a notice links it; any other becomes the

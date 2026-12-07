@@ -139,6 +139,8 @@ it("takes the link down once its invitation is cancelled from the list", async (
   await waitFor(() => expect(field).toBeEnabled());
   await user.type(field, "pat@example.com{Enter}");
   await screen.findByText(/No account in this org has verified pat@example\.com/);
+  // The open list names the role as the repository does.
+  expect(await screen.findByText(/^reader, by ann, until /)).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Cancel the invitation to pat@example.com" }));
   await waitFor(() => expect(screen.queryByText(/No account in this org has verified/)).toBeNull());
 });

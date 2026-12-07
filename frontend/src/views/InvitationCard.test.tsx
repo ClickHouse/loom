@@ -7,12 +7,17 @@ import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../
 import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
+import { toast } from "../components/Toast";
 import { InvitationCard } from "./InvitationCard";
 
 // An invitation link's secret rides in the fragment; the card moves it into the tab's session
 // and accepts it as the signed-in person.
 
 vi.mock("../api/invites", () => ({ acceptInvite: vi.fn() }));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(async () => []),
@@ -132,6 +137,8 @@ describe("InvitationCard", () => {
     opened();
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
     expect(navigate).toHaveBeenCalledWith("code", { query: { repo: "code-acme-api" } });
+    // A repository names its roles: viewer is reader.
+    expect(toast).toHaveBeenCalledWith("Joined code-acme-api as reader", "ok");
     expect(useStore.getState().identity?.namespace).toBe("home");
     expect(getSavedNamespace()).toBeNull();
     useStore.setState({ navigate: real });

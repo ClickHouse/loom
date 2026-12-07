@@ -70,11 +70,14 @@ export function OpenInvitations({
   version,
   onJoined,
   onClosed,
+  roleWord = (role) => role,
 }: {
   scope: Scope;
   version: number;
   onJoined: () => void;
   onClosed: (inviteId: string) => void;
+  /** A role as the surface names it: a repository's reader and maintainer. */
+  roleWord?: (role: string) => string;
 }) {
   const [read, setRead] = useState<OpenInvite[]>([]);
   // Links closed from here: a read begun before the cancel can still list them, and a closed
@@ -147,7 +150,7 @@ export function OpenInvitations({
                 <span className="text-xs text-text-muted">
                   {r.stopped
                     ? `stopped: made by ${subjectLabel(r.created_by, scope.org)}, and admits nobody now`
-                    : `${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
+                    : `${roleWord(r.role)}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
                 </span>
                 <Button
                   type="secondary"

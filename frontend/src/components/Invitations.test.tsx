@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelInvite, isPersonSpelling, listInvites } from "../api/invites";
 import { ApiError } from "../lib/errors";
+import { repoRoleWord } from "../lib/namespace";
 import { InviteLinks, OpenInvitations } from "./Invitations";
 import { toast } from "./Toast";
 
@@ -69,6 +70,20 @@ describe("OpenInvitations", () => {
     );
     expect(await screen.findByText("stopped: made by ann, and admits nobody now")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" })).toBeEnabled();
+  });
+
+  it("names a role as its surface does", async () => {
+    vi.mocked(listInvites).mockResolvedValue({ rows: [{ ...open, role: "admin" }], truncated: false });
+    render(
+      <OpenInvitations
+        onClosed={() => {}}
+        scope={{ org: "dev", namespace: "code-app" }}
+        version={0}
+        onJoined={() => {}}
+        roleWord={repoRoleWord}
+      />,
+    );
+    expect(await screen.findByText(/^maintainer, by ann, until /)).toBeInTheDocument();
   });
 
   it("lists the open invitations and cancels one", async () => {

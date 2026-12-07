@@ -118,6 +118,8 @@ describe("MembersDialog invites a person", () => {
     // The region is there, empty, before the first link, so the first is announced too.
     const region = await screen.findByRole("status", { name: "Invitation links" });
     expect(region).toBeEmptyDOMElement();
+    // Not atomic: an added link is read alone, not every link again.
+    expect(region).toHaveAttribute("aria-atomic", "false");
     await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
     const field = await screen.findByRole("textbox", { name: /member to add/ });
     await user.type(field, "pat@example.com{Enter}");

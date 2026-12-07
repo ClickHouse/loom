@@ -27,7 +27,7 @@ import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, repoRoleWord } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
@@ -536,6 +536,7 @@ export function MembersDialog({
             version={invited}
             onJoined={load}
             onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
+            roleWord={isCode ? repoRoleWord : undefined}
           />
         )}
         {pendingRows.length > 0 && (
