@@ -484,3 +484,30 @@ def test_the_converter_accepts_what_the_protobuf_parser_accepts(tmp_path: Path, 
     _pb().Index.FromString(raw)
     proc = _convert_raw(tmp_path, raw)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_a_string_that_is_not_utf8_is_read_and_the_rest_converted(tmp_path: Path) -> None:
+    # scip-typescript can write such a string; python-protobuf refuses the whole document
+    pb = _pb()
+    index = pb.Index.FromString(_index(tmp_path).read_bytes())
+    info = index.documents[1].symbols.add()
+    info.symbol = _fn("f", "aa")
+    info.documentation.append("note-ZZZ")
+    raw = index.SerializeToString().replace(b"note-ZZZ", b"note-\xed\xa0\x80")
+    with pytest.raises(DecodeError):
+        pb.Index.FromString(raw)  # a lone surrogate, as a JavaScript string can hold
+    bad = tmp_path / "bad.scip"
+    bad.write_bytes(raw)
+    out = tmp_path / "delta.json"
+    proc = subprocess.run(
+        [sys.executable, str(_CONVERTER), "--index", str(bad), "--commit", "h" * 40]
+        + ["--source-root", "", "--full", "--dry-run", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "src/a.cpp: read bytes that are not UTF-8" in proc.stderr
+    delta = json.loads(out.read_text())
+    assert _names(delta) == {"src/a.cpp": ["DB::f", "DB::g"], "src/b.cpp": ["DB::h"]}
+    assert _calls(delta) == {("src/a.cpp", "DB::g", "DB::f", 4), ("src/b.cpp", "DB::h", "DB::f", 2)}

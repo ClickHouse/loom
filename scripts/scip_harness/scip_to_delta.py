@@ -750,8 +750,7 @@ def _ctor_overloads(records, scip_pb2) -> dict[str, list[str]]:
     for field, payload in records:
         if field != 2:
             continue
-        doc = scip_pb2.Document()
-        doc.ParseFromString(payload)
+        doc = _document(payload, scip_pb2)
         for occ in doc.occurrences:
             parsed = _parse_symbol(occ.symbol)
             if parsed is None or parsed[1] != "function" or not _is_ctor_qname(parsed[0]):
@@ -950,9 +949,83 @@ def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered:
             keyed.sort(key=lambda kp: kp[0])
         records = (payload for _path, payload in keyed)
     for payload in records:
-        doc = scip_pb2.Document()
+        yield _document(payload, scip_pb2)
+
+
+def _document(payload: bytes, scip_pb2):
+    """The scip.Document of a serialized record. python-protobuf refuses a string field
+    that is not UTF-8 (`String field had bad UTF-8`), and scip-typescript can write one,
+    so such a record is parsed again with each of those bytes read as `?`."""
+    from google.protobuf.message import DecodeError
+
+    doc = scip_pb2.Document()
+    try:
         doc.ParseFromString(payload)
-        yield doc
+    except DecodeError:
+        doc.ParseFromString(_utf8_strings(payload, doc.DESCRIPTOR))
+        print(
+            f"scip_to_delta: {_document_path(payload)}: read bytes that are not UTF-8 "
+            "in its strings as '?'",
+            file=sys.stderr,
+        )
+    return doc
+
+
+# A byte `surrogateescape` could not decode as UTF-8.
+_UNDECODED_BYTE_RE = re.compile("[\udc80-\udcff]")
+
+
+def _utf8_strings(payload: bytes, descriptor) -> bytes:
+    """`payload`, a message of `descriptor`, with each byte that is not UTF-8 inside its
+    string fields, and those of the messages it holds, made `?`. One byte for one keeps
+    every length in the message as it was. A record the walk cannot read is returned as
+    it is, for the parser to refuse."""
+    out = bytearray(payload)
+    try:
+        _repair_strings(out, 0, len(out), descriptor)
+    except IndexError:
+        return payload
+    return bytes(out)
+
+
+def _repair_strings(buf: bytearray, pos: int, end: int, descriptor) -> None:
+    """Make `?` each byte that is not UTF-8 in the string fields of the message of
+    `descriptor` that `buf[pos:end]` holds, recursing into its message fields."""
+    from google.protobuf.descriptor import FieldDescriptor
+
+    while pos < end:
+        tag, pos = _varint_at(buf, pos)
+        wire = tag & 7
+        if wire == 0:
+            pos = _varint_at(buf, pos)[1]
+        elif wire in (1, 5):
+            pos += 8 if wire == 1 else 4
+        elif wire == 2:
+            length, pos = _varint_at(buf, pos)
+            stop = pos + length
+            if stop > end:
+                raise IndexError(stop)
+            field = descriptor.fields_by_number.get(tag >> 3)
+            if field is not None and field.type == FieldDescriptor.TYPE_STRING:
+                text = bytes(buf[pos:stop]).decode("utf-8", "surrogateescape")
+                buf[pos:stop] = _UNDECODED_BYTE_RE.sub("?", text).encode()
+            elif field is not None and field.type == FieldDescriptor.TYPE_MESSAGE:
+                _repair_strings(buf, pos, stop, field.message_type)
+            pos = stop
+        else:
+            raise IndexError(pos)  # a group: no scip message holds one
+
+
+def _varint_at(buf: bytearray, pos: int) -> tuple[int, int]:
+    """(value, position after it) of the varint at `pos`; IndexError past the end."""
+    value = shift = 0
+    while True:
+        b = buf[pos]
+        value |= (b & 0x7F) << shift
+        pos += 1
+        if not b & 0x80:
+            return value, pos
+        shift += 7
 
 
 _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
