@@ -16,6 +16,7 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _Bu
 from server.memory.app import graph_holders, projections, set_entities
 from server.memory.app.edge_repair import end_overtaken_edges
 from server.memory.app.projection_errors import (
+    EDGES_LINKED_PAIRS,
     bulk_projection_payload,
     record_input_projection_failure,
 )
@@ -479,6 +480,7 @@ async def project_revised_edges(
     ch: Any,
     entities: Sequence[str] | None = None,
     declared: bool = False,
+    same_value: bool = False,
 ) -> None:
     """The co-occurrence edges a revision's new `value` names, linked to its `row` (the
     `loom.memory` row holding it), as `memory.set` projects them: the pairs of
@@ -487,9 +489,12 @@ async def project_revised_edges(
     before the close of what the revision dropped, so an edge its new value still names
     stays open. A row that holds no edge (`holds_edges`: retired, ended, ...) projects
     none. A 'high' row's value is never mined: it projects the pairs of the list it has,
-    fenced as `memory.set` fences them (`edge_holder_sql`). Fail-open: a failed write
-    is recorded for the projection repair to replay, but for a 'high' row, whose content
-    no failure payload names."""
+    fenced as `memory.set` fences them (`edge_holder_sql`). A revision of the
+    `same_value` the row held projects only the pairs the row does not link at that
+    value yet: a pair it links keeps its links, its weight and its edge as it is, open
+    or ended, as a `memory.set` of an unchanged value leaves them. Fail-open: a failed
+    write is recorded for the projection repair to replay without the pairs read as
+    linked, but for a 'high' row, whose content no failure payload names."""
     high = row.get("sensitivity") == "high"
     if not graph_holders.holds_edges(row) or (high and entities is None):
         return
@@ -502,8 +507,20 @@ async def project_revised_edges(
     write, results = projections.as_bulk_write(row, value, [])
     entry = write.entries[0].model_copy(update={"entities": ents})
     write = write.model_copy(update={"entries": [entry]})
+    version = (results[0].memory_id, entry.memory_key, projections.value_sha256(entry))
+    linked: list[tuple[str, str]] = []
     try:
-        await projections.write_entity_edges(write, results, ch=ch, wait_visible=True)
+        if same_value:
+            linked = await edge_row_links.pairs_at(
+                ch,
+                org=write.org,
+                namespace=write.namespace,
+                memory_id=version[0],
+                content_sha256=version[2],
+            )
+        await projections.write_entity_edges(
+            write, results, ch=ch, wait_visible=True, linked=set(linked)
+        )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         if high:
             log.warning("%s: edges projection of a high row failed (non-fatal): %s", op, e)
@@ -514,12 +531,14 @@ async def project_revised_edges(
             projection="entity_edges",
             error=e,
             memory_keys=[results[0].memory_key],
-            payload=bulk_projection_payload(write, results, error=e),
+            payload={
+                **bulk_projection_payload(write, results, error=e),
+                EDGES_LINKED_PAIRS: [list(pair) for pair in linked],
+            },
             source_operation=op,
             source_resource_id=f"{op}:{results[0].memory_id}",
         )
         return
-    version = (results[0].memory_id, entry.memory_key, projections.value_sha256(entry))
     await end_overtaken_edges(
         write,
         [version],

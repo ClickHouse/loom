@@ -101,6 +101,9 @@ the list, and its pairs are linked to the new value.
 - Fewer than two entities make no pair.
 - A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
   at that value to every pair the list does not make. An edge that no other row names ends with its link.
+- Such a revision adds no weight to a pair the row already links at that value: it observes only the pairs the list
+  adds, once each. A pair the row links whose edge has ended stays ended, as after a `memory.set` of an unchanged
+  value.
 - A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
   never mines its text. Sending none, it keeps its whole list: its text is not read for names.
 

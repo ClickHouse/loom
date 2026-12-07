@@ -8,12 +8,14 @@ from typing import Any
 import pytest
 from loom import Agent
 
+from server.core.hashing import sha256_value
 from server.memory.api.models_crud import (
     MemorySetInput,
     MemoryUpdateByIdInput,
     MemoryUpdateInput,
 )
 from server.memory.app import edge_links, projections
+from server.memory.app.projection_errors import EDGES_LINKED_PAIRS
 from server.memory.app.set_entities import (
     declared_entities,
     revision_entities,
@@ -150,12 +152,23 @@ def fenced() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def projected(monkeypatch: pytest.MonkeyPatch, fenced: list[dict[str, Any]]) -> list[list[str]]:
+def skipped() -> list[set[tuple[str, str]]]:
+    """The pairs each edge write was told the row links already."""
+    return []
+
+
+@pytest.fixture
+def projected(
+    monkeypatch: pytest.MonkeyPatch,
+    fenced: list[dict[str, Any]],
+    skipped: list[set[tuple[str, str]]],
+) -> list[list[str]]:
     """The entity lists `project_revised_edges` hands to the edge writer."""
     seen: list[list[str]] = []
 
-    async def write(input: Any, results: Any, **_: Any) -> None:
+    async def write(input: Any, results: Any, **kw: Any) -> None:
         seen.append(list(input.entries[0].entities))
+        skipped.append(set(kw["linked"]))
 
     async def none_overtaken(*_: Any, **kw: Any) -> None:
         fenced.append(kw)
@@ -223,12 +236,132 @@ async def test_fewer_than_two_entities_make_no_pair_and_no_mining(
     assert projected == []
 
 
-async def test_a_revision_with_no_list_is_mined(projected: list[list[str]]) -> None:
+async def test_a_revision_with_no_list_is_mined(
+    projected: list[list[str]], skipped: list[set[tuple[str, str]]]
+) -> None:
     await edge_links.project_revised_edges(
         _row(), "Orion ships with Vega", op="memory.update", ch=None
     )
     assert len(projected) == 1
     assert {"orion", "vega"} <= set(projected[0])
+    # A new value links nothing yet: every pair is observed, and no link is read
+    # (`ch` is None).
+    assert skipped == [set()]
+
+
+@pytest.fixture
+def links_read(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The keyword arguments of each read of a row's links; it finds `orion`-`vega`."""
+    reads: list[dict[str, Any]] = []
+
+    async def pairs_at(ch: Any, **kw: Any) -> list[tuple[str, str]]:
+        reads.append(kw)
+        return [("orion", "vega")]
+
+    monkeypatch.setattr(edge_links.edge_row_links, "pairs_at", pairs_at)
+    return reads
+
+
+async def test_entities_sent_for_the_value_a_row_holds_skip_the_pairs_it_links(
+    projected: list[list[str]],
+    skipped: list[set[tuple[str, str]]],
+    links_read: list[dict[str, Any]],
+) -> None:
+    """Without the links, the writer observes `orion`-`vega` again and raises its weight."""
+    value = "Orion ships with Vega and Lyra"
+    await edge_links.project_revised_edges(
+        _row(),
+        value,
+        op="memory.update",
+        ch=None,
+        entities=["Orion", "Vega", "Lyra"],
+        declared=True,
+        same_value=True,
+    )
+    assert projected == [["orion", "vega", "lyra"]]
+    assert skipped == [{("orion", "vega")}]
+    # One keyed read, of the links at the value the row holds.
+    assert links_read == [
+        {
+            "org": "o",
+            "namespace": "n",
+            "memory_id": _row()["memory_id"],
+            "content_sha256": sha256_value(value),
+        }
+    ]
+
+
+async def test_a_failed_projection_for_the_same_value_records_the_pairs_it_skipped(
+    monkeypatch: pytest.MonkeyPatch, links_read: list[dict[str, Any]]
+) -> None:
+    """A replay of the whole list would observe the linked pair the write left alone."""
+    recorded: list[dict[str, Any]] = []
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise RuntimeError("insert refused")
+
+    async def record(write: Any, **kw: Any) -> None:
+        recorded.append(kw["payload"])
+
+    monkeypatch.setattr(projections, "write_entity_edges", down)
+    monkeypatch.setattr(edge_links, "record_input_projection_failure", record)
+    await edge_links.project_revised_edges(
+        _row(),
+        "Orion ships with Vega and Lyra",
+        op="memory.update",
+        ch=None,
+        entities=["Orion", "Vega", "Lyra"],
+        declared=True,
+        same_value=True,
+    )
+    (payload,) = recorded
+    assert payload[EDGES_LINKED_PAIRS] == [["orion", "vega"]]
+    assert payload["entries"][0]["entities"] == ["orion", "vega", "lyra"]
+
+
+class _Inserts:
+    """A ClickHouse that records what is inserted and resolves no entity."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+
+    async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+        return []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        self.rows.setdefault(table, []).extend(rows)
+
+    def pairs(self, table: str) -> list[tuple[str, str]]:
+        return [(r["entity_a"], r["entity_b"]) for r in self.rows.get(table, [])]
+
+
+async def _edges_written(names: list[str], linked: set[tuple[str, str]]) -> _Inserts:
+    write, results = projections.as_bulk_write(_row(), "v", [])
+    entry = write.entries[0].model_copy(update={"entities": names})
+    ch = _Inserts()
+    await projections.write_entity_edges(
+        write.model_copy(update={"entries": [entry]}), results, ch=ch, entity_map={}, linked=linked
+    )
+    return ch
+
+
+async def test_a_pair_the_row_links_gets_no_observation_key_link_or_row_link() -> None:
+    ch = await _edges_written(["orion", "vega", "lyra"], {("orion", "vega")})
+    for table in ("loom.entity_edges", "loom.entity_edge_memories", "loom.entity_edge_rows"):
+        assert sorted(ch.pairs(table)) == [("lyra", "orion"), ("lyra", "vega")]
+
+
+async def test_a_linked_pair_counts_toward_the_most_pairs_a_row_makes() -> None:
+    """Fifteen names make 105 pairs, five over the cap. A writer that skips the linked
+    pairs before it counts them links those five when the list is sent again."""
+    names = [f"star{n:02d}" for n in range(15)]
+    capped = (await _edges_written(names, set())).pairs("loom.entity_edges")
+    assert len(capped) == 100
+
+    again = await _edges_written(names, set(capped[:40]))
+
+    assert again.pairs("loom.entity_edges") == capped[40:]
+    assert not (await _edges_written(names, set(capped))).rows
 
 
 class _CaptureTransport:

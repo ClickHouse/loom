@@ -489,13 +489,21 @@ async def _revised_edges(
 ) -> None:
     """The edges of a revision's new value: the pairs of its `entities` (the list it
     `declared`, or the row's that the value still names) and, unless it declared them,
-    of the names mined from the value. A 'high' row keeps only its declared entities'
-    edges, so what any value's text gave the graph goes, after the response; so do the
-    links of an unchanged value to the pairs the entities declared for it do not make."""
+    of the names mined from the value. An unchanged value is observed once: entities
+    sent for it add only the pairs the row does not link at it yet. A 'high' row keeps
+    only its declared entities' edges, so what any value's text gave the graph goes,
+    after the response; so do the links of an unchanged value to the pairs the entities
+    declared for it do not make."""
     revalued = new_sha != existing.content_sha256
     if revalued or entities is not None:
         await project_revised_edges(
-            memory_row, new_value, op=op, ch=ch, entities=entities, declared=declared
+            memory_row,
+            new_value,
+            op=op,
+            ch=ch,
+            entities=entities,
+            declared=declared,
+            same_value=not revalued,
         )
     scope = ProjectionScope(
         org=existing.org,

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -150,6 +150,7 @@ async def write_entity_edges(
     entity_map: dict[str, str] | None = None,
     wait_visible: bool = True,
     dedup_token: str = "",
+    linked: Collection[tuple[str, str]] = (),
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
     (`entity_edge_rows`) of an entry whose result names its row.
@@ -160,7 +161,9 @@ async def write_entity_edges(
     Fail-open. `wait_visible` (the default) acks only once the async-insert
     buffer has flushed, so the rows are readable before the graph write mark
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
-    triples, awaited beside its edges, wait already.
+    triples, awaited beside its edges, wait already. `linked`: the pairs the
+    one entry's row already links at its value. They count toward the cap and
+    get no row: a second observation would add to their weight.
     """
     now = naive_utc_now()
     edges: list[dict[str, Any]] = []
@@ -198,6 +201,9 @@ async def write_entity_edges(
                 if pair_count >= _MAX_PAIRS_PER_MEMORY:
                     break
                 a, b = ents[i], ents[i + offset]  # sorted, so a <= b
+                pair_count += 1
+                if (a, b) in linked:
+                    continue
                 edges.append(
                     entity_edge_row(
                         input.org,
@@ -223,7 +229,6 @@ async def write_entity_edges(
                     edge_rows.append(
                         edge_row_link(input, result.memory_id, value_sha256(entry), (a, b))
                     )
-                pair_count += 1
 
     if not edges:
         return

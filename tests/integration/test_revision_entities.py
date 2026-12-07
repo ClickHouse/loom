@@ -60,6 +60,17 @@ async def _links(ch: Any, org: str, memory_id: str, sha: str) -> set[tuple[str, 
     )
 
 
+async def _weights(ch: Any, org: str) -> dict[tuple[str, str], int]:
+    """Each pair's weight as the graph reads sum it: one per observation written."""
+    rows = await ch.query_all(
+        "SELECT entity_a, entity_b, sum(co_occur) AS weight FROM loom.entity_edges"
+        " WHERE org = {org:String} AND namespace = {ns:String} GROUP BY entity_a, entity_b"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS},
+    )
+    return {(str(r["entity_a"]), str(r["entity_b"])): int(r["weight"]) for r in rows}
+
+
 async def _written(
     ch: Any, org: str, value: str, entities: list[str], user_id: str = "u1", **fields: Any
 ) -> str:
@@ -220,6 +231,57 @@ async def test_redeclaring_entities_for_the_same_value_removes_the_pairs_no_long
     assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
     # No other row names `lyra`, so its two edges ended with their links.
     assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
+
+
+async def test_declaring_the_same_entities_again_for_the_same_value_adds_no_weight(ch, org) -> None:
+    """A declaration that writes an observation for a pair its row already links at the
+    value raises that pair's weight by one each time the same list is sent."""
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega", "Lyra"])
+    first = await _head(ch, org, memory_id)
+    once = dict.fromkeys(_pairs("orion", "vega", "lyra"), 1)
+    assert await _weights(ch, org) == once
+
+    for _ in range(3):
+        await _revised(org, memory_id, entities=["Orion", "Vega", "Lyra"])
+
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == first["sha"]
+    assert head["entities"] == ["orion", "vega", "lyra"]
+    assert await _weights(ch, org) == once
+    assert await _links(ch, org, memory_id, head["sha"]) == set(once)
+    assert await _open_edge_pairs(ch, org) == set(once)
+
+
+async def test_declaring_one_more_entity_for_the_same_value_weighs_only_its_pairs(ch, org) -> None:
+    """A declaration that projects its whole list counts the pair of `orion` and `vega`,
+    which the row linked already, a second time."""
+    memory_id = await _written(ch, org, "Orion ships with Vega and Lyra", ["Orion", "Vega"])
+    assert await _weights(ch, org) == {("orion", "vega"): 1}
+
+    await _revised(org, memory_id, entities=["Orion", "Vega", "Lyra"])
+
+    once = dict.fromkeys(_pairs("orion", "vega", "lyra"), 1)
+    assert await _weights(ch, org) == once
+    head = await _head(ch, org, memory_id)
+    assert await _links(ch, org, memory_id, head["sha"]) == set(once)
+    assert await _open_edge_pairs(ch, org) == set(once)
+
+
+async def test_a_revision_that_changes_the_value_weighs_every_pair_of_its_list(ch, org) -> None:
+    """A new value is a new observation of every pair it names: one that skips the pairs
+    its row linked at the replaced value leaves the new value with no link to them."""
+    memory_id = await _written(ch, org, "Orion ships with Vega", ["Orion", "Vega"])
+
+    out = await _revised(
+        org, memory_id, value="Orion ships with Vega and Lyra", entities=["Orion", "Vega", "Lyra"]
+    )
+
+    assert await _weights(ch, org) == {
+        ("orion", "vega"): 2,
+        ("lyra", "orion"): 1,
+        ("lyra", "vega"): 1,
+    }
+    assert await _links(ch, org, memory_id, out.content_sha256) == _pairs("orion", "vega", "lyra")
 
 
 @pytest.mark.parametrize("entities", [[], ["Orion"]])
