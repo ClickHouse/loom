@@ -362,7 +362,6 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
     ):
         # The normal write created the pair before the judge ran. It still needs the
         # hash-bound resolver audit so bulk acceptance can consume this suggestion.
-        await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
         return True
     landed = await mark_peers_conflicted(
         org=org,
@@ -374,9 +373,6 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
     )
     if landed != "conflict":
         return False
-    # The pair is judged: the peer's flag is not an unjudged one to re-check, the other
-    # way round, next pass. A peer still owed its own turn keeps its mark.
-    await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
     return True
 
 
@@ -681,7 +677,7 @@ async def _audit(
     the verdicts, never the text."""
     from server.observability import audit
 
-    await audit.emit(
+    await audit.emit_strict(
         AUDIT_EVENT,
         org=org,
         namespace=namespace,
@@ -1026,7 +1022,16 @@ async def _act_on_verdicts(
         except Exception as e:  # noqa: BLE001 — the pairs' own failure is raised below
             log.warning("conflict_resolver: audit after a failed pair not written: %s", e)
         raise
-    await _audit_unless_erasing(org, namespace, row, acted, model)
+    if acted and await queue.under_erasure(org):
+        return
+    if acted:
+        await _audit(org, namespace, row, acted, model)
+    # Only suppress the peer's reverse judgement after the suggestion is durable.
+    for pair in acted:
+        if pair.get("action") == cr.FLAG:
+            peer = await _head(org, namespace, str(pair["peer_id"]))
+            if peer is not None and str(peer.content_sha256 or "") == pair["peer_sha256"]:
+                await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
 
 
 async def _audit_unless_erasing(

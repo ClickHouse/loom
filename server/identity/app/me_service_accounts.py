@@ -439,13 +439,12 @@ async def _create_token(
     async with namespace_claim, service_account_change(org, name):
         if capture_origin:
             from server.core.ch import get_client
+            from server.identity.store import namespaces as namespaces_repo
             from server.memory.app.provenance import require_capture_resolver_support
-            from server.memory.store import conflicts as conflicts_repo
 
             await require_capture_resolver_support()
-            ns_settings = await conflicts_repo.namespace_write_row(
-                org, explicit_names[0], ch=get_client()
-            )
+            ns_settings = await namespaces_repo.fetch_row(org, explicit_names[0], ch=get_client())
+            ns_settings = ns_settings or {}
             if (
                 str(ns_settings.get("default_conflict_policy") or "auto_reinforce")
                 != "manual_review"

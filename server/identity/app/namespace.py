@@ -463,9 +463,8 @@ async def handle_namespace_register(
         row = registry_row(input, existing, now)
         if row["default_conflict_policy"] != "manual_review":
             from server.identity.store import service_accounts as service_accounts_repo
-            from server.memory.store import conflicts as conflicts_repo
 
-            has_rows = await conflicts_repo.has_live_captured_rows(
+            has_rows = await namespaces_repo.has_live_captured_rows(
                 input.org, input.namespace, ch=ch
             )
             has_credentials = await service_accounts_repo.has_captured_credentials(

@@ -1486,6 +1486,7 @@ export function readStdinText() {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      process.stdin.pause();
       resolve(raw);
     };
     try {

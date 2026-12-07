@@ -22,7 +22,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
 
 
@@ -704,11 +704,16 @@ async def _live_chunk_counts(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
-          AND {LIVE_CHUNK_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
         GROUP BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "keys": keys, "n": len(keys)},
+        params={
+            "org": org,
+            "keys": keys,
+            "nss": sorted({namespace for namespace, _ in keys}),
+            "n": len(keys),
+        },
     )
     return {(r["namespace"], r["source_uri"]): int(r["chunk_count"]) for r in rows}
 

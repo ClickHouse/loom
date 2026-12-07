@@ -13,6 +13,21 @@ from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
 
 
+async def has_live_captured_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether live captured rows require the rollback policy fence."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT count() AS n FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND capture_origin IN ('claude-code', 'codex') AND tombstoned_at IS NULL
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return bool(row and int(row.get("n") or 0))
+
+
 async def fetch_row(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:

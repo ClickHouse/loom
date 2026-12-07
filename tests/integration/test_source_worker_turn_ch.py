@@ -858,11 +858,11 @@ def test_a_retired_copy_is_absent_from_every_read(
 
 def _live_chunk_versions(ch_client: Any, org: str, uri: str) -> list[int]:
     """The document versions whose chunks at `uri` a search still reads."""
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     rows = ch_client.query(
         "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
-        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {LIVE_CHUNK_SQL} "
+        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {live_chunk_sql(namespace='ns')} "
         "ORDER BY doc_version",
         parameters={"org": org, "ns": HOME, "uri": uri},
     ).result_rows

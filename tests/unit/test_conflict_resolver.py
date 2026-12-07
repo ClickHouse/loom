@@ -1320,18 +1320,11 @@ async def test_a_flag_already_raised_is_not_written_again(monkeypatch) -> None:
     a = _mem("m1", status="conflicted", conflict_with=["m2"])
     b = _mem("m2", org="o", status="conflicted", conflict_with=["m1"], session_id="s3")
     assert await resolver._flag("o", a, b) is True and called == []
-    assert stamped == [resolver._queue_key("o", b)]
-    assert stamp_kw == [{"keep_owed": True}]
-    stamped.clear()
-    stamp_kw.clear()
+    assert stamped == []
     peer = _mem("m2", org="o", session_id="s2", content_sha256="sha-m2", version=7)
     assert await resolver._flag("o", _mem("m1"), peer) is True
     assert called[0]["expected_sha256"] == "sha-new", "only the judged write is flagged"
-    # The peer's side of the pair is judged too: its flag is not re-checked reversed.
-    assert [(q["session_id"], q["content_sha256"], q["version"]) for q in stamped] == [
-        ("s2", "sha-m2", 7)
-    ]
-    assert stamp_kw == [{"keep_owed": True}], "unless the peer is owed its own turn"
+    assert stamped == [] and stamp_kw == []
 
 
 async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_with_none(
@@ -2609,7 +2602,7 @@ async def test_the_audit_row_names_the_prompt_version(monkeypatch) -> None:
     async def emit(event: str, **kw: Any) -> None:
         emitted.append(kw["subject"])
 
-    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(audit, "emit_strict", emit)
     await resolver._audit("o", "ns", _mem(), [{"action": cr.FLAG}], "gpt-6.1")
     assert emitted[0]["prompt_version"] == cr.PROMPT_VERSION == "v3"
 
