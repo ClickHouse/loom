@@ -699,6 +699,23 @@ end
     ]
 
 
+def test_a_local_named_new_is_read_not_constructed() -> None:
+    src = b"""class Cart
+  def self.build(new)
+    new
+  end
+
+  def self.make
+    new = 1
+    new
+    new(2)
+  end
+end
+"""
+    sites = reference_sites(parse_ruby("cart.rb", src))
+    assert [(line, n, k) for line, n, k in sites] == [(9, "Cart", "new")]
+
+
 def test_call_sites_bind_same_file_first_then_repository_unique() -> None:
     cart = parse_ruby("shop/cart.rb", CART)
     payment = parse_ruby("shop/payment.rb", PAYMENT)

@@ -493,7 +493,8 @@ class _Sites:
 
     def __init__(self, pf: ParsedFile) -> None:
         self.source = pf.source
-        self.found: list[tuple[int, str, str, int]] = []  # line, name, kind, scope node id
+        # line, name, kind, scope node id, the local name that hides the site
+        self.found: list[tuple[int, str, str, int, str]] = []
         self.locals: dict[int, set[str]] = {}
         self.parent: dict[int, int] = {}  # a block's or rescue clause's enclosing scope
         self.clauses: dict[int, int] = {}  # rescue scope: its line; only its variable is its own
@@ -510,8 +511,8 @@ class _Sites:
                 stack.append((child, node.type, self.outer.get(child.id, scope), owner))
         return [
             (line, name, kind)
-            for line, name, kind, scope in self.found
-            if kind != SITE_BARE or not self._local(scope, name, line)
+            for line, name, kind, scope, hide in self.found
+            if not hide or not self._local(scope, hide, line)
         ]
 
     def _local(self, scope: int | None, name: str, line: int) -> bool:
@@ -535,8 +536,8 @@ class _Sites:
     def _home(self, scope: int) -> set[str]:
         return self.locals.setdefault(self._home_scope(scope), set())
 
-    def _add(self, line: int, name: str, kind: str, scope: int) -> None:
-        self.found.append((line, name, kind, scope))
+    def _add(self, line: int, name: str, kind: str, scope: int, hide: str = "") -> None:
+        self.found.append((line, name, kind, scope, hide or (name if kind == SITE_BARE else "")))
 
     def _visit(self, node: Any, parent_type: str, scope: int, owner: str) -> tuple[int, str]:
         t = node.type
@@ -674,7 +675,7 @@ class _Sites:
         line = node.start_point[0] + 1
         if name == "new":
             if owner:
-                self._add(line, owner, SITE_NEW, scope)
+                self._add(line, owner, SITE_NEW, scope, "new")  # unless `new` is a local
         else:
             self._add(line, name, SITE_BARE, scope)
 
