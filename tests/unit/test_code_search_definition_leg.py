@@ -1240,7 +1240,7 @@ def test_a_long_report_places_no_class_for_a_name_written_without_an_owner() -> 
         return _framed_leg(repo, text, long_report=long_report)[0]  # type: ignore[arg-type]
 
     report = "Writing a `Dataset` with a string variable fails in encode_variable()."
-    # the report names the class as a noun: the function named after it takes the place
+    # the report names the class as a noun: the function it names next takes the place
     assert served(report) == ["pkg.backends.store::encode_variable"]
     # as it does when the report only constructs the class in a pasted block
     pasted = "```python\nds = Dataset()\n```\nThat fails in encode_variable()."
@@ -1556,8 +1556,13 @@ def test_a_literal_held_by_too_many_functions_is_dropped() -> None:
 class _Literal(_Defined):
     """The leg's reads over definitions and the functions that hold a literal."""
 
-    def __init__(self, held: list[dict[str, Any]], *definitions: tuple[str, str]) -> None:
-        super().__init__(*definitions)
+    def __init__(
+        self,
+        held: list[dict[str, Any]],
+        *definitions: tuple[str, str],
+        kinds: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(*definitions, kinds=kinds)
         self.held = held
         self.read: dict[str, Any] = {}
 
@@ -1647,6 +1652,28 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
     assert _framed_leg(_NoLiterals(emits, *named), report) == (  # type: ignore[arg-type]
         ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
         {"named_definitions": 2, "definition_leg_failed": 1},
+    )
+
+
+def test_a_literal_takes_the_place_a_class_leaves_in_a_long_report() -> None:
+    emits = [
+        _held("quota-exceeded", "pkg/api.py", "pkg.api::send", 12),
+        _held("quota-exceeded", "pkg/limits.py", "pkg.limits::check", 3),
+        _held("quota-exceeded", "pkg/retry.py", "pkg.retry::backoff", 40),
+    ]
+    repo = _Literal(
+        emits, ("pkg/quota.py", "pkg.quota::Quota"), kinds={"pkg.quota::Quota": "class"}
+    )
+    report = "A `Quota` with no interval raises `quota-exceeded` under the limit."
+    # the class takes a place, and the third function that holds the literal none
+    assert _framed_leg(repo, report) == (  # type: ignore[arg-type]
+        ["pkg.quota::Quota", "pkg.api::send", "pkg.limits::check"],
+        {"named_definitions": 1, "literal_definitions": 2},
+    )
+    # a long report places no class: the place it leaves goes to that function
+    assert _framed_leg(repo, report, long_report=True) == (  # type: ignore[arg-type]
+        ["pkg.api::send", "pkg.limits::check", "pkg.retry::backoff"],
+        {"literal_definitions": 3},
     )
 
 

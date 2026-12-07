@@ -6,11 +6,11 @@ owner, then the first other name. Last come the functions that hold a literal th
 text marks as code and no identifier rule reads, the id of a message or the name of
 an option, read from chunk content: the tokenizer splits such a literal into its
 words, and a table that declares it outscores the function that emits or reads it.
-A name the text only calls in a fenced Python block
-names no method of a Python file. The lexical leg scores a chunk that defines a name
-like any chunk that calls it. A caller that searches with the opening of a longer
-text hands the leg the whole text (`report`); when that text is a bug report, a name
-it writes without an owner places no class."""
+A name the text only calls in a fenced Python block names no method of a Python file.
+The lexical leg scores a chunk that defines a name like any chunk that calls it. A
+caller that searches with the opening of a longer text hands the leg the whole text
+(`report`); when that text is a bug report, a name it writes without an owner places
+no class."""
 
 from __future__ import annotations
 
@@ -58,11 +58,11 @@ _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # The symbol kinds a long report names as nouns (`a Dataset with a variable of type
 # ...`): measured on Python classes, and a struct is the class of a language that has
-# one, as a Java record is a class of fields. The schema parsers write their record
-# types as a struct too: a proto message, a Thrift struct, union or exception, a GraphQL
-# object or input type, a FlatBuffers table. The other kinds chunked as a skeleton (a
-# constant, a macro, an interface, a trait, an enum, a type alias, a module, a Prisma
-# model) are placed like any definition.
+# one, as a Java record is a class of fields. The schema parsers write a struct symbol
+# too, for a proto message, a Thrift struct, union or exception, a GraphQL object or
+# input type and a FlatBuffers table or struct. The other kinds chunked as a skeleton,
+# such as a constant, a macro, an interface, a trait, an enum, a type alias, a module or
+# a Prisma model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function

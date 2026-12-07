@@ -967,39 +967,50 @@ counts the prose: `query_trimmed_tokens_in`, and `tokens_in` in the
 `query_trimmed(...)` fragment of `score_explanation`, are the prose's lexemes.
 
 A bug report names a class as a noun (`a Dataset with ...`), and the skeleton of a class
-does not say where the fault is. When a request sends as `report` a text that pastes a
-block (a fenced block, a `{{{ }}}` block, a `<details>` block or an HTML comment, opened
-at the start of a line) beside a query past the cap, a class, a struct or a Java record
-the text writes without an owner, in its prose or in a pasted call, takes no definition
-place. A struct is also what the schema parsers index as one: a proto message, a Thrift
-struct, union or exception, a GraphQL object or input type, a FlatBuffers table. A
-member function that has the name of its type takes no place either, in any language:
-the constructor of a C++ or Java class (`Quota::Quota`), and a Go method named after its
-struct (`func (l *Limiter) Limiter()`). This holds under every kind prior, `flat`
-included, and whether or not the prose is searched. A class spelled with an owner is
-placed when the owner is what its qualified name holds before the class
-(`pkg.quota::QuotaCache`): the stem of the defining file in a language that names a
-definition by its file (`quota.QuotaCache` in Python), an outer class or a namespace. A
-Java class spelled with its package, and a Python class spelled with an import alias or
-the path of a re-export, place nothing. A function another file defines under the same
-name is placed, and so are a constant, a macro and a symbol of kind `interface`, `enum`
-or `type` (a type alias). The kind is the one the parser writes: a Python `enum.Enum`
-subclass and a `typing.Protocol` class are `class` symbols and take no place. A function
-that shares its file and its name with a struct, as C allows (`struct stat` and
-`stat()`), loses its place with the struct. A request written in prose alone keeps the
-class it names at any length, and so do a shorter request and a text sent as the query
-alone. The pasted block is all that tells a report from a task: a task prompt past the
-cap that pastes one loses the place of a class it names alone, and the ranked legs can
-still return that chunk.
+does not say where the fault is. In a long report that pastes a block, a class, a struct
+or a Java record the text writes without an owner, in its prose or in a pasted call,
+takes no definition place. This holds under every kind prior, `flat` included, and
+whether or not the prose is searched.
+
+- **When.** The request sends as `report` a text that pastes a block (a fenced block, a
+  `{{{ }}}` block, a `<details>` block or an HTML comment, opened at the start of a
+  line) beside a query past the cap. A request written in prose alone keeps the class
+  it names at any length, and so do a shorter request and a text sent as the query
+  alone.
+- **Kinds.** The rule reads the kind the parser writes on the symbol: `class`,
+  `struct` or `record`. A struct is also what the schema parsers index as one: a proto
+  message, a Thrift struct, union or exception, a GraphQL object or input type, a
+  FlatBuffers table or struct. A Python `enum.Enum` subclass and a `typing.Protocol`
+  class are `class` symbols and take no place.
+- **Member functions.** A member function that has the name of its type takes no place
+  either, in any language: the constructor of a C++ or Java class (`Quota::Quota`,
+  `Quota.Quota`), and a Go method named after its struct (`func (l *Quota) Quota()`).
+  A function that shares its file and its name with a struct, as C allows
+  (`struct stat` and `stat()`), loses its place with the struct.
+- **Still placed.** A function another file defines under the same name keeps its
+  place, and so does a symbol of any other kind that has a chunk of its own, such as a
+  constant, a macro, a Rust trait, a Prisma model, or a symbol of kind `interface`,
+  `enum` or `type` (a type alias or a Go named type).
+- **Owner spellings.** A class spelled with an owner is placed when the owner is what
+  its qualified name holds before the class: for example the stem of the defining file
+  in a language that names a definition by its file (`quota.QuotaCache` for
+  `pkg.quota::QuotaCache` in Python), the package in Go, a namespace in C++
+  (`DB::QuotaCache`), whose qualified names hold no file, or an outer class. A Java
+  class spelled with its package, and a Python class spelled with an import alias or
+  the path of a re-export, place nothing. A type at file scope in C, or outside every
+  namespace and class in C++, has no owner to spell.
+- **A task that pastes a block.** The pasted block is all that tells a report from a
+  task: a task prompt past the cap that pastes one loses the place of a class it writes
+  without an owner. The ranked legs can still return that chunk.
 
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
-on a request) a question that long is ranked functions first: the fix of a report most
-often edits a function, and a class skeleton or a module-level chunk that repeats the
-report's words otherwise outscores it by more than a bounded factor takes back. Only
-the length is read, so a design question or a task prompt past the cap is ranked the
-same way. The default stays `flat`, which ranks every question by its bounded table:
-functions first gains places on the first page for a changed function and gives up
-reach for a changed class or module-level chunk (see Cost).
+on a request) a question past the cap is ranked functions first: the fix of a report
+most often edits a function, and a class skeleton or a module-level chunk that repeats
+the report's words otherwise outscores it by more than a bounded factor takes back.
+Only the length is read, so a design question or a task prompt past the cap is ranked
+the same way. The default stays `flat`, which ranks every question by its bounded
+table: functions first gains places on the first page for a changed function and gives
+up reach for a changed class or module-level chunk (see Cost).
 
 - **Order.** Every unit takes the table's score; the factors are those of `flat`. The
   other kinds of a file that holds function chunks (its class skeletons, module-level
@@ -1032,10 +1043,11 @@ reach for a changed class or module-level chunk (see Cost).
   CMake file is among them as a config file, although its functions and macros are
   function chunks: its target outlines are not moved. The path's extension is all that
   is read.
-- **Named definitions keep their places.** A class the text names is what it asks
-  about: its skeleton is served directly after the first unit, as on every page. The
-  class a bug report writes without an owner takes no place under this table either
-  (above).
+- **Named definitions keep their places.** The skeleton of a class the text names is
+  served directly after the first unit, as on every page, when the text spells the
+  class with an owner or the request sends no `report` that pastes a block. A class, a
+  struct or a Java record that a `report` with a pasted block writes without an owner
+  has no place to keep (above), and its skeleton is moved like any other (see Cost).
 - **A kind word or the name of a file does not change it.** In a pasted report they
   say where the fault showed, so they neither skip the prior nor boost a kind.
 - **Unchanged.** These are not ranked functions first:
@@ -1058,11 +1070,13 @@ reach for a changed class or module-level chunk (see Cost).
   skeleton that outscored it. The definition places hold at most three chunks: the
   frames of a pasted traceback first, then the names spelled as code outside it that
   have a definition, those written with their owner and then the first other one. A
-  module-level chunk has no name to spell. Another table
-  serves such a unit where the fusion scored it. Through MCP, whose compact tool
-  schema omits `kind_prior`, a deployment set to `functions_first` serves it at that
-  place for a shorter question; the `cursor` of a continuation reaches it at its
-  moved place on a later page.
+  module-level chunk has no name to spell, and a class, a struct or a Java record that
+  a `report` with a pasted block writes without an owner has no definition place
+  (above): its changed skeleton is served after those functions. Another table serves
+  such a unit where the fusion scored it. Through MCP, whose compact tool schema omits
+  `kind_prior`, a deployment set to `functions_first` serves it at that place for a
+  shorter question; the `cursor` of a continuation reaches it at its moved place on a
+  later page.
 
 ### Symbol bodies
 

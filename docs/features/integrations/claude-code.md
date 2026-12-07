@@ -1220,11 +1220,13 @@ or characters with its lines, redacted and cut at 20,000 characters: the index r
 frames of a pasted traceback and the names a prompt spells as code from that text. When
 that text pastes a block (a fenced block, `{{{ }}}`, `<details>` or an HTML comment) and
 the first 2,000 characters hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`,
-a class, a struct or a Java record the prompt writes without an owner gets no place of
-its own, and neither does a member function that has its name. To have the class
-placed, spell it with the stem of the file that defines it (`quota.QuotaCache` for a
-Python `quota.py`), an outer class or a namespace: a Java package, an import alias and
-the path of a re-export name no definition
+a class, a struct or a Java record the prompt writes without an owner is not served
+directly after the first result, and neither is a member function that has its name.
+The ranking can still return either. To have the class served there, spell it with the
+owner its qualified name holds: the stem of the file that defines it in a language that
+names a definition by its file (`quota.QuotaCache` for a Python `quota.py`), an outer
+class, or the namespace in C++ (`DB::QuotaCache`), whose qualified names hold no file.
+A Java package, an import alias and the path of a re-export name no definition
 ([query patterns](../../architecture/code-index-architecture.md#query-patterns)).
 A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of that text, without the code it pastes.
