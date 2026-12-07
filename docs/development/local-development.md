@@ -40,12 +40,12 @@ pip install -e ".[dev,code]"
 
 `make install` runs `pip install -e ".[dev]"` into the active interpreter.
 
-| Extra            | Adds                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------- |
-| `dev`            | test, lint and type tools, the lemmatizer                                                   |
-| `code`           | tree-sitter grammars and numpy for the code index and its tests (CI installs `.[dev,code]`) |
-| `local-embedder` | the CPU embedder                                                                            |
-| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with                           |
+| Extra            | Adds                                                                              |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `dev`            | test, lint and type tools, the lemmatizer                                         |
+| `code`           | tree-sitter grammars for the code index and its tests (CI installs `.[dev,code]`) |
+| `local-embedder` | the CPU embedder                                                                  |
+| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with                 |
 
 ## A local ClickHouse
 
