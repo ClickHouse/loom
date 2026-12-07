@@ -3455,6 +3455,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.search:stale_dropped"
     );
+    assert_eq!(
+        encoded["live"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:live"
+    );
 }
 #[test]
 fn knowledge_delete() {

@@ -13334,6 +13334,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
+
+
+class LiveSourceRef(TypedDict, total=False):
+    "One connected source, by the namespace that holds it and its name."
+
+    namespace: Required[str]
+    name: Required[str]
 
 
 class KnowledgeSearchBody(TypedDict, total=False):
@@ -13358,6 +13366,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
 
 
 class KnowledgeSearchOutput(TypedDict, total=False):
@@ -13366,6 +13375,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    live: NotRequired[Optional["KnowledgeLiveResults"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -13410,6 +13420,35 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class KnowledgeLiveResults(TypedDict, total=False):
+    "The answer to a request's `live_sources`: the hits and one outcome per source."
+
+    results: NotRequired[list["KnowledgeLiveHit"]]
+    sources: NotRequired[list["LiveSourceOutcome"]]
+    reason: NotRequired[Literal["", "not_declared", "not_served"]]
+
+
+class KnowledgeLiveHit(TypedDict, total=False):
+    "One result a named source returned for this request; Loom stores none of it."
+
+    id: Required[str]
+    title: Required[str]
+    url: Required[str]
+    provider: Required[Literal["gdrive", "notion", "linear"]]
+    content: NotRequired[str]
+    source: Required["LiveSourceRef"]
+
+
+class LiveSourceOutcome(TypedDict, total=False):
+    "What happened to one named source, with the names as the request wrote them."
+
+    namespace: Required[str]
+    name: Required[str]
+    status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
+    hits: NotRequired[int]
+    reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):

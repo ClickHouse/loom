@@ -172,6 +172,7 @@ FIXED_FIELDS = (
     "source_classes",
     "formats",
     "block_types",
+    "live_sources",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
