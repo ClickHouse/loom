@@ -77,4 +77,7 @@ async def test_the_scrub_deletes_older_versions_when_the_current_one_names_someo
     assert (params["key"], params["v"]) == ("queue", 9)
     read, params = ch.sql[0]
     assert params["keys"] == ["queue", "backfill", "sweep"]
-    assert "startsWith(state_key, 'seen/')" in read
+    # the erasing org's checkpoints only: another org's cannot name the erased memory,
+    # and each cursor read costs a synchronous delete
+    assert "startsWith(state_key, {seen:String})" in read
+    assert params["seen"] == f"{steps._SEEN_PREFIX}o/"

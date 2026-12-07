@@ -734,13 +734,18 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not."""
+    does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
+    names no memory of this one, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
         "WHERE org = '' AND namespace = {ns:String} "
-        "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, 'seen/'))",
-        params={"ns": _LINK_CURSOR_NS, "keys": list(_LINK_CURSOR_KEYS)},
+        "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+        params={
+            "ns": _LINK_CURSOR_NS,
+            "keys": list(_LINK_CURSOR_KEYS),
+            "seen": f"{_SEEN_PREFIX}{org}/",
+        },
     )
     for r in rows:
         version = int(r["version"])
