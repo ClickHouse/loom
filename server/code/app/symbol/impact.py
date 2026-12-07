@@ -348,8 +348,7 @@ async def _diff_seeds(
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
     # a line is placed by the rows around it: a file past the 200 read has no rows at all,
     # so its class-body lines would read as file scope, and with either read cut at its
-    # limit, or the rows an older parser's, a missing row (a method, a struct) would leave
-    # its lines in the class around it
+    # limit a missing row (a method, a struct) would leave its lines in the class around it
     read = set(seed_paths)
     within = all(p in read for p in changes)
     (new_side, unread, failed), parsed, stage = await asyncio.gather(
@@ -359,8 +358,9 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # held: the files whose rows are read, and every other file the request reads or changes,
-    # one it deletes included: a file with no rows yet may get one before the diff merges
+    # held: the files whose rows may be an older parser's, of those whose rows are read and
+    # every other file the request reads or changes, one it deletes included: a file with no
+    # rows yet may get one before the diff merges
     row_paths = {str(r["path"]) for r in [*definitions, *parsed]}
     held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=row_paths)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
