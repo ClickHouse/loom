@@ -30,7 +30,13 @@ def _live_described() -> rc.Described:
     issues["severity"] = "LowCardinality(String)"
     issues["metadata"] = "JSON"
     prs = _full_schema()["github_prs"]
-    for gone in ("severity_level", "has_test", "review_requests_test", "upstream_pr_number"):
+    for gone in (
+        "severity_level",
+        "has_test",
+        "review_requests_test",
+        "upstream_pr_number",
+        "ci_result",
+    ):
         del prs[gone]
     prs.update(
         {
@@ -81,6 +87,7 @@ def test_the_live_rename_meets_the_contract_through_aliases() -> None:
     assert rep.defaulted["github_prs"] == {
         "severity_level": "''",
         "review_requests_test": "CAST(NULL AS Nullable(UInt8))",
+        "ci_result": "''",
     }
     # the optional incidents table is present again, with its default
     assert "core_incidents" in rep.optional_present
@@ -92,7 +99,7 @@ def test_the_live_rename_meets_the_contract_through_aliases() -> None:
     }
     s = rep.summary()
     assert s.startswith("ok; aliased ") and "github_prs.{has_test, upstream_pr_number}" in s
-    assert "defaulted github_prs.{severity_level, review_requests_test}" in s
+    assert "defaulted github_prs.{severity_level, review_requests_test, ci_result}" in s
     d = rep.to_dict()
     assert d["aliased"]["github_issues"]["severity_level"] == "severity" and d["summary"] == s
     # every projected table names its live columns one by one (ALIAS columns included)
@@ -168,8 +175,8 @@ def test_rewrite_projects_the_aliases_onto_every_reference_and_keeps_final() -> 
     assert (
         f", toUInt8(metadata.has_test.:Bool) AS has_test, "
         f"ifNull(toUInt32(metadata.original_pr_number.:Int64), 0) AS upstream_pr_number, "
-        f"'' AS severity_level, CAST(NULL AS Nullable(UInt8)) AS review_requests_test "
-        f"FROM {DB}.github_prs FINAL) WHERE ifNull(has_test, 0) = 0"
+        f"'' AS severity_level, CAST(NULL AS Nullable(UInt8)) AS review_requests_test, "
+        f"'' AS ci_result FROM {DB}.github_prs FINAL) WHERE ifNull(has_test, 0) = 0"
     ) in out
     assert "SELECT *" not in out
     # a live column the projection defines is named once, as the alias
@@ -385,6 +392,27 @@ async def test_the_pr_file_reads_run_on_a_tracker_without_the_bisect_columns(mon
     assert await s.prs_touching_paths(ORG, PUB, ["src/a.cpp"]) == []
     change = await s.pr_change(ORG, PUB, 5)
     assert change is not None and change["files"] == [] and change["hunk_contexts"] == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_pr_facts_read_runs_on_a_tracker_without_ci_result(monkeypatch) -> None:
+    """The PR facts read names `ci_result`: run on ClickHouse against a `github_prs` without
+    it, it answers with the PR and an empty CI result."""
+    from tests.unit.test_tracker_sources import ORG, PUB, REPO
+
+    described = _live_prs(_full_schema())
+    del described["github_prs"]["ci_result"]
+    s = _source_on_clickhouse(
+        monkeypatch,
+        described,
+        [
+            f"INSERT INTO {DB}.github_prs (source_id, pr_number, number, title, is_private,"
+            f" is_merged, created_at) VALUES ('{REPO}#5', 5, 5, 'a fix', 0, 1, now64(3))"
+        ],
+    )
+    facts = await s.prs_facts(ORG, PUB, [5])
+    assert facts[5]["ci_result"] == "" and facts[5]["is_merged"] == 1
 
 
 def test_a_tracker_without_merged_at_reads_a_merged_prs_close() -> None:

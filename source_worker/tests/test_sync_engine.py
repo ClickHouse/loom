@@ -40,6 +40,8 @@ from loom_source_worker.sync_types import (
 
 _OPS = "knowledge.source.worker."
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
+# What starts the tags a copy carries as its source's: the server refuses a put with one.
+_RESERVED = ("source:", "source-id:", "source-kind:")
 _NO_COUNTS = dict.fromkeys(
     ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
 )
@@ -259,6 +261,8 @@ class _Server:
         same = held is not None and (held["revision"], held["sha"]) == (revision, _sha(text))
         if len(text.encode()) > 4_000_000:
             return _ok({"status": "too_large", "source_uri": ""})
+        if any(tag.casefold().startswith(_RESERVED) for tag in arguments["tags"]):
+            return _refused("VALIDATION_FAILED")
         if held is not None and held["searchable"] and same:
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
         if held is None and len(self.copies) >= self.cap:
@@ -267,6 +271,8 @@ class _Server:
             return _ok({"status": "over_budget", "source_uri": ""})
         self.hold(key, revision, text)
         self.copies[key]["text"] = text
+        self.copies[key]["tags"] = arguments["tags"]
+        self.copies[key]["mime_type"] = arguments["mime_type"]
         self.writes[key, revision] += 1
         return _ok({"status": "stored", "source_uri": "source://" + key})
 
@@ -310,6 +316,9 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The tags a document is fetched with, and what every fetched text is.
+        self.tags: dict[str, tuple[str, ...]] = {}
+        self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
         # The code the listing raises instead of its second page.
         self.listing_fails = ""
@@ -365,6 +374,8 @@ class _Upstream:
                 link=self.link + document_id,
                 revision=self.revision(document_id) if self.fetched_revisions else "",
                 modified_at="2026-01-02T03:04:05+00:00",
+                tags=self.tags.get(document_id, ()),
+                mime_type=self.mime_type,
             )
 
     async def removed(
@@ -745,6 +756,44 @@ async def test_a_document_that_fails_every_turn_does_not_stop_the_others() -> No
         assert report.outcome == "done" and report.error == "" and report.listing == "complete"
         assert report.counts["failed"] == 1 and report.counts["uploaded"] == uploaded
     assert sorted(server.copies) == ["a", "c", "d"]
+
+
+async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
+    """Fails when a put declares another media type than the reader's document, drops
+    or reorders its tags, or a document without tags sends any."""
+    upstream, server = _four(), _Server()
+    upstream.mime_type = "text/markdown"
+    upstream.tags = {"a": ("label:tides", "state:open"), "c": ("state:closed",)}
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    assert [(put["document_id"], put["mime_type"], put["tags"]) for put in server.sent("put")] == [
+        ("a", "text/markdown", ["label:tides", "state:open"]),
+        ("b", "text/markdown", []),
+        ("c", "text/markdown", ["state:closed"]),
+        ("d", "text/markdown", []),
+    ]
+    assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
+    # A reader that says nothing of its text sends plain text.
+    plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
+    assert (sync._upload(plain)["mime_type"], sync._upload(plain)["tags"]) == ("text/plain", [])
+
+
+async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
+    """Fails when a put the server refuses for a tag ends the turn, is counted as
+    anything but one failed document, or keeps the documents after it from uploading."""
+    upstream, server = _four(), _Server()
+    upstream.tags = {"b": ("label:tides", "source:forged"), "c": ("label:tides",)}
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.error == "" and report.listing == "complete"
+    counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "failed": 1}
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert [put["document_id"] for put in server.sent("put")] == ["a", "b", "c", "d"]
+    assert sorted(server.copies) == ["a", "c", "d"]
+    assert server.copies["c"]["tags"] == ["label:tides"]
 
 
 async def test_a_document_over_the_channel_request_cap_is_counted_and_the_turn_goes_on() -> None:

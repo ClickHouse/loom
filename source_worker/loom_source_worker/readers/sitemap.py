@@ -611,6 +611,7 @@ class SitemapReader:
             link=self._origin.origin + document_id,
             revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
+            mime_type="text/markdown",
         )
 
     async def removed(

@@ -748,6 +748,16 @@ live, so its `relations` are never graphed. The follow's live end, the check for
 row still stating a fact, a revision, an Undo and a replay all read it; a point write
 checks the same rule on the row it just wrote.
 
+`loom.derived_facts` is retracted by the read under the same rule. The search's aggregate
+(`fetch_derived_aggregate`) keeps an operand only while the row at its
+`(agent, user_id, session_id, memory_key)` holds facts, so a delete or any other
+retirement takes the row's operands out of the count, the sum and the item list with no
+write to the table, and a restore brings them back. The test reads `loom.memory` at the
+keys of the operands the aggregate matched, never the namespace, and a failed read drops
+the aggregate. Under the Postgres memory authority it reads the published copy of the
+row. An operand row carries no hash of the value it was written for, so the operands of
+a value a live row was revised from still count.
+
 Edges fence on a weaker rule (`HOLDS_VALUE_SQL`) that counts a proposal, so a proposal's
 co-occurrence edges are written when it is proposed. Its triples are not, and accepting
 it (`memory.proposal_decide`) writes none: they are graphed once a later write states
