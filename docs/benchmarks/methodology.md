@@ -195,7 +195,7 @@ that the plan was not recorded.
 | `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
 | `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
 | `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
-| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed, else `request_error`                                                                                                 | None: a write that returns no written row is read as an ordinary answer, and a failed write is its `request_error`                                         |
+| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
 | `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
 | `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
 
@@ -313,14 +313,22 @@ PY
 `paired_gate` returns one of four verdicts. For a pair that passes run health it runs
 the bootstrap over the arms' majority labels:
 
-| Verdict      | Condition                                                                                                                                                        |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed                                    |
-| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                         |
-| `fail`       | the 95% upper bound is below the threshold                                                                                                                       |
-| `unresolved` | the interval straddles it. Inside the null band (`--gate-band`, default `DEFAULT_BAND_PP` = 4.0 pp) that is the noise floor; outside it the run is under-powered |
+| Verdict      | Condition                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed       |
+| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                            |
+| `fail`       | the 95% upper bound is below the threshold                                                                                          |
+| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered |
 
 Items unstable within either arm's repeats are also reported as a stable-only pair.
+
+Pass and fail read the interval alone. The reason of an unresolved verdict states the
+delta and its distance from the threshold, `|delta − threshold|`, which is the number the
+band is compared with: a delta of −2.5 against a threshold of −4 is 1.5 points from it.
+Under a band passed as `--gate-band` the reason says whether that distance is inside or
+outside the measured band. Under the default (`DEFAULT_BAND_PP` = 4.0 pp) it says the null
+band was not measured for this run and sorts the distance as neither: the run needs
+more items, or a measured band. A passed band equal to the default reads as the default.
 
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side

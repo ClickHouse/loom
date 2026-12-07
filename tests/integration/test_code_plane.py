@@ -729,6 +729,32 @@ async def test_edit_context_batch_places_a_method_two_classes_define(code_env, m
         assert all(not target.candidates for target in every.edit_targets)
 
 
+async def test_edit_context_reads_the_source_lines_a_diff_changes(code_env, monkeypatch) -> None:
+    """A diff's changed lines are read where the index recorded a source language; a
+    docs file the diff also changes takes no read."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = b"class Reader:\n    def load(self):\n        return 'reader'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    diff = (
+        "--- a/pkg/io/reader.py\n+++ b/pkg/io/reader.py\n@@ -3 +3 @@\n"
+        "-        return 'reader'\n+        return 'cache'\n"
+        "--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    out = await handle_code_edit_context(
+        CodeEditContextInput(org=org, namespace=ns, diff=diff, include_lessons=False)
+    )
+    assert [unit.symbol for unit in out.definitions] == ["pkg.io.reader::Reader::load"]
+    assert [target.name for target in out.edit_targets] == ["pkg/io/reader.py:3"]
+    assert "names_not_read" not in out.model_dump()
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:

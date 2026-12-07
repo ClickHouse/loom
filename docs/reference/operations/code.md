@@ -596,6 +596,7 @@ Before editing, read source, tests and notes.
 | `names` | `list[str]` | *(computed)* | Exact names or locations. |
 | `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
+| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines is named `path:line` by the file's old path and line, on the revision the index holds or at `at_commit` (for a merged PR's diff, its merge base), and the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -621,6 +622,8 @@ Before editing, read source, tests and notes.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the eight it read, in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.enclosing`
@@ -1702,6 +1705,8 @@ Find an exact definition by name or path:line.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the eight it read, in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.symbol_history`
@@ -1767,7 +1772,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `obligations` | `bool` | True while `tests` or `untested` is non-empty: run the tests, whose green says as much as each row's `why` (a `coverage` test was measured executing a touched definition; a `static_call` test is linked to one by a call chain and usually… |
 | `tests_total` | `int` | Rows of `tests` before `limit`. |
 | `must_run_total` | `int` | Rows of `tests` before `limit` that say `must_run: true`: the tests to run first. |
-| `tests_unnamed` | `int` | At least this many test files are left out of `tests` as leads: a `static_call` row whose test uses no touched definition, itself or through a test helper, a `test_map` row or a `file_neighbor` row, as for a base class every test reaches… |
+| `tests_unnamed` | `int` | At least this many test files are left out of `tests` as leads: a `static_call` row whose test uses a touched definition only through another definition, a `test_map` row or a `file_neighbor` row, as for a base class every test reaches… |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
 | `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at_commit` when more rows match than the test map's read (200 rows) or the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`) takes and `at_commit` left some of those… |

@@ -1823,7 +1823,38 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
-107. **Memory links written during a recheck**: Migration
+107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
+     answer): with the flag N replaces the document at each entry's address and skips
+     an entry its live document already matches. N-1 does not know the field: it adds
+     every entry as it does without the flag, which under the ClickHouse authority
+     keeps the earlier version searchable beside the new one, embeds every entry again,
+     answers no `unchanged` and names `replace` in `ignored_args`. So a load replaces
+     only once every replica runs N. A script that reloads during a rollout reads
+     `ignored_args` on each answer and sends a batch that names `replace` there again
+     once every replica runs N: N writes those entries once more, because their
+     addresses serve two versions, and that write retires the earlier ones. The change
+     adds no column and no gate holds the rollout. After a rollback N-1 serves what N
+     wrote as any other document. `tests/unit/test_bulk_add_replace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+108. **A document's tags, source link and date in the analyst's grants** (no
+     migration): N's allowlist for `insights.query` adds `tags` of `loom.documents`
+     and its `source_link` and `dated_at`, the two columns of rule 106, and the
+     analyst entity version is 8. A build writes the entities only when its version is at least the
+     stored one, so N-1 (version 7) never puts its narrower grants back over N's. The
+     grants are ClickHouse's and every replica runs a statement as the one analyst
+     user: until the first N process has written the entities, a statement that names
+     one of the three columns is refused on every replica (422, ClickHouse's
+     `ACCESS_DENIED`), and after it both builds run it. N-1's `insights.catalog` lists
+     `documents` without the three columns until that replica is upgraded. After a
+     rollback the entities stay at version 8: N-1's probe checks its key canary and
+     leaves the grants to the newer version, a statement that names the columns still
+     runs, and `loom ch-setup` from N-1 refuses to write over them.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+     grants, and the mixed-version gate checks that the stored entities are at N's
+     version while both builds answer `insights.query`.
+
+109. **Memory links written during a recheck**: Migration
      `144_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
      of 0, and no setting is added. A build that takes the repository's recheck lease
      inserts its links covered. The previous build omits the column, so its links are

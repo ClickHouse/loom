@@ -144,7 +144,8 @@ built from it is right.
   then asked for its value; reports the stale-retrieval rate. `--kinds` adds
   a question that needs two facts (the project's owning team, then the latest
   update) and both questions as of the day of an earlier update; `--gate`
-  pairs one-fact with two-fact questions inside an episode; `--out` writes
+  pairs one-fact with two-fact questions inside an episode, and the exit code
+  follows its verdict (0 pass, 1 fail, 3 unresolved or withheld); `--out` writes
   every answer; `--dry` checks the scorer offline. `make bench-revision` runs
   it with `fama_forgetting.py`, `forget_switch_eval.py` and the supersession
   audit on the one generated corpus.

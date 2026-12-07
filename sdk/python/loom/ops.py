@@ -7184,6 +7184,7 @@ class CodeEditContextInput(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7199,6 +7200,7 @@ class CodeEditContextBody(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -7224,6 +7226,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     summary: NotRequired[dict[str, list[str]]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
+    names_not_read: NotRequired[list[str]]
+    names_not_listed: NotRequired[int]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
 
 
@@ -11752,6 +11756,7 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
@@ -11774,10 +11779,12 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
+    unchanged: NotRequired[list[str]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 

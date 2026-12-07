@@ -70,7 +70,8 @@
 // a program they had already run, the sessions that did, the ones that had it
 // on their first run of the program and the ones that ran the program
 // (lib/command-flags.mjs). Its row is a second read by key, sent and waited
-// for as the test cost row's is.
+// for as the test cost row's is. The lines of both rows are the repository's
+// own: a bug report whose search sends no pointers carries them alone.
 //
 // A search whose query reads as a bug report (twelve words or more, or a word
 // such as `error` or `crash`) asks the server's pick model
@@ -328,9 +329,11 @@ async function main() {
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   // What each read has answered by now, or nothing: a settled promise wins the race.
-  const notes = text && sent ? await Promise.all(lines.map((line) => Promise.race([line, Promise.resolve("")]))) : [];
+  // A row's line is the repository's own: it goes with or without pointers.
+  const notes = await Promise.all(lines.map((line) => Promise.race([line, Promise.resolve("")])));
   scheduleExit(0);
-  return text ? packPayload([text, check, ...notes].filter(Boolean).join("\n")) : undefined;
+  const context = [text, check, ...notes].filter(Boolean).join("\n");
+  return context ? packPayload(context) : undefined;
 }
 
 runHookMain(main);

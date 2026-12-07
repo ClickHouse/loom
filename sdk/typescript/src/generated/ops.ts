@@ -816,6 +816,7 @@ export interface CodeEditContextInput {
   /** Set false after reading extra bodies. */
   include_related_source?: boolean;
   at_commit?: string;
+  diff?: string;
 }
 
 export interface CodeUnit {
@@ -904,6 +905,8 @@ export interface CodeSymbolOutput {
   summary?: Record<string, string[]>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;
+  names_not_read?: string[];
+  names_not_listed?: number;
   read_sources?: CodeEditReadSource[] | null;
 }
 
@@ -3841,6 +3844,7 @@ export interface KnowledgeBulkAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  replace?: boolean;
 }
 
 export interface KnowledgeBulkEntryResult {
@@ -3851,6 +3855,7 @@ export interface KnowledgeBulkEntryResult {
 
 export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
+  unchanged?: string[];
   embedding_model: string;
   embedding_dim: number;
 }
