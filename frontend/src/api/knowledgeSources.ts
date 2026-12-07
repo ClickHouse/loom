@@ -33,6 +33,8 @@ export interface KnowledgeSourceUpdateChanges {
   remove_items?: Record<string, unknown>[];
   remove_links?: string[];
   include?: string[];
+  /** A shared source only: turn decision mining on or off. */
+  mine_decisions?: boolean;
 }
 
 export interface KnowledgeSourceUpdateResult {

@@ -259,6 +259,9 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         crawl_customer_id=str(row.get("crawl_customer_id") or ""),
         crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
         worker_subject=str(row.get("worker_subject") or ""),
+        # Off only where a native row's options say so: a row without the key mines.
+        mine_decisions=history is not None
+        or json_object(str(row.get("options_json") or "")).get("mine_decisions") is not False,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -532,6 +535,9 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         if src.credential_mode == "crawl" and not retired_without
         else {}
     )
+    if src.credential_mode != "crawl" and not src.mine_decisions:
+        # A crawl source's options are its selectors alone: it is mirrored, never mined.
+        stored = {"mine_decisions": False}
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,
