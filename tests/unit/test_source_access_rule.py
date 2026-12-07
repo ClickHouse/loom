@@ -72,7 +72,7 @@ async def _written(
     async def free(_src: KnowledgeSource, _uri: str) -> bool:
         return True
 
-    async def upsert(_request: Any, *, permissions: AccessList, commit_guard: Any = None) -> None:
+    async def upsert(_request: Any, *, permissions: AccessList, **_: Any) -> None:
         seen.append(permissions)
 
     monkeypatch.setattr(source_sync, "_may_write", free)
