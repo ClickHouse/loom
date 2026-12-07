@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { getReport, type ReportDetail } from "../../api/reports";
-import { NameBadge } from "../../components/AgentBadge";
+import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
@@ -163,10 +163,10 @@ function resolvedBy(report: ReportDetail): ReactNode {
   const text = report.resolution_revision ?? "";
   const written = kind === "document" ? null : versionTime(text);
   return (
-    <span className="flex flex-wrap items-baseline gap-x-2">
+    <span className="flex flex-wrap items-center gap-x-2">
       <span>{REFERENCE_LABEL[kind] ?? kind}</span>
       <span className="break-all font-mono">{report.resolution_key}</span>
-      {report.resolution_agent && <span className="text-text-muted">agent {report.resolution_agent}</span>}
+      {report.resolution_agent && <AgentBadge agent={report.resolution_agent} />}
       {written ? <ListTime time={written} /> : /^[1-9]\d*$/.test(text) && <span>Revision {text}</span>}
     </span>
   );

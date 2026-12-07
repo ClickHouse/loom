@@ -316,11 +316,15 @@ not caught: the call fails with that error, never as a 422, and the report keeps
 state and version. Nothing reads the item again after the resolve, so a stored reference
 says where the knowledge was then.
 
-A resolve by reference sends the point read of the report's head, at most two point
-reads of the item (the memory row and the shared copy at its key, or the shared copy
-alone, or the document), one read of the fleet's heartbeats and one insert of the next
-version. No statement scans, and none is new: every read is one the handlers of memory
-and document reads already send.
+A resolve by reference adds two things to what any update sends. The first is one more
+read of the fleet's heartbeats, for the reference's gate, beside the one the table's
+gate sends: each groups the live beats by replica. The second is the item: at most two
+point reads, of the memory row and the shared copy at its key, or of the shared copy
+alone, or of the document. A `document` reference is read through `document_copy`, which
+with auth on first reads the namespace's active mirrored sources and, when there are
+any, prepares the caller's mirror plan; the reference then reads the namespace's own
+document alone. None of these statements is new: each is one the handlers of memory and
+document reads already send.
 
 A refused reference is a 422 with one of five more codes, checked in this order. The
 first four compare the request's own fields and read no item:
@@ -338,9 +342,9 @@ resolve of a resolved or dismissed report with a well-formed reference is refuse
 state, with no `reason`. A value of `resolution_kind` outside the three is refused by the
 wire model, as any malformed field is, with no `reason`.
 
-A report resolved with words before a reference was required keeps them: it reads with
-its words in `resolution_revision` and an empty `resolution_kind`, and no stored row is
-rewritten.
+A resolution of a report with no target whose `resolution_kind` is empty holds a
+maintainer's words in `resolution_revision`; a replica one release behind writes that
+form. It is served as stored and no row is rewritten.
 
 ### Reasons and their author
 
@@ -372,7 +376,7 @@ reopen. `resolution_revision` holds the target's corrected revision for a report
 target, and the revision the server read at the reference for a report with no target.
 `resolution_kind`, `resolution_key` and `resolution_agent` hold that reference and are
 empty on every other row, including a row whose `resolution_revision` holds the words of
-an earlier worded resolution. A link and added evidence build on the stored row, so they
+a worded resolution. A link and added evidence build on the stored row, so they
 carry all four forward.
 
 Every version carries the `actor` and `source_class` of the write that made it, stamped by
@@ -401,16 +405,21 @@ worded resolution of a report with no target: a `resolution_revision` beside an 
 names who wrote those words, since later versions carry them forward under another
 writer, such as a maintainer who only links a related report. A resolution the server
 checked stays: a target's revision number, and a reference with the revision read at it.
-A reference is an address, as `target_key` is, and names only a row stored under no
-user, a shared copy or the namespace's own document; what its author wrote beside it is
-the `reason`, which is cleared. The reporter's words stay
+A reference is an address, as `target_key` is: it holds none of the item's text and
+stays when the item it names is deleted or erased. A `memory` reference names a row
+stored under no user. A `document` or `shared` reference can name a document a user
+wrote or a shared copy promoted from a user's row, and that user's erasure removes the
+item and keeps the address. What a reference's author wrote beside it is the `reason`,
+which is cleared. The reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 The steps and the census count reports with `select_sequential_consistency`: on a replica
 that has not fetched an acknowledged report, a count of zero would skip the step's
 mutation and record no residue.
 Deleting a memory, a document or a source deletes no report: a report copies nothing from
-its target, which then reads as gone, so only the reporter reads the report's words.
+its target, which then reads as gone, so only the reporter reads the report's words. A
+reference to the deleted item stays too: its kind, key, agent and revision are served as
+stored, since nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,

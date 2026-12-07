@@ -176,7 +176,7 @@ def test_every_resolve_refusal_has_a_reason() -> None:
         (
             _refused(check_accepted, "awaits_promotion"),
             "awaits_promotion",
-            "the corrected revision is not promoted: the shared copy holds other text",
+            "the newest revision is not promoted: the shared copy holds other text",
         ),
     ]
     assert [(e.reason, str(e)) for e, _, _ in refusals] == [(r, m) for _, r, m in refusals]

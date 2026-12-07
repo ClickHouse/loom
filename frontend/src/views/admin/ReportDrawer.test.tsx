@@ -169,13 +169,22 @@ describe("one problem report", () => {
   });
 
   // Fails when a reference is drawn as the bare digits of its revision, without the item
-  // it names, or a memory's revision is not its written time.
-  it.each<[string, Partial<ReportDetail>, string[], boolean]>([
+  // it names, a memory's revision is not its written time, or a memory row's agent is not
+  // the agent badge every page draws an agent as.
+  it.each<[string, Partial<ReportDetail>, string[], boolean, string?]>([
     [
       "a memory row",
       { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "docs-bot" },
-      ["Memory", "policy/refunds", "agent docs-bot"],
+      ["Memory", "policy/refunds"],
       true,
+      "docs-bot",
+    ],
+    [
+      "a memory row under no agent",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "-" },
+      ["Memory", "policy/refunds"],
+      true,
+      "No agent (admin / me)",
     ],
     ["the shared copy", { resolution_kind: "shared", resolution_key: "policy/refunds" }, ["Shared memory"], true],
     [
@@ -184,7 +193,7 @@ describe("one problem report", () => {
       ["Document", "handbook/refunds.md", "Revision 4"],
       false,
     ],
-  ])("shows the item a report with no target was resolved with: %s", async (_case, over, words, timed) => {
+  ])("shows the item a report with no target was resolved with: %s", async (_case, over, words, timed, agent) => {
     const dialog = await open({
       state: "resolved",
       kind: "missing",
@@ -198,7 +207,8 @@ describe("one problem report", () => {
     expect(shown).not.toHaveTextContent("1765000000000000456");
     if (timed) expect(shown?.querySelector("time")).toHaveAttribute("datetime", WRITTEN);
     else expect(shown?.querySelector("time")).toBeNull();
-    if (!over.resolution_agent) expect(shown).not.toHaveTextContent("agent");
+    const badge = shown?.querySelector(".agent-badge") ?? null;
+    expect(badge?.textContent ?? null).toBe(agent ?? null);
   });
 
   // Fails when either banner is missing or stands for the other, or an item the caller

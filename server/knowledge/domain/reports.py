@@ -57,7 +57,7 @@ REFERENCE_REASONS: tuple[str, ...] = (
 # What `check_accepted` says for each code the memory plane answers.
 _NOT_ACCEPTED: dict[str, str] = {
     "not_accepted": "the newest revision is not accepted: it awaits review or is not served",
-    "awaits_promotion": "the corrected revision is not promoted: the shared copy holds other text",
+    "awaits_promotion": "the newest revision is not promoted: the shared copy holds other text",
 }
 
 
@@ -228,9 +228,9 @@ def check_resolution(revision: str, reported: int, served: int | None) -> None:
 
 
 def check_accepted(code: str) -> None:
-    """A memory's corrected revision is served as accepted: `code` is '' when it is, else
-    why not, `not_accepted` (it awaits review or is not served) or `awaits_promotion` (the
-    shared copy promoted from it holds other text)."""
+    """The memory revision a resolve names, by target or by reference, is served as
+    accepted: `code` is '' when it is, else why not, `not_accepted` (it awaits review or is
+    not served) or `awaits_promotion` (the shared copy promoted from it holds other text)."""
     if code:
         raise ReportRefused(_NOT_ACCEPTED[code], reason=code)
 
