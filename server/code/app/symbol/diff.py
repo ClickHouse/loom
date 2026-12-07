@@ -212,10 +212,10 @@ def _parse_unified_diff_full(
 ) -> tuple[dict[str, list[tuple[int, int]]], dict[str, set[str]], dict[str, list[Hunk]]]:
     """(ranges, header_names, changes): per path, the NEW-side line ranges, the function
     names git put in the hunk headers (`@@ … @@ <context>`), and each hunk's OLD-side
-    changed lines. A hunk sent without its
-    lines (the coding-agent hooks send headers only, from a zero-context diff) changes what
-    its header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
-    12. With context lines in a headers-only diff the range includes them."""
+    changed lines. A hunk sent without its lines (the coding-agent hooks send headers
+    only, from a zero-context diff) changes what its header's old range says: `-12,3`
+    replaces lines 12 to 14, `-12,0` inserts after line 12. With context lines in a
+    headers-only diff the range includes them."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     names: dict[str, set[str]] = {}
     changes: dict[str, list[Hunk]] = {}
