@@ -416,8 +416,8 @@ async def _rebuild(
 
 def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or a
-    merged one of this version (no `overlay`) with a drifted file that a build which does
-    not place drifted lines stored (no `rb.DRIFT_PLACED`)."""
+    merged one of this version (no `overlay`) stored drifted without `rb.DRIFT_PLACED`, by a
+    build that did not place drifted lines."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True

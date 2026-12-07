@@ -529,9 +529,9 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
         if start is None:
             unplaced.add(h.path)
             continue
-        old, new = h.header.group(2), h.header.group(4)
-        old_len = f",{old}" if old is not None else ""
-        new_len = f",{new}" if new is not None else ""
+        old_count, new_count = h.header.group(2), h.header.group(4)
+        old_len = f",{old_count}" if old_count is not None else ""
+        new_len = f",{new_count}" if new_count is not None else ""
         header = f"@@ -{start}{old_len} +{h.header.group(3)}{new_len} @@{h.header.group(5)}"
         moved.append((h.at, h.path, header))
     # a file is placed whole or not at all
