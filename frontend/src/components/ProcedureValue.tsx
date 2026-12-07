@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Title } from "@clickhouse/click-ui/Title";
 import { isRecord } from "../lib/guards";
+import { SectionHeading } from "./ui/SectionHeading";
 import { Summary } from "./ui/Summary";
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
@@ -33,15 +33,15 @@ interface WorkflowNode {
 function readGraph(value: unknown) {
   const nodes = new Map<string, WorkflowNode>();
   const outgoing = new Map<string, Transition[]>();
-  const labelCounts = new Map<string, number>();
-  if (!isRecord(value)) return { nodes, outgoing, labelCounts };
+  if (!isRecord(value)) return { nodes, outgoing, showIds: false };
+  const labels = new Set<string>();
   for (const node of Array.isArray(value.nodes) ? value.nodes : []) {
     if (!isRecord(node) || typeof node.id !== "string" || !node.id || nodes.has(node.id)) continue;
     const { id } = node;
     const tool = text(node.tool) || (node.kind === "action" ? id : "");
     const label = text(node.text) || tool || id;
     nodes.set(id, { id, label, tool, deadEnd: node.dead_end === true });
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    labels.add(label);
   }
   for (const edge of Array.isArray(value.edges) ? value.edges : []) {
     if (!isRecord(edge) || typeof edge.src !== "string" || typeof edge.dst !== "string") continue;
@@ -61,7 +61,7 @@ function readGraph(value: unknown) {
     });
     outgoing.set(src, transitions);
   }
-  return { nodes, outgoing, labelCounts };
+  return { nodes, outgoing, showIds: labels.size < nodes.size };
 }
 
 interface Transition {
@@ -92,7 +92,15 @@ function isNextStep(edge: Transition | undefined, next: string | undefined) {
   );
 }
 
-function TransitionList({ transitions, labelCounts }: { transitions: Transition[]; labelCounts: Map<string, number> }) {
+function StepId({ id }: { id: string }) {
+  return (
+    <p className="text-xs text-text-muted">
+      Step ID <code>{id}</code>
+    </p>
+  );
+}
+
+function TransitionList({ transitions, showIds }: { transitions: Transition[]; showIds: boolean }) {
   return (
     <ul aria-label="Next steps" className="mt-2 space-y-2 border-l border-border pl-3">
       {transitions.map((edge) => {
@@ -104,8 +112,8 @@ function TransitionList({ transitions, labelCounts }: { transitions: Transition[
             <p>
               <span className="text-text-muted">{deadEnd ? "Inactive step " : "Go to "}</span>
               {label}
-              {(labelCounts.get(label) ?? 0) > 1 && ` (${id})`}
             </p>
+            {showIds && <StepId id={id} />}
             {edge.guidance && <p className="text-text-muted">{edge.guidance}</p>}
             {edge.pitfalls && <p className="text-text-muted">Watch for {edge.pitfalls}</p>}
             {evidence && <p className="text-xs text-text-muted">{evidence}</p>}
@@ -120,7 +128,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
   const body = readValue(value);
   if (!body) return stored;
   const steps = readSteps(body.steps);
-  const { nodes, outgoing, labelCounts } = readGraph(body.graph);
+  const { nodes, outgoing, showIds } = readGraph(body.graph);
   const flow = [...nodes.values()];
   if (steps.length === 0 && flow.length === 0) return stored;
 
@@ -142,9 +150,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
   return (
     <div className="space-y-4 break-words text-sm text-text">
       <div className="space-y-1">
-        <Title type="h3" size="sm">
-          {text(body.name) || "Procedure"}
-        </Title>
+        <SectionHeading label={text(body.name) || "Procedure"} />
         {!!revision && (
           <p className="text-xs text-text-muted">
             Revision {revision}
@@ -154,17 +160,13 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
       </div>
       {situation && (
         <div className="space-y-1">
-          <Title type="h4" size="xs">
-            When to use it
-          </Title>
+          <SectionHeading label="When to use it" level={4} />
           <p className="whitespace-pre-wrap">{situation}</p>
         </div>
       )}
       {outline && (
         <div className="space-y-1">
-          <Title type="h4" size="xs">
-            {showFlow ? "Outline" : "Steps"}
-          </Title>
+          <SectionHeading label={showFlow ? "Outline" : "Steps"} level={4} />
           <ol className="list-decimal space-y-1 whitespace-pre-wrap pl-5">
             {steps.map(({ label, key }) => (
               <li key={key}>{label}</li>
@@ -174,9 +176,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
       )}
       {showFlow && (
         <div className="space-y-2">
-          <Title type="h4" size="xs">
-            Workflow
-          </Title>
+          <SectionHeading label="Workflow" level={4} />
           <ul className="space-y-3 rounded-lg border border-border bg-surface-2 p-3">
             {flow.map(({ id, label, tool, deadEnd }) => (
               <li key={id} className="whitespace-pre-wrap">
@@ -184,14 +184,14 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
                   {deadEnd && <span className="mr-2 text-xs text-text-muted">Inactive</span>}
                   {!deadEnd && !destinations.has(id) && <span className="mr-2 text-xs text-text-muted">Start</span>}
                   {tool === label ? <code>{tool}</code> : label}
-                  {(labelCounts.get(label) ?? 0) > 1 && ` (${id})`}
                 </p>
+                {showIds && <StepId id={id} />}
                 {tool && tool !== label && (
                   <p className="text-xs text-text-muted">
                     Tool <code>{tool}</code>
                   </p>
                 )}
-                {outgoing.has(id) && <TransitionList transitions={outgoing.get(id) ?? []} labelCounts={labelCounts} />}
+                {outgoing.has(id) && <TransitionList transitions={outgoing.get(id) ?? []} showIds={showIds} />}
               </li>
             ))}
           </ul>
@@ -199,9 +199,7 @@ export function ProcedureValue({ value, stored }: { value: unknown; stored: Reac
       )}
       {total !== null && ok !== null && ok <= total && (
         <div className="space-y-1">
-          <Title type="h4" size="xs">
-            Run evidence
-          </Title>
+          <SectionHeading label="Run evidence" level={4} />
           <p>
             {total === 0
               ? "No run outcomes summarized yet."

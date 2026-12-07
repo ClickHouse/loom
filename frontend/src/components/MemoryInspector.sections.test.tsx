@@ -129,6 +129,7 @@ describe("MemoryInspector reads what is open", () => {
             { id: "job.get_log", kind: "action", text: "Check the job log" },
             { id: "escalate-job", text: "Escalate to the owner" },
             { id: "escalate-library", text: "Escalate to the owner" },
+            { id: "escalate-lead", text: "Escalate to the owner (escalate-job)" },
             { id: "old-runbook", text: "Read the old runbook", dead_end: true },
             { id: "old-contact", text: "Message the old contact", dead_end: true },
           ],
@@ -136,6 +137,7 @@ describe("MemoryInspector reads what is open", () => {
             { src: "runbook", dst: "job.get_log" },
             { src: "job.get_log", dst: "runbook", condition: "Look up a known error", ok_weight: 2, fail_weight: 1 },
             { src: "job.get_log", dst: "escalate-job", condition: "Error is unfamiliar" },
+            { src: "job.get_log", dst: "escalate-lead", condition: "Owner is out" },
             { src: "runbook", dst: "escalate-library", condition: "Runbook is missing" },
             { src: "runbook", dst: "old-contact", condition: "Old contact is listed" },
           ],
@@ -146,18 +148,21 @@ describe("MemoryInspector reads what is open", () => {
     expect(await screen.findByRole("heading", { name: "Triage a failed job" })).toBeVisible();
     expect(screen.getByText("A scheduled job fails")).toBeVisible();
     expect(screen.getByText("knowledge.get")).toBeVisible();
-    expect(screen.getByText("job.get_log")).toBeVisible();
+    expect(
+      screen.getAllByText("job.get_log").find((code) => code.parentElement?.textContent === "Tool job.get_log"),
+    ).toBeVisible();
     expect(screen.getByText("Read the old runbook", { selector: "p" }).closest("li")).toHaveTextContent("Inactive");
     expect(screen.queryByText("Start")).not.toBeInTheDocument();
     expect(screen.getByText("Old contact is listed").closest("li")).toHaveTextContent(
       "Inactive step Message the old contact",
     );
-    expect(screen.getByText("Error is unfamiliar").closest("li")).toHaveTextContent(
-      "Go to Escalate to the owner (escalate-job)",
-    );
-    expect(screen.getByText("Runbook is missing").closest("li")).toHaveTextContent(
-      "Go to Escalate to the owner (escalate-library)",
-    );
+    for (const [condition, id] of [
+      ["Error is unfamiliar", "escalate-job"],
+      ["Runbook is missing", "escalate-library"],
+      ["Owner is out", "escalate-lead"],
+    ]) {
+      expect(screen.getByText(condition).closest("li")?.querySelector("code")).toHaveTextContent(id);
+    }
     expect(screen.getByText("Look up a known error")).toBeVisible();
     expect(screen.getByText("Revision 2 · Under evaluation")).toBeVisible();
     expect(screen.getByText("7 of 9 summarized runs succeeded.")).toBeVisible();
