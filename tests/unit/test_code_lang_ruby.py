@@ -328,6 +328,48 @@ end
     assert [s.qualified_name for s in pf.symbols] == ["root.admin::Admin", "root.admin::Top"]
 
 
+def test_the_sites_of_a_class_in_an_unnamed_singleton_class_bind_to_no_outer_symbol() -> None:
+    # Its heritage, `new` and call sites belong to a class the index does not hold, so none
+    # may bind to Admin or `build`; a class named `::Top` inside it keeps its own.
+    src = b"""module Admin
+  class Base; end
+  def self.setup; end
+  def self.build
+    class << config
+      class Panel < Base
+        include Base
+        def draw = setup
+      end
+      Point = Struct.new(:x) do
+        def norm = Base.new
+      end
+      setup
+      class ::Top < Base; end
+    end
+  end
+end
+"""
+    pf = parse_ruby("admin.rb", src)
+    edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    assert [(e.from_qualified_name.split("::", 1)[1], e.edge_kind, e.line) for e in edges] == [
+        ("Top", "inherits", 14)
+    ]
+
+
+def test_a_bare_word_read_by_an_unnamed_singleton_class_is_still_a_site() -> None:
+    # `class << config` reads `config` where the class stands, outside the singleton class.
+    src = b"""module Admin
+  def self.config; end
+  def self.build
+    class << config
+      def hidden; end
+    end
+  end
+end
+"""
+    assert reference_sites(parse_ruby("admin.rb", src)) == [(4, "config", "bare")]
+
+
 def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
     src = b"""module Geo
   Point = Struct.new(:x, :y) do
@@ -645,7 +687,7 @@ def test_a_singleton_class_body_is_a_scope_of_its_own() -> None:
     # `class << x` reads x where the class stands, and its body sees no outer local
     src = b"""def run
   helper = 1
-  class << self
+  class << Config
     helper
     made = 2
   end

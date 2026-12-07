@@ -284,6 +284,8 @@ class _Reader:
         self.requires: list[str] = []
         self.defined: set[tuple[str, ...]] = set()  # the classes and modules read so far
         self.vanished: set[tuple[str, ...]] = set()  # the lone constants a hidden scope took
+        self.hidden: set[int] = set()  # nodes that open an unnamed singleton class
+        self.owned: set[int] = set()  # nodes that define a symbol
 
     def read(self, root: Any) -> None:
         # (node, context, doc comment, the siblings before a class body)
@@ -293,6 +295,8 @@ class _Reader:
         while stack:
             node, ctx, doc, lead = stack.pop()
             nxt = self._visit(node, ctx, doc)
+            if nxt[2] == _HIDDEN and ctx[2] != _HIDDEN:
+                self.hidden.add(node.id)
             kids = node.named_children
             siblings = [*lead, *kids] if lead else kids
             for i in range(len(kids) - 1, -1, -1):
@@ -432,6 +436,7 @@ class _Reader:
         return self._lookup(parts, names, False) if len(parts) > 1 else (*names, *parts)
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
+        self.owned.add(node.id)
         self.pf.symbols.append(
             Symbol(
                 qualified_name=qn,
@@ -527,8 +532,9 @@ class _Sites:
     is kept only when no scope around it holds a local variable of that name: its method
     or class body, and the blocks and lambdas it sits in."""
 
-    def __init__(self, pf: ParsedFile) -> None:
+    def __init__(self, pf: ParsedFile, hidden: set[int], owned: set[int]) -> None:
         self.source = pf.source
+        self.hidden, self.owned = hidden, owned  # see `_Reader`: the sites inside bind nowhere
         # line, name, kind, scope node id, the local name that hides the site
         self.found: list[tuple[int, str, str, int, str]] = []
         self.locals: dict[int, set[str]] = {}
@@ -539,12 +545,19 @@ class _Sites:
         self.outer: dict[int, int] = {}  # a class header's node: the scope the class stands in
 
     def run(self, root: Any) -> list[Site]:
-        stack: list[tuple[Any, str, int, str]] = [(root, "", root.id, "")]
+        # (node, its parent's type, scope, owner, inside an unnamed singleton class)
+        stack: list[tuple[Any, str, int, str, bool]] = [(root, "", root.id, "", False)]
         while stack:
-            node, parent_type, scope, owner = stack.pop()
+            node, parent_type, scope, owner, inside = stack.pop()
+            muted = node.id in self.hidden or (inside and node.id not in self.owned)
+            count = len(self.found)
             scope, owner = self._visit(node, parent_type, scope, owner)
+            if muted:
+                del self.found[count:]
             for child in reversed(node.named_children):
-                stack.append((child, node.type, self.outer.get(child.id, scope), owner))
+                # the object of `class << obj` is read where the class stands
+                kid_muted = inside if child.id in self.outer else muted
+                stack.append((child, node.type, self.outer.get(child.id, scope), owner, kid_muted))
         return [
             (line, name, kind)
             for line, name, kind, scope, hide in self.found
@@ -762,10 +775,14 @@ def _noisy(name: str) -> bool:
 def reference_sites(pf: ParsedFile) -> list[Site]:
     """(line, name, kind) of every `heritage`, `new`, `call` and `bare` site, in source
     order. A local names nothing; a runtime method (`puts`, `save`) is a site only on
-    `self` or nothing."""
+    `self` or nothing. Nothing inside an unnamed singleton class is a site: the index holds
+    no symbol for it to bind to, so it would bind to the symbol around."""
     if pf.tree is None:
         return []
-    return _Sites(pf).run(pf.tree.root_node)
+    root = pf.tree.root_node
+    reader = _Reader(ParsedFile(path=pf.path, lang=pf.lang, tree=pf.tree, source=pf.source))
+    reader.read(root)
+    return _Sites(pf, reader.hidden, reader.owned).run(root)
 
 
 def _candidates(from_path: str, spec: str) -> list[str]:
