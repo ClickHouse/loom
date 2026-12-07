@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.knowledge.app import bm25
+from server.knowledge.app import bm25, source_search
 from server.knowledge.app.search import (
     HybridSearchQuery,
     hybrid_search,
@@ -29,6 +31,7 @@ from server.knowledge.store import inspect as inspect_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import source_candidates, source_documents, sources
 from server.memory.store import term_freq
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,24 +48,6 @@ _SCOPED = re.compile(
 )
 
 
-class _Recorder:
-    """Records every statement with its parameters and answers no rows."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        self.calls.append((sql, dict(params or {})))
-        return []
-
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        self.calls.append((sql, dict(params or {})))
-        return None
-
-    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
-        self.calls.append((sql, dict(params or {})))
-
-
 def _subquery_scopes(sql: str) -> list[str]:
     """What follows the side table's name in each liveness subquery of `sql`, up to the
     subquery's closing parenthesis: '' for one that names no scope."""
@@ -77,10 +62,18 @@ def _subquery_scopes(sql: str) -> list[str]:
     return scopes
 
 
-async def _drive(ch: _Recorder, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+async def _drain(stream: AbstractAsyncContextManager[Any]) -> None:
+    """Open a streamed read and read it to its end."""
+    async with stream as rows:
+        async for _ in rows:
+            pass
+
+
+async def _drive(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """Issue the statements of each request path that reads live chunks; the number of
     statements recorded before each path, by its name."""
     monkeypatch.setattr(source_documents, "get_client", lambda: ch)
+    monkeypatch.setattr(source_candidates, "get_client", lambda: ch)
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: False)
     bm25.reset_cache()
     query = HybridSearchQuery(
@@ -95,6 +88,14 @@ async def _drive(ch: _Recorder, monkeypatch: pytest.MonkeyPatch) -> dict[str, in
         keys=["refund"],
     )
     key = ("a", "doc", 0, 1, 1)
+    # A read plan whose one source mirrors namespace `a`; the fake answers no candidate,
+    # so the plan checks none.
+    plan: Any = SimpleNamespace(
+        discovery_sources={("mirror", "s1"): "a"},
+        discovery_reader=None,
+        failed=False,
+        unread=False,
+    )
     paths: dict[str, Any] = {
         "search vector leg": lambda: hybrid_search(query, ch=ch),
         "search lexical leg": lambda: lexical_search(query, ch=ch),
@@ -125,6 +126,18 @@ async def _drive(ch: _Recorder, monkeypatch: pytest.MonkeyPatch) -> dict[str, in
         "source copies": lambda: sources.assigned_stored_at("o", "a", "s1", ["doc"], ch=ch),
         "source chunk count": lambda: source_documents.list_chunk_count("o", "a", "doc", 1, None),
         "source chunks": lambda: source_candidates.chunks("o", MODEL, [key], ch=ch),
+        "source chunk identities": lambda: _drain(
+            source_documents.chunk_candidates("o", "a", "doc", MODEL)
+        ),
+        "source discovery vector leg": lambda: source_search.collect_leg(
+            plan, query, "semantic", limit=5
+        ),
+        "source discovery lexical leg": lambda: source_search.collect_leg(
+            plan, query, "lexical", limit=5
+        ),
+        "source discovery keys leg": lambda: source_search.collect_leg(
+            plan, query, "keys", limit=5
+        ),
     }
     starts = {}
     for name, issue in paths.items():
@@ -132,8 +145,8 @@ async def _drive(ch: _Recorder, monkeypatch: pytest.MonkeyPatch) -> dict[str, in
         try:
             await issue()
         except ValueError:
-            # A read that requires a row raises on the recorder's empty answer, after
-            # its statement was recorded.
+            # A read that requires a row raises on the fake's empty answer, after its
+            # statement was recorded.
             pass
     bm25.reset_cache()
     return starts
@@ -145,14 +158,14 @@ def test_every_request_path_statement_scopes_the_subquery(
     """Fails when a request path's liveness subquery lacks `org =` and its namespace term
     (it would read every tenant's retired ingestions), or names a parameter the statement
     does not bind."""
-    ch = _Recorder()
+    ch = RecordingCH(strict=False)
     starts = asyncio.run(_drive(ch, monkeypatch))
     ends = [*list(starts.values())[1:], len(ch.calls)]
     for (name, start), end in zip(starts.items(), ends, strict=True):
         scopes = [
-            (scope, params)
-            for sql, params in ch.calls[start:end]
-            for scope in _subquery_scopes(sql)
+            (scope, statement.params)
+            for statement in ch.calls[start:end]
+            for scope in _subquery_scopes(statement.sql)
         ]
         assert scopes, f"{name}: no statement with the liveness subquery was issued"
         for scope, params in scopes:
@@ -169,7 +182,7 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
         " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND embedding_model = {model:String})"
     )
-    ch = _Recorder()
+    ch = RecordingCH(strict=False)
     query = HybridSearchQuery(
         org="o",
         namespaces=("a",),
@@ -189,9 +202,9 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
 
     asyncio.run(legs())
     assert len(ch.calls) == 3
-    for sql, params in ch.calls:
-        assert scoped in sql
-        assert params["nss"] == ["a"] and params["model"] == MODEL
+    for statement in ch.calls:
+        assert scoped in statement.sql
+        assert statement.params["nss"] == ["a"] and statement.params["model"] == MODEL
 
 
 def test_only_the_named_readers_use_the_unscoped_form() -> None:
