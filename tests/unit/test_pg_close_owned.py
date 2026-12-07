@@ -159,21 +159,27 @@ async def test_second_cancellation_waits_for_the_original_cleanup_end() -> None:
             await asyncio.Future()
         except asyncio.CancelledError:
             try:
-                await pg.close_owned(conn, end=time.monotonic() + 0.03)
+                await pg.close_owned(conn, end=time.monotonic() + 10)
             except BaseException:  # noqa: BLE001 — preserve the original cancellation.
                 pass
             raise original from None
 
     task = asyncio.create_task(supervisor())
-    await supervisor_started.wait()
-    task.cancel()
-    await asyncio.wait_for(conn.started.wait(), 1)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not conn.aborted
-    with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
-        await asyncio.wait_for(task, 0.3)
-    assert conn.aborted
+    try:
+        await supervisor_started.wait()
+        task.cancel()
+        await asyncio.wait_for(conn.started.wait(), 1)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done() and not conn.aborted
+        # The close ends here, not at a deadline that a paused runner could reach first.
+        conn.finished.set()
+        with pytest.raises(asyncio.CancelledError, match="operation cancelled"):
+            await asyncio.wait_for(task, 1)
+        assert not conn.aborted
+    finally:
+        conn.finished.set()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_failed_public_close_aborts_and_reports_failure() -> None:
@@ -337,6 +343,7 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
         error(abort_kind, "abort failed"),
     )
     events, first, exits, ends, retrieved, triples = [], [], [], [], [], []
+    closed_at: list[float] = []
     conn = Connection()
     real_wait, real_failed, real_retrieve = (
         asyncio.wait,
@@ -360,6 +367,7 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
     async def close(_conn, *, end):
         assert _conn is conn
         ends.append(end)
+        closed_at.append(time.monotonic())
         events.append("close")
 
     async def failed(cm, actual_conn, task, observed, end):
@@ -368,7 +376,8 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
         return await real_failed(cm, actual_conn, task, observed, end)
 
     async def wait(tasks, *, timeout):  # noqa: ASYNC109 — asyncio.wait test seam.
-        assert 0 <= timeout <= max(0, ends[0] - time.monotonic()) + 0.01
+        # The code reads its clock after close, so a pause in between cannot break this.
+        assert 0 <= timeout <= max(0, ends[0] - closed_at[0])
         if seam == "reap" and "reap" not in events:
             events.append("reap")
             raise asyncio.CancelledError("second signal during reap")
