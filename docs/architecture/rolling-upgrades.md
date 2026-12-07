@@ -213,6 +213,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `memory.copy_rule.run`'s `dry_run` and `revision` do not hold on an N-1 replica, which
     answers a preview and writes no memory: a run sent there proposes nothing, and its
     answer names both fields in `ignored_args`.
+    `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
+    turn uploads through it carries its source's three tags alone until the document's
+    next revision is uploaded, so the server is upgraded before the worker.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
