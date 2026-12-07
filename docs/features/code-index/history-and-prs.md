@@ -332,7 +332,8 @@ commit and an open PR's at the same head, and stores the new brief in its place
 (`source` names the build); a read after that serves it as stored. A merged PR's brief
 of the current version that a build stored with a drifted file before drifted lines were
 placed (its payload has no `drift_placed`) is built again the same way. The old brief is
-served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded`
+served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>` (with
+`symbols:drifted:<n>` for a drifted brief of the current version), and `degraded`
 names `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);

@@ -729,6 +729,46 @@ async def test_a_merged_brief_stored_drifted_before_placement_is_rebuilt_once(
     assert out.source == "built_from_mirror" and out.stored is True and notes == []
     [(_table, [built])] = repo.inserted
     assert json.loads(built["payload"])[rb.DRIFT_PLACED] is True
+    repo.stored = built  # the next read serves the rebuilt brief
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_version(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rebuild of a drifted brief built before placement that is not stored marks the
+    row with the version that tried, as for a brief of an older version: the next read
+    serves it stale without building. An open PR's brief read as merged is not rebuilt for
+    its drift."""
+    repo = demo["repo"]
+    row = await _stale_row(demo)
+    payload = json.loads(row["payload"])
+    payload["v"] = rb.PAYLOAD_VERSION
+    payload.pop(rb.DRIFT_PLACED, None)
+    symbols = payload["sections"]["symbols"]
+    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
+    unplaced = {**payload, "sections": {**payload["sections"], "symbols": drifted}}
+    repo.stored = {**row, "payload": json.dumps({**unplaced, "overlay": True})}
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [] and repo.inserted == []
+
+    repo.stored = stale = {**row, "payload": json.dumps(unplaced)}
+    built = _diff_fails(monkeypatch)
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [STALE, *built]
+    [(_table, [marked])] = repo.inserted
+    assert json.loads(marked["payload"]) == {
+        **unplaced,
+        h.REBUILT_FOR: rb.PAYLOAD_VERSION,
+        h.REBUILD_NOTES: built,
+    }
+    assert marked["version"] == stale["version"] + 1
+    repo.stored = marked
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [STALE, *built]
+    assert len(demo["mirror"]) == 1 and len(repo.inserted) == 1
 
 
 @pytest.mark.asyncio

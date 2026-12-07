@@ -1,5 +1,5 @@
 """code.review_brief handler: a point read of the brief the ingest step built for a merged PR;
-on a miss, or for a brief stored at an older payload version (`_rebuild`), build it from the
+on a miss, or for a stored brief that is outdated (`_outdated`, `_rebuild`), build it from the
 ledger and the mirror, store it, serve it. A PR the ledger never saw is built from the merge
 commit the read or the stored row names, else the one the mirror's first-parent chain names
 for the PR number (`source: built_from_mirror`, `ledger: absent`), and the on-demand store
@@ -249,8 +249,8 @@ async def _payload_for(
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
     """(payload, source): the point read — keyed (pr_number, merge_sha), or
-    (pr_number, head) for an open PR — then the build on a miss or of a brief stored at an
-    older payload version."""
+    (pr_number, head) for an open PR — then the build on a miss or of a stored brief that
+    is `_outdated`."""
     with code_span("review_brief.point_read") as sp:
         try:
             if is_open and not head_sha:
@@ -312,7 +312,7 @@ async def _build_at(
     return built, "built" if built is not None else "missing"
 
 
-# What a stored brief of an older payload version records of the one build that tried to
+# What an outdated stored brief (`_outdated`) records of the one build that tried to
 # replace it: the version that build was of, and the notes of why its brief was not stored.
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
@@ -422,6 +422,7 @@ def _outdated(payload: dict[str, Any], *, is_open: bool) -> bool:
     causes = ((payload.get("sections") or {}).get("symbols") or {}).get("causes") or []
     return (
         not is_open
+        and not payload.get("overlay")
         and not payload.get(rb.DRIFT_PLACED)
         and any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
     )
