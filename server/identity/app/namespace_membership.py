@@ -29,6 +29,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app.invites import tell_admins
+from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
 from server.observability import degradations
 from server.operations.base import grant_rank
@@ -43,9 +44,9 @@ async def handle_namespace_join(
     namespace that is not restricted is active at once and any other join waits for an
     admin: a caller with no live grant has no access meanwhile, and a member keeps the
     role they hold. A request for more stays on file when `viewer` is granted at once
-    beside it. A closed namespace refuses the join; to a caller with no grant or request
-    there it answers as an absent name does, as a restricted one does unless it is a
-    repository that takes requests. A collection and a repository `writer` join are
+    beside it. A closed namespace refuses the join, and to a caller with no grant or
+    request there it answers as an absent name does. So does a restricted one, unless it is
+    a repository whose rule is `approval`. A collection and a repository `writer` join are
     refused. A new request emails the namespace's admins (`invites.tell_admins`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
@@ -101,19 +102,24 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     existing = await grants_repo.find_any_grant(input.org, input.namespace, caller)
     policy = _jp.effective_join_policy(row)
     decision = _jp.join_gate(policy=policy, role=input.role)
+    kind = str(row.get("kind") or "memory")
     # A restricted row is kept out of the directory (its existence is part of what is kept),
     # except a restricted repository whose rule is approval, which a person may find and
-    # ask for; to a caller holding no grant, any other one answers as an absent name does.
-    hidden = str(row.get("classification") or "") == "restricted" and not (
-        str(row.get("kind") or "memory") == "code" and policy == "approval"
+    # ask for; to a caller with no grant or request there, any other one answers as an
+    # absent name does. A repository's entry can say restricted before an ingest pass writes
+    # it to the row, so either one makes it so.
+    restricted = (
+        str(row.get("classification") or "") == RESTRICTED
+        or config_classification(input.org, input.namespace) == RESTRICTED
     )
+    hidden = restricted and not (kind == "code" and policy == "approval")
     if (decision == "closed" or hidden) and existing is None:
-        # A closed namespace is joined by an admin's grant only; to a caller holding none, a
-        # distinct refusal would confirm the name, so it answers as an absent one does.
+        # A closed namespace is joined by an admin's grant only; to a caller with no grant or
+        # request there, a distinct refusal would confirm the name, so it answers as an
+        # absent one does.
         from server.core.errors import NotFoundError
 
         raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
-    kind = str(row.get("kind") or "memory")
     ceiling = _jp.code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")

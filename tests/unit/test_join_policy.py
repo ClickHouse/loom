@@ -206,6 +206,26 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
 
 
 @pytest.mark.asyncio
+async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The repository's entry says restricted before an ingest pass writes it to the row,
+    which still reads standard and open: the join answers as for an absent name meanwhile."""
+    import server.code.domain.index.repos as repos
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import NotFoundError
+
+    class _Entry:
+        classification = "restricted"
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
+    monkeypatch.setattr(repos, "config_entry", lambda org, namespace: _Entry())
+    with pytest.raises(NotFoundError):
+        await ns.handle_namespace_join(_join("viewer"))
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
 async def test_a_member_is_told_the_namespace_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.identity.app.namespace_membership as ns
     from server.core.errors import AuthInsufficientError

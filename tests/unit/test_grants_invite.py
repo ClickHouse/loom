@@ -1375,6 +1375,39 @@ async def test_the_mail_limits_are_asked_one_address_at_a_time(
 
 
 @pytest.mark.asyncio
+async def test_the_admitted_emails_are_sent_side_by_side(
+    world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The join waits for the slowest send, not for each in turn: every admitted email is
+    in flight before the first one ends."""
+    sending: list[str] = []
+    most = 0
+
+    async def may_mail(org: str, maker: str, to: str) -> bool:
+        return True
+
+    async def request(to: str, **_: Any) -> bool:
+        nonlocal most
+        sending.append(to)
+        most = max(most, len(sending))
+        await asyncio.sleep(0)
+        sending.remove(to)
+        return True
+
+    monkeypatch.setattr(mod, "_may_mail", may_mail)
+    monkeypatch.setattr(mod.mail, "send_request", request)
+    await mod.tell_admins(
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea", "cy", "dee"],
+    )
+    assert most == 4
+
+
+@pytest.mark.asyncio
 async def test_a_limit_that_cannot_be_read_refuses_only_its_address(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
