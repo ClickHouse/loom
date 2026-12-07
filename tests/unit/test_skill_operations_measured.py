@@ -148,7 +148,7 @@ LABELS: dict[str, Text] = {
         operation=_names("loom_code_search"),
     ),
     "integrations/claude-code-plugin/skills/loom-status": Text(),
-    # The served copy drops the plugin's passages, and two names with them.
+    # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
             "blacklist.add conflicts.resolve context.offload context.pack knowledge.upsert",
