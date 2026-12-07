@@ -65,8 +65,9 @@ platform-admin group is set, Loom reads the provider's UserInfo endpoint with
 the access token issued beside it, and the sign-in waits on that read. With
 Okta, whose ID tokens carry no `email_verified`, every sign-in makes it, and so
 does every refresh of a session whose `platform_admin` came from the group. The
-reply completes only what the ID token lacks, and counts only for the ID token's
-subject (how the claims merge: the OIDC and OAuth paragraph of [identity
+reply fills only what the ID token lacks, taking `email` together with
+`email_verified`, and counts only for the ID token's subject (how the claims
+merge: the OIDC and OAuth paragraph of [identity
 modes](../architecture/security.md#identity-modes)). A provider with no UserInfo
 endpoint, or one that refuses the read, leaves the ID token's claims as they
 are, and Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx
@@ -1016,9 +1017,9 @@ The same settings work with any OIDC provider that serves discovery at
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
   Its ID tokens often carry no `email_verified`; Loom then reads its UserInfo
-  endpoint and refuses the sign-in unless that asserts it. Use a provider
-  configuration that asserts it. For a platform-admin group,
-  add a groups claim to the ID token (**Token configuration → Add groups
+  endpoint and signs the person in only when the ID token or UserInfo asserts
+  it: use a provider configuration that does. For a platform-admin group, add a
+  groups claim to the ID token (**Token configuration → Add groups
   claim**) with **Groups assigned to the application**, since a member of more
   than 200 groups otherwise gets no `groups` claim. It lists group object
   IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
