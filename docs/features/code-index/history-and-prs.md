@@ -650,21 +650,21 @@ whatever their run command, and the gate's count of cut leads is a lower bound. 
 another revision: a changed file is missing from the gate's `changed_files` (the files it
 read), the diff is longer than 200,000 characters, the gate's causes say `truncated` (its
 call-graph walk or coverage read was cut), or a changed source file is drifted (the index
-holds it at another revision than the diff's old side and its lines were not placed
-there, so they may map onto other definitions) or a drift read failed (`git_diff` or
-`git_diff_since`), or the brief was built with no diff (from its changed
-paths alone), when its list may name a file the PR deletes. Its list and counts are then of
-what it read. The gate reads test links at the revision the index holds, as the claim rows
-do, so the brief of a merged PR built after the index moved past it can name a test added
-since. A test file the PR deletes or renames away is no test to run: with the diff, its row
-among those the brief reads is neither listed nor counted. The row is advice no verdict
-rests on: a read of the gate that raised keeps the brief unstored, and a refused read, or a
-gate that lists and counts no test, leaves the row out. A gate that names no `must_run`
-test, or only deleted ones, but counts other tests or the leads it cut gives a row with no
-tests, their count in `others_left_out` and a `note` that no test is tied to the change
-itself, or, when it counts `must_run` files past the rows the brief reads, how many are left
-out with none listed. A brief stored with no `run_first` row says nothing of the tests to
-run first: `code.test_gate` lists them.
+holds it at another revision than the diff's old side and its lines were not placed there,
+so they may map onto other definitions) or a drift read failed (`git_diff` or
+`git_diff_since`), or the brief was built with no diff (from its changed paths alone), when
+its list may name a file the PR deletes. Its list and counts are then of what it read. The
+gate reads test links at the revision the index holds, as the claim rows do, so the brief of
+a merged PR built after the index moved past it can name a test added since. A test file the
+PR deletes or renames away is no test to run: with the diff, its row among those the brief
+reads is neither listed nor counted. The row is advice no verdict rests on: a read of the
+gate that raised keeps the brief unstored, and a refused read, or a gate that lists and
+counts no test, leaves the row out. A gate that names no `must_run` test, or only deleted
+ones, but counts other tests or the leads it cut gives a row with no tests, their count in
+`others_left_out` and a `note` that no test is tied to the change itself, or, when it counts
+`must_run` files past the rows the brief reads, how many are left out with none listed. A
+brief stored with no `run_first` row says nothing of the tests to run first:
+`code.test_gate` lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

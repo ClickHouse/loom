@@ -82,6 +82,20 @@ from server.observability import degradations
 logger = logging.getLogger(__name__)
 
 
+def _placed(inp: BriefInputs, facts: DiffFacts) -> tuple[str, DiffFacts, BriefInputs]:
+    """The diff `code.impact` maps, its old side the merge commit for a merged PR (the base
+    for an open one), with the files whose lines `inp.hunks_since_merge` places moved onto
+    the index rows' commit and taken out of `inp.drifted`."""
+    diff = inp.diff if inp.open else reversed_diff(inp.diff)
+    if not inp.hunks_since_merge:
+        return diff, facts, inp
+    diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
+    placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
+    facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
+    inp = dataclasses.replace(inp, drifted=tuple(p for p in inp.drifted if p not in placed))
+    return diff, facts, inp
+
+
 async def build_brief(
     inp: BriefInputs,
     *,
@@ -102,12 +116,7 @@ async def build_brief(
     # as written, its old side the base. A file that differs between that side and the
     # commit the index rows are at is drifted (`_drift`), unless its lines are placed
     # there (`inp.hunks_since_merge`)
-    diff = inp.diff if inp.open else reversed_diff(inp.diff)
-    if inp.hunks_since_merge:
-        diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
-        placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
-        facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
-        inp = dataclasses.replace(inp, drifted=tuple(p for p in inp.drifted if p not in placed))
+    diff, facts, inp = _placed(inp, facts)
 
     impact: dict[str, Any] | None = None
     try:
