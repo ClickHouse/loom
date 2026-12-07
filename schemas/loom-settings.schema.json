@@ -1427,7 +1427,7 @@
         "code_ingest_max_file_bytes": {
           "default": 1000000,
           "type": "integer",
-          "description": "Files above this size are recorded (index_error) and not chunked. 0 = no cap."
+          "description": "Files above this size are recorded (index_error) and not chunked, and an open PR's overlay does not parse them. 0 = no cap."
         },
         "code_ingest_max_files_per_commit": {
           "default": 500,

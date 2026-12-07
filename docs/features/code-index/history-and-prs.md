@@ -262,11 +262,12 @@ values are tried in this order:
     parse), whose symbol rows are an older commit's or none;
   - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
-    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
-    `overlay:partial` for one that did not read every changed file (its parse time was
-    spent, or a parse could not run here), whose parse of a file raised or ran past its
-    limits, or that parsed another head than the one the brief's diff is read at (a push
-    between the two reads, `head moved` in `overlay_note`);
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
+    for one that did not read every changed file (its parse time was spent, or a parse could
+    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
+    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
+    would place, or that parsed another head than the one the brief's diff is read at (a
+    push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
@@ -314,8 +315,14 @@ its diff), left a changed file unreached when its parse time was spent or its pa
 not run here, or parsed another head. A parse of a file that raised or ran past its limits
 does the same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
-file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an older
-version is tried once (below).
+file, and an open PR's `overlay_note` counts it. A changed source file over
+`LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief would place is left unparsed and
+counted in `overlay_note`, and the brief stays `unsettled` with `new_side_unread`. Another
+file over that cap, one whose added lines no brief would place (a file in a language the
+call graph is not built for, a test, or one the PR only deletes lines from), adds no note,
+and its functions and the call sites it adds are not in the overlay. `pr_files` takes a file
+over the cap within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a
+brief of an older version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.

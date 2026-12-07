@@ -254,8 +254,9 @@ def source_tags(tags: list[str]) -> set[str]:
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """The `source_*` keys of a document's `metadata`: what a sync records about its
-    copy (the source, the revision, for an assigned source's upload or an MCP worker
-    copy the host's id and link, and for an upload the uploader)."""
+    copy (the source, the revision, the item's link and change time, for an assigned
+    source's upload or an MCP worker copy the host's id, and for an upload the
+    uploader)."""
     return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 

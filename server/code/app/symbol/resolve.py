@@ -5,6 +5,7 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from difflib import get_close_matches
@@ -107,8 +108,18 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    rows = await definitions_at_head(repo, org, ns, [path])
-    return _containing(rows, line)[:2]
+    return (await symbols_at_locations(repo, org, ns, [(path, line)]))[(path, line)]
+
+
+async def symbols_at_locations(
+    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
+) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    """`_symbols_at_location` for several lines, one read per distinct file, the reads
+    side by side; each file keeps the row bound of a read of it alone."""
+    paths = list(dict.fromkeys(path for path, _ in locations))
+    reads = await asyncio.gather(*(definitions_at_head(repo, org, ns, [path]) for path in paths))
+    by_path = dict(zip(paths, reads, strict=True))
+    return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops

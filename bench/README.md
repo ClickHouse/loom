@@ -40,9 +40,15 @@ The rules every quoted number follows:
 
 ## Reading a result
 
+- **Run health.** `bench/_gate.py` checks every paired comparison before it reads a
+  verdict. An arm with an item that has no result, or with more broken runs than
+  `--gate-failure-limit` allows, gives `withheld` and no accuracy or delta. Otherwise
+  the items a failed ingest, request or judge call left unusable leave both arms, and
+  the excluded count prints with the result.
 - **The null band.** Two identical single-trial runs of a judged bench differ by
   ±3–4 points on ~160 questions; `bench/_gate.py` (`--repeats`, the paired bootstrap
-  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved.
+  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved
+  for a comparison that passes run health.
 - **A bench read is an evaluation read.** Harnesses send `auto_touch: false` and
   `reinforce: false` (`measurement_fields()` in `_gate.py`) unless `--credit`.
 - **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`).
@@ -162,6 +168,14 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`local_relation_extraction.py`** — entity and relation extraction on a
+  labeled corpus of service ownership and dependency notes, per extractor:
+  precision, recall, span accuracy, wrong-direction relations, coverage,
+  throughput, cold start and peak memory; each arm in its own process. The
+  Loom arms write through a running server and `--check-retire` checks that
+  revising, deleting and erasing a note retires its relations. `--rescore`
+  recomputes a run file's scores, or a retirement file's verdicts, from the raw
+  output it stores, with no model and no server.
 - **`retention_curve.py`** / **`entity_drift.py`** — do seeded facts survive N
   periods of unrelated writes; how far an entity's summary moves between
   versions.
@@ -440,6 +454,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Where does loom sit on the published LoCoMo table?                             | `locomo_qa.py` (10 conversations, ~40 min, ~$5)                               |
 | Did extraction prompt output drift?                                            | `extraction_eval.py`                                                          |
 | Did graph/triple extraction drift?                                             | `graph_eval.py`                                                               |
+| Does a small local extractor match a chat model on declared types?             | `local_relation_extraction.py`                                                |
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
