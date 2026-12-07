@@ -2140,6 +2140,37 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      build that does not answer the older document alone names `cursor` in
      `ignored_args`.
 
+124. **Row links read by fact** (`loom.entity_triple_rows`, `loom.entity_edge_rows`):
+     Migration `151_graph_links_by_fact.sql` gives both link tables a ClickHouse
+     projection, `by_fact`, that holds every column sorted by the fact (the triple or
+     the pair), and the two table settings a projection needs on these tables:
+     `deduplicate_merge_projection_mode` for the `ReplacingMergeTree` merge and
+     `lightweight_mutation_projection_mode` for the lightweight delete of edge links,
+     both `rebuild`. It adds no column and no statement. N-1 inserts into and deletes
+     from both tables with the statements it has: ClickHouse writes the projection
+     with every part, whichever build inserts, and rebuilds it in the parts a delete,
+     an erasure or a merge rewrites. N-1 and N issue the same reads by fact, and
+     ClickHouse answers both from the projection where that reads fewer marks. A read
+     that names its rows as well as the fact stays on the table's order, and so does
+     a read with `apply_mutations_on_fly` while the table's mutation list holds a
+     delete (the value-less close repair): both read what they read without the
+     projection. On a large table the settings and `ADD PROJECTION` change metadata
+     only. `MATERIALIZE PROJECTION` is a mutation: ClickHouse writes the sorted copy
+     into each stored part in the background, one table after the other, in a time
+     that grows with the table's rows, and the table's stored bytes about double.
+     Both builds read and write the tables meanwhile, and a part that does not hold
+     the projection yet is read in the table's order. The migration waits for the
+     mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one that
+     outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file unrecorded
+     and goes on in ClickHouse, and the next boot runs the file again, each statement
+     of which can run twice. After a rollback the projection and the settings stay
+     and N-1 keeps writing through them. `tests/integration/test_graph_link_projection.py`
+     checks that the reads by fact use the projection, that parts stored before the
+     migration carry it afterwards, that a link delete and an erasure remove their
+     links from it, and that the file runs twice. The mixed-version gate has N-1
+     insert a row link and then delete it, and checks that the link enters and then
+     leaves the projection.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2159,6 +2190,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a row link of a pair of entities that N-1 inserts, and then deletes by making its row
+  `high` over one of the two, enters and then leaves the `by_fact` projection of
+  `loom.entity_edge_rows` (rule 124);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

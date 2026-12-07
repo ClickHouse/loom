@@ -1,8 +1,10 @@
 """code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
-diff's old side and read as `names`; past eight, the rest are listed, not read."""
+diff's old side and read as one batch of `names`, eight at a time; past
+`code_edit_context_diff_names`, the rest are listed, not read."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -11,7 +13,8 @@ from server.code.api.models_symbol import DIFF_NAMES_LISTED
 from server.code.app.index.ingest_parse import detect_lang, is_lane
 from server.code.app.symbol.diff import changed_line_names
 from server.code.domain.index import repos
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
 from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
 from tests.unit.code_fixtures import repo_config
@@ -168,7 +171,89 @@ def test_the_diff_reads_its_changed_lines_as_names() -> None:
     assert "names_not_listed" not in out.model_dump()
 
 
-def test_names_past_eight_are_listed_not_read() -> None:
+def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
+    """Twenty runs are read in one call, never more than eight reads at once."""
+    from server.code.app.symbol import symbol
+
+    reading = peak = 0
+    read = symbol._edit_context_for_target
+
+    async def counted(*args, **kwargs):
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await read(*args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(symbol, "_edit_context_for_target", counted)
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 41, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
+    shapes: list[str] = []
+    out = run_edit_context(
+        EditRepo(rows),
+        after=lambda: shapes.append(current_budget_shape()),
+        diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+    )
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 41, 2)]
+    assert all(t.status == "resolved" for t in out.edit_targets) and len(out.definitions) == 20
+    assert not out.names_not_read and peak == 8
+    assert shapes == ["diff_batch"]  # more than one round of eight reads
+
+
+@pytest.mark.parametrize(
+    ("runs", "shape"), [(1, "named_batch"), (8, "named_batch"), (9, "diff_batch")]
+)
+def test_a_diff_past_eight_runs_is_priced_as_a_diff_batch(runs: int, shape: str) -> None:
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 2 * runs, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * runs, 2))
+    shapes: list[str] = []
+    out = run_edit_context(
+        EditRepo(rows),
+        after=lambda: shapes.append(current_budget_shape()),
+        diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+    )
+    assert len(out.edit_targets) == runs and shapes == [shape]
+
+
+def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
+    """The definitions of a diff's files are read one file per statement, at most eight
+    statements at a time."""
+
+    class Counted(EditRepo):
+        reading = peak = 0
+
+        async def functions_for_paths(self, org, ns, paths, **kw):
+            Counted.reading += 1
+            Counted.peak = max(Counted.peak, Counted.reading)
+            try:
+                await asyncio.sleep(0.01)
+                return await super().functions_for_paths(org, ns, paths, **kw)
+            finally:
+                Counted.reading -= 1
+
+    rows = [
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
+    ]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
+    )
+    out = run_edit_context(Counted(rows), diff=diff)
+    assert all(t.status == "resolved" for t in out.edit_targets) and len(out.edit_targets) == 20
+    assert Counted.peak == 8
+
+
+def test_names_past_the_read_bound_are_listed_not_read(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
     out = run_edit_context(
         EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
@@ -195,22 +280,22 @@ def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
         run_edit_context(EditRepo([]), diff=docs)
 
 
-def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
+def test_a_path_longer_than_a_name_is_refused_by_its_name(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
         run_edit_context(EditRepo([]), diff=diff)
-    # past the eighth name too: the whole diff is refused, not a later call's names
+    # past the read bound too: the whole diff is refused, not a later call's names
     head = "".join(f"--- a/s{n}.py\n+++ b/s{n}.py\n@@ -1 +1 @@\n-x\n+y\n" for n in range(8))
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
         run_edit_context(EditRepo([]), diff=head + diff)
 
 
 def test_files_without_definitions_name_no_line(monkeypatch) -> None:
-    """Files the index reads no definitions from take none of the eight reads: by the
-    language it recorded for a file it holds, else by the path and the ingest's denylist.
-    A templated manifest, a YAML only its text marks as one, reads by its recorded
-    language."""
+    """Files the index reads no definitions from take none of the reads: by the language it
+    recorded for a file it holds, else by the path and the ingest's denylist. A templated
+    manifest, a YAML only its text marks as one, reads by its recorded language."""
     monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
 
     template = "deploy/c/templates/pod.yaml"
@@ -225,7 +310,9 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     assert _read(out) == [f"{p}:3" for p in read]
     # a path a `path:line` name cannot spell names no line at all
     assert changed_line_names(_changed("Makefile")) == []
-    # nine docs hunks ahead of the code: the read still goes to the code's line
+    # nine docs hunks ahead of the code, past a bound of eight: the read still goes to the
+    # code's line
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
     )
@@ -255,10 +342,162 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
 
 
 def test_names_past_the_listed_bound_are_counted() -> None:
-    count = 8 + DIFF_NAMES_LISTED + 5
+    count = settings.code_edit_context_diff_names + DIFF_NAMES_LISTED + 5
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
     out = run_edit_context(
         EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
     )
     assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
     assert out.model_dump()["names_not_listed"] == 5
+
+
+def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
+    """A diff's batch fails with its first failed read; of the reads queued for the gate,
+    at most the one its freed slot wakes starts."""
+    from server.code.app.symbol import symbol
+
+    started: list[str] = []
+    running: set[str] = set()
+    read = symbol._edit_context_for_target
+
+    async def first_fails(input, target, **kwargs):
+        started.append(target.name)
+        if target.name == "pkg/a/x.py:1":
+            await asyncio.sleep(0.01)  # the first round has started
+            raise BackendUnavailableError("the index did not answer")
+        running.add(target.name)
+        try:
+            await asyncio.sleep(0.05)
+            return await read(input, target, **kwargs)
+        finally:
+            running.discard(target.name)
+
+    monkeypatch.setattr(symbol, "_edit_context_for_target", first_fails)
+    rows = [
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        for n in range(1, 41, 2)
+    ]
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
+    left: list[set[str]] = []
+    with pytest.raises(BackendUnavailableError):
+        run_edit_context(
+            EditRepo(rows),
+            after=lambda: left.append(set(running)),
+            diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}",
+        )
+    assert len(started) <= 9  # the first round, and one a freed slot may start
+    assert left == [set()]  # none still running once the call has failed
+
+
+def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -> None:
+    """Each round of eight targets reads its sources with the caps one call of eight has,
+    after the round before it; a source two rounds read is listed once, with both rounds'
+    sites."""
+    from server.code.api.models_symbol import (
+        CodeEditContextTarget,
+        CodeEditReadSite,
+        CodeEditReadSource,
+    )
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+    running = peak = 0
+
+    async def read(org, ns, definitions, resolved):
+        nonlocal running, peak
+        rounds.append(resolved)
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)  # a round still reading when the next could start
+        running -= 1
+        site = CodeEditReadSite(path="a.py", symbol="f", line=min(resolved))
+        body = {"path": "m.py", "start_line": 1, "end_line": 2, "commit": "c", "body": "x"}
+        return [CodeEditReadSource(qualified_name="M.get", sites=[site], **body)]
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[n])
+        for n in range(20)
+    ]
+    sources = asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert rounds == [set(range(8)), set(range(8, 16)), set(range(16, 20))]
+    assert peak == 1  # one round after another
+    assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
+
+
+def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(monkeypatch) -> None:
+    """Rounds follow the targets in order, as calls of eight names would: eight targets of
+    one definition are a round of one, not packed with the next targets' definitions."""
+    from server.code.api.models_symbol import CodeEditContextTarget
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+
+    async def read(org, ns, definitions, resolved):
+        rounds.append(resolved)
+        return []
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    defs = [0] * 8 + list(range(1, 9)) + [0, 1]  # the last two were read in earlier rounds
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[d])
+        for n, d in enumerate(defs)
+    ]
+    asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert rounds == [{0}, set(range(1, 9))]
+
+
+def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:
+    """Twenty runs in one function resolve to one definition: one round reads its
+    sources, not one per eight targets."""
+    from server.code.api.models_symbol import CodeEditContextTarget
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+
+    async def read(org, ns, definitions, resolved):
+        rounds.append(resolved)
+        return []
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[0])
+        for n in range(20)
+    ]
+    asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert rounds == [{0}]
+
+
+def test_a_failed_file_read_cancels_the_queued_files() -> None:
+    """A diff over 20 files whose first file's read fails fails the call with that error,
+    and at most one file past the first eight starts."""
+
+    running: set[str] = set()
+
+    class FirstFails(EditRepo):
+        started: list[str] = []
+
+        async def functions_for_paths(self, org, ns, paths, **kw):
+            FirstFails.started += paths
+            if paths == ["pkg/m0.py"]:
+                await asyncio.sleep(0.01)
+                raise BackendUnavailableError("the index did not answer")
+            running.update(paths)
+            try:
+                await asyncio.sleep(1)
+                return await super().functions_for_paths(org, ns, paths, **kw)
+            finally:
+                running.difference_update(paths)
+
+    rows = [
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
+    ]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
+    )
+    left: list[set[str]] = []
+    with pytest.raises(BackendUnavailableError):
+        run_edit_context(FirstFails(rows), after=lambda: left.append(set(running)), diff=diff)
+    assert len(FirstFails.started) <= 9  # the first round, and one a freed slot may start
+    assert left == [set()]  # none still running once the call has failed
