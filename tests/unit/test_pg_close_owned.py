@@ -95,7 +95,8 @@ async def test_self_cancelled_close_child_does_not_spin_to_deadline() -> None:
             raise asyncio.CancelledError("close child cancelled")
 
     # The wall clock, not pg_clock: a close that spins never lets the manual clock move, so it
-    # would hang there. Against the 10 s deadline, 5 s is a bound no pause reaches.
+    # would hang there. A spinning close runs to the 10 s deadline and a working one returns at
+    # once, so 5 s leaves room for a pause.
     started = time.monotonic()
     with pytest.raises(asyncio.CancelledError, match="close child cancelled"):
         await pg.close_owned(SelfCancelled(), end=started + 10)
