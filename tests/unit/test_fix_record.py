@@ -255,6 +255,11 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
                 "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
                 "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
+                # a handed script that starts on the line after the call
+                "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
+                'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',
+                # the text of a here-document is no part
+                "cat > notes.md <<'EOF'\n2 passed in 0.03s\nEOF\ncat notes.md",
             )
         ),
         # A run made with the change stashed is not listed: named, known by its summary
@@ -275,6 +280,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 'echo "$(git stash -q; pytest -q tests 2>&1 | tail -3; git stash pop -q)"',
                 # a word on the next line is no word of the stash command
                 "git stash\nclear\npytest -q tests\ngit stash pop",
+                # a comment line names no stash command
+                "git stash -q\n# git stash pop comes after the run\npytest -q tests | tail -2\ngit stash pop -q",
             )
         ),
         # A command that names no runner and puts the change away has no verdict, and
@@ -1424,8 +1431,13 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
     # Nor does a run made with the change stashed, which fails where the change is the fix.
-    without = _run(_FAIL, "git stash -q; pytest -q tests | tail -2; git stash pop")
-    assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
+    # A comment line that names the runner is no run on the change.
+    for stashed in (
+        "git stash -q; pytest -q tests | tail -2; git stash pop",
+        "# pytest without the change\ngit stash -q; pytest -q tests | tail -2; git stash pop",
+    ):
+        without = _run(_FAIL, stashed)
+        assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
 
 
 _BROUGHT_BACK_OR_KEPT = (
@@ -1471,6 +1483,10 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
     # a stash brought back on the next line: the run's own line is listed
     lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
     activity = fix_record.session_activity([_edit(), lines])
+    assert activity is not None and activity.commands == ("pytest -q tests",)
+    # a comment line that names a stash is no stash command
+    noted = _run(_PASS, "# on the change again, the git stash run failed\npytest -q tests")
+    activity = fix_record.session_activity([_edit(), noted])
     assert activity is not None and activity.commands == ("pytest -q tests",)
 
 

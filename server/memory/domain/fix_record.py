@@ -278,18 +278,21 @@ def _printed(narrative: str, failed: bool) -> str:
 
 
 def _handed(command: str) -> str:
-    """`command` with each script a shell is handed (`_HANDED`) in the place of the call,
-    a double-quoted one without its escapes."""
-    return _HANDED.sub(lambda m: m[1] or re.sub(r"\\(.)", r"\1", m[2] or ""), command)
+    """The script `command` runs: its lines (`_script`) but for comment lines, with each
+    script a shell is handed (`_HANDED`) in the place of the call, a double-quoted one
+    without its escapes. A handed script loses the space it opens with, so its first
+    command follows the words before the call (`timeout 60 bash -c '...'`)."""
+    lines = [line for line in _script(command) if not line.lstrip().startswith("#")]
+    script = "\n".join(lines)
+    return _HANDED.sub(lambda m: (m[1] or re.sub(r"\\(.)", r"\1", m[2] or "")).lstrip(), script)
 
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
-    them. Its lines are the ones the shell runs (`_script`), and a comment line is no
-    part."""
-    lines = [line for line in _script(command) if not line.lstrip().startswith("#")]
-    parts = _PART.split(_QUOTED.sub("''", _handed("\n".join(lines))))
+    them. Its lines are the ones the shell runs (`_handed`): a comment line is no part,
+    nor is the text of a here-document."""
+    parts = _PART.split(_QUOTED.sub("''", _handed(command)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
 
@@ -303,7 +306,7 @@ def _stashed(command: str) -> bool | None:
     stash pop)"`); one that names none there either may have run its tests before or
     after any of its stash commands, so it is None where one of them puts the change
     away. A run with the change put away says how the tree was without it."""
-    handed = _handed("\n".join(_script(command)))
+    handed = _handed(command)
     script = _QUOTED.sub("''", handed)
     script = script if _TEST_RUNNER.search(script) else handed
     moves = [

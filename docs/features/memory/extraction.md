@@ -263,17 +263,17 @@ is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, start
 background command's output). The braces of a group are no command of their own:
 `{ cat a.log; } 2>&1 | tail -5` only shows text. A part that waits for a background run to
 end is read like one that shows text: one that starts with `pgrep`, `ps`, `kill -0`,
-`test`, `[`, `true`, `:` or `break`, with the words of a loop or a condition around it
-(`until`, `while`, `for ... in`, `do`, `done`, `if`, `then`, `else`, `elif`, `fi`, `!`), a
-time limit (`timeout 60`) and the shell such a script is handed to (`bash -c '...'`), on
-one line or several, where a line that a backslash continues is one with the next and a
-comment line is no part: `until grep -q ok t.log; do sleep 5; done` and
-`while kill -0 $PID; do sleep 5; done` run no test. A summary shown any other way
-(`python -c`, a script that prints a log, a loop built of other commands) is read as a
-run, and the record then lists a pass that may have been seen before the last change. A
-command that names a runner is a run whatever its parts start with: `echo "$(pytest -q)"`
-runs the tests, and a loop that waits on the runner's name (`pgrep -f pytest`) is listed
-too.
+`test`, `[`, `true`, `:` or `break`. The words of a loop or a condition may stand around
+it (`until`, `while`, `for ... in`, `do`, `done`, `if`, `then`, `else`, `elif`, `fi`,
+`!`), and so may a time limit (`timeout 60`) and the shell such a script is handed to
+(`bash -c '...'`): `until grep -q ok t.log; do sleep 5; done` and
+`while kill -0 $PID; do sleep 5; done` run no test. The command may stand on one line or
+several. A line that a backslash continues is one with the next, and a comment line and
+the text of a here-document are no part of it. A summary shown any other way (`python -c`,
+a script that prints a log, a loop built of other commands) is read as a run, and the
+record then lists a pass that may have been seen before the last change. A command that
+names a runner is a run whatever its parts start with: `echo "$(pytest -q)"` runs the
+tests, and a loop that waits on the runner's name (`pgrep -f pytest`) is listed too.
 
 A run made with the change stashed is not a run of it: between `git stash` and
 `git stash pop` the tests run on the tree without the change. The last `git stash` command
@@ -289,9 +289,9 @@ have run its tests before or after any of its stash commands, so it has no verdi
 one of them puts the change away. Where the client reports the changed files,
 `git stash pop` writes them again: a pass seen before that command is then before the last
 change, and only a run after the pop bears a record out. Only the command that runs the
-tests is read, without the text of a here-document: a stash made by an earlier tool call
-is not followed, and neither is a `git checkout`, `git restore` or `git reset` that takes
-the change out of the tree, so a run after one is listed.
+tests is read, without its comment lines and the text of a here-document: a stash made by
+an earlier tool call is not followed, and neither is a `git checkout`, `git restore` or
+`git reset` that takes the change out of the tree, so a run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
