@@ -184,6 +184,10 @@ func TestBodyWriteCutShortIsAmbiguous(t *testing.T) {
 			t.Fatalf("a body write cut short is not ambiguous: %v", cut)
 		}
 	}
+	// The wrapper alone makes nothing ambiguous: what it wraps decides.
+	if refused := (&net.OpError{Op: "readfrom", Net: "tcp", Err: errors.New("refused")}); ambiguousNetwork(refused) {
+		t.Fatalf("a readfrom around a refusal is ambiguous: %v", refused)
+	}
 }
 
 func TestRateLimitHintCapIndependentOfOrdinaryPolicy(t *testing.T) {
