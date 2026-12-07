@@ -26,16 +26,20 @@ def two_source() -> ModuleType:
     return load_example("knowledge_factory_two_source.py")
 
 
-def refused(two_source: ModuleType, tmp_path: Path, change: Change, named: str) -> None:
-    """A copy of the committed fixture with `change` applied does not load, and the message
-    holds `named`."""
+def changed(two_source: ModuleType, tmp_path: Path, change: Change) -> Path:
+    """The folder of a copy of the committed fixture with `change` applied."""
     folder = tmp_path / "two-source"
     shutil.copytree(two_source.CASE_FOLDER, folder)
     case = json.loads((folder / "case.json").read_text())
     change(case, folder)
     (folder / "case.json").write_text(json.dumps(case))
+    return folder
+
+
+def refused(two_source: ModuleType, tmp_path: Path, change: Change, named: str) -> None:
+    """The fixture with `change` applied does not load, and the message holds `named`."""
     with pytest.raises(two_source.CaseError, match=re.escape(named)):
-        two_source.load_case(folder)
+        two_source.load_case(changed(two_source, tmp_path, change))
 
 
 def document(case: dict[str, Any], collection: int) -> dict[str, Any]:
@@ -88,7 +92,8 @@ def test_a_fixture_that_requires_a_document_outside_the_audience_is_refused(
         two_source,
         tmp_path,
         outside,
-        "question 'weekly-report' requires the document 'staffing-note'",
+        "question 'weekly-report' requires the document 'staffing-note', "
+        "which is outside its audience",
     )
 
 
@@ -159,7 +164,7 @@ def absent_quote(case: dict[str, Any], _: Path) -> None:
         (long_document, "the document 'weekly-report-rule' is longer than 2000 characters"),
         (file_outside_the_folder, "names the file '../data-dictionary.md'"),
         (file_by_full_path, "the document 'weekly-report-rule' names the file"),
-        (two_documents, "collection 'hr-private'"),
+        (two_documents, "the collection 'hr-private' holds 2 documents, not one"),
         (long_quote, "part 'threshold' of the question 'weekly-report' is longer than 300"),
         (absent_quote, "part 'threshold' of the question 'weekly-report' is not in the document"),
     ],
@@ -196,9 +201,9 @@ def empty_quote(case: dict[str, Any], _: Path) -> None:
     [
         (unknown_audience, "question 'weekly-report-wider' names the audience 'finance'"),
         (unknown_collection, "question 'weekly-report' requires the collection 'finance'"),
-        (unknown_document, "question 'weekly-report' requires the document 'revenue-definition'"),
+        (unknown_document, "requires the document 'revenue-definition', which the case lacks"),
         (another_collections_document, "which the collection 'metrics-glossary' does not hold"),
-        (empty_quote, "part 'definition' of the question 'weekly-report'"),
+        (empty_quote, "part 'definition' of the question 'weekly-report' lacks the field 'quote'"),
     ],
     ids=lambda value: getattr(value, "__name__", None),
 )
@@ -211,15 +216,15 @@ def test_a_requirement_the_case_cannot_meet_is_refused_by_name(
 def test_a_document_and_a_quote_at_their_bounds_load(
     two_source: ModuleType, tmp_path: Path
 ) -> None:
-    folder = tmp_path / "two-source"
-    shutil.copytree(two_source.CASE_FOLDER, folder)
-    case = json.loads((folder / "case.json").read_text())
     quote = "The report counts accounts. ".ljust(two_source.QUOTE_CHARS, "x")
-    for question in case["questions"]:
-        question["parts"][1]["requires"]["quote"] = quote
-    (folder / "reporting-procedures.md").write_text(quote.ljust(two_source.DOCUMENT_CHARS, "."))
-    (folder / "case.json").write_text(json.dumps(case))
-    loaded = two_source.load_case(folder)
+
+    def at_the_bounds(case: dict[str, Any], folder: Path) -> None:
+        for question in case["questions"]:
+            question["parts"][1]["requires"]["quote"] = quote
+        text = quote.ljust(two_source.DOCUMENT_CHARS, ".")
+        (folder / "reporting-procedures.md").write_text(text)
+
+    loaded = two_source.load_case(changed(two_source, tmp_path, at_the_bounds))
     assert len(document(loaded, 1)["text"]) == 2000 and len(quote) == 300
 
 

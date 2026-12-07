@@ -794,8 +794,11 @@ async def test_every_called_op_is_registered_and_the_experimental_list_is_the_gu
 
 
 def siblings() -> list[Path]:
-    """The modules of the example beside the entry."""
-    return sorted(EXAMPLE.parent.glob("knowledge_factory_*.py"))
+    """The modules of the example beside the entry. A test that loops over none would
+    pass without checking anything, so there is at least one."""
+    found = sorted(EXAMPLE.parent.glob("knowledge_factory_*.py"))
+    assert found
+    return found
 
 
 def test_the_example_imports_nothing_from_server() -> None:
@@ -3048,8 +3051,6 @@ def test_every_example_module_is_in_the_source_distribution() -> None:
     project = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
     build = project["tool"]["hatch"]["build"]
     assert "/examples" in build["targets"]["sdist"]["include"]
-    modules = [EXAMPLE, *siblings()]
-    assert len(modules) > 1
     # No exclude at all: one is matched as an ignore file's line, which this test cannot
     # reproduce. The build's own listing is the check once an exclude is needed.
     assert "exclude" not in build and "exclude" not in build["targets"]["sdist"]
