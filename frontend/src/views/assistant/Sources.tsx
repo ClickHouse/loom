@@ -110,6 +110,7 @@ export function Sources({
   checkLost = false,
   numbers,
   idPrefix,
+  namespace,
 }: {
   citations: Citation[];
   /** Absent: none came (a server that sends none, or a check that never came back). */
@@ -126,17 +127,23 @@ export function Sources({
    *  leads with it, at the id `${idPrefix}-${n}`. */
   numbers?: ReadonlyMap<string, number>;
   idPrefix?: string;
+  /** The namespace the answer's conversation is about. */
+  namespace?: string | null;
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   const labelId = useId();
   const listId = useId();
   const label = support ? supportLabel(support, citations, unknownNames) : checkLost ? NOT_CHECKED : null;
+  // The drawer and the Library read the header's namespace: a source of a conversation about
+  // another opens nothing, as its cards' keys do (cards/linked.tsx).
+  const header = useStore((s) => s.identity?.namespace);
+  const linked = !namespace || !header || namespace === header;
   // Where a citation found in Loom opens: a memory in the drawer (any writer's: the wildcard
   // reads it whichever agent, user or session it is filed under), a document in its
   // preview. A docs page is a link to its section on the docs site.
   const opener = (c: Citation): (() => void) | undefined => {
-    if (!c.verified || !c.ref) return undefined;
+    if (!c.verified || !c.ref || !linked) return undefined;
     if (c.kind === "memory") return () => inspect(c.ref, { agent: "*" });
     if (c.kind === "doc") return () => openDocument(c.ref);
     return undefined;

@@ -802,7 +802,9 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
         postgres.append(("head_revisions", namespace))
         return {}
 
-    async def heads(org: str, namespace: str, uris: list[str]) -> dict[str, pg_documents.Head]:
+    async def heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
+    ) -> dict[str, pg_documents.Head]:
         postgres.append(("heads", namespace))
         return dict(unbacked) if namespace == NS else {}
 

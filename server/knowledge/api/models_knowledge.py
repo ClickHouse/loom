@@ -23,6 +23,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -150,6 +151,7 @@ class _SyncedFrom(BaseModel):
 
 
 class _SearchHit(BaseModel):
+    use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
     content: str
