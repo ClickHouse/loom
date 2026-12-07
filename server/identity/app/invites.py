@@ -72,7 +72,7 @@ from server.identity.app import invite_mail
 from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
-from server.identity.domain.join_policy import code_role_ceiling_violation
+from server.identity.domain.join_policy import code_role_ceiling_violation, role_word
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -180,7 +180,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     ceiling = code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
-    return await _invite(input, person.lower(), maker)
+    return await _invite(input, person.lower(), maker, kind)
 
 
 async def _granted(
@@ -213,7 +213,7 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
             to,
             inviter=_inviter(maker),
             namespace=input.namespace,
-            role=input.role,
+            role=role_word(kind, input.role),
             url=invite_mail.link_base() + _opens(input.namespace, kind),
         )
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
@@ -263,7 +263,9 @@ async def _maker_admin(org: str, namespace: str, maker: str) -> bool:
     return role is not None and role.value >= Role.ADMIN.value and active
 
 
-async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInviteOutput:
+async def _invite(
+    input: GrantsInviteInput, email: str, maker: str, kind: str
+) -> GrantsInviteOutput:
     if not await _maker_stands(input.org, input.namespace, maker, int(time.time())):
         raise ValidationError(
             f"an invitation link stands on its maker's grants on {input.org}/{input.namespace}, "
@@ -299,7 +301,7 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
         email,
         inviter=_inviter(invite.created_by),
         namespace=input.namespace,
-        role=input.role,
+        role=role_word(kind, input.role),
         url=url,
         expires_at=invite.expires_at,
     )

@@ -371,7 +371,7 @@ export function MembersDialog({
       // The role Select is the one deliberate "lower this member" control;
       // it says so to the server. onAdd never does.
       await createGrant({ org, namespace }, subject, role, { replace: true });
-      toast(`${subjectLabel(subject, org)} → ${role}`, "ok");
+      toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
       load();
       onChanged?.();
     } catch (e) {
@@ -563,12 +563,12 @@ export function MembersDialog({
                       <div className="text-xs text-text-muted">
                         {hasBase ? (
                           <>
-                            currently <span className="font-medium">{r.role}</span> · requesting{" "}
-                            <span className="font-medium">{r.requested_role}</span>
+                            currently <span className="font-medium">{roleWord(r.role)}</span> · requesting{" "}
+                            <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         ) : (
                           <>
-                            requested <span className="font-medium">{r.requested_role}</span>
+                            requested <span className="font-medium">{roleWord(r.requested_role)}</span>
                           </>
                         )}{" "}
                         · <ListTime time={sinceDate} quiet />
@@ -612,7 +612,7 @@ export function MembersDialog({
                         onClick={async () => {
                           if (
                             !(await confirmAction({
-                              title: `Withdraw your ${r.requested_role} request on ${name}?`,
+                              title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               message: "Keeps any current access; the request just leaves the admin queue.",
                               confirmLabel: "Withdraw",
                             }))
@@ -621,7 +621,7 @@ export function MembersDialog({
                           setBusy(r.subject);
                           try {
                             await cancelNamespaceRequest(org, namespace);
-                            toast(`Withdrew ${r.requested_role} request`, "ok");
+                            toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
                             // The shared list_mine read still holds the request, which the
                             // pending-request notice and the picker show.
                             invalidateShared("mine:");

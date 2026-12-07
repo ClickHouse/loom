@@ -109,6 +109,8 @@ describe("MembersDialog approves a requester on every waiting branch at once", (
   it("without siblings the decision stays on this namespace alone and the heading falls back to the identifier", async () => {
     render(<MembersDialog open onOpenChange={noop} org="clickhouse" namespace="code-example-private" kind="code" />);
     expect(await screen.findByRole("dialog", { name: /Readers of code-example-private/ })).toBeInTheDocument();
+    // The request is worded as the repository names its roles.
+    expect(screen.getByRole("dialog")).toHaveTextContent(/requested reader ·/);
     fireEvent.click(await screen.findByRole("button", { name: /^Approve as reader$/ }));
     await waitFor(() => expect(api.approveGrant).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.approveGrant).mock.calls[0][0]).toEqual({

@@ -227,6 +227,13 @@ describe("MembersDialog invites a person", () => {
     await user.click((await screen.findAllByRole("button", { name: /Add reader/ }))[0]);
     await user.type(await screen.findByRole("textbox", { name: /reader to add/ }), "robin{Enter}");
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as reader", "ok"));
+    // A service account goes through grants.create, its toast worded the same way.
+    await user.click((await screen.findAllByRole("button", { name: /Add reader/ }))[0]);
+    await user.type(await screen.findByRole("textbox", { name: /reader to add/ }), "sa:triage{Enter}");
+    await waitFor(() =>
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer"),
+    );
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toMatch(/ as reader$/);
   });
 
   it("grants a service account through grants.create, as typed", async () => {
