@@ -419,6 +419,13 @@ async def _check_authorized_claims(
             org,
             namespace,
         )
+    if not covered and grant_role is not None:
+        raise _refused(
+            f"principal {auth.subject!r} holds {grant_role.name} on {org}/{namespace}, which "
+            f"does not allow {required_role.name}. An admin of the namespace can raise the grant.",
+            org,
+            namespace,
+        )
     if not covered:
         raise _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
