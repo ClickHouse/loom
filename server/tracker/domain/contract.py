@@ -200,6 +200,7 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
         "review_requests_test": (
             Alias("CAST(NULL AS Nullable(UInt8))", note="not served upstream; unknown"),
         ),
+        "ci_result": (Alias("''", note="not served upstream; no CI result"),),
         "severity_level": (Alias("''", note="pull requests carry no severity upstream"),),
         "test_types": (Alias("CAST([] AS Array(String))", note="no test classification"),),
         "src_components": (Alias("CAST([] AS Array(String))", note="no src/ component paths"),),

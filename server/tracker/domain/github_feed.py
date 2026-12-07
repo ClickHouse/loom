@@ -35,6 +35,34 @@ class FeedCapacityError(RuntimeError):
     """The bounded scan cannot complete its current timestamp boundary."""
 
 
+FILTER_KINDS = ("label", "login")
+
+
+class Filters(NamedTuple):
+    """The feed's two ignore lists, as the composer applies them."""
+
+    labels: frozenset[str] = frozenset()
+    logins: frozenset[str] = frozenset()
+
+
+def filter_changes(
+    add: dict[str, list[str]], remove: dict[str, list[str]]
+) -> dict[tuple[str, str], int]:
+    """The requested changes of the ignore lists: each `(kind, value)` with the `deleted`
+    mark its row takes. A value matches a stored label or login exactly, so one that no
+    stored row can hold is refused, as is one both added and removed."""
+    changes: dict[tuple[str, str], int] = {}
+    for deleted, values in ((0, add), (1, remove)):
+        for kind in FILTER_KINDS:
+            for value in values.get(kind) or ():
+                # A stored label or login holds at most 256 characters.
+                if not 1 <= len(value) <= 256:
+                    raise FeedInputError("an ignored label or login is 1 to 256 characters")
+                if changes.setdefault((kind, value), deleted) != deleted:
+                    raise FeedInputError("a label or login is both added and removed")
+    return changes
+
+
 def writer_grants(lines: list[str], database: str) -> None:
     """Accept dedicated direct grants, refusing unknown or role-derived authority."""
     quoted = "`" + database.replace("\\", "\\\\").replace("`", "\\`") + "`"
@@ -194,17 +222,32 @@ def _omitted(count: int) -> str:
 
 
 def document_row(
-    issue: dict[str, Any], comments: list[dict[str, Any]], *, private: bool, observed: datetime
+    issue: dict[str, Any],
+    comments: list[dict[str, Any]],
+    *,
+    private: bool,
+    observed: datetime,
+    ignored: Filters,
 ) -> dict[str, Any]:
     """One issue as one document, from its stored row and its stored comments: the title,
     a line of state and labels, the whole body, then every comment under its author and
     time, oldest first. Over `DOCUMENT_MAX_BYTES` the earliest comments are left out and
     one line says how many. An issue whose stored row holds no title, body or author was
-    retracted upstream: its document is empty and marked deleted."""
-    gone = not (issue["title"] or issue["body"] or issue["author"])
+    retracted upstream: its document is empty and marked deleted. So is the document of
+    an issue that carries a label of `ignored` or whose author is one of its logins, and
+    a comment by one of those logins is left out of the text."""
+    gone = (
+        not (issue["title"] or issue["body"] or issue["author"])
+        or issue["author"] in ignored.logins
+        or not ignored.labels.isdisjoint(issue["labels"])
+    )
     state = "open" if utc(issue["closed_at"]) == EPOCH else "closed"
     said = sorted(
-        (comment for comment in comments if comment["body"] or comment["author"]),
+        (
+            comment
+            for comment in comments
+            if (comment["body"] or comment["author"]) and comment["author"] not in ignored.logins
+        ),
         key=lambda comment: (utc(comment["created_at"]), comment["comment_id"]),
     )
     text, omitted = "", 0
@@ -232,7 +275,7 @@ def document_row(
     return dict(
         number=issue["number"],
         item_id=issue["source_id"],
-        title=issue["title"],
+        title="" if gone else issue["title"],
         body=text,
         link=issue["url"],
         labels=[] if gone else list(issue["labels"]),
