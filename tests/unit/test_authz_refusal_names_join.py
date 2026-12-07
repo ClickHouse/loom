@@ -103,23 +103,34 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "cap", "said"),
+    [
+        pytest.param(_scoped(CODE_NS, "writer"), 0, "no access there.", id="grant-gone"),
+        pytest.param(
+            _scoped(CODE_NS, "viewer"),
+            None,
+            "VIEWER there. To hold it: a token minted with WRITER on that namespace.",
+            id="no-grant-row",
+        ),
+    ],
+)
 async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, cap: int | None, said: str
 ) -> None:
-    """A repository member's own write needs a grant beside a token that may write there
-    (`member_writes`), so a scoped token's memory.set on the repository it names is refused
-    with the join while its grant there is gone, and admitted once it holds one again,
-    through the transports' gate. Capped at a grant that is gone, it holds no access there,
-    whatever role it was minted with."""
+    """A join admits a repository member's own write (`member_writes`), so a scoped token's
+    memory.set on the repository it names is refused with the join, and admitted once it
+    holds a grant, through the transports' gate. Capped at a grant that is gone, it holds
+    no access there whatever role it was minted with, and so would a token minted anew:
+    only a token whose subject never held a grant there is told to mint one."""
     from types import SimpleNamespace
 
     from server.code.app import member_writes
 
-    auth = _scoped(CODE_NS, "writer")
     joined = False
 
     async def _cap(*_a: object) -> int | None:
-        return grant_rank("viewer") if joined else 0
+        return grant_rank("viewer") if joined else cap
 
     async def _grant(*_a: object) -> Role | None:
         return Role.VIEWER if joined else None
@@ -130,8 +141,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
-        f"To hold it: a token minted with WRITER on that namespace.{authz._JOIN_HINT}"
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{authz._JOIN_HINT}"
     )
 
     joined = True
@@ -141,9 +151,9 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "auth",
+    ("auth", "held"),
     [
-        pytest.param(_scoped(), id="unnamed"),
+        pytest.param(_scoped(), "no access", id="unnamed"),
         pytest.param(
             AuthInfo(
                 subject="sa:clickgap",
@@ -154,16 +164,18 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
                 ns_roles=((CODE_NS, "writer"),),
                 write_namespaces=("clickgap-public",),
             ),
+            "no write",
             id="no-write-claim",
         ),
     ],
 )
 async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_join(
-    plane, auth: AuthInfo
+    plane, auth: AuthInfo, held: str
 ) -> None:
-    """A join gives a grant, not a write the token's own claim leaves out: a scoped token
-    that names no repository, or whose write claim leaves this one out, is refused a
-    member's write there with no join."""
+    """The member-write join goes only to a token whose own write claim reaches the
+    repository: a scoped token that names no repository, or whose write claim leaves this
+    one out, is refused a member's write there with the scoped text, and one that reads
+    there is told it may not write there."""
     from types import SimpleNamespace
 
     from server.code.app import member_writes
@@ -171,7 +183,44 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
     op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
-    assert "Repositories" not in str(ei.value)
+    assert str(ei.value) == (
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {held} there. "
+        f"{SCOPED_HOW.format(role='WRITER')}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creator_s_join(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the transports' gate, a delegated token's memory.set on a repository whose
+    creator holds no grant there is told that its creator can join, as for any op."""
+    from types import SimpleNamespace
+
+    from server.code.app import member_writes
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_check_creator", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _none)
+    auth = AuthInfo(
+        subject="sa:bot",
+        org=ORG,
+        namespaces=(CODE_NS,),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        creator="ann",
+    )
+    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
+    with pytest.raises(PermissionError) as ei:
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        "the account that created this token can join it from the dashboard's "
+        "Repositories page."
+    )
 
 
 @pytest.mark.asyncio
