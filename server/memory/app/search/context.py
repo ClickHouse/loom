@@ -104,7 +104,8 @@ class SearchContext:
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)
     candidates_total: int = 0
-    # The notes the ranking left, parked with `page_tail` for its later pages.
+    # The notes the ranking left, parked with `page_tail` for its later pages; the note of
+    # a failed head read for the tail joins them when the page is encoded.
     pool_degraded: list[str] = field(default_factory=list)
     # The served rows in the order they had before `kinds_first`: the reader block reads them
     # in this order, as `memory.ask` does. Empty = the served order.

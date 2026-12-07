@@ -8,10 +8,10 @@
 import { navigationHref, useStore } from "./state";
 
 /** The href a seed walk lives at — for anchors, so cmd-click opens a tab on the same
- *  namespace. */
-export function graphSeedHref(entity: string): string {
+ *  namespace, or on `namespace` for an entity read in another than the page's. */
+export function graphSeedHref(entity: string, namespace?: string): string {
   const seed = entity.trim().toLowerCase();
-  return navigationHref("graph", seed ? { seed } : {});
+  return navigationHref("graph", seed ? { seed } : {}, namespace);
 }
 
 /** Open the Explorer on `entity` in this tab, as a new history entry: Back returns to the

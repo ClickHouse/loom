@@ -466,6 +466,19 @@ HTTP `as_of.page_fallback` is `search_scope_unrecorded` for `code.search` and
 `code.grep` includes linked lessons when available. Set `include_lessons: false`
 for a follow-up lookup when the relevant notes are already in context.
 
+The lessons an answer carries for its files take `code_state` from a check of
+their links against the repository's trunk. On an answer from another branch, a
+lesson that check found `fresh` or `moved` reads `code_state: "unknown"`, carries
+no `rev` or `code_moved`, and its `use_guidance` never reads
+`follow_if_applicable`. A lesson the check found `changed`, `unresolved` or
+`missing` reads as on trunk and still asks for a check. `unlinked` and an empty
+`code_state` report no check, so they read the same on every branch.
+
+A `code.symbol` lesson compares the branch's own definition with the text the
+memory was written against. Where the branch's files cannot be read, the lesson
+carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
+with the code state unknown, so it never reads `follow_if_applicable`.
+
 `code.search` has no response token cap by default. Set
 `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
 `0` means unlimited. A request's `token_budget` overrides that default, including

@@ -37,6 +37,9 @@ ORG = unique_org("read-receipts")
 FIRST = "the nightly backup of the orders cluster runs at 02:00 UTC"
 SECOND = "the nightly backup of the orders cluster runs at 04:30 UTC"
 QUERY = "when does the nightly backup of the orders cluster run"
+# A write that copies the row and writes no search document. A change of expiry and a
+# verification write the search document again at the row's version.
+LOCK = {"mode": "no_delete", "reason": "kept for the audit"}
 
 _COLUMNS = (
     "kind, namespace, item_key, version, content_sha256, doc_version, chunk_idx, operation,"
@@ -303,16 +306,16 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
 async def test_a_row_read_through_both_tables_records_its_stored_hash(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """A change of expiry moves the row and its search document to different versions of
-    one content. A context pack names its rows without a version and reads them through
-    either table, so the version its receipt holds is either table's or none: the hash
-    is the content's all the same."""
+    """A lock writes the row again and leaves its search document, so the two hold
+    different versions of one content. A context pack names its rows without a version
+    and reads them through either table, so the version its receipt holds is either
+    table's or none: the hash is the content's all the same."""
     from loom import Agent
 
-    ns = _ns("touch")
+    ns = _ns("lock")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("backup_window", FIRST, memory_type="semantic")
-        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+        await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
 
         async def packed() -> str:
             rid = _request_id("pack")
@@ -429,7 +432,7 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """`bodies="unit"` reads a hit's row after the legs, and the answer carries that
-    read's text: the receipt names the row as that read held it. A row touched since it
+    read's text: the receipt names the row as that read held it. A row locked since it
     was indexed is past the version its search document holds."""
     from loom import Agent
 
@@ -437,13 +440,13 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("backup_window", FIRST, memory_type="semantic")
         written = await _stored(ch_client, ns, "backup_window")
-        await _read(a, "memory.touch", memory_key="backup_window", ttl_seconds=86_400)
+        await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
 
-        async def touched() -> tuple[int, str] | None:
+        async def locked() -> tuple[int, str] | None:
             now = await _stored(ch_client, ns, "backup_window")
             return now if now[0] > written[0] else None
 
-        stored = await eventually(touched, description="the touch writes a newer row")
+        stored = await eventually(locked, description="the lock writes a newer row")
         rid, hit = await _served_whole(a, "backup_window", query=QUERY)
 
     assert FIRST in hit["content_excerpt"]

@@ -42,6 +42,26 @@ def test_block_labels_date_key_and_type_and_keeps_rank_order_by_default() -> Non
     assert paras[2] == "[undated] [c_undated] (memory) Likes espresso."
 
 
+def test_a_line_says_how_to_use_its_memory_after_its_key() -> None:
+    """The use note sits before the type: the excerpt follows the type and the code note,
+    and a row served short still ends its paragraph with the call that reads the rest."""
+    from server.memory.domain.cut_mark import cut_mark
+
+    mark = cut_mark("memory.get")
+    hit = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "content_excerpt": f"Lived in Porto.{mark}",
+        "code_state": "fresh",
+        "use_guidance": {"next_step": "validate_lead"},
+    }
+    line = "[undated] [k] [use: validate_lead] (semantic) (code_state=fresh) Lived in Porto."
+    assert render_reader_block([hit]) == f"{_INDEXED}\n\n{line}{mark}"
+    assert render_reader_block([hit | {"use_guidance": None}]) == (
+        f"{_INDEXED}\n\n[undated] [k] (semantic) (code_state=fresh) Lived in Porto.{mark}"
+    )
+
+
 def test_temporal_question_orders_chronologically_with_undated_last() -> None:
     block = render_reader_block(_HITS, "when did the user move?")
     keys = [p.split("] [")[1].split("]")[0] for p in block.split("\n\n")]

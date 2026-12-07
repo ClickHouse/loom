@@ -1,10 +1,12 @@
 import { renderHook } from "../test/rtl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
+import { closeEntryThread } from "../views/conversationsEntry";
 import {
   navigationHref,
   pathnameView,
   pathToView,
+  setViewParam,
   useIdentity,
   useStore,
   viewHref,
@@ -287,6 +289,104 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/library?namespace=team&doc=docs%2Fa.md");
     useStore.getState().openConversationThread("t-1");
     expect(window.location.pathname + window.location.search).toBe("/conversations?namespace=team&thread=t-1");
+  });
+});
+
+/** One step through the history, then what App's popstate handler does for a view change. */
+async function step(direction: "back" | "forward", view: View): Promise<void> {
+  await new Promise((resolve) => {
+    window.addEventListener("popstate", resolve, { once: true });
+    history[direction]();
+  });
+  useStore.getState().arriveFromHistory(view, readPlace(history.state));
+}
+
+// A memory read in another namespace opens its source conversation there: the entry names
+// the thread and its namespace, and the page keeps the namespace its header shows.
+describe("a thread opened in another namespace", () => {
+  const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
+  const address = () => window.location.pathname + window.location.search;
+  beforeEach(() => {
+    history.replaceState({ loomNamespace: "team" }, "", "/memories?namespace=team");
+    useStore.setState({ identity, deniedNamespace: null, view: "memories", pendingConversationThread: null });
+  });
+
+  it("names the thread and its namespace in the address, and the page keeps its own", () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(useStore.getState().identity?.namespace).toBe("team");
+  });
+
+  it("reopens in that namespace after Back and Forward, the page still on its own", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    // Conversations took the thread.
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    expect(address()).toBe("/memories?namespace=team");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().identity?.namespace).toBe("team");
+    // And again: the entry stays the thread's.
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+  });
+
+  it("reopens under a third namespace the page moved to, read in the thread's", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    useStore.getState().setIdentity({ ...identity, namespace: "third" });
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1", namespace: "other" });
+    expect(address()).toBe("/conversations?namespace=other&thread=t-1");
+    expect(useStore.getState().identity?.namespace).toBe("third");
+  });
+
+  it("a namespace switch on its entry drops the thread for good", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().setIdentity({ ...identity, namespace: "third" });
+    expect(address()).toBe("/conversations?namespace=third");
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    expect(address()).toBe("/conversations?namespace=third");
+  });
+
+  it("the entry becomes the page's once the thread is closed on it", async () => {
+    useStore.getState().openConversationThread("t-1", "other");
+    useStore.getState().clearPendingConversationThread();
+    // Conversations closes the replay: the thread leaves the address.
+    closeEntryThread();
+    expect(address()).toBe("/conversations?namespace=team");
+    expect(history.state).toMatchObject({ loomNamespace: "team", loomThread: null });
+    // A thread of the page's own opened on the entry is not read in the other namespace.
+    setViewParam("thread", "t-2");
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-2" });
+    expect(address()).toBe("/conversations?namespace=team&thread=t-2");
+  });
+
+  it("an entry another namespace made for its own thread still reopens nothing", () => {
+    history.replaceState({ loomNamespace: "other" }, "", "/conversations?namespace=other&thread=t-1");
+    useStore.getState().arriveFromHistory("sessions", null);
+    expect(useStore.getState().pendingConversationThread).toBeNull();
+    expect(address()).toBe("/conversations?namespace=team");
+  });
+
+  it("a thread of the page's own namespace is a plain entry", async () => {
+    useStore.getState().openConversationThread("t-1", "team");
+    expect(address()).toBe("/conversations?namespace=team&thread=t-1");
+    useStore.getState().clearPendingConversationThread();
+    await step("back", "memories");
+    await step("forward", "sessions");
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1" });
   });
 });
 

@@ -51,8 +51,10 @@ def test_row_scores_only_the_episodes_that_answered() -> None:
         {"error": _NO_CODE},
     ]
     row = pi_llm._row(5, res)
-    assert row["n"] == 2 and row["errors"] == 1
+    assert row["n"] == 2 and row["errors"] == 1 and row["planned"] == 3
     assert row["accuracy"] == 100.0 and row["stale_rate"] == 50.0 and row["clean_correct"] == 50.0
+    # Over the three planned episodes the one that errored is wrong.
+    assert row["accuracy_planned"] == pytest.approx(200 / 3)
 
 
 def _update(fact: str) -> int:
@@ -374,15 +376,17 @@ async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_qu
     # The table is each kind's own report and prints as each depth finishes, before
     # the gate: a failed question is in `errs` and out of the kind's denominator.
     lines = [line.split() for line in printed.splitlines() if "errs=" in line]
-    assert [(depth, kind, n, errs) for depth, kind, n, *_, errs in lines] == [
-        ("1", "current", "20", "errs=0"),
-        ("1", "current_2hop", "17", "errs=3"),
-        ("2", "current", "20", "errs=0"),
-        ("2", "current_2hop", "20", "errs=0"),
+    assert [(depth, kind, answered, errs) for depth, kind, answered, *_, errs in lines] == [
+        ("1", "current", "20/20", "errs=0"),
+        ("1", "current_2hop", "17/20", "errs=3"),
+        ("2", "current", "20/20", "errs=0"),
+        ("2", "current_2hop", "20/20", "errs=0"),
     ]
-    assert {(accuracy, clean) for _, _, _, accuracy, _, _, clean, *_ in lines} == {
+    assert {(accuracy, clean) for _, _, _, accuracy, _, _, _, clean, *_ in lines} == {
         ("100.0%", "100.0%")
     }
+    # Over the planned questions the three that failed are wrong.
+    assert [line[4] for line in lines] == ["100.0%", "85.0%", "100.0%", "100.0%"]
 
 
 def _hop_on_three_episodes_of_four(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
@@ -584,8 +588,13 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
     assert header["gate"]["n"] == 4 * (1 + 2 + 2) and header["gate"]["clusters"] == 4
     assert header["gate"]["verdict"] == "pass" and header["gate"]["min_delta_pp"] == -4.0
     assert len(rows) == 4 * (2 + 4 + 4)
+    # Every planned row is answered, and a run with no server reads no counter.
+    assert header["treatment"]["rows"] == {"planned": 40, "answered": 40, "broken": {}}
+    assert header["treatment"]["server_drops"] is None
     for row in rows:
         assert row["record"] == "question"
+        # The ownership fact, then one write per update.
+        assert len(row["writes"]) == row["depth"] + 1
         assert row["namespace"].endswith(f"-d{row['depth']}-e{row['ep']}")
         question = next(
             q
@@ -771,7 +780,8 @@ class _Server:
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.rsplit("/", 1)[-1]
-        body = json.loads(request.content or b"{}")
+        # A GET has no body: what it asks for is its query.
+        body = json.loads(request.content or b"{}") or dict(request.url.params)
         self.sent.append((op, body))
         self.headers.append(request.headers)
         answer = self.refuse(op, body)
@@ -805,6 +815,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, refuse: Refuse = lambda _op, _body: 
 
 def _questions_of(out: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in out.read_text().splitlines()][1:]
+
+
+def _header_of(out: Path) -> dict[str, Any]:
+    header: dict[str, Any] = json.loads(out.read_text().splitlines()[0])
+    return header
 
 
 async def test_no_request_leaves_outside_the_concurrency_limit(
@@ -870,8 +885,10 @@ async def test_a_registered_episode_writes_and_asks_as_before(
     out = tmp_path / "pi_llm.jsonl"
     flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--out", str(out)]
     assert await pi_llm.main(flags) == 0
-    # Between the health check and the erasure: the registration, then the episode.
-    (op, registration), *episode = server.sent[1:-1]
+    # Between the health check and the run-end health read: the registration,
+    # then the episode.
+    assert [op for op, _ in server.sent[-2:]] == ["health", "erasure.request"]
+    (op, registration), *episode = server.sent[1:-2]
     ns = registration["namespace"]
     assert op == "namespace.register"
     assert registration == bench_namespaces.register_body(
@@ -964,6 +981,7 @@ async def test_a_write_answered_500_is_sent_once(
         "health",
         "namespace.register",
         "memory.set_from_messages",
+        "health",
         "erasure.request",
     ]
     assert waits == []
@@ -1039,6 +1057,7 @@ async def test_a_register_answered_429_or_503_is_resent(
         *["namespace.register"] * 3,
         "memory.set_from_messages",
         "memory.ask",
+        "health",
         "erasure.request",
     ]
     # The namespace is registered: its episode is written and asked.
@@ -1166,3 +1185,345 @@ async def test_a_flapping_server_never_double_writes(
     reasons = Counter(_gate_of_run(out)["health_a"]["reasons"])
     reasons.update(_gate_of_run(out)["health_b"]["reasons"])
     assert sum(reasons.values()) == len(broken) and set(reasons) <= names
+
+
+async def test_a_repeat_keeps_the_deep_reads_fields() -> None:
+    # Whether the raw source turns reached the prompt, and of which keys, is in
+    # the reply alone: a repeat that drops it leaves the run's file unable to say.
+    deep = {
+        "depth": "raw",
+        "deep_fired": True,
+        "deep_reason": "temporal",
+        "deep_keys": ["crumwald3_module"],
+        "deep_chars": 412,
+        "pool_facts": 5,
+        "pool_chunks": 2,
+        "when_evidence_turns": 3,
+        "prompt_blocks": {"system": 210, "window": 96, "raw_turns": 103},
+    }
+
+    async def post(path: str, _body: dict[str, Any]) -> dict[str, Any]:
+        return {"answer": "borealis-e3", **deep} if path == "/v1/memory.ask" else {}
+
+    (row,) = await pi_llm.run_episode(post, "ns", "dev", 3, 2)
+    (repeat,) = row["repeats"]
+    assert {field: repeat[field] for field in deep} == deep
+    # The row's `depth` stays the episode's update count; the repeat's is the read's.
+    assert (row["depth"], repeat["depth"]) == (2, "raw")
+
+
+def _two_broken_two_wrong(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # Of ten questions: two get no answer, six are right and two are wrong.
+    if ep < 2:
+        return {"_err": _NO_CODE}
+    return _gold(q, ep, depth) if ep < 8 else {"answer": "no module on record"}
+
+
+async def test_the_table_prints_both_denominators(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Accuracy over the answered rows alone rises as rows break: a reader needs
+    # the planned count and the accuracy over it beside it.
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--kinds", "current", "--depths", "1", "--episodes", "10", "--out", str(out)]
+    assert await _finished(flags, _two_broken_two_wrong) == 0
+    printed = capsys.readouterr().out
+    head = next(line.split() for line in printed.splitlines() if line.startswith("depth"))
+    assert head[:5] == ["depth", "kind", "answered", "accuracy", "acc_planned"]
+    (line,) = [line.split() for line in printed.splitlines() if "errs=" in line]
+    # 6 of the 8 answered rows and 6 of the 10 planned rows hold the gold.
+    assert line[:5] == ["1", "current", "8/10", "75.0%", "60.0%"] and line[-1] == "errs=2"
+    row = pi_llm._row(1, _questions_of(out))
+    assert (row["n"], row["planned"]) == (8, 10)
+    assert (row["accuracy"], row["accuracy_planned"]) == (75.0, 60.0)
+    # The header counts the same rows, the broken ones by receipt.
+    treatment = _header_of(out)["treatment"]
+    assert treatment["rows"] == {"planned": 10, "answered": 8, "broken": {"request_error": 2}}
+
+
+def _deep_on_two_fact(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # A server that follows the bridge on every two-fact ask, reads the raw turns
+    # on three of them in four and makes a second synthesis read on the fourth.
+    if not q.kind.endswith("_2hop"):
+        read = {"entity_followed": [], "depth": "excerpt", "when_evidence_turns": 0}
+        return {**_gold(q, ep, depth), **read}
+    return {
+        **_gold(q, ep, depth),
+        "entity_followed": [pi_llm.entity_of(ep)],
+        "depth": "raw" if ep % 4 else "excerpt",
+        "when_evidence_turns": 0 if ep % 4 else 2,
+    }
+
+
+async def test_the_header_reports_the_treatment_shares_per_kind(tmp_path: Path) -> None:
+    # A delta between the kinds is the treatment's only where the treatment
+    # ran: the header says on what share of each kind's asks it did.
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20"]
+    await _finished([*flags, "--out", str(out)], _deep_on_two_fact)
+    treatment = _header_of(out)["treatment"]
+    assert treatment["rows"] == {"planned": 80, "answered": 80, "broken": {}}
+    # One entry per kind, over both depths' answered asks.
+    assert treatment["asks"] == [
+        {
+            "kind": "current",
+            "asks": 40,
+            "entity_followed_pct": 0.0,
+            "raw_depth_pct": 0.0,
+            "second_synthesis_pct": 0.0,
+        },
+        {
+            "kind": "current_2hop",
+            "asks": 40,
+            "entity_followed_pct": 100.0,
+            "raw_depth_pct": 75.0,
+            "second_synthesis_pct": 25.0,
+        },
+    ]
+    # A run whose every row broke has no ask to take a share of.
+    await _finished([*flags, "--out", str(out)], lambda _q, _ep, _depth: {"_err": _NO_CODE})
+    treatment = _header_of(out)["treatment"]
+    assert treatment["rows"] == {"planned": 80, "answered": 0, "broken": {"request_error": 80}}
+    assert [(entry["asks"], entry["raw_depth_pct"]) for entry in treatment["asks"]] == [
+        (0, None),
+        (0, None),
+    ]
+
+
+def _depth_on_even_episodes(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # Half the replies carry `depth`, and no reply carries the other two fields.
+    return {**_gold(q, ep, depth), **({} if ep % 2 else {"depth": "raw"})}
+
+
+async def test_a_share_is_over_the_asks_whose_reply_carried_the_field(tmp_path: Path) -> None:
+    # A reply without a field measured nothing of it: counted as a 0, the header
+    # would read "no raw read" for a server that never said.
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--kinds", "current", "--depths", "1,2", "--episodes", "20", "--out", str(out)]
+    await _finished(flags, _depth_on_even_episodes)
+    assert _header_of(out)["treatment"]["asks"] == [
+        {
+            "kind": "current",
+            "asks": 40,
+            "entity_followed_pct": None,
+            # Every one of the 20 asks that carried `depth` read the raw turns.
+            "raw_depth_pct": 100.0,
+            "second_synthesis_pct": None,
+        }
+    ]
+
+
+def _written(key: str, version: int) -> dict[str, Any]:
+    """One entry of a write reply's `written`, with fields a row does not keep."""
+    return {
+        "memory_key": key,
+        "version": version,
+        "memory_id": f"id-{key}-{version}",
+        "conflict_verdict": "new",
+        "peers": [],
+    }
+
+
+async def test_the_header_counts_cache_replays_from_the_write_replies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The extraction of a session text the server has read before is replayed
+    # from the exact-prompt cache: the bridge and update 0 at depth 2, once
+    # depth 1 wrote them.
+    seen: set[str] = set()
+
+    def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.set_from_messages":
+            return None
+        text = body["messages"][0]["content"]
+        replayed = text in seen
+        seen.add(text)
+        return httpx.Response(
+            200,
+            json={
+                "written": [_written(body["session_id"], 1)],
+                "llm_cache_hits": int(replayed),
+                "llm_cache_misses": int(not replayed),
+                "tokens_in": 0 if replayed else 900,
+                "tokens_out": 0 if replayed else 40,
+            },
+        )
+
+    _serve(monkeypatch, reply)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "2", "--depths", "1,2", "--out", str(out)]
+    assert await pi_llm.main([*flags, "--kinds", "current,current_2hop"]) == 0
+    # Two writes an episode at depth 1 and three at depth 2, two of them replays.
+    # An episode's writes are on both of its rows and are counted once.
+    assert _header_of(out)["treatment"]["extraction_cache"] == {
+        "writes": 10,
+        "hits": 4,
+        "misses": 6,
+        "replayed_pct": 40.0,
+    }
+    rows = _questions_of(out)
+    assert len(rows) == 8
+    for row in rows:
+        ep, depth = row["ep"], row["depth"]
+        sessions = [f"ep{ep}-bridge", *(f"ep{ep}-s{k}" for k in range(depth))]
+        assert [write["session_id"] for write in row["writes"]] == sessions
+        for write in row["writes"]:
+            session = write["session_id"]
+            replayed = depth == 2 and not session.endswith("-s1")
+            # The key, version and id of each fact, and the reply's own counts.
+            assert write == {
+                "session_id": session,
+                "written": [{"memory_key": session, "version": 1, "memory_id": f"id-{session}-1"}],
+                "llm_cache_hits": int(replayed),
+                "llm_cache_misses": int(not replayed),
+                "tokens_in": 0 if replayed else 900,
+                "tokens_out": 0 if replayed else 40,
+            }
+    # An as-of question starts at depth 2, so this run's depth 1 asks nothing:
+    # its episodes write nothing, and no completion enters the cache unrecorded.
+    seen.clear()
+    server = _serve(monkeypatch, reply)
+    assert await pi_llm.main([*flags, "--kinds", "asof"]) == 0
+    writes = [body for op, body in server.sent if op == "memory.set_from_messages"]
+    assert len(writes) == 4 and all("-d2-" in body["namespace"] for body in writes)
+    # Every write the run sent is one the header counts.
+    assert _header_of(out)["treatment"]["extraction_cache"] == {
+        "writes": 4,
+        "hits": 0,
+        "misses": 4,
+        "replayed_pct": 0.0,
+    }
+
+
+async def test_a_broken_episode_keeps_the_writes_that_were_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The second write is refused: the first one's completion was still made.
+    def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.set_from_messages":
+            return None
+        if body["session_id"].endswith("-s1"):
+            return _coded(409, "SESSION_PROTECTION_REQUIRED", False)
+        return httpx.Response(200, json={"llm_cache_hits": 0, "llm_cache_misses": 1})
+
+    _serve(monkeypatch, reply)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "2", "--out", str(out)]
+    assert await pi_llm.main(flags) == 1
+    (row,) = _questions_of(out)
+    assert row["error"]["code"] == "SESSION_PROTECTION_REQUIRED"
+    assert [write["session_id"] for write in row["writes"]] == ["ep0-s0"]
+    cache = _header_of(out)["treatment"]["extraction_cache"]
+    assert cache == {"writes": 1, "hits": 0, "misses": 1, "replayed_pct": 0.0}
+    # A server that reports no count has none to add up: null, not the 0 and 0
+    # of a run whose writes went around the cache.
+    _serve(monkeypatch)
+    assert await pi_llm.main(flags) == 0
+    cache = _header_of(out)["treatment"]["extraction_cache"]
+    assert cache == {"writes": 2, "hits": None, "misses": None, "replayed_pct": None}
+
+    # The counts are over the writes whose reply carried them: here the second.
+    def counted_on_the_second(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.set_from_messages" or not body["session_id"].endswith("-s1"):
+            return None
+        return httpx.Response(200, json={"llm_cache_hits": 1, "llm_cache_misses": 0})
+
+    _serve(monkeypatch, counted_on_the_second)
+    assert await pi_llm.main(flags) == 0
+    cache = _header_of(out)["treatment"]["extraction_cache"]
+    assert cache == {"writes": 2, "hits": 1, "misses": 0, "replayed_pct": 100.0}
+
+
+_EVENTS = {
+    "agent_events": {
+        "queued": 0,
+        "dropped_queue_full": 0,
+        "dropped_flush_failed": 3,
+        "dropped_batch_repeat": 0,
+        "batch_repeats": 1,
+    },
+    "stream": {"queued": 0, "dropped": {}},
+    "audit": {"dropped": 0, "by_event_type": {}},
+}
+
+
+async def test_the_header_holds_the_servers_drop_counters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A ledger row the server dropped reads as a request that was never made:
+    # the counters are the only record of the difference.
+    def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if (op, body) != ("health", {"include": "events"}):
+            return None
+        return httpx.Response(200, json={"ch_ok": True, "events": _EVENTS})
+
+    server = _serve(monkeypatch, reply)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "1", "--depths", "1", "--out", str(out)]
+    assert await pi_llm.main(flags) == 0
+    assert _header_of(out)["treatment"]["server_drops"] == _EVENTS
+    assert "server_drops" not in capsys.readouterr().err
+    # Read once, when the run ends: after the last ask and before the erasure.
+    assert [op for op, _ in server.sent] == [
+        "health",
+        "namespace.register",
+        "memory.set_from_messages",
+        "memory.ask",
+        "health",
+        "erasure.request",
+    ]
+    assert [body for op, body in server.sent if op == "health"] == [{}, {"include": "events"}]
+    # The read is the header's: a run that writes no file does not make it.
+    server = _serve(monkeypatch, reply)
+    assert await pi_llm.main(flags[:-2]) == 0
+    assert [body for op, body in server.sent if op == "health"] == [{}]
+
+
+@pytest.mark.parametrize("answer", ["transport error", "not json", "no events block"])
+async def test_an_unanswered_health_read_leaves_null(
+    answer: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if (op, body) != ("health", {"include": "events"}):
+            return None
+        if answer == "transport error":
+            raise httpx.ConnectError("connection refused")
+        if answer == "not json":
+            return httpx.Response(502, text="<html>bad gateway</html>")
+        return httpx.Response(200, json={"ch_ok": True})
+
+    _serve(monkeypatch, reply)
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "20", "--depths", "1,2"]
+    flags += ["--kinds", "current,current_2hop", "--gate", "--gate-min-delta", "-4"]
+    # Both arms are wrong on every item, so the interval is the point 0: the gate
+    # passes, and the missing counters change neither the verdict nor the code.
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    header = _header_of(out)
+    assert header["treatment"]["server_drops"] is None
+    assert header["gate"]["verdict"] == "pass"
+    assert "server_drops" in capsys.readouterr().err
+
+
+async def test_no_llm_cache_sends_the_flag_on_writes_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--out", str(out)]
+    server = _serve(monkeypatch)
+    assert await pi_llm.main([*flags, "--no-llm-cache"]) == 0
+    writes = [body for op, body in server.sent if op == "memory.set_from_messages"]
+    assert len(writes) == 4 and [body["llm_cache"] for body in writes] == [False] * 4
+    # The flag is the extraction's: an ask keeps its own cache rule, and no
+    # other request carries the field.
+    others = [body for op, body in server.sent if op != "memory.set_from_messages"]
+    assert others and not any("llm_cache" in body for body in others)
+    assert _header_of(out)["flags"]["no_llm_cache"] is True
+    # Without the flag no write names the cache: the server's policy decides.
+    server = _serve(monkeypatch)
+    assert await pi_llm.main(flags) == 0
+    assert not any("llm_cache" in body for _, body in server.sent)
+    assert _header_of(out)["flags"]["no_llm_cache"] is False
