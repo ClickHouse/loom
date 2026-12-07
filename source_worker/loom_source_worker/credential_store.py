@@ -287,7 +287,7 @@ class VaultCredentialStore:
         caller tries `put_token(version=0)`. When that answers False and `get_token` still
         answers None, the path keeps a deleted or destroyed version: `delete_token`, then
         `put_token(version=0)` again. That delete carries no check: it removes a record
-        another caller wrote after this caller's last read, and both are then answered True."""
+        another caller wrote after this caller's last read, and that caller is not told."""
         found = await self._read(self._record_url(connection_id, token=True), _Reply[TokenRecord])
         if found is None or found[1].destroyed or _deleted(found[1].deletion_time):
             return None
