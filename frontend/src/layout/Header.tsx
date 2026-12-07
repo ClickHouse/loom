@@ -131,7 +131,7 @@ export function Header() {
               // Icon-only below lg: the tooltip names it there, as every icon button's does.
               tip={newWorded ? undefined : "New"}
               trigger={
-                <Button type="primary" htmlType="button" iconLeft="plus" aria-label="New">
+                <Button type="secondary" htmlType="button" iconLeft="plus" aria-label="New">
                   <NewLabel />
                 </Button>
               }
@@ -265,7 +265,7 @@ function ItemLabel({ icon, children }: { icon: IconName; children: ReactNode }) 
 function DisabledNew({ reason }: { reason: string }) {
   return (
     <Unavailable reason={reason}>
-      <Button type="primary" htmlType="button" iconLeft="plus" aria-label="New">
+      <Button type="secondary" htmlType="button" iconLeft="plus" aria-label="New">
         <NewLabel />
       </Button>
     </Unavailable>

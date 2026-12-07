@@ -3,8 +3,8 @@ import { installApi } from "./fixtures";
 
 // The sidebar, the phone tabs, the More sheet and the account menu: the toggle keeps the
 // focus, the collapsed rail reads its counts, the current tab is marked, the More sheet's
-// current tile is lighter than the tiles around it, and Settings titles the document after
-// its tab.
+// current tile is lighter than the tiles around it and has the accent icon, and Settings
+// titles the document after its tab.
 
 async function open(page: Page, path: string) {
   await installApi(page, { memoryRows: 8, knowledgeRows: 4, runRows: 6, profileRows: 3 });
@@ -86,5 +86,23 @@ test.describe("375 px", () => {
       return (current + 0.05) / (rest + 0.05);
     });
     expect(ratio).toBeGreaterThanOrEqual(1.1);
+  });
+
+  test("the More sheet's current tile has the accent icon, which a hovered tile does not get", async ({ page }) => {
+    await open(page, "/skills");
+    await page.locator(".workspace-mobile-nav").getByRole("button", { name: "More" }).click();
+    const sheet = page.getByRole("dialog");
+    await sheet.locator("nav a:not([aria-current])").first().hover();
+    const colours = await sheet.evaluate((el) => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--color-accent)";
+      document.body.append(probe);
+      const accent = getComputedStyle(probe).color;
+      probe.remove();
+      const icon = (tile: string) => getComputedStyle(el.querySelector(`${tile} svg`) as Element).color;
+      return { accent, current: icon("a[aria-current='page']"), hovered: icon("nav a:not([aria-current])") };
+    });
+    expect(colours.current).toBe(colours.accent);
+    expect(colours.hovered).not.toBe(colours.accent);
   });
 });

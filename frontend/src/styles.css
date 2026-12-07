@@ -252,6 +252,8 @@ body {
 
   .workspace-brand-mark {
     flex: none;
+    /* The glyph draws at 26 px in its 32 px box. */
+    padding: 3px;
     color: var(--color-accent);
   }
 
@@ -1281,9 +1283,9 @@ textarea[aria-invalid="true"]:focus-visible {
     overflow-wrap: anywhere;
   }
   .tq-constraint {
-    border-left: 3px solid var(--color-warn);
+    border-left: 3px solid var(--color-border-strong);
     padding: 6px 10px;
-    background: var(--click-alert-color-background-warning);
+    background: var(--color-surface-2);
     border-radius: 0 var(--radius-md) var(--radius-md) 0;
     color: var(--color-text-muted);
     white-space: pre-wrap;

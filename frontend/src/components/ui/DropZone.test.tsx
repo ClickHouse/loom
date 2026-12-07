@@ -19,7 +19,7 @@ describe("DropZone", () => {
         <p>files</p>
       </DropZone>,
     );
-    // Idle: the cursor is the browser's, and the zone is tinted as a target.
+    // Idle: the cursor is the browser's, and the zone is marked as a target.
     expect(over(screen.getByTestId("zone"))).toBe("move");
     expect(screen.getByTestId("zone").className).toContain("bg-surface-2");
     fireEvent.drop(screen.getByTestId("zone"), { dataTransfer: { types: ["Files"], files: [] } });
