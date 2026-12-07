@@ -662,16 +662,18 @@ hashes of the whole namespace, and no caller reads a sync write's answer. A call
 beside the documents another writer holds in its namespace and sums each upload's reads
 from `system.query_log`. The most one upload read:
 
-| Other writer's documents | Rows of `loom.documents` | Rows of every table |
-| ------------------------ | ------------------------ | ------------------- |
-| 2,000                    | 284                      | 3,489               |
-| 10,000                   | 457                      | 5,728               |
+| Other writer's documents | Rows read by statements over `loom.documents` alone | Rows read by every statement |
+| ------------------------ | --------------------------------------------------- | ---------------------------- |
+| 2,000                    | 284                                                 | 3,489                        |
+| 10,000                   | 457                                                 | 5,728                        |
 
-The second row is `LOOM_LOAD_OTHERS=10000` on that test. The test fails above the
-source's copies plus 1,000 rows of `loom.documents`. It does not bound the rows of every
-table: an upload's two point reads of `loom.chunks` each read one index granule of a
-merged part, the chunks of its neighbours in the sort order included, so those rows
-follow the granule and not what the namespace holds.
+The second row is `LOOM_LOAD_OTHERS=10000` on that test. The first figure sums the
+statements whose only table is `loom.documents`; a statement that also reads
+`loom.chunks`, such as the read of the copy at the upload's address, counts in the
+second figure alone. The test fails when the first figure is above the source's copies
+plus 1,000. It does not bound the second: an upload's two point reads of `loom.chunks`
+each read one index granule of a merged part, the chunks of its neighbours in the sort
+order included, so those rows follow the granule and not what the namespace holds.
 
 The run embeds with the fake embedder, so it does not cover embedding latency or an
 embedding budget that refuses (`over_budget`). Two legs of the test run on request and
@@ -2494,8 +2496,9 @@ Each implementing pull request lists its own; these pin the model:
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse
-  another org's sources; an upload beside 2,000 documents of another writer reads at
-  most its source's copies plus 1,000 rows of `loom.documents`.
+  another org's sources; the statements of an upload that read `loom.documents` alone
+  read at most its source's copies plus 1,000 rows beside 2,000 documents of another
+  writer.
 - Unit: `tests/unit/test_sync_write_hints.py`: a worker's `put` and the sync's own write
   run neither duplicate hint, and a caller's `knowledge.upsert` runs both.
 

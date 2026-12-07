@@ -89,8 +89,9 @@ SLOW = 2
 # first tenant's sources, the late tenant's and the documents each lists.
 DEEP_REMOVED, DEEP_EXPIRED = 5000, 2000
 # The upload-reads test: the documents other writers hold in the source's namespace, and
-# the rows of `loom.documents` one upload may read beyond its source's copies. A read
-# over the namespace's document hashes reads every one of those documents.
+# the rows one upload's statements over `loom.documents` alone may read beyond its
+# source's copies. A read over the namespace's document hashes is such a statement and
+# reads every one of those documents.
 OTHERS = int(os.environ.get("LOOM_LOAD_OTHERS", "2000"))
 READ_ROWS_ROOM = 1000
 BUSY = int(os.environ.get("LOOM_LOAD_BUSY", "50"))
@@ -826,8 +827,10 @@ async def _others_wrote(source: _Source, documents: int) -> None:
 
 def _upload_reads(ch_client: Any, since: datetime, requests: list[str]) -> dict[str, int]:
     """The reads of the uploads `requests` names by request id, from `system.query_log`:
-    how many uploads read, and the most statements, the most rows and the most rows of
-    `loom.documents` alone that one upload read, each summed over that upload's reads."""
+    how many uploads read, and the most statements, the most rows and the most rows read
+    by statements over `loom.documents` alone that one upload ran, each summed over that
+    upload's reads. A statement that reads `loom.documents` and another table counts in
+    the rows and not in the last figure."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     (row,) = ch_client.query(
         "SELECT count(), max(statements), max(every_row), max(document_rows) FROM ("
@@ -852,11 +855,12 @@ def _upload_reads(ch_client: Any, since: datetime, requests: list[str]) -> dict[
 async def test_a_puts_read_rows_do_not_grow_with_the_namespace(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when one upload of a source reads more rows of `loom.documents` than the
-    source's copies plus READ_ROWS_ROOM while other writers hold OTHERS documents in its
-    namespace. The bound is on that table's rows: a point read of `loom.chunks` reads
-    one granule of a merged part, the neighbours' chunks included, whatever the
-    namespace holds, so the rows of a whole upload are printed and not bounded."""
+    """Fails when the statements of one upload that read `loom.documents` alone read more
+    rows than the source's copies plus READ_ROWS_ROOM while other writers hold OTHERS
+    documents in its namespace. The bound is on those statements: a point read of
+    `loom.chunks` reads one granule of a merged part, the neighbours' chunks included,
+    whatever the namespace holds, so the rows of a whole upload are printed and not
+    bounded."""
     org = worker_source_org(unique_org("worker-load-shared"))
     async with _in_process(), httpx.AsyncClient(timeout=120) as client:
         (source,) = await _fleet(ch_client, mint_test_token, org, 1)
