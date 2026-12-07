@@ -27,6 +27,10 @@ MAX_PAYLOAD_CHARS = 8_000_000  # not a setting: the put op's wire contract
 # A page of `stored` stops at this many bytes of items.
 MAX_STORED_PAGE_BYTES = 1_000_000  # not a setting: the stored op's wire contract
 MIME_TYPES = {"text/plain": "text", "text/markdown": "markdown"}
+MAX_TAGS = 32  # not a setting: the put op's wire contract
+MAX_TAG_CHARS = 64  # not a setting: the put op's wire contract
+# What starts the three tags that mark a copy as its source's.
+RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 
 
 class PayloadRefused(ValueError):
@@ -95,6 +99,12 @@ def inflate(payload: str, encoding: str, *, limit: int) -> str:
         raise PayloadRefused("payload: the text is not UTF-8") from None
 
 
+def reserved_tag(tag: str) -> bool:
+    """Whether a reader's tag reads as one of a copy's own three: it starts with a
+    reserved prefix in any case, which is how a tag filter matches."""
+    return tag.casefold().startswith(RESERVED_TAG_PREFIXES)
+
+
 def clean_title(title: str) -> str:
     """A title as it is stored: each control character a space, MAX_TITLE_CHARS at
     most."""
@@ -106,11 +116,15 @@ __all__ = [
     "ABSENT",
     "MAX_PAYLOAD_CHARS",
     "MAX_STORED_PAGE_BYTES",
+    "MAX_TAGS",
+    "MAX_TAG_CHARS",
     "MAX_TITLE_CHARS",
     "MIME_TYPES",
+    "RESERVED_TAG_PREFIXES",
     "PayloadRefused",
     "PayloadTooLarge",
     "absent_refusal",
     "clean_title",
     "inflate",
+    "reserved_tag",
 ]

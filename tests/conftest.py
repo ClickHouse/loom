@@ -225,8 +225,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 @pytest.fixture
 def mint_test_token():
-    """A callable minting a service-account JWT for the test's own org, for
-    tests that construct `Agent(...)` with their own identity:
+    """A callable minting a JWT for the test's own org (a service account's unless
+    `is_service_account=False`, a person's), for tests that construct `Agent(...)`
+    with their own identity:
 
         tok = mint_test_token(org="my-test-org", namespaces=["*"])
         async with Agent(org="my-test-org", ..., api_key=tok) as a: ...
@@ -242,6 +243,7 @@ def mint_test_token():
         subject: str = "test-suite",
         read_user_id: str | None = None,
         read_scope: str | None = None,
+        is_service_account: bool = True,
     ) -> str:
         return mint_token(
             subject=subject,
@@ -249,7 +251,7 @@ def mint_test_token():
             namespaces=namespaces or ["*"],
             roles=roles or ["writer"],
             ttl_seconds=ttl_seconds,
-            is_service_account=True,
+            is_service_account=is_service_account,
             read_user_id=read_user_id,
             read_scope=read_scope,
         )

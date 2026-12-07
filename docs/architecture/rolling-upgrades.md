@@ -215,6 +215,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `memory.copy_rule.run`'s `dry_run` and `revision` do not hold on an N-1 replica, which
     answers a preview and writes no memory: a run sent there proposes nothing, and its
     answer names both fields in `ignored_args`.
+    `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
+    turn uploads through it carries its source's three tags alone until the document's
+    next revision is uploaded, so the server is upgraded before the worker.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -1896,6 +1899,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_source_mining_switch.py` checks that a row without the key
      mines and that N writes `{}` while mining is on; the mixed-version gate does not
      check this rule.
+
+111. **Namespace invitations** (`loom.namespace_invites`, migration
+     `141_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+     `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
+     answers one routed to it as an unknown operation. N's dashboard sends a person's
+     add to `grants.invite` and lists a namespace's open invitations through
+     `grants.list_invites` in the members dialog and a repository's Access tab, so while
+     N-1 serves, an add or an acceptance can fail on an N-1 replica and the list can
+     show "Couldn't load the invitations" with Retry; each succeeds on a retry that
+     reaches N. N-1's user erasure does not take the user off the invitations they made:
+     one an N-1 replica runs leaves their `user:<id>` as an invitation's `created_by`
+     until the TTL drops the row, a week after the link expires. Those links admit
+     nobody, since the erasure revoked the user's grants, and the erasure's residue
+     check does not count the table. After a rollback the table stays, its rows dropped
+     by TTL a week after they expire. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

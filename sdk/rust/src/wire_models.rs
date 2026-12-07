@@ -1325,6 +1325,28 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("grants.invite", false, false, &["namespace", "org"], &[]),
+    (
+        "grants.list_invites",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "grants.cancel_invite",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "grants.accept_invite",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("collection.budget_set", true, false, &["org"], &[]),
     ("collection.create", true, false, &["org"], &[]),
     ("collection.move", true, false, &["org"], &[]),
@@ -2226,6 +2248,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
+    "grants.accept_invite",
     "memory.verify",
 ];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5818,6 +5841,12 @@ pub struct OpCapability {
     pub mcp_tier: OpCapabilityMcpTier,
     pub required_role: String,
     pub budget_p99_ms: Integer,
+    #[serde(default = "default_op_capability_shape_budgets_p99_ms")]
+    pub shape_budgets_p99_ms: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_op_capability_held_budget_ms")]
+    pub held_budget_ms: Integer,
+    #[serde(default = "default_op_capability_held_shape_budgets_ms")]
+    pub held_shape_budgets_ms: std::collections::HashMap<String, Integer>,
     pub idempotent: bool,
     pub audit: bool,
     #[serde(default = "default_op_capability_request_fields")]
@@ -23264,6 +23293,75 @@ impl FactsTraverseInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum GrantsAcceptInviteOutputRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsAcceptInviteOutput {
+    pub namespace: String,
+    pub role: GrantsAcceptInviteOutputRole,
+    pub kind: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsAcceptInviteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub secret: String,
+}
+impl std::fmt::Debug for GrantsAcceptInviteInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantsAcceptInviteInput")
+            .field("org", &self.org)
+            .field("namespace", &self.namespace)
+            .finish_non_exhaustive()
+    }
+}
+impl GrantsAcceptInviteInput {
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            secret: secret.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<GrantsAcceptInviteOutput>, crate::CallFailure> {
+        client.call("grants.accept_invite", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum GrantsApproveOutputDecision {
     #[serde(rename = "approve")]
     Approve,
@@ -23381,6 +23479,54 @@ impl GrantsApproveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsCancelInviteOutput {
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsCancelInviteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub invite_id: String,
+}
+impl GrantsCancelInviteInput {
+    pub fn new(invite_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            invite_id: invite_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<GrantsCancelInviteOutput>, crate::CallFailure> {
+        client.call("grants.cancel_invite", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum GrantsCreateOutputRole {
@@ -23476,6 +23622,112 @@ impl GrantsCreateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<GrantsCreateOutput>, crate::CallFailure> {
         client.call("grants.create", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GrantsInviteOutputOutcome {
+    #[serde(rename = "granted")]
+    Granted,
+    #[serde(rename = "invited")]
+    Invited,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GrantsInviteOutputRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsInviteOutput {
+    pub outcome: GrantsInviteOutputOutcome,
+    pub role: GrantsInviteOutputRole,
+    #[serde(default = "default_grants_invite_output_subject")]
+    pub subject: String,
+    #[serde(default = "default_grants_invite_output_invite_id")]
+    pub invite_id: String,
+    #[serde(default = "default_grants_invite_output_link_path")]
+    pub link_path: String,
+    #[serde(default = "default_grants_invite_output_url")]
+    pub url: String,
+    #[serde(default = "default_grants_invite_output_expires_at")]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_grants_invite_output_emailed")]
+    pub emailed: bool,
+}
+impl std::fmt::Debug for GrantsInviteOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantsInviteOutput")
+            .field("outcome", &self.outcome)
+            .field("role", &self.role)
+            .field("subject", &self.subject)
+            .field("invite_id", &self.invite_id)
+            .field("expires_at", &self.expires_at)
+            .field("emailed", &self.emailed)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GrantsInviteInputRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsInviteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub to: String,
+    pub role: GrantsInviteInputRole,
+}
+impl GrantsInviteInput {
+    pub fn new(to: impl Into<String>, role: GrantsInviteInputRole) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            to: to.into(),
+            role,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<GrantsInviteOutput>, crate::CallFailure> {
+        client.call("grants.invite", &self, options).await
     }
 }
 
@@ -23656,6 +23908,83 @@ impl GrantsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<GrantsListOutput>, crate::CallFailure> {
         client.call("grants.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InviteEntryRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InviteEntry {
+    pub invite_id: String,
+    pub email: String,
+    pub role: InviteEntryRole,
+    pub created_by: String,
+    pub created_at: String,
+    pub expires_at: String,
+    #[serde(default = "default_invite_entry_stopped")]
+    pub stopped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsListInvitesOutput {
+    pub rows: Vec<InviteEntry>,
+    #[serde(default = "default_grants_list_invites_output_truncated")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsListInvitesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+}
+impl Default for GrantsListInvitesInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl GrantsListInvitesInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<GrantsListInvitesOutput>, crate::CallFailure> {
+        client.call("grants.list_invites", &self, options).await
     }
 }
 
@@ -30856,6 +31185,12 @@ pub struct KnowledgeSourceWorkerPutInput {
         deserialize_with = "present_value"
     )]
     pub modified_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags: Option<Vec<String>>,
     pub payload: String,
     #[serde(
         default,
@@ -30878,6 +31213,7 @@ impl KnowledgeSourceWorkerPutInput {
             source_link: None,
             mime_type: required.mime_type,
             modified_at: None,
+            tags: None,
             payload: required.payload,
             payload_encoding: None,
         }
@@ -30896,6 +31232,10 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn modified_at(mut self, modified_at: impl Into<String>) -> Self {
         self.modified_at = Some(modified_at.into());
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
         self
     }
     pub fn payload_encoding(
@@ -69108,6 +69448,15 @@ fn default_ops_capabilities_output_build_commit() -> String {
 fn default_ops_capabilities_output_schema_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_op_capability_shape_budgets_p99_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_op_capability_held_budget_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_op_capability_held_shape_budgets_ms() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_op_capability_request_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -71862,10 +72211,34 @@ fn default_facts_traverse_output_hubs() -> Vec<String> {
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_grants_invite_output_subject() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_grants_invite_output_invite_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_grants_invite_output_link_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_grants_invite_output_url() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_grants_invite_output_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_invite_output_emailed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_grants_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_invite_entry_stopped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_list_invites_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_pending_for_me_entry_kind() -> String {

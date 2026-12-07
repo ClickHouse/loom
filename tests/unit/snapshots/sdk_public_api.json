@@ -792,7 +792,15 @@
         "grants": {
           "class": "GrantsOps",
           "methods": {
+            "accept_invite": [
+              "body",
+              "options"
+            ],
             "approve": [
+              "body",
+              "options"
+            ],
+            "cancel_invite": [
               "body",
               "options"
             ],
@@ -800,7 +808,15 @@
               "body",
               "options"
             ],
+            "invite": [
+              "body",
+              "options"
+            ],
             "list": [
+              "body",
+              "options"
+            ],
+            "list_invites": [
               "body",
               "options"
             ],

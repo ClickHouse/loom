@@ -129,6 +129,16 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   are left; the next turn goes on from the checkpoint.
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
+- An upload carries the document's text, its media type (`text/plain` or
+  `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
+  that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
+  `source-id:<id>`), and they filter the library and a search as any document tag does.
+  An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
+  `source:`, `source-id:` or `source-kind:` is refused: the document is counted
+  `failed`, and the turn goes on.
+- Upgrade Loom before the worker. A Loom one release behind the worker ignores an
+  upload's `tags`, so a copy written through it carries its source's three tags alone
+  until the document's next revision is uploaded.
 - `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
   none is sent after it; a wait a rate limit asked for ends at once. A turn that is
   reading its upstream goes on until its next request to Loom, within the turn's lease,
@@ -196,19 +206,21 @@ answers while the site is down.
   "exclude_prefixes": ["/guide/archive/"],
   "max_pages": 5000,
   "max_page_bytes": 1000000,
-  "delay_ms": 200
+  "delay_ms": 200,
+  "path_tag_segments": 1
 }
 ```
 
-| Key                | Value                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------- |
-| `origin`           | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.  |
-| `sitemap_path`     | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                    |
-| `include_prefixes` | A page is listed when its path starts with one of these. Default `["/"]`.                   |
-| `exclude_prefixes` | A page whose path starts with one of these is not listed. Default none.                     |
-| `max_pages`        | The pages one listing names at most, 1 to 50,000. Required.                                 |
-| `max_page_bytes`   | The bytes read of one page, 1 to 4,000,000. Required.                                       |
-| `delay_ms`         | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200. |
+| Key                 | Value                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `origin`            | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                 |
+| `sitemap_path`      | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                                                   |
+| `include_prefixes`  | A page is listed when its path starts with one of these. Default `["/"]`.                                                  |
+| `exclude_prefixes`  | A page whose path starts with one of these is not listed. Default none.                                                    |
+| `max_pages`         | The pages one listing names at most, 1 to 50,000. Required.                                                                |
+| `max_page_bytes`    | The bytes read of one page, 1 to 4,000,000. Required.                                                                      |
+| `delay_ms`          | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200.                                |
+| `path_tag_segments` | The leading path segments [a page is tagged with](#search-one-section-of-the-site), 0 to 3. Default 0, which sends no tag. |
 
 Every path starts with one `/`. An unknown key, a value outside its range and a missing
 bound stop the process when it starts, as for any profile its reader does not admit.
@@ -231,13 +243,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   and left to the reader by `robots.txt`. The document's id is the URL's path and query,
   its link is the URL, and its revision is its `<lastmod>`.
 - **It reads what changed.** A page whose copy has the listed `<lastmod>` is not
-  requested. Any other page is fetched with one GET and converted to Markdown text. The
-  title is the page's `<title>`. The text is that of `<main>`, of the `<article>`
-  elements in a page without `<main>`, and of the body otherwise, without scripts,
-  styles, navigation, page headers and footers, asides and forms. Headings, lists, code
-  blocks, table rows and link texts are kept. A page without a `<lastmod>`, or with one
-  that is not a date, is fetched every turn and uploaded when the SHA-256 of its text
-  changed.
+  requested. Any other page is fetched with one GET, converted to Markdown text and
+  uploaded as `text/markdown`, with the tags `path_tag_segments` asks for. The title is
+  the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
+  page without `<main>`, and of the body otherwise, without scripts, styles,
+  navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
+  table rows and link texts are kept. A page without a `<lastmod>`, or with one that is
+  not a date, is fetched every turn and uploaded when the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
@@ -254,6 +266,38 @@ A sitemap source is listed whole each turn. Assigned as above, without
 `changed_since`, it is due once every
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (a day at the default). To copy a
 change sooner, call `knowledge.source.sync_now` from the job that deploys the site.
+
+### Search one section of the site
+
+A site's sections are its paths: `/guide/...`, `/reference/...`. With
+`path_tag_segments` set to 1, 2 or 3, a page's upload carries one tag for each of that
+many leading segments of its path, `path:<segment>`:
+
+| Page                       | `path_tag_segments: 1` | `path_tag_segments: 2`       |
+| -------------------------- | ---------------------- | ---------------------------- |
+| `/guide/install/linux`     | `path:guide`           | `path:guide`, `path:install` |
+| `/Reference/api?version=2` | `path:reference`       | `path:reference`, `path:api` |
+| `/changelog`               | `path:changelog`       | `path:changelog`             |
+| `/`, the site's root       | none                   | none                         |
+
+- A segment is tagged as the URL writes it, percent-encoding included, in lower case.
+  The query is no segment, and two segments of one name give one tag.
+- A segment over 59 characters is left out, because a tag holds 64 characters at most.
+  The page is uploaded with its other tags.
+- A copy keeps the tags of its last upload. A page whose revision did not change is
+  not uploaded again, in a full listing too, so it takes its tags with its next change.
+  On a source that already holds copies, a `path:` filter finds only the pages uploaded
+  since the option was set.
+
+The tags filter a search and the library as any document tag does:
+
+```bash
+loom call knowledge.search --namespace team-docs query="rotate a token" \
+  tags:='["path:reference"]'
+```
+
+`path_tag_segments` is part of the profile's digest, as every key is: set or change it,
+print the digest again and assign each source with the digest `--check` prints.
 
 ### The reader's network rules
 

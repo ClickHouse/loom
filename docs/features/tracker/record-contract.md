@@ -291,7 +291,7 @@ source without it is complete. Its shape is that of a table of documents:
 | `changed_at`               | `DateTime64(3, 'UTC')` | when the row was last written; rows are listed by it             |
 | `content_sha256`           | `String`               | the hash of `body`                                               |
 | `is_private`               | `UInt8`                | 1 for a row that only a restricted audience may read             |
-| `deleted`                  | `UInt8`                | 1 for a row that is gone upstream                                |
+| `deleted`                  | `UInt8`                | 1 for a row that is gone upstream or that the feed ignores       |
 | `fresh_until`              | `DateTime64(3, 'UTC')` | after this time the rows are stale                               |
 
 Grant a reader `SELECT` on the view alone, never on `feed_documents`.
@@ -327,6 +327,7 @@ alias with no columns of its own is a **default** (`defaulted`): every row reads
 | `github_prs`                                     | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |
 | `github_prs`                                     | `upstream_pr_number`                                                                         | `ifNull(toUInt32(metadata.original_pr_number.:Int64), 0)`, else `0`        |
 | `github_prs`                                     | `review_requests_test`                                                                       | `NULL`                                                                     |
+| `github_prs`                                     | `ci_result`                                                                                  | `''`                                                                       |
 | `github_prs`                                     | `test_types`, `src_components`                                                               | `[]`                                                                       |
 | `github_prs`                                     | `merged_at`                                                                                  | `if(is_merged = 1, closed_at, toDateTime64(0, 3))`                         |
 | `github_prs`, `core_incidents`                   | `severity_level`                                                                             | `''`                                                                       |
