@@ -241,6 +241,8 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     )
     assert planned.result["plan"]  # refused or not, it names the source's account
     assert {r["org"] for r in await _named(ch, planned.id)} == {src, dst}
+    # The bundle it read too: an erasure where its rows land drops it with the import.
+    assert {r["org"] for r in await _named(ch, uploaded.id)} == {src, dst}
 
     # An import is named by the target org its map lands in from when it is queued, and
     # one an erasure there reached before the worker ran it ends unapplied, with no

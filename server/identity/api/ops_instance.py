@@ -102,7 +102,8 @@ OPERATIONS: list[Operation] = [
     ),
     # A resent part replaces its copy, and a resent last part of an upload that ended
     # answers with the transfer: a client resends either after a 5xx. A resent first part
-    # of a new upload starts another, and the one it left stops taking parts and is dropped.
+    # of a new upload starts another: the one it left stops taking parts and is dropped, or,
+    # when that part was its last, is stored too, a bundle of one part kept for its retention.
     _op(
         "instance.bundle.put_part",
         BundlePutPartInput,

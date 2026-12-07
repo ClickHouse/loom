@@ -75,7 +75,10 @@ async def run_pass() -> int:
     how many ran (0 or 1)."""
     from server.core import leases
 
-    await in_thread(_sweep)
+    try:
+        await in_thread(_sweep)
+    except OSError:  # the leftovers below still go, and a run records why it cannot start
+        log.exception("instance transfers cannot clear their work dir")
     # A run cut off (a crash, the pass's deadline) after a delete or an erasure ended its
     # transfer leaves what it stored since: nothing else reaches it.
     for left in await store.leftovers(_SCAN):
@@ -122,7 +125,7 @@ async def _run(transfer_id: str) -> bool:
         # The error a run records is its own: a run cut off records none.
         row = store.next_row(row, status="running", attempts=row["attempts"] + 1, error="")
         await store.write(row)
-        tmp, held = await in_thread(_scratch)
+        tmp, held = _scratch()  # inline: a cancel between its lock and the try would keep both
         try:
             with pipeline_actor(row["requested_by"]):
                 changes = await _KINDS[row["kind"]](row, tmp)
@@ -186,10 +189,16 @@ def _work_dir() -> Path:
 
 
 def _scratch() -> tuple[Path, int]:
-    """A new scratch directory, and the open lock that keeps every sweep from it."""
+    """A new scratch directory, and the open lock that keeps every sweep from it. The lock
+    file is named `_HELD` once locked, so no sweep finds it unlocked."""
     tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=_work_dir()))
-    held = os.open(tmp / _HELD, os.O_CREAT | os.O_WRONLY, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)
+    held = os.open(tmp / "lock", os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        os.rename(tmp / "lock", tmp / _HELD)
+    except OSError:
+        os.close(held)
+        raise
     return tmp, held
 
 
@@ -204,7 +213,7 @@ def _sweep() -> None:
             if not old.is_dir():
                 continue
             try:
-                lock = os.open(old / _HELD, os.O_RDONLY)
+                lock = os.open(old / _HELD, os.O_WRONLY)  # flock on NFS needs it
             except FileNotFoundError:
                 if old.stat().st_mtime < cutoff:
                     shutil.rmtree(old, ignore_errors=True)
@@ -333,15 +342,18 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
 
-    # Named again, as the write at queue time may have failed: an erasure of an org the
-    # map names finds the import from now on, and one requested since it was queued,
-    # whose step may not have, ends it with no map. `instance.import` checked the map.
+    # Named again, as the writes at queue time may have failed: an erasure of an org the
+    # map names finds the import and its bundle from now on, and one requested since it
+    # was queued, whose step may not have, ends it with no map. `instance.import` checked
+    # the map.
     rules = await in_thread(load_map, row["map_yaml"])
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
+    source = await store.get(row["bundle_id"])
+    if source is not None and status_of(source) == "ready":
+        await store.index_orgs(source["id"], named, source["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
         return await _erased(erased, row["bundle_id"])
-    source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")

@@ -129,7 +129,7 @@ class BundleWriter:
         final = self.out / f"{name}.jsonl.gz"
         part = final.with_name(final.name + ".part")
         with open(part, "wb", opener=_private) as raw, gzip.open(raw, "wb", compresslevel=6) as fh:
-            sink = _SectionSink(fh)
+            sink = _SectionSink(name, fh)
             yield sink
         part.rename(final)
         self._sections[name] = _Section(final.name, sink.rows)
@@ -166,12 +166,19 @@ class BundleWriter:
 
 
 class _SectionSink:
-    def __init__(self, fh: gzip.GzipFile) -> None:
+    def __init__(self, name: str, fh: gzip.GzipFile) -> None:
+        self._name = name
         self._fh = fh
         self.rows = 0
 
     def write(self, record: Mapping[str, Any]) -> None:
-        self._fh.write(encode(record))
+        line = encode(record)
+        if len(line) > _RECORD_MAX:  # no import reads it
+            raise TransferRefused(
+                f"section {self._name!r}: record {self.rows + 1} holds {len(line)} bytes, "
+                f"past the {_RECORD_MAX} an import reads"
+            )
+        self._fh.write(line)
         self.rows += 1
 
 
@@ -230,8 +237,9 @@ async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
 
 
 _SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop
-# Far past any row an export writes under the default limits: a document's text comes
-# from an upload of at most 64 MiB.
+# Past any record an export writes under the default limits: a document's text is at most
+# `knowledge_ingest_max_chunks` chunks `knowledge_chunk_stride` characters apart, or one
+# request of `max_request_bytes`. An export refuses a record past it.
 _RECORD_MAX = 256 << 20  # not a setting: what one record may hold in memory
 
 

@@ -107,7 +107,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
-        planned = await plan_import(ch, bundle, rules)
+        try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
+            planned = await plan_import(ch, bundle, rules)
+        except TransferRefused as e:
+            raise SystemExit(f"{args.bundle}: {e}") from None
         p = planned.plan
         print("\n".join(planned.lines))
         if p.problems:

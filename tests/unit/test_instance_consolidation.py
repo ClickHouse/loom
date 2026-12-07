@@ -588,6 +588,14 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
         with pytest.raises(BundleError, match=f"^section 'memories' {re.escape(why)}$"):
             read.extend(bundle.records("memories"))
         assert read == [{"k": "ok"}]
+    # An export refuses what no import reads.
+    said = "^section 'memories': record 2 holds 23 bytes, past the 16 an import reads$"
+    with (
+        pytest.raises(TransferRefused, match=said),
+        BundleWriter(tmp_path / "out").section("memories") as sink,
+    ):
+        sink.write({"k": "ok"})
+        sink.write({"k": "past the bound"})
 
 
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:
@@ -2207,6 +2215,27 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
+        instance._cmd_import(args)
+
+
+def test_the_import_command_names_the_bundle_whose_record_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+    from types import SimpleNamespace
+
+    from server.cli import _ch, instance
+    from server.cli import instance_import as imp
+
+    async def refused(*_: Any) -> Any:
+        raise BundleError("section 'memories' holds a record that is not a JSON object")
+
+    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={}))
+    monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(imp, "plan_import", refused)
+    args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
+    said = "^b: section 'memories' holds a record that is not a JSON object$"
+    with pytest.raises(SystemExit, match=said):
         instance._cmd_import(args)
 
 

@@ -758,6 +758,8 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
     named = {org for org, tid in ledger.orgs if tid == t.id}
     assert named == {"a", "t", "b", "u", "c", "acme", "acme/eu"}
+    # So is the bundle it reads: an erasure in an org its rows land in drops it.
+    assert {org for org, tid in ledger.orgs if tid == bundle} == named
     # A character YAML reads nowhere has no line: its place in the text instead.
     with pytest.raises(ValidationError, match="not YAML: character 7"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: \x07"))
@@ -872,6 +874,7 @@ async def test_an_import_whose_index_write_failed_is_named_and_ended_by_the_work
     row = ledger.rows[tid]
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert ("a", tid) in ledger.orgs and ledger.pruned[tid] == row["version"]
+    assert ("t", bundle) in ledger.orgs  # the bundle, by the target org too
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
@@ -1061,6 +1064,46 @@ async def test_a_run_writes_its_bundle_in_the_work_dir_and_each_pass_clears_dead
     # The run's own scratch goes after it, and the scratch of a run that died before it.
     left = ["loom-transfer-live", "loom-transfer-unlocked-new", "other"]
     assert sorted(p.name for p in work.iterdir()) == left
+
+
+async def test_a_sweep_between_a_scratch_and_its_lock_leaves_the_scratch(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another process's pass sweeps the work dir after a run made its scratch and before
+    the run locked it: the run keeps its scratch."""
+    import fcntl
+
+    real = fcntl.flock
+
+    def flock(fd: int, op: int) -> None:
+        if op == fcntl.LOCK_EX:  # a run's lock; a sweep's does not wait
+            instance_jobs._sweep()
+        real(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    assert ledger.rows[tid]["status"] == "ready", ledger.rows[tid]["error"]
+
+
+async def test_a_sweep_that_cannot_read_the_work_dir_stops_neither_leftovers_nor_runs(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    def unreadable() -> None:
+        raise PermissionError("the work dir cannot be listed")
+
+    monkeypatch.setattr(instance_export, "export", export)
+    monkeypatch.setattr(instance_jobs, "_sweep", unreadable)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    ledger.rows["left"] = {**ledger.rows[t.id], "id": "left", "status": "deleted"}
+    ledger.parts[("left", 0)] = b"x"
+    assert await _pass() == 1
+    assert ledger.rows[t.id]["status"] == "ready" and ("left", 0) not in ledger.parts
 
 
 async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
