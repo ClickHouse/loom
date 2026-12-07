@@ -18,7 +18,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 @pytest_asyncio.fixture(loop_scope="function")
 async def pg_clock(monkeypatch):
     """pg's deadlines and the loop on one manual clock that moves only while every task waits,
-    so a paused process cannot spend a deadline before the close it bounds has started."""
+    so a paused process cannot spend a deadline before the close it bounds has started.
+
+    It drives the test's own loop, so a module that uses it runs its tests on function loops
+    (`pytestmark`): a test on the session loop would see pg's clock never move."""
     clock = ManualClock()
     monkeypatch.setattr(pg, "time", clock)
     with idle_time(asyncio.get_running_loop(), clock):
