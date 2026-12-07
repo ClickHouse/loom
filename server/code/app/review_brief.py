@@ -416,13 +416,15 @@ async def _rebuild(
 
 def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or
-    a merged one (no `overlay`) with a drifted file that a build which does not place
-    drifted lines stored (no `rb.DRIFT_PLACED`)."""
-    if int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
+    a merged one of this version (no `overlay`) with a drifted file that a build which
+    does not place drifted lines stored (no `rb.DRIFT_PLACED`)."""
+    version = int(payload.get("v") or 0)
+    if version < rb.PAYLOAD_VERSION:
         return True
     causes = ((payload.get("sections") or {}).get("symbols") or {}).get("causes") or []
     return (
-        not payload.get("overlay")
+        version == rb.PAYLOAD_VERSION  # a newer build's brief is never rewritten
+        and not payload.get("overlay")
         and not payload.get(rb.DRIFT_PLACED)
         and any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
     )
