@@ -914,7 +914,7 @@ async def _request_clock(monkeypatch):
             timeout = 0
         return real_select(timeout)
 
-    # This cancellation protocol waits on idle timers, not machine scheduling.
+    # Retirement watchdogs wait on idle timers, not machine scheduling.
     monkeypatch.setattr(loop, "time", clock.monotonic)
     monkeypatch.setattr(selector, "select", select)
     yield clock
