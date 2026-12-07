@@ -1,9 +1,9 @@
-"""code.review_brief handler: a point read of the brief the ingest step built for a merged PR;
-on a miss, or for a brief stored at an older payload version (`_rebuild`), build it from the
-ledger and the mirror, store it, serve it. A PR the ledger never saw is built from the merge
-commit the read or the stored row names, else the one the mirror's first-parent chain names
-for the PR number (`source: built_from_mirror`, `ledger: absent`), and the on-demand store
-is the caller's `store` flag — never for a measurement consumer.
+"""code.review_brief handler: a point read of the brief the ingest step built for a merged
+PR; on a miss, or for a stored brief that is outdated (`_outdated`, `_rebuild`), build it
+from the ledger and the mirror, store it, serve it. A PR the ledger never saw is built from
+the merge commit the read or the stored row names, else the one the mirror's first-parent
+chain names for the PR number (`source: built_from_mirror`, `ledger: absent`), and the
+on-demand store is the caller's `store` flag — never for a measurement consumer.
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
@@ -248,9 +248,9 @@ async def _payload_for(
     head_sha: str,
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
-    """(payload, source): the point read — keyed (pr_number, merge_sha), or
-    (pr_number, head) for an open PR — then the build on a miss or of a brief stored at an
-    older payload version."""
+    """(payload, source): the point read — keyed (pr_number, merge_sha), or (pr_number,
+    head) for an open PR — then the build on a miss or of a stored brief that is
+    `_outdated`."""
     with code_span("review_brief.point_read") as sp:
         try:
             if is_open and not head_sha:
@@ -275,7 +275,7 @@ async def _payload_for(
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
 
-    if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
+    if payload is not None and _outdated(payload):
         if not is_open and payload.get("overlay"):
             # an open PR's brief the merged read found by its number: only the open read
             # builds it
@@ -312,8 +312,8 @@ async def _build_at(
     return built, "built" if built is not None else "missing"
 
 
-# What a stored brief of an older payload version records of the one build that tried to
-# replace it: the version that build was of, and the notes of why its brief was not stored.
+# What an outdated stored brief (`_outdated`) records of the one build that tried to replace
+# it: the version that build was of, and the notes of why its brief was not stored.
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
@@ -339,10 +339,10 @@ async def _rebuild(
     is_open: bool,
     store: bool,
 ) -> tuple[dict[str, Any], Source]:
-    """Build a stored brief of an older payload version again at `sha`, its row's key (an
-    open PR's head or the merge commit), and store it in its place, at most once per row
-    and version; docs/features/code-index/history-and-prs.md says when the stored one is
-    served instead."""
+    """Build a stored brief again at `sha`, its row's key (an open PR's head or the merge
+    commit), when it is `_outdated`, and store it in its place, at most once per row and
+    version; docs/features/code-index/history-and-prs.md says when the stored one is served
+    instead."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -393,7 +393,7 @@ async def _rebuild(
         if row is None:
             return _stale_served(stale, REBUILD_FAILED, notes)  # deleted while the build ran
         latest = json.loads(str(row.get("payload") or "{}"))
-        if int(latest.get("v") or 0) >= rb.PAYLOAD_VERSION:
+        if not _outdated(latest):
             return latest, "precomputed"  # another replica stored the rebuilt brief
         if int(latest.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
             # a build of this or a newer version marked it meanwhile
@@ -412,6 +412,22 @@ async def _rebuild(
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
     return _stale_served(stale, REBUILD_FAILED, notes)
+
+
+def _outdated(payload: dict[str, Any]) -> bool:
+    """Whether a stored brief is built again on read: one of an older payload version, or a
+    merged one of this version (no `overlay`) stored drifted without `rb.DRIFT_PLACED`, by a
+    build that did not place drifted lines."""
+    version = int(payload.get("v") or 0)
+    if version < rb.PAYLOAD_VERSION:
+        return True
+    causes = ((payload.get("sections") or {}).get("symbols") or {}).get("causes") or []
+    return (
+        version == rb.PAYLOAD_VERSION  # a newer build's brief is never rewritten
+        and not payload.get("overlay")
+        and not payload.get(rb.DRIFT_PLACED)
+        and any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
+    )
 
 
 def _brief_paths(payload: dict[str, Any]) -> list[str] | None:

@@ -696,6 +696,90 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
     assert (again.verdict, again.verdict_causes) == (out.verdict, out.verdict_causes)
 
 
+async def _unplaced_drifted(
+    demo: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """(the stored row, its payload at this version without `drift_placed`, the payload's
+    symbols section, that section with a drifted file's cause added)."""
+    row = await _stale_row(demo)
+    payload = json.loads(row["payload"])
+    payload["v"] = rb.PAYLOAD_VERSION
+    payload.pop(rb.DRIFT_PLACED, None)
+    symbols = payload["sections"]["symbols"]
+    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
+    return row, payload, symbols, drifted
+
+
+@pytest.mark.asyncio
+async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
+    demo: dict[str, Any],
+) -> None:
+    """A merged brief of this payload version stored with a drifted file and no
+    `drift_placed` (by a build that does not place drifted lines) is built again on read,
+    and the build marks itself, so the next read serves it. A marked drifted brief, or a
+    settled one, is served as stored."""
+    repo = demo["repo"]
+    row, payload, symbols, drifted = await _unplaced_drifted(demo)
+    for marked, sym in ((True, drifted), (False, symbols)):
+        repo.stored = {
+            **row,
+            "payload": json.dumps(
+                {**payload, "sections": {**payload["sections"], "symbols": sym}}
+                | ({rb.DRIFT_PLACED: True} if marked else {})
+            ),
+        }
+        out, _ = await _read()
+        assert out.source == "precomputed" and repo.inserted == []
+    repo.stored = {
+        **row,
+        "payload": json.dumps({**payload, "sections": {**payload["sections"], "symbols": drifted}}),
+    }
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and out.stored is True and notes == []
+    [(_table, [built])] = repo.inserted
+    assert json.loads(built["payload"])[rb.DRIFT_PLACED] is True
+    repo.stored = built  # the next read serves the rebuilt brief
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_version(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rebuild of a drifted brief stored without `drift_placed` that is not stored marks
+    the row with the version that tried, as for a brief of an older version: the next read
+    serves it stale without building. An open PR's brief read as merged, and a drifted brief
+    of a newer payload version, are not rebuilt for their drift."""
+    repo = demo["repo"]
+    row, payload, _, drifted = await _unplaced_drifted(demo)
+    unplaced = {**payload, "sections": {**payload["sections"], "symbols": drifted}}
+    repo.stored = {**row, "payload": json.dumps({**unplaced, "overlay": True})}
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [] and repo.inserted == []
+
+    # a newer build's drifted brief without the mark is served as stored
+    newer = {**unplaced, "v": rb.PAYLOAD_VERSION + 1}
+    repo.stored = {**row, "payload": json.dumps(newer)}
+    out, notes = await _read()
+    assert out.source == "precomputed" and repo.inserted == []
+    repo.stored = stale = {**row, "payload": json.dumps(unplaced)}
+    built = _diff_fails(monkeypatch)
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [STALE, *built]
+    [(_table, [marked])] = repo.inserted
+    assert json.loads(marked["payload"]) == {
+        **unplaced,
+        h.REBUILT_FOR: rb.PAYLOAD_VERSION,
+        h.REBUILD_NOTES: built,
+    }
+    assert marked["version"] == stale["version"] + 1
+    repo.stored = marked
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [STALE, *built]
+    assert len(demo["mirror"]) == 1 and len(repo.inserted) == 1
+
+
 @pytest.mark.asyncio
 async def test_a_ledger_backed_brief_is_rebuilt_from_its_ledger_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
