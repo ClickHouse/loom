@@ -15,7 +15,7 @@ from uuid import UUID
 import httpx
 
 from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
-from .credential_store import CredentialRecord, TokenRecord, _realm
+from .credential_store import MAX_SCOPE_CHARS, CredentialRecord, TokenRecord, _realm
 from .mcp_client import (
     ErrorCode,
     MCPBearer,
@@ -96,6 +96,8 @@ class Authorization:
             or not visible_ascii(self.client_id, 255)
             or not (_endpoint(self.redirect_uri) or _loopback(self.redirect_uri))
             or len(scopes) > 32
+            # A token reply may name them all, and the token record stores that string.
+            or len(" ".join(scopes)) > MAX_SCOPE_CHARS
             or len(set(scopes)) != len(scopes)
             or not all(_SCOPE.fullmatch(scope) for scope in scopes)
             or (secret_file is not None and not _CLIENT_SECRET_FILE.fullmatch(secret_file))

@@ -22,6 +22,8 @@ from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
+# The scope string of a token record, which bounds a profile's reviewed scopes joined.
+MAX_SCOPE_CHARS = 2048
 
 
 def _realm(value: str) -> str:
@@ -65,7 +67,7 @@ class TokenRecord(BaseModel):
     access_token: _Token
     expires_at: Annotated[int, Field(ge=1, le=2**63 - 1)]
     refresh_token: _Token | None = None
-    scope: Annotated[str, Field(max_length=2048)] = ""
+    scope: Annotated[str, Field(max_length=MAX_SCOPE_CHARS)] = ""
 
 
 def _oauth_binding(record: CredentialRecord) -> bool:

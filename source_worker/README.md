@@ -468,7 +468,9 @@ a person authorizes their own account through it:
   `http` URL under it whose host is written exactly `localhost`, `127.0.0.1` or
   `[::1]`.
 - `scopes` (optional): at most 32 distinct values, each 1 to 255 visible ASCII
-  characters other than `"` and `\`. An empty or absent list sends no scope.
+  characters other than `"` and `\`, and at most 2,048 characters when joined by
+  one space, which is what a token record's `scope` holds. An empty or absent
+  list sends no scope.
 - `client_secret_file` (optional): the name of a file in
   `/run/loom-source-worker/credentials`, matching
   `^client-[a-z0-9][a-z0-9-]{0,54}$` and never a path. Leave it out for a public
@@ -527,14 +529,17 @@ no record and calls no endpoint. An address over 8,192 characters answers
    holds nothing. Only the call that created it redeems the code. Any other call
    answers for the record it finds: `ok` when that record is this binding's and
    its token is stored, `unavailable` when the token is not stored, `denied`
-   when the record is revoked, an operator's or another binding's.
+   when the record is revoked, an operator's or another binding's, and
+   `unavailable` when the record cannot be read: a removed one, or an operator's
+   that has expired.
 3. It sends one `POST` to the block's `token_endpoint` with the form fields
    `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` and
    `resource`. A client with a `client_secret_file` authenticates with HTTP
    Basic over the form-encoded client id and secret; a public client sends
    `client_id` in the form. The request goes to the endpoint's one public
-   address under the rule of the profile's `endpoint`, follows no redirect and
-   ends when the grant expires.
+   address under the rule of the profile's `endpoint`, on a connection the
+   worker opens for it and does not keep, follows no redirect and ends when the
+   grant expires.
 4. It stores the reply only when the status is `200`, the body is an
    uncompressed JSON object of at most 32,768 bytes, `token_type` is `bearer` in
    any letter case, `access_token` is visible ASCII of at most 8,192 characters,

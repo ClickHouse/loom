@@ -182,8 +182,10 @@ class _Worker:
         authorization: bool = True,
         resolve: Any = None,
         profiles: tuple[ApprovedProfile, ...] | None = None,
+        scripted_endpoint: bool = True,
     ) -> _Replica:
-        """One worker process over the shared mount and token endpoint."""
+        """One worker process over the shared mount and token endpoint; without
+        `scripted_endpoint` its service builds the transport a deployed worker uses."""
         profiles = profiles or (self.profile, self.public, self.plain)
         verifier = self.grant_key.public_key()
         store = VaultCredentialStore(
@@ -222,7 +224,7 @@ class _Worker:
                 key_id=hashlib.sha256(state_key).hexdigest()[:16],
                 client_secrets={"client-docs": SecretStr(_CLIENT_SECRET)},
                 slot=enrollment.slot,
-                _transport=httpx.MockTransport(self.endpoint.handle),
+                _transport=httpx.MockTransport(self.endpoint.handle) if scripted_endpoint else None,
                 _resolve=resolve or self.resolve,
             )
             if authorization
@@ -407,6 +409,29 @@ async def test_start_builds_the_reviewed_address_with_a_challenge_and_no_secret(
     ]
 
 
+async def test_a_start_address_over_the_bound_is_unavailable(worker: _Worker) -> None:
+    # Reviewed values near their bounds, so the state decides which side the address is on.
+    block = Authorization(
+        authorization_endpoint=f"{_AUTHORIZE}/{'a' * 2000}",
+        token_endpoint=_TOKEN_ENDPOINT,
+        client_id=_CLIENT_ID,
+        redirect_uri=f"{_REDIRECT}/{'r' * 1900}",
+        scopes=tuple(str(n) * 255 for n in range(7)),
+    )
+    long = _profile(f"https://mcp-long.example/{'m' * 1900}", block)
+    app = worker.replica(profiles=(long,)).app
+    binding = worker.binding(long)
+    shortest = await _start(app, worker.start(binding, state="s"))
+    room = 8192 - len(shortest.json()["authorization_url"])
+    assert 0 < room < 511
+    at_the_bound = await _start(app, worker.start(binding, state="s" * (1 + room)))
+    assert at_the_bound.status_code == 200
+    assert len(at_the_bound.json()["authorization_url"]) == 8192
+    over = worker.start(binding, state="s" * (2 + room))
+    _refused(await _start(app, over), 503, "unavailable")
+    _untouched(worker)
+
+
 async def test_the_state_and_the_redirect_address_are_sent_byte_for_byte(worker: _Worker) -> None:
     app = worker.replica().app
     binding = worker.binding(worker.public)
@@ -545,12 +570,34 @@ async def test_a_finish_over_another_bindings_record_is_denied_and_changes_nothi
     assert worker.mount.snapshot() == snapshot
 
 
-async def test_a_finish_over_a_record_that_is_gone_is_unavailable(worker: _Worker) -> None:
+@pytest.mark.parametrize("unreadable", ["removed", "expired_operator"])
+async def test_a_finish_over_a_record_that_cannot_be_read_is_unavailable(
+    worker: _Worker, unreadable: str
+) -> None:
     binding = worker.binding()
-    worker.mount.seed(worker.path(binding), {"state": "active"})
-    worker.mount.delete_version(worker.path(binding))
+    if unreadable == "removed":
+        worker.mount.seed(worker.path(binding), {"state": "active"})
+        worker.mount.delete_version(worker.path(binding))
+    else:
+        # An operator's record past its expiry reads as no credential, as a removed one.
+        record = {
+            "binding": {
+                "worker_id": str(worker.worker_id),
+                "org": "tenant",
+                "owner": "alice",
+                "connection_id": binding["connection_id"],
+                "generation": 1,
+                "profile_digest": worker.profile.digest,
+            },
+            "state": "active",
+            "auth": "bearer",
+            "audience": _AUDIENCE,
+            "token": "operator-token",
+            "expires_at": 1,
+        }
+        worker.mount.seed(worker.path(binding), record)
     snapshot = worker.mount.snapshot()
-    # The mount refuses the create and serves no record.
+    # The mount refuses the create and serves no record the finish can answer for.
     _refused(await _finish(worker.replica().app, worker.finish(binding)), 503, "unavailable")
     assert worker.endpoint.requests == []
     assert worker.mount.snapshot() == snapshot
@@ -735,6 +782,27 @@ async def test_the_token_endpoint_is_reached_only_at_a_public_address(worker: _W
         replica = worker.replica(resolve=failing)
         _refused(await _finish(replica.app, worker.finish(worker.binding())), status, code)
     assert len(worker.endpoint.requests) == 1
+
+
+async def test_the_token_endpoint_connection_is_not_kept(
+    worker: _Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[dict[str, Any]] = []
+    transport = httpx.AsyncHTTPTransport
+
+    def build(**options: Any) -> httpx.AsyncHTTPTransport:
+        built.append(options)
+        return transport(**options)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", build)
+    service = worker.replica(scripted_endpoint=False).service
+    assert service is not None
+    await service.aclose()
+    # A kept connection is found again by its address and port alone, and its
+    # certificate was checked for the name of the endpoint that opened it.
+    (options,) = built
+    assert options["limits"].max_keepalive_connections == 0
+    assert (options["retries"], options["trust_env"]) == (0, False)
 
 
 async def test_a_confidential_client_authenticates_with_basic_and_a_public_one_sends_its_id(

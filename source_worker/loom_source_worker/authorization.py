@@ -100,21 +100,21 @@ class AuthorizationService:
         self._profiles = {
             profile.digest: profile for profile in profiles if profile.authorization is not None
         }
-        blocks = [profile.authorization for profile in profiles if profile.authorization]
-        named = {block.client_secret_file for block in blocks if block.client_secret_file}
-        if not named <= client_secrets.keys():
-            raise ValueError("a client secret is not loaded")
         self._store = store
         self._state_key = state_key
         self._key_id = key_id
         self._client_secrets = client_secrets
         self._slot = slot
         self._resolve = _resolve
-        # The transport itself: it follows no redirect and reads no proxy setting.
+        # The transport itself: it follows no redirect and reads no proxy setting. It
+        # keeps no connection: a kept one is found again by its address alone, and its
+        # certificate was checked for the name of the endpoint that opened it.
         self._transport = (
             _transport
             if _transport is not None
-            else httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+            else httpx.AsyncHTTPTransport(
+                retries=0, trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)
+            )
         )
 
     async def aclose(self) -> None:
@@ -290,10 +290,10 @@ class AuthorizationService:
 
     async def _post(self, endpoint: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         """One POST to a reviewed endpoint under the address rule of the MCP client: the
-        name is resolved once, the request goes to that public address under the
-        endpoint's name, and a redirect is an answer, never followed. The status, and
-        the body of a 200 of at most `_REPLY_BYTES` uncompressed bytes; no body for any
-        other reply."""
+        name is resolved once, the request goes to that public address on a connection
+        opened for it under the endpoint's name, and a redirect is an answer, never
+        followed. The status, and the body of a 200 of at most `_REPLY_BYTES`
+        uncompressed bytes; no body for any other reply."""
         url = _endpoint_url(endpoint)
         name = url.raw_host.decode("ascii")
         try:

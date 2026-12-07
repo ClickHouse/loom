@@ -79,12 +79,6 @@ def _state(value: str) -> str:
     return value
 
 
-def _code(value: str) -> str:
-    if not 0 < len(value) <= 2048 or not all(0x20 <= ord(char) <= 0x7E for char in value):
-        raise ValueError("invalid code")
-    return value
-
-
 class _StartClaims(_Claims):
     operation: Literal["authorize_start"]
     state: Annotated[str, AfterValidator(_state)]
@@ -92,7 +86,7 @@ class _StartClaims(_Claims):
 
 class _FinishClaims(_Claims):
     operation: Literal["authorize_finish"]
-    code: Annotated[str, AfterValidator(_code)]
+    code: Annotated[str, StringConstraints(min_length=1, max_length=2048, pattern=r"^[ -~]+$")]
     key_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 
 
