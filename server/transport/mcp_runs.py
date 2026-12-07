@@ -13,6 +13,7 @@ from typing import Any
 
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
+from server.core.naming import present
 from server.tasks.domain.session_runs import ledger_subject, session_run_id
 
 log = logging.getLogger(__name__)
@@ -174,10 +175,9 @@ def reads_run(op: Any) -> bool:
 
 def addressed_home(arguments: dict[str, Any], defaults: dict[str, str]) -> bool:
     """Whether a call acts in the org and namespace `defaults` name, where `ensure` files
-    the session's run. `arguments` is the call once the caller's defaults are filled in."""
-    return all(
-        str(arguments.get(k) or "") == str(defaults.get(k) or "") for k in ("org", "namespace")
-    )
+    the session's run. `arguments` is the call once the caller's defaults are filled in,
+    and each name is compared as the gates read it: a padded one is the name it pads."""
+    return all(present(arguments.get(k)) == present(defaults.get(k)) for k in ("org", "namespace"))
 
 
 def current(run_id: str) -> SessionRun | None:

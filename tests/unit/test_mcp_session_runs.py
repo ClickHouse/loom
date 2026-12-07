@@ -568,8 +568,10 @@ def test_a_report_takes_the_sessions_run_only_where_the_run_is_filed(ledger: _Le
     report, write = OPERATIONS_BY_NAME[REPORT_OP], OPERATIONS_BY_NAME["memory.set"]
 
     async def _run() -> None:
-        home = dict(REPORT)
-        assert (await _call(report, home))[1] is True and home["run_id"] == rid("s")
+        # A padded name is the default one, as the gates read it.
+        for at_home in ({}, {"namespace": " ns-a "}, {"org": " clickhouse"}):
+            home = {**REPORT, **at_home}
+            assert (await _call(report, home))[1] is True and home["run_id"] == rid("s")
         for away in ({"namespace": "ns-b"}, {"org": "other"}, {"namespace": "ns-b", "run_id": "-"}):
             arguments = {**REPORT, **away}
             assert (await _call(report, arguments))[1] is False
@@ -622,8 +624,8 @@ def held_begin(ledger: _Ledger, monkeypatch: pytest.MonkeyPatch) -> asyncio.Even
 def test_a_report_that_is_the_sessions_first_call_waits_for_the_runs_row(
     ledger: _Ledger, held_begin: asyncio.Event, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The run's row is written beside the first call. A report that went on to its
-    handler at once had its run read before the row landed, and was refused."""
+    """The run's row is written beside the first call. A report that goes on to its
+    handler at once has its run read before the row lands, and is refused."""
 
     async def _run() -> None:
         call = await _admitted(REPORT_OP, dict(REPORT), monkeypatch, left_s=float("inf"))

@@ -250,10 +250,10 @@ async def _http(c: httpx.AsyncClient, token: str, op: str, **body: Any) -> dict[
     return r.json()
 
 
-async def _op(
+async def _op_result(
     c: httpx.AsyncClient, token: str, session: str, op: str, **arguments: Any
 ) -> dict[str, Any]:
-    """One op by name in the MCP session (`loom_op`): its structured answer."""
+    """One op by name in the MCP session (`loom_op`): the tool's result, a refusal included."""
     body = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -262,8 +262,15 @@ async def _op(
     }
     r = await c.post("/mcp", json=body, headers=_headers(token, session))
     assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
-    result = r.json()["result"]
-    assert result["isError"] is False, r.text[:400]
+    return r.json()["result"]
+
+
+async def _op(
+    c: httpx.AsyncClient, token: str, session: str, op: str, **arguments: Any
+) -> dict[str, Any]:
+    """One op by name in the MCP session (`loom_op`): its structured answer."""
+    result = await _op_result(c, token, session, op, **arguments)
+    assert result["isError"] is False, result
     return result["structuredContent"]
 
 
@@ -580,20 +587,16 @@ async def _report(
 ) -> dict[str, Any]:
     """A missing-knowledge report filed in the MCP session: the tool's result, a refusal
     included."""
-    arguments = {"namespace": ns, "kind": "missing", "problem": problem, **more}
-    body = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "loom_op",
-            "arguments": {"op": "knowledge.reports.submit", "arguments": arguments},
-        },
-    }
-    r = await c.post("/mcp", json=body, headers=_headers(token, session))
-    assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
-    result: dict[str, Any] = r.json()["result"]
-    return result
+    return await _op_result(
+        c,
+        token,
+        session,
+        "knowledge.reports.submit",
+        namespace=ns,
+        kind="missing",
+        problem=problem,
+        **more,
+    )
 
 
 def _two_namespace_token(org: str, subject: str) -> str:
