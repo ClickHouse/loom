@@ -237,7 +237,11 @@ async def tell_admins(
         try:
             if await _may_mail(org, _maker(), to):
                 await invite_mail.send_request(
-                    to, requester=_inviter(requester), namespace=namespace, role=role, url=url
+                    to,
+                    requester=_inviter(requester),
+                    namespace=namespace,
+                    role=role_word(kind, role),
+                    url=url,
                 )
         except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
             log.warning("join request mail: not sent: %s", type(e).__name__)

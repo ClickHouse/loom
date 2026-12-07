@@ -1333,7 +1333,7 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
             "to": f"{a}@example.com",
             "requester": "pat",
             "namespace": "api",
-            "role": "viewer",
+            "role": "reader",  # as a repository names its viewer
             "url": "https://loom.example/repositories?repo=api",
         }
         for a in ("ann", "bea")
@@ -1352,7 +1352,7 @@ async def test_a_delegated_tokens_request_counts_against_its_creator(
     signed_in("sa:pat-7f3a2b", service=True, creator="pat")
     await mod.tell_admins("o", "team", "memory", "sa:pat-7f3a2b", "viewer", ["ann"])
     assert world.mail_asked == [("o", "pat", "ann@example.com")]
-    assert [m["requester"] for m in admins] == [""]
+    assert [(m["requester"], m["role"]) for m in admins] == [("", "viewer")]
 
 
 @pytest.mark.asyncio
