@@ -124,7 +124,7 @@ pagination only affect the directory rows on screen.
 
 The directory assigns an installation to its sole reported email domain,
 including personal email providers. When several domains are reported, it uses
-the sole company domain if one is present. The `—` row collects installations
+the sole company domain if one is present. The **No domain assigned** row collects installations
 with authentication off or without an unambiguous domain. A report from a build
 that does not say whether authentication is required is assigned by its domain.
 The active-domain count excludes this row. An installation stays unassigned in a
@@ -459,8 +459,8 @@ every request to such an op, declared or not.
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
 | `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
 
-- `stage`: `gate_wait` (the wait for one of the process's slots, which its streamed
-  reads also hold), `channel_open` (opening the coordination session's channel, with its
+- `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
+  proofs hold), `channel_open` (opening the coordination session's channel, with its
   ready check) and `statements` (everything after, a refused proof's cleanup of its own
   key included).
 - `outcome`: `absent` (the request is admitted), `set` (the latch is set: a 409 for a
@@ -471,10 +471,14 @@ every request to such an op, declared or not.
   and confirming it, which enters two sessions and adds them up).
 
 The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
-`gate_wait` under `unreadable` is a process with more proofs and streamed reads than
-slots; a high `channel_open` or `statements` is a busy ClickHouse or a process whose
-connection pool is full, since each statement of a proof first waits for a pooled
-connection.
+`gate_wait` under `unreadable` is a process with more proofs at once than proof slots; a
+high `channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
+out on its session's own connection and wait for no pooled one. At most once a minute
+per process, either stage also counts one read of the migration ledger, which waits up
+to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the
+pending-migration set a minute old makes it, and that statement may be a proof's. Under
+`ensure`, `statements` also counts the latch write between its two sessions, which does
+wait for a pooled connection.
 
 ### Retrieval quality
 

@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -996,11 +997,14 @@ async def test_delivery_retries_without_recounting_after_ack(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row() -> None:
+def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row(
+    tmp_path: Path,
+) -> None:
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
     earlier = yesterday - timedelta(days=1)
+    older = today - timedelta(days=40)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
     rows = run(
@@ -1022,7 +1026,11 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
                  2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL,
                  NULL),
                 ('mixed', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
-                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL)
+                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL),
+                ('no-domain', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
+                 2, '1.3.0', '26.1.0', true, 8, 8, [], NULL, NULL, NULL),
+                ('no-domain', '{older} 00:00:00', '{older} 12:00:00', '{older}',
+                 2, '1.3.0', '26.1.0', true, 4, 4, [], NULL, NULL, NULL)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1053,12 +1061,13 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
         FROM loom_product_analytics.public_adoption_domain_accounts
         WHERE range_days = 30 ORDER BY domain
         """,
+        path=tmp_path,
     )
     assert rows == [
         {
             "domain": "-",
-            "successful_requests": 394,
-            "active_installations": 5,
+            "successful_requests": 402,
+            "active_installations": 6,
             "active_accounts": None,
             "details": 0,
         },
@@ -1083,6 +1092,28 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             "active_accounts": None,
             "details": 1,
         },
+    ]
+    reasons = run(
+        [],
+        """
+        SELECT * FROM loom_product_analytics.loom_adoption_unassigned_reasons
+        ORDER BY range_days, reason
+        """,
+        path=tmp_path,
+    )
+    assert reasons == [
+        {
+            "range_days": days,
+            "reason": reason,
+            "active_installations": installations,
+            "successful_requests": requests,
+        }
+        for days in (30, 90, 365)
+        for reason, installations, requests in [
+            ("ambiguous_domain", 2, 88),
+            ("ineligible_activity", 3, 306),
+            ("no_reported_domain", 1, 8 if days == 30 else 12),
+        ]
     ]
 
 
