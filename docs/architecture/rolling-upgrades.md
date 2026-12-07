@@ -2052,10 +2052,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`PastTimeNotAnswered`, retryable), so a caller sends the request again and never
      reads today's row as the answer for the time asked. N refuses a time field on an op that
      has none (`PAST_TIME_UNSUPPORTED`), where N-1 serves the call and names the field
-     in `ignored_args`. N's `memory.history` lists no revision of a key whose row is
-     gone, that an unfinished erasure may reach or that is past the retention window,
-     and omits a text that matches a deletion; N-1 lists them, so the two builds can
-     answer one key differently until every replica runs N. After a rollback N-1
+     in `ignored_args`. N's `memory.history` lists a revision, a delete aside, only
+     where N's read of that version serves it or answers with its marker
+     ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)),
+     and omits a text that matches a deletion; N-1 lists what N leaves out, so the two
+     builds can answer one key differently until every replica runs N. After a rollback N-1
      answers as before; no row needs repair.
      `tests/integration/test_past_time_get.py::test_two_servers_same_answer` checks
      that two replicas of N answer alike; `past_time_get_across` in the mixed-version

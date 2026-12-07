@@ -86,8 +86,9 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
 reverse an automatic tombstone within 14 days when no permanent refusal exists.
 
-`memory.history` lists a revision, and returns its text, only where a read of that
-version would. A key with no row today, a key an unfinished erasure may reach, a key
+`memory.history` lists a revision, a delete aside, only where a read of that version
+would serve it or answer with its marker, and returns its text only where that read
+would. A key with no row today, a key an unfinished erasure may reach, a key
 past the namespace's retention window and a key labelled `high` in any version whose
 row is past its expiry list no revisions. Neither does a key whose newest write has not
 reached the version history yet: a read of one of its versions answers `pending` until

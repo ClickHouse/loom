@@ -227,8 +227,9 @@ def head_verdict(
        `pending`; a writer's own delete whose history row has not landed is dropped
        until it lands.
     4. A head above the history's newest row, or no history: the history is behind.
-    5. A key that is `high` in any version, whose head is past its own expiry: the
-       expiry is the key's retention with or without a window, and the key is dropped."""
+    5. A key that is `high` in any version, whose head is past its own expiry, with no
+       window in force (under one, test 2 has answered): the expiry is the key's
+       retention, and the key is dropped."""
     if head is None:
         return "drop"
     if window_due(head, window, now):
@@ -698,15 +699,13 @@ async def read_keys(
 
 @dataclass(frozen=True, slots=True)
 class HistoryGuard:
-    """What `memory.history` withholds, so that it lists a revision, and returns its
-    text, only where a read of that exact version would serve it."""
+    """What `memory.history` withholds, so that it lists a revision, a delete aside,
+    only where a read of that exact version would serve it or answer with its marker,
+    and returns its text only where that read would."""
 
     memory_key: str
-    # Keys no version of which is listed: the erasure fence drops the key, or its head
-    # check answers anything but `serve` (no head, an erasure stamped in place, a
-    # window that has passed, a history behind the head, a `high` key past its expiry).
-    # A read of a version answers `pending` while the history is behind: the version
-    # it lacks may be the one that withholds those below it.
+    # Keys no version of which is listed: the erasure fence drops the key, or `head_verdict` answers
+    # anything but `serve` (`pending` too: the version the history lacks may withhold those below).
     hidden: frozenset[KeyId]
     # Per key, the newest version an expiry anonymized, with its redaction time and reason.
     anonymized: dict[KeyId, tuple[int, datetime | None, str]]
