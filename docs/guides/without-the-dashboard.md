@@ -74,6 +74,7 @@ are on `agent.account` and `agent.deployment`.
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Memories: search, browse, edit    | `memory.search`, `memory.list`, `memory.set`, `memory.update_by_id`, `memory.delete`                                                                 | `agent.memory.search(...)`, `.list(...)`, `.set(...)`                                                                                   |
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                       | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                          |
+| Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                            | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                       |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                          | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                             |
 | Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                              | `agent.client.namespace.join(...)`                                                                                                      |
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                              |
@@ -161,8 +162,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer
-and why not the others, and then a budget line:
+pass, with how many of the questions people keep asking a shared document could answer,
+how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
 $ loom curator status --namespace support

@@ -1200,8 +1200,9 @@ takes the version its writer read (`over`, 0 for none):
    that names a source twice is refused (422) before anything is written.
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
-   the head's alone, and under the ClickHouse authority an add and a bulk add keep them,
-   both served), then deletes the delivery under its token. A writer stopped after the
+   the head's alone, and under the ClickHouse authority an add and a bulk add without
+   `replace` keep them, both served), then deletes the delivery under its token. A
+   writer stopped after the
    commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals

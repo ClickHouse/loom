@@ -201,6 +201,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Loom task inbox:",
         "# Loom memory primer",
         "Loom recall for this prompt",
+        "Test cost in this repository (measured in earlier sessions)",
+        "Command conventions in this repository (counted in earlier sessions",
         "tracker record (",
         "has no likely duplicate in the tracker index",
     ):
@@ -216,6 +218,21 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
 )
 def test_tracker_output_from_the_plugin_and_server_is_withheld(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"tracker record: {marker}"}]}}
+    assert da.drop_loom_output(payload) == 1
+    assert payload["memory"]["results"] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Test cost in this repository (measured in earlier sessions): a whole run of "
+        "tests/test_big.py collects about 8000 cases and takes about 140 s.",
+        "Command conventions in this repository (counted in earlier sessions, from the first "
+        "that added the flag): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental",
+    ],
+)
+def test_a_row_line_of_a_bug_report_quoted_back_is_withheld(line: str) -> None:
+    payload = {"memory": {"results": [{"content_excerpt": line}]}}
     assert da.drop_loom_output(payload) == 1
     assert payload["memory"]["results"] == []
 

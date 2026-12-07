@@ -626,6 +626,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     f = c["filters"]
     await K.count_active_by_uri(ORG, NS, ["doc://a"], ch=ch)
     await K.count_active_for_doc(ORG, NS, "doc://a", ch=ch)
+    await K.live_versions_by_uri(ORG, NS, ["doc://a"], embedding_model="m", ch=ch)
     await K.count_matching_chunk_hashes(
         ORG, NS, ["h1"], excluding_source_uri="doc://b" if f else "", ch=ch
     )

@@ -2927,7 +2927,9 @@
           "source_modified_at"
         ],
         "bulk_add": [
-          "entries"
+          "entries",
+          "replace",
+          "source_class"
         ],
         "bulk_delete": [
           "source_uris"

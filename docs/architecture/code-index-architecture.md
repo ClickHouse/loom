@@ -813,7 +813,7 @@ word for how sure it is:
   probably is, `low` when probably none is. On `high` or `medium` the coding-agent
   plugins' prompt hook sends at most the first three results, which open with the
   picks, or the first pick alone where only the word admits the answer; it sends
-  nothing on `low`, and a reply with no word as any other answer
+  none on `low`, and a reply with no word as any other answer
   ([the hook's rule](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
   The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is

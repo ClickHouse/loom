@@ -133,6 +133,10 @@ python3 scripts/scip_harness/scip_to_delta.py \
   after fixing the cause
 - the fast (tree-sitter) tier keeps serving throughout — scip rows only
   ever _upgrade_ answers
+- text that is not UTF-8 in a document (documentation, a display name;
+  scip-typescript can write it, and python-protobuf refuses it) is read with
+  each such byte as `?`, and the converter names the document once on
+  stderr; a path or a symbol that is not UTF-8 still fails the run
 
 ## Getting scip-clang
 
