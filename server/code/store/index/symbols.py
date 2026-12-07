@@ -762,18 +762,18 @@ class SymbolsMixin(CodeRepoBase):
     async def symbols_named(
         self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
-        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of `names`, at
-        most `per_name` live keys per name: a name with that many says nothing about
-        where it is defined. `qualified` holds the dotted spellings a caller reads some
-        of those names by (`Model.save`): the keys whose qualified name ends with one
-        are bounded apart, so the one `save` a spelling names is not lost among the
-        others. Keys come from the name-keyed side table (a point read per name) and
-        the live rows from the full key, as in `symbols_by_name`. The side table keeps
-        every version of a key and its dead keys, so the bound is taken after the
-        newest version decides liveness, as in `name_candidate_views`: a caller that
-        gets `per_name` rows for a name, or for a spelling, knows the read stopped
-        there. Tree-sitter rows only: a chunk's scope is their qualified name (the
-        compiler tier names some differently)."""
+        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of
+        `names`, at most `per_name` live keys per name: a name with that many says
+        nothing about where it is defined. `qualified` holds the dotted spellings a
+        caller reads some of those names by (`Model.save`): the keys whose qualified
+        name ends with one are bounded apart, so the one `save` a spelling names is not
+        lost among the others. Keys come from the name-keyed side table (a point read
+        per name) and the live rows from the full key, as in `symbols_by_name`. The side
+        table keeps every version of a key and its dead keys, so the bound is taken
+        after the newest version decides liveness, as in `name_candidate_views`: a
+        caller that gets `per_name` rows for a name, or for a spelling, knows the read
+        stopped there. Tree-sitter rows only: a chunk's scope is their qualified name
+        (the compiler tier names some differently)."""
         if not names:
             return []
         rows: list[dict[str, Any]] = await self._ch.query_all(

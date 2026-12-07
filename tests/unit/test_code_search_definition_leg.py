@@ -1284,21 +1284,21 @@ def test_a_class_counts_among_the_definitions_of_a_name_before_a_long_report_dro
 def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constructor() -> None:
     repo = _Defined(
         ("src/retry.ts", "src.retry::DEFAULT_RETRY_OPTIONS"),
-        ("src/log.rs", "log::my_macro"),
+        ("src/log.rs", "crate::log::my_macro"),
         ("src/Storages/StorageS3Queue.h", "DB::StorageS3Queue"),
         ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::StorageS3Queue"),
         ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::processFiles"),
         ("app/Store.java", "app.Store::Outer.Queue"),
         ("app/Store.java", "app.Store::Outer.Queue.Queue"),
         ("app/Store.java", "app.Store::Outer.Queue.drain"),
-        ("quota/limiter.go", "quota::Limiter"),
-        ("quota/limiter.go", "quota::Limiter::Allow"),
+        ("quota/limiter.go", "quota.quota::Limiter"),
+        ("quota/limiter.go", "quota.quota::Limiter::Allow"),
         kinds={
             "src.retry::DEFAULT_RETRY_OPTIONS": "const",
-            "log::my_macro": "macro",
+            "crate::log::my_macro": "macro",
             "DB::StorageS3Queue": "class",
             "app.Store::Outer.Queue": "class",
-            "quota::Limiter": "struct",
+            "quota.quota::Limiter": "struct",
         },
     )
 
@@ -1309,15 +1309,15 @@ def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constr
     assert served("DEFAULT_RETRY_OPTIONS is too aggressive.") == [
         "src.retry::DEFAULT_RETRY_OPTIONS"
     ]
-    assert served("my_macro! expands twice.") == ["log::my_macro"]
+    assert served("my_macro! expands twice.") == ["crate::log::my_macro"]
     # a constructor is a function named after its class: the same word reaches it
     table = "A StorageS3Queue table loses rows in processFiles()."
     assert served(table) == ["DB::StorageS3Queue::processFiles"]
     assert served("A `Queue` loses rows in drain().") == ["app.Store::Outer.Queue.drain"]
     # a struct is the class of its language
     limiter = "A `Limiter` with no burst blocks in Allow()."
-    assert served(limiter) == ["quota::Limiter::Allow"]
-    assert served(limiter, long_report=False) == ["quota::Limiter"]
+    assert served(limiter) == ["quota.quota::Limiter::Allow"]
+    assert served(limiter, long_report=False) == ["quota.quota::Limiter"]
     assert served(table, long_report=False) == [
         "DB::StorageS3Queue::StorageS3Queue",
         "DB::StorageS3Queue",
@@ -1392,6 +1392,9 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
         "Quota",
         "pkg.Quota::Quota",
     ]
+    # an enum in a namespace of its name has the constructor's spelling and is no function
+    enum = _cpp({"src/Quota.h": "struct Quota {};\nnamespace Quota { enum Quota { Hard }; }\n"})
+    assert _framed_leg(enum, "A `Quota` is wrong.", long_report=True)[0] == ["Quota::Quota"]  # type: ignore[arg-type]
 
 
 def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:

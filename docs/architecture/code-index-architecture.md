@@ -985,13 +985,18 @@ whether or not the prose is searched.
 - **Member functions.** A member function that has the name of its type gets no place
   for that name either, in any language: the constructor of a C++ or Java class
   (`Quota::Quota`, `Quota.Quota`), and a Go method named after its struct
-  (`func (l *Quota) Quota()`). A C++ constructor defined outside its class is one
-  however its file spells the class: with template arguments (`Quota<T>::Quota`), or
-  without a namespace the file opens with `using namespace`. Any function whose owner
-  is the type's name alone has that last spelling, a Python function named after its
-  top-level module (`Quota` in `Quota.py`) among them, and loses its place where a type
-  of the name is indexed. A function that shares its file and its qualified name with a
-  struct, as C allows (`struct stat`, `stat()`), loses its place with the struct.
+  (`func (l *Quota) Quota()`). A C++ constructor defined outside its class is one where
+  its file writes the class with template arguments (`Quota<T>::Quota`) or without its
+  leading namespaces, as after `using namespace` (`Quota::Quota` of `DB::Quota`). Any
+  function whose owner is the type's name alone has that last spelling, a Python
+  function named after its top-level module (`Quota` in `Quota.py`) among them, and
+  loses its place where a type of the name is indexed. A function that shares its file
+  and its qualified name with a struct, as C allows (`struct stat`, `stat()`), loses its
+  place with the struct. Three C++ constructors keep their place: one written through a
+  namespace alias, one written without an inner namespace only (`DB::Quota::Quota` of
+  `DB::Access::Quota`), and one of a specialisation whose primary template has no body
+  in the index, where the parser names the struct with its argument list (`Hash<int>`)
+  and the word `Hash` finds no type.
 - **Still placed.** Any other function that has the name keeps its place, whether
   another file defines it or the same file does under another qualified name
   (`Factory::Quota`), and so does a symbol of any other kind that has a chunk of its
@@ -1084,11 +1089,11 @@ up reach for a changed class or module-level chunk (see Cost).
   class, a struct or a Java record that a `report` with a pasted block writes without an
   owner has no definition place (above), so a changed skeleton of one is served after
   the functions among the first 25 units, or where the table scores it in a file that
-  keeps the table's order (a FlatBuffers `table` or `struct`). Another table serves
-  either unit where the fusion scored it. Through MCP, whose compact tool schema omits
-  `kind_prior`, a deployment set to `functions_first` serves it at that place for a
-  shorter question; the `cursor` of a continuation reaches it at its moved place on a
-  later page.
+  keeps the table's order (a FlatBuffers `table` or `struct`). Another table serves a
+  module-level chunk or a class skeleton where the fusion scored it. Through MCP, whose
+  compact tool schema omits `kind_prior`, a deployment set to `functions_first` serves
+  either at that place for a shorter question; the `cursor` of a continuation reaches
+  it at its moved place on a later page.
 
 ### Symbol bodies
 

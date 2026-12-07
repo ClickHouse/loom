@@ -179,7 +179,8 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     return {
         (str(row["path"]), str(row["qualified_name"]))
         for row in symbols
-        if row["kind"] in _NOUN_KINDS or _untemplated(str(row["qualified_name"])) in constructors
+        if row["kind"] in _NOUN_KINDS
+        or (row["kind"] == "function" and _untemplated(str(row["qualified_name"])) in constructors)
     }
 
 
