@@ -113,10 +113,10 @@ async def build_brief(
     sections: dict[str, dict[str, Any]] = {}
     facts = parse_diff(inp.diff)
     paths = list(dict.fromkeys([*inp.changed_paths, *facts.paths]))
-    # A merged PR's diff is mapped reversed, its old side the merge commit; an open PR's
-    # as written, its old side the base. A file that differs between that side and the
-    # commit the index rows are at is drifted (`_drift`), unless its lines are placed
-    # there (`inp.hunks_since_merge`)
+    # A merged PR's diff is mapped reversed, its old side the merge commit; an open PR's as
+    # written, its old side the base. A file that differs between that side and the commit
+    # the index rows are at is drifted (`_drift`), unless its lines are placed there
+    # (`inp.hunks_since_merge`)
     diff, facts, inp = _placed(inp, facts)
 
     impact: dict[str, Any] | None = None
@@ -1518,8 +1518,8 @@ async def _drift(
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
 
 
-# A merged brief places the lines of at most this many drifted files, read this many at
-# a time; a file whose change since the merge has more hunks than this is not placed.
+# A merged brief places the lines of at most this many drifted files, read this many at a
+# time; a file whose change since the merge has more hunks than this is not placed.
 # not a setting: bounds on the brief's git reads, not tunables
 _SINCE_FILES = 50
 _SINCE_READS = 8

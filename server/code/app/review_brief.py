@@ -248,9 +248,9 @@ async def _payload_for(
     head_sha: str,
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
-    """(payload, source): the point read — keyed (pr_number, merge_sha), or
-    (pr_number, head) for an open PR — then the build on a miss or of a stored brief that
-    is `_outdated`."""
+    """(payload, source): the point read — keyed (pr_number, merge_sha), or (pr_number,
+    head) for an open PR — then the build on a miss or of a stored brief that is
+    `_outdated`."""
     with code_span("review_brief.point_read") as sp:
         try:
             if is_open and not head_sha:
@@ -312,8 +312,8 @@ async def _build_at(
     return built, "built" if built is not None else "missing"
 
 
-# What an outdated stored brief (`_outdated`) records of the one build that tried to
-# replace it: the version that build was of, and the notes of why its brief was not stored.
+# What an outdated stored brief (`_outdated`) records of the one build that tried to replace
+# it: the version that build was of, and the notes of why its brief was not stored.
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
@@ -341,8 +341,8 @@ async def _rebuild(
 ) -> tuple[dict[str, Any], Source]:
     """Build a stored brief again at `sha`, its row's key (an open PR's head or the merge
     commit), when it is `_outdated`, and store it in its place, at most once per row and
-    version; docs/features/code-index/history-and-prs.md says when the stored one is
-    served instead."""
+    version; docs/features/code-index/history-and-prs.md says when the stored one is served
+    instead."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -415,9 +415,9 @@ async def _rebuild(
 
 
 def _outdated(payload: dict[str, Any]) -> bool:
-    """Whether a stored brief is built again on read: one of an older payload version, or
-    a merged one of this version (no `overlay`) with a drifted file that a build which
-    does not place drifted lines stored (no `rb.DRIFT_PLACED`)."""
+    """Whether a stored brief is built again on read: one of an older payload version, or a
+    merged one of this version (no `overlay`) with a drifted file that a build which does
+    not place drifted lines stored (no `rb.DRIFT_PLACED`)."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True

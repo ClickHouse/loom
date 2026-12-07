@@ -791,13 +791,13 @@ NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
 # differ between the commit the diff's old side is and the one the index rows are at, and
-# whose lines `placed_old_side` does not place there (`drifted:<n>`), changed source
-# files the index holds no row of (`ungraphed:<n>`), and changed files whose row records
-# an index error, whose symbol rows are an older commit's or none (`index_error:<n>`)
+# whose lines `placed_old_side` does not place there (`drifted:<n>`), changed source files
+# the index holds no row of (`ungraphed:<n>`), and changed files whose row records an index
+# error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 # A merged brief's payload key, set by every merged build that places drifted lines
 # (`placed_old_side`); a drifted brief of this version without it is built again on read
-# (`_outdated`). Every build of payload version 6 writes it; the change that raises
+# (`_outdated`). Every merged build of this release writes it; the change that raises
 # `PAYLOAD_VERSION` deletes it and `_outdated`'s drift clause.
 DRIFT_PLACED = "drift_placed"
 UNGRAPHED = "ungraphed"
@@ -1290,8 +1290,8 @@ class BriefInputs:
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
     # commit the diff's old side is and the one the index rows are at, including those
-    # `build_brief` may place (`hunks_since_merge`), and the read that raised (`git_diff`
-    # or `git_diff_since`, `failure_cause`)
+    # `build_brief` may place (`hunks_since_merge`), and the read that raised (`git_diff` or
+    # `git_diff_since`, `failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
     # The files of `drifted` whose `-U0` hunks between those two commits were read:

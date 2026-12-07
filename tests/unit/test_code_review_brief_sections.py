@@ -2609,8 +2609,8 @@ async def _gone_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[st
 
 
 async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
-    """The mirror's read of the files at the merge commit and the head, when both hold
-    them all."""
+    """The mirror's read of the files at the merge commit and the head, when both hold them
+    all."""
     return {sha: {p: "b" * 40 for p in paths} for sha in shas}
 
 
@@ -2642,10 +2642,10 @@ class _MovedShiftRepo(_ShiftRepo):
 async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
     monkeypatch: pytest.MonkeyPatch, since: list[str], placed: bool
 ) -> None:
-    """A merged PR's file that changed between the merge commit and the head the rows
-    are at has its diff's lines placed at the head when the head changed none of the
-    PR's lines and inserted none between them: the change lands on `k` five lines lower,
-    and the brief settles. When one cannot be placed the file stays drifted."""
+    """A merged PR's file that changed between the merge commit and the head the rows are at
+    has its diff's lines placed at the head when the head changed none of the PR's lines and
+    inserted none between them: the change lands on `k` five lines lower, and the brief
+    settles. When one cannot be placed the file stays drifted."""
     from server.code.app.index import gitrepo
 
     run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
@@ -2686,9 +2686,9 @@ async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
 async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstored(
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    """A read of a drifted file's change since the merge that fails (a timeout, a mirror
-    git cannot read) places nothing and may succeed later: the file stays drifted, the
-    symbols section names the failed read, and the brief is served unstored."""
+    """A read of a drifted file's change since the merge that fails (a timeout, a mirror git
+    cannot read) places nothing and may succeed later: the file stays drifted, the symbols
+    section names the failed read, and the brief is served unstored."""
     from server.code.app.index import gitrepo
 
     run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
@@ -2889,8 +2889,8 @@ def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
 
 def test_placed_old_side_moves_whole_files_only() -> None:
     """A file's hunks move together or not at all; a file with no hunks since passes
-    unchanged, as does one with no entry in `since`. A file of `since` no header names
-    (git quotes a path with a quote or a backslash) is not placed."""
+    unchanged, as does one with no entry in `since`. A file of `since` no header names (git
+    quotes a path with a quote or a backslash) is not placed."""
     from server.code.domain.lines_since import Hunk
 
     diff = (

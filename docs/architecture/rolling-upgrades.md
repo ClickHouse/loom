@@ -1732,13 +1732,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
      lower version on read and stores it under the same key, and once, the same way, a
      merged brief of its own version stored drifted without `drift_placed`, a key N-1 does
-     not read and every build of that version writes (the change that raises the version
-     deletes it and this rebuild); N-1 serves a brief of N's higher version as it is,
-     answering its verdict (where N-1 has one) by its own rules, and never rewrites a row of
-     its own version or higher, or one a newer build marked. So a bump that adds a cause N-1
-     does not know ships N-1's reading of that cause first (rule 3), or N-1 can settle a
-     brief N leaves `unsettled`. A brief N-1's ingest writes while both serve is of N-1's
-     version, and N rebuilds it once. N rebuilds nothing, and marks nothing, while
+     not read and every merged build of this release writes (the change that raises the
+     version deletes it and this rebuild); N-1 serves a brief of N's higher version as it
+     is, answering its verdict (where N-1 has one) by its own rules, and never rewrites a
+     row of its own version or higher, or one a newer build marked. So a bump that adds a
+     cause N-1 does not know ships N-1's reading of that cause first (rule 3), or N-1 can
+     settle a brief N leaves `unsettled`. A brief N-1's ingest writes while both serve is of
+     N-1's version, and N rebuilds it once. N rebuilds nothing, and marks nothing, while
      `code.impact` may place no line of the files the brief lists, or of any file when it
      lists none or may list only part (`placement_pending`: the recorded symbol stage stamp
      is not N's, as while N-1 holds the ingest, or N re-extracts after a parser change and
