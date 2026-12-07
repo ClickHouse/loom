@@ -99,6 +99,26 @@ def test_a_changed_decorator_names_the_definition_below_it() -> None:
     assert changed_line_names(above) == ["m.py:11"]
 
 
+def test_a_multi_line_decorator_call_names_the_definition_below_it() -> None:
+    # `@pytest.mark.parametrize(` on old line 10, its call to line 13, `def test_a` on 14
+    call = (
+        "--- a/m.py\n+++ b/m.py\n@@ -10,5 +10,5 @@\n @pytest.mark.parametrize(\n"
+        '     "x",\n-    [1],\n+    [1, 2],\n )\n def test_a(x):\n'
+    )
+    assert changed_line_names(call) == ["m.py:14"]
+
+
+def test_headers_only_hunks_stop_at_the_next_files_headers() -> None:
+    # hunks sent without their lines: the next `--- `/`+++ ` pair starts a file, as the
+    # shared parser reads it, so an added file names no line and a rename its old path
+    added = (
+        "--- a/f.py\n+++ b/f.py\n@@ -40,2 +40,3 @@\n--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,4 @@\n"
+    )
+    assert changed_line_names(added) == ["f.py:40"]
+    renamed = "--- a/f.py\n+++ b/f.py\n@@ -40,2 +40,3 @@\n--- a/old.py\n+++ b/new.py\n@@ -5 +5 @@\n"
+    assert changed_line_names(renamed) == ["f.py:40", "old.py:5"]
+
+
 def test_a_file_the_diff_adds_names_no_line() -> None:
     added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
     assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
