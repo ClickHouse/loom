@@ -9,8 +9,9 @@ words, and a table that declares it outscores the function that emits or reads i
 A name the text only calls in a fenced Python block names no method of a Python file.
 The lexical leg scores a chunk that defines a name like any chunk that calls it. A
 caller that searches with the opening of a longer text hands the leg the whole text
-(`report`); when that text pastes a block beside a long query, a name it writes without
-an owner places no class, struct or record (`_nouns`)."""
+(`report`); when that text pastes a block and the query is long, a name it writes
+without an owner places no class, struct or record and no member function named after
+one (`_nouns`)."""
 
 from __future__ import annotations
 
@@ -158,11 +159,11 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
 def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The `(path, qualified name)` definitions among `symbols` that a bare name of a
     long report does not place: a class, a struct or a record (`_NOUN_KINDS`), and the
-    member function that has its name (`Quota::Quota`, `Quota.Quota`), which the same
-    word reaches. That is the constructor in C++ and Java, and in every other language
-    a method named after its type, a Go `func (l *Limiter) Limiter()` among them: no
-    language is read. The kind is the symbol's: a chunk's `class_skeleton` is also
-    that of a constant or a macro. A function that shares its file and its name with a
+    member function named after it (`Quota::Quota`, `Quota.Quota`), which the same word
+    reaches. That is the constructor in C++ and Java, and in every other language a
+    method named after its type, a Go `func (l *Quota) Quota()` among them: no language
+    is read. The kind is the symbol's: a chunk's `class_skeleton` is also that of a
+    constant or a macro. A function that shares its file and its qualified name with a
     struct, as C allows (`struct stat`, `stat()`), has the struct's key and is dropped
     with it."""
     constructors = {
@@ -323,12 +324,13 @@ async def _name_leg(
     (`Query.clone`), which says which definition is meant, then the first other name
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
-    definition takes a place from the legs' answers. In a `long_report` a class is no
-    definition of a bare name (`_nouns`): the text names it as a noun ("a `Dataset` with
-    a variable of type ..."), and its skeleton does not say where the fault is. The
-    name's other definitions were counted with it and stay. A name of `pasted_calls`
-    is read as `named_definitions` reads one. Two keyed reads; `scope` filters the
-    chunks after the names are counted."""
+    definition takes a place from the legs' answers. In a `long_report` a class, a
+    struct or a record, and the member function named after it, are no definitions of a
+    bare name (`_nouns`): the text names the type as a noun ("a `Dataset` with a
+    variable of type ..."), and its skeleton does not say where the fault is. The name's
+    other definitions were counted with them and stay. A name of `pasted_calls` is read
+    as `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
+    the names are counted."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -480,13 +482,13 @@ async def _definition_leg(
     (`_literal_leg`); each is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. `long_report` says
-    the request reads as a bug report: it sent a `report` that pastes a block
-    (`query_trim.pastes_block`) beside a query long enough to be an issue body
-    (`priors._is_long`). A bare name then places no class, struct or record (`_nouns`).
-    Whether tests are asked for is read from `query`, as the ranking reads it: a place
-    must not undo the noise penalty. Keyed reads and the literal read under its own
-    bound, which a leg window of `leg_ms` shortens (`_literal_seconds`), no embedding;
-    `scope` is the constraint's predicate, None when unconstrained."""
+    the request's `report` pastes a block (`query_trim.pastes_block`) and its query is
+    long enough to be an issue body (`priors._is_long`). A bare name then places no
+    class, struct or record and no member function named after one (`_nouns`). Whether
+    tests are asked for is read from `query`, as the ranking reads it: a place must not
+    undo the noise penalty. Keyed reads and the literal read under its own bound, which
+    a leg window of `leg_ms` shortens (`_literal_seconds`), no embedding; `scope` is the
+    constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)

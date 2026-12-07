@@ -1213,25 +1213,26 @@ the client's budget for a slower one
 
 ### What a prompt gets
 
-Two lookups can answer a prompt before the model reads it. Each sends the first 2,000
-characters of the prompt, secrets redacted, to the server, and what comes back is added
-to the request as additional context. The code search also sends a prompt of more lines
-or characters with its lines, redacted and cut at 20,000 characters: the index reads the
+Two lookups can answer a prompt before the model reads it. Memory recall sends the first
+2,000 characters of the prompt and the code search the first 2,000 characters of its
+search text, secrets redacted, to the server, and what comes back is added to the
+request as additional context. The code search also sends a prompt of more lines or
+characters with its lines, redacted and cut at 20,000 characters: the index reads the
 frames of a pasted traceback and the names a prompt spells as code from that text. When
 that text pastes a block (a fenced block, `{{{ }}}`, `<details>` or an HTML comment,
 each opened at the start of a line) and the first 2,000 characters of the search text
-hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`, a class, a struct or a Java
-record the prompt writes without an owner is not served directly after the first result
-for that name, and neither is a member function that has its name. The ranking can still
-return either, and a function that holds a literal the prompt marks as code is still
-served there. To have the class served there, spell it with an owner its qualified name
-holds, for example the stem of the file that defines it in a language that names a
-definition by its file (`quota.QuotaCache` for a Python `quota.py`), the package in Go,
-an outer class, or the namespace in C++ (`DB::QuotaCache`), whose qualified names hold
-no file. A Java package, an import alias and the path of a re-export name no definition.
-A type at file scope in C, or outside every namespace and class in C++, has no owner to
-spell ([query patterns](../../architecture/code-index-architecture.md#query-patterns)).
-A server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
+hold more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`, a name the prompt writes
+without an owner does not get its class, struct or Java record served directly after the
+first result, nor a member function named after that type. The ranking can still return
+either, and a function that holds a literal the prompt marks as code is still served
+there. To have the type served there, spell it with an owner its qualified name holds,
+for example the stem of the file that defines it in a language that names a definition
+by its file (`quota.QuotaCache` for a Python `quota.py`), the package in Go, an outer
+class, or the namespace in C++ (`DB::QuotaCache`), whose qualified names hold no file. A
+Java package, an import alias and the path of a re-export name no definition. A type at
+file scope in C, or outside every namespace and class in C++, has no owner to spell
+([query patterns](../../architecture/code-index-architecture.md#query-patterns)). A
+server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
 prose of the text sent with its lines, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
