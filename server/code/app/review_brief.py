@@ -320,7 +320,7 @@ REBUILD_FAILED = "rebuild failed"
 # `code.impact` may place no line of the PR's files now (`placement_pending`): a build then
 # is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
-_HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
+_HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
 # Stored briefs, by org, namespace, PR, the row's commit (an open PR's head or the merge
@@ -382,11 +382,12 @@ async def _rebuild(
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
-    symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
-    if fresh is not None and _HELD_BUILD in (symbols.get("failed") or []):
-        # a file the stored brief does not list was held: no marker, as above
-        _HELD_REBUILDS.put(held_key, True)
-        return _stale_served(stale, PLACEMENT_PENDING)
+    if fresh is not None:
+        symbols = (fresh.get("sections") or {}).get("symbols") or {}
+        if _HELD_BUILD in (symbols.get("failed") or []):
+            # a file the stored brief does not list was held: no marker, as above
+            _HELD_REBUILDS.put(held_key, True)
+            return _stale_served(stale, PLACEMENT_PENDING)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:

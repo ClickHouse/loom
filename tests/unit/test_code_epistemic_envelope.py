@@ -588,6 +588,12 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await causes(member, through="src/W.h", languages=["bogus"]) == []
     assert await causes(member, through="src/V.h", languages=["bogus"]) == pending
     assert await causes(member, through="src/V.h", languages=["python", "bogus"]) == []
+    # with the re-extraction switched off, a progress record written before still places
+    # the files it healed, and a held line names no `placement_pending`
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
+    assert await causes(member, through="src/W.h", **cpp) == []
+    assert await causes(member, through="src/V.h", **cpp) == ["unmapped_changes"]
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     # a held file whose lines are all in functions holds nothing back
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
