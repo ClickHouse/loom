@@ -173,6 +173,8 @@ class Hunk(NamedTuple):
     blocks: tuple[Block, ...] = ()
     # Its header's new-side range: the first line and how many lines it holds.
     new: tuple[int, int] = (0, 0)
+    # The old-side lines it shows, context and removed, as (line, text).
+    old_lines: tuple[tuple[int, str], ...] = ()
 
 
 def _hunk_context_name(ctx: str) -> str:
@@ -247,111 +249,93 @@ def _parse_unified_diff_full(
         nm = _hunk_context_name(_CONTEXT_END_RE.split(m.group(5) or "", maxsplit=1)[0])
         if nm:
             names[path].add(nm)
-        removed, inserted, blocks, i = _hunk_body(lines, i, (old_start, start), old_count, count)
+        body = _hunk_body(lines, i, (old_start, start), old_count, count)
+        removed, inserted, blocks, shown, i = body
         if not removed and not inserted:
             if old_count:
                 removed = [(old_start, old_start + old_count - 1)]
             else:
                 inserted = [Insertion(old_start)]
-        changes[path].append(Hunk(nm, tuple(removed), tuple(inserted), blocks, (start, count)))
+        changes[path].append(
+            Hunk(nm, tuple(removed), tuple(inserted), blocks, (start, count), shown)
+        )
     return ranges, names, changes
 
 
 def changed_line_names(diff: str) -> list[str]:
     """One `path:line` per run of changed lines of a unified diff, on its old side (the
-    revision the index holds, or a commit it is read at), the file under its old path:
-    the first line a run removes or rewrites, or for lines it adds the old line they
-    follow (line 1 at the top of the file), or the line after it for a run of decorators.
-    A name on a decorator the hunk shows, its `@` line or a line of its call, moves down
-    past the decorators below it, to the definition they decorate, where the parser's
-    extent starts. In the diff's order, each
-    name once. A file the diff adds, copies or deletes names no line, and neither does a
-    path a name cannot spell as a location (`Makefile`)."""
+    revision the index holds, or a commit it is read at), the file under its old path: the
+    first line a run removes or rewrites, or for lines it adds the old line they follow
+    (line 1 at the top of the file), or the line after it for a run of decorators. A name on
+    a decorator the hunk shows, its `@` line or a line of its call, moves down past the
+    decorators below it, to the definition they decorate, where the parser's extent starts.
+    In the diff's order, each name once. A file the diff adds, copies or deletes names no
+    line, and neither does a path a name cannot spell as a location (`Makefile`)."""
     from server.code.app.symbol.resolve import _parse_location
 
     _, _, changes = _parse_unified_diff_full(diff)
-    old_paths, old_text = _old_side(diff)
+    old_paths = _old_paths(diff)
     names: dict[str, None] = {}
     for new_path, hunks in changes.items():
         path = old_paths.get(new_path, new_path)
         if path is None or _parse_location(f"{path}:1") is None:
             continue
-        ends = _decorator_ends(old_text.get(new_path, {}))
         for hunk in hunks:
+            decorated = _decorated(dict(hunk.old_lines))
             lines = [start for start, _ in hunk.removed]
             lines += [
                 insertion.after + 1 if insertion.decorates else max(insertion.after, 1)
                 for insertion in hunk.inserted
             ]
             for line in sorted(lines):
-                while line in ends:
-                    line = ends[line] + 1
+                line = decorated.get(line, line)
                 names.setdefault(f"{path}:{line}")
     return list(names)
 
 
-def _old_side(diff: str) -> tuple[dict[str, str | None], dict[str, dict[int, str]]]:
-    """(old paths, old lines), each under a file's new path. Its old path is read from
-    the `--- ` header before its `+++ ` header; None when the file has no old side of its
-    own to read: an added file, or a copy (`copy from`), whose `--- ` path is the
-    unchanged file it was copied from. Its old lines are the old-side text its hunks
-    show, context and removed lines, by line number, read for as long as a hunk header's
-    counts last and until the next file's headers, as `_hunk_body` reads them."""
-    paths: dict[str, str | None] = {}
-    text: dict[str, dict[int, str]] = {}
-    rows = [line.removesuffix("\r") for line in diff.removesuffix("\n").split("\n")]
-    copied = seen = False
-    shown: dict[int, str] = {}
-    old = old_left = new_left = 0
-    for i, line in enumerate(rows):
-        if (old_left > 0 or new_left > 0) and not _file_header_at(rows, i, body_seen=seen):
-            if line.startswith("\\"):  # "\ No newline at end of file"
-                continue
-            seen = True
-            if line.startswith("-") and old_left > 0:
-                shown[old], old, old_left = line[1:], old + 1, old_left - 1
-                continue
-            if line.startswith("+") and new_left > 0:
-                new_left -= 1
-                continue
-            if (line.startswith(" ") or not line) and old_left > 0 and new_left > 0:
-                shown[old], old = line[1:], old + 1
-                old_left, new_left = old_left - 1, new_left - 1
-                continue
-        old_left = new_left = 0
-        hunk = _HUNK_RE.match(line) if line.startswith("@@") else None
-        if hunk:
-            old, old_left = int(hunk.group(1)), int(hunk.group(2) or 1)
-            new_left, seen = int(hunk.group(4) or 1), False
-        elif line.startswith("diff --git "):
+def _old_paths(diff: str) -> dict[str, str | None]:
+    """Each file's old path under its new one, from a `--- ` header followed by its `+++ `
+    header; None when the file has no old side of its own to read: an added file, or a
+    copy (`copy from`), whose `--- ` path is the unchanged file it was copied from."""
+    out: dict[str, str | None] = {}
+    copied = False
+    before = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
             copied = False
         elif line.startswith("copy from "):
             copied = True
-        elif line.startswith("+++ "):
+        elif line.startswith("+++ ") and before.startswith("--- "):
             new = line[4:].strip().removeprefix("b/")
-            shown = text.setdefault(new, {})
-            if i and rows[i - 1].startswith("--- "):
-                was = rows[i - 1][4:].strip().removeprefix("a/")
-                paths.setdefault(new, None if copied or was == "/dev/null" else was)
-    return paths, text
+            was = before[4:].strip().removeprefix("a/")
+            out.setdefault(new, None if copied or was == "/dev/null" else was)
+        before = line
+    return out
 
 
-def _decorator_ends(shown: dict[int, str]) -> dict[int, int]:
-    """Each old line of a decorator a hunk shows, to the decorator's last line: its `@`
-    line, and while the brackets it opens stay open, the shown lines below it."""
-    ends: dict[int, int] = {}
+_DEFINES_RE = re.compile(r"\s*(async\s+def|def|class)\b")
+
+
+def _decorated(shown: dict[int, str]) -> dict[int, int]:
+    """Each old line of a decorator a hunk shows, its `@` line or a line of its call, to
+    the definition the decorators decorate: the first shown line below at the `@` line's
+    depth that is a `def` or `class`, or the line past the shown text when the decorators
+    run to its end. Decorators whose definition the shown text does not reach (a line at
+    their depth that is neither) map nowhere."""
+    out: dict[int, int] = {}
     for n in sorted(shown):
-        if n in ends or not _DECORATOR_RE.match(shown[n]):
+        if n in out or not _DECORATOR_RE.match(shown[n]):
             continue
-        last, depth = n, 0
-        while last in shown:
-            depth += sum(map(shown[last].count, "([{")) - sum(map(shown[last].count, ")]}"))
-            if depth <= 0 or last + 1 not in shown:
+        depth, k = _indent(shown[n]), n + 1
+        while k in shown and not (_indent(shown[k]) <= depth and _DEFINES_RE.match(shown[k])):
+            text = shown[k].strip()
+            if _indent(shown[k]) <= depth and text and text[0] not in "@#)]}":
                 break
-            last += 1
-        for k in range(n, last + 1):
-            ends[k] = last
-    return ends
+            k += 1
+        else:
+            out.update(dict.fromkeys(range(n, k), k))
+    return out
 
 
 def new_side_paths(changes: dict[str, list[Hunk]]) -> list[str]:
@@ -403,14 +387,18 @@ def _insertion(after: int, added: list[str], above: str | None) -> Insertion:
 
 def _hunk_body(
     lines: list[str], i: int, starts: tuple[int, int], old_left: int, new_left: int
-) -> tuple[list[tuple[int, int]], list[Insertion], tuple[Block, ...], int]:
-    """(removed, inserted, blocks, next index): the old-side changes of the hunk body
-    starting at `lines[i]`, whose header's ranges start at `starts` (old, new), read for as
-    long as the header's line counts last, and its runs of changed lines. A run of added
-    lines that follows removed lines replaces them and is no insertion of its own."""
+) -> tuple[
+    list[tuple[int, int]], list[Insertion], tuple[Block, ...], tuple[tuple[int, str], ...], int
+]:
+    """(removed, inserted, blocks, old lines shown, next index): the old-side changes of the
+    hunk body starting at `lines[i]`, whose header's ranges start at `starts` (old, new),
+    read for as long as the header's line counts last, and its runs of changed lines. A run
+    of added lines that follows removed lines replaces them and is no insertion of its
+    own."""
     removed: list[tuple[int, int]] = []
     runs: list[tuple[int, list[str], str | None]] = []  # (after, added lines, the line above)
     blocks: list[tuple[int, int, list[str], list[str], str | None]] = []  # Block's fields
+    shown: list[tuple[int, str]] = []  # the old lines it shows
     # A zero-count range names the line the hunk follows, any other its first line.
     old = starts[0] if old_left else starts[0] + 1
     new = starts[1] if new_left else starts[1] + 1
@@ -434,6 +422,7 @@ def _hunk_body(
                 removed.append((old, old))
             above, adding = line[1:], None
             blocks[-1][2].append(line[1:])
+            shown.append((old, line[1:]))
             old, old_left, in_run = old + 1, old_left - 1, True
         elif line.startswith("+") and new_left > 0:
             if not in_run:
@@ -446,6 +435,7 @@ def _hunk_body(
             new, new_left, in_run = new + 1, new_left - 1, True
         elif (line.startswith(" ") or not line) and old_left > 0 and new_left > 0:
             above, adding = line[1:], None
+            shown.append((old, line[1:]))
             old, old_left, new_left, in_run = old + 1, old_left - 1, new_left - 1, False
             new += 1
         else:
@@ -453,7 +443,7 @@ def _hunk_body(
         seen = True
         i += 1
     text = tuple(Block(a, n, tuple(r), tuple(d), up) for a, n, r, d, up in blocks)
-    return removed, [_insertion(*r) for r in runs], text, i
+    return removed, [_insertion(*r) for r in runs], text, tuple(shown), i
 
 
 def _name_matches(qualified: str, header_name: str) -> bool:

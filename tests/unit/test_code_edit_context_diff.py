@@ -108,6 +108,16 @@ def test_a_multi_line_decorator_call_names_the_definition_below_it() -> None:
     assert changed_line_names(call) == ["m.py:14"]
 
 
+def test_a_bracket_in_a_decorator_string_keeps_the_definition_below() -> None:
+    # line 10's string leaves a bracket open; the `def` the run rewrites is line 11
+    diff = (
+        "--- a/t.py\n+++ b/t.py\n@@ -10,4 +10,4 @@\n"
+        ' @pytest.mark.parametrize("s", ["f("])\n-def test_a(s):\n+def test_b(s):\n'
+        "     assert s\n x = 1\n"
+    )
+    assert changed_line_names(diff) == ["t.py:11"]
+
+
 def test_headers_only_hunks_stop_at_the_next_files_headers() -> None:
     # hunks sent without their lines: the next `--- `/`+++ ` pair starts a file, as the
     # shared parser reads it, so an added file names no line and a rename its old path
