@@ -936,7 +936,7 @@ in.
   itself or is sent as a definition ranked below another file's. The other
   places keep the index's order, as all do when that file has no place. For a
   picked answer (**The listwise pick**, below) the first result decides:
-  when it is no place nothing is sent, and no result below the third is. The low-risk label
+  when it is no place no pointer is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
   a fix is made, and no field of the answer tells the two apart. The place
   test reads a unit's path and kind and does not tell them apart either: an

@@ -1378,7 +1378,7 @@ The hook reads that word, `pick_confidence`:
 | The reply says   | The hook sends                                                                                                                                                                                      |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `high`, `medium` | at most its first three results, which open with the picks, or the first alone where only the word admits the answer, when the first is a place to edit ([what a prompt gets](#what-a-prompt-gets)) |
-| `low`            | nothing                                                                                                                                                                                             |
+| `low`            | no pointers                                                                                                                                                                                         |
 | no word          | the answer as any other prompt's                                                                                                                                                                    |
 
 `high` says the first pick is a definition the fix changes, `medium` that one of the
