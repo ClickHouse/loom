@@ -13,8 +13,9 @@ from server.cli import cell_control
 pytestmark = pytest.mark.asyncio
 ERRORS = (ValueError, asyncio.CancelledError, SystemExit, KeyboardInterrupt)
 ABORT_ERRORS = (RuntimeError, asyncio.CancelledError, SystemExit, KeyboardInterrupt)
-# A close that can cancel itself keeps its test on the wall clock: an Owner.close that loops on a
-# cancelled close task is always ready to run, so a manual clock would never reach its deadline.
+# A close that can cancel itself keeps its test on the wall clock. If Owner.close looped on a
+# cancelled close task, it would always be ready to run, a manual clock would never reach its
+# deadline, and the test would hang (the suite has no per-test timeout) instead of failing.
 # This allowance, and the waits sized from it, are far above a process pause.
 SELF_CANCEL_EXIT_S = 10.0
 

@@ -249,7 +249,8 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
         await cell_control.run("test", body)
     assert pg_clock() - started == pytest.approx(0.04)
     assert conn.executed.count("CLOSE START") == 1
-    assert 0 < conn.timeouts[0] <= 0.02
+    # The phase waits 0.03 s; the close gets the rest of its 0.04 s end, not an exit allowance.
+    assert conn.timeouts[0] == pytest.approx(0.01)
     assert "TERMINATE" in conn.executed
 
 
