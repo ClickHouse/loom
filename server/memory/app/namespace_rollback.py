@@ -115,6 +115,7 @@ async def apply_rollback(
             memory_type=row.memory_type,
             scope="private",
             content_excerpt=build_excerpt(serialized, memory_key=row.memory_key),
+            content_sha256=row.content_sha256,
             embedding_model=embedder.model_name,
             embedding_dim=0,
             embedding=stub_vector,
