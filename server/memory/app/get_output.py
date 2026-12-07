@@ -126,7 +126,8 @@ def item_fields(answer: KeyAnswer) -> dict[str, Any]:
 def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput:
     """The memory.get answer for one key at another time. A version that answers is
     served with its own fields; a redacted or refused one with its item fields and no
-    value; any other verdict with `found: false`, and its `status` when withdrawn."""
+    value; any other verdict with `found: false`, and its `status` when withdrawn. The
+    `sensitivity` is the key's (`KeyAnswer.sensitivity`), never below a later label."""
     row = answer.row
     if not answer.found or row is None:
         status = row.status if answer.verdict == "withdrawn" and row is not None else None
@@ -136,7 +137,7 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
     fields = item_fields(answer)
     if answer.serves_value:
         duplicate_of = duplicate_of_shown(row, None)
-        return row_output(
+        out = row_output(
             row,
             sha=served_content_sha256(row.value),
             canonical_key=None,
@@ -146,6 +147,8 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
             coverage=coverage,
             **fields,
         )
+        out.sensitivity = answer.sensitivity
+        return out
     # Something is recorded and is not shown: the marker says why.
     return MemoryGetOutput(
         found=True,
@@ -160,7 +163,7 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
         actor=row.actor,
         source_class=row.source_class,
         valid_to=row.valid_to,
-        sensitivity=row.sensitivity,
+        sensitivity=answer.sensitivity,
         coverage=coverage,
         **fields,
     )

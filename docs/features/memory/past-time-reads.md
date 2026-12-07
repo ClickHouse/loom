@@ -120,8 +120,9 @@ A read of the past serves nothing its writer removed since.
   answers `withheld: refused` with no text. The deleted key's own versions stay readable
   by `version` and say `since: deleted`.
 - **A `high` value the caller excludes.** A key labelled `high` in any version is treated
-  as `high` for every version: the read leaves a `memory.sensitive_read` audit row, and
-  `omit_high_value` on `memory.get_by_id` omits the text.
+  as `high` for every version: the answer's `sensitivity` is `high`, the read leaves a
+  `memory.sensitive_read` audit row, and `omit_high_value` on `memory.get_by_id` omits
+  the text.
 
 A key that never existed, a key of another namespace or user, and a key dropped for one
 of the first two reasons answer alike, coverage included. `memory.history` applies the

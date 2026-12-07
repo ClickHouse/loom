@@ -812,6 +812,7 @@ async def test_high_label_is_stricter_of_then_and_now(client, me, ch_client) -> 
     _put(ch_client, me, "card", "4111 1111 1111 1111", t2, created_at=t1, sensitivity="high")
     out = await _get(client, me, "card", version=v1)
     assert out["value"] == "4111 1111 1111 1111"
+    assert out["sensitivity"] == "high", "the version's own label is lower than the key's"
 
     def audited() -> int:
         ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
@@ -844,6 +845,21 @@ async def test_high_label_is_stricter_of_then_and_now(client, me, ch_client) -> 
     assert omitted["content_sha256"] == "" and omitted["sensitivity"] == "high"
     await asyncio.sleep(1.0)
     assert audited() == 1, "an omitted high value is not a sensitive read"
+    r = await _post(
+        client,
+        "memory.bulk_get",
+        {
+            "org": me["org"],
+            "namespace": me["namespace"],
+            "agent": AGENT,
+            "memory_keys": ["card"],
+            "known_as_of": (t1 + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert r.status_code == 200, r.text
+    entry = r.json()["results"]["card"]
+    assert (entry["version"], entry["value"]) == (v1, "4111 1111 1111 1111")
+    assert entry["sensitivity"] == "high"
 
 
 async def test_past_read_writes_nothing(client, me, ch_client) -> None:

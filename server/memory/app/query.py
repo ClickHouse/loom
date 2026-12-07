@@ -856,8 +856,8 @@ async def _bulk_get_at(
     )
     if served:
         _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
-    for _, row in served:
-        note_row(row)
+    for key, row in served:
+        note_row(row, high=read.answers[key].high)
     missing = [k for k in input.memory_keys if not results[k].found]
     return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
 

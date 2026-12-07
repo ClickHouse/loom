@@ -518,7 +518,7 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
             await past_time.audit_high_reads(
                 input.org, input.namespace, input.agent, [(input.memory_key, row)]
             )
-        note_row(row)
+        note_row(row, high=answer.high)
         _record_read_exposure("memory.get", input, [input.memory_key])
     return past_output(answer, read.coverage)
 
@@ -1704,7 +1704,7 @@ async def _memory_get_by_id_at(
             version=row.version,
             created_at=row.created_at,
             valid_to=row.valid_to,
-            sensitivity="high" if answer.high else row.sensitivity,
+            sensitivity=answer.sensitivity,
             actor=row.actor,
             source_class=row.source_class,
             status=row.status,
@@ -1713,7 +1713,7 @@ async def _memory_get_by_id_at(
         )
     from server.memory.app.read_receipts import note_row
 
-    note_row(row)
+    note_row(row, high=answer.high)
     if answer.high and not omit_value:
         await past_time.audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
     out = _by_id_output(
@@ -1724,8 +1724,7 @@ async def _memory_get_by_id_at(
         coverage=read.coverage,
         **fields,
     )
-    if answer.high:
-        out.sensitivity = "high"  # the stricter of the label then and now
+    out.sensitivity = answer.sensitivity
     return out
 
 

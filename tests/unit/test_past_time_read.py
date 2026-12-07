@@ -254,6 +254,94 @@ def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
     assert coverage.complete is not may_have_removed
 
 
+# ------------------------------------------------------------------ the label of a key
+
+_MEMORY_ID = "00000000-0000-0000-0000-00000000000a"
+_ASKED = datetime(2024, 3, 1, tzinfo=UTC)
+
+
+def _version_of_a_high_key() -> past_time.KeyAnswer:
+    """A version labelled lower, of a key a later version labels `high`: what a
+    sensitivity sweep leaves, the same text in both."""
+    v1, v2 = INSTANTS.record_ns - 1, INSTANTS.record_ns + 10
+    rows = [_row(v1, value="4111 1111 1111 1111", sensitivity="", content_sha256="ab" * 32)]
+    return _judge(_bounds(v2, high=True, next_above=v2), _head(v2), rows=rows)
+
+
+def test_a_version_of_a_high_key_answers_high() -> None:
+    """A key labelled `high` in any version is `high` in every one: the answer of
+    memory.get and of a memory.bulk_get entry says so, served and as the marker of a
+    refused text. A key no version labels `high` keeps the version's own label."""
+    from dataclasses import replace
+
+    from server.memory.app.get_output import past_output
+
+    answer = _version_of_a_high_key()
+    assert answer.verdict == "value" and answer.row is not None
+    assert answer.row.sensitivity == "" and answer.sensitivity == "high"
+    assert past_output(answer, None).sensitivity == "high"
+    marker = past_output(replace(answer, refused=True), None)
+    assert (marker.value, marker.withheld, marker.sensitivity) == (None, "refused", "high")
+    version = INSTANTS.record_ns - 1
+    plain = _judge(_bounds(version), _head(version), rows=[_row(version, sensitivity="medium")])
+    assert plain.sensitivity == "medium" == past_output(plain, None).sensitivity
+    assert _judge(None, None).sensitivity == ""
+
+
+@pytest.mark.parametrize("op", ["memory.get", "memory.bulk_get", "memory.get_by_id"])
+async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_holds_no_hash(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The three reads label the version `high`. The receipt of a `high` head leaves out
+    the content hash, which names a short secret as well as its text does; the version
+    labelled lower holds the same text, so its receipt leaves the hash out too."""
+    from server.memory.api.models_bulk import MemoryBulkGetInput
+    from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput
+    from server.memory.app import handlers, id_namespace, query, read_receipts
+    from server.memory.domain.read_receipts import MEMORY, Noted, Notes
+
+    answer = _version_of_a_high_key()
+    assert answer.row is not None
+    version = answer.row.version
+    coverage = past_time._coverage(
+        INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=None
+    )
+    audited: list[Any] = []
+
+    def _ok(value: Any) -> Any:
+        async def _answer(*_a: Any, **_k: Any) -> Any:
+            return value
+
+        return _answer
+
+    async def _audit(_org: str, _ns: str, _agent: str, served: Any) -> None:
+        audited.extend(served)
+
+    monkeypatch.setattr(past_time, "read_keys", _ok(past_time.PastRead({"k": answer}, coverage)))
+    monkeypatch.setattr(past_time, "audit_high_reads", _audit)
+    monkeypatch.setattr(query, "_record_read_exposure", lambda *_a, **_k: None)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", _ok("ns"))
+    monkeypatch.setattr(past_time.store, "key_of_id", _ok(KEY))
+    identity = {"org": "o", "namespace": "ns", "agent": "a"}
+    notes: Notes = {}
+    token = read_receipts._notes.set(notes)
+    try:
+        if op == "memory.get":
+            asked = MemoryGetInput(**identity, memory_key="k", known_as_of=_ASKED)
+            out: Any = await handlers._memory_get_at(asked, INSTANTS)
+        elif op == "memory.bulk_get":
+            many = MemoryBulkGetInput(**identity, memory_keys=["k"], known_as_of=_ASKED)
+            out = (await query._bulk_get_at(many, INSTANTS, None)).results["k"]
+        else:
+            by_id = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, known_as_of=_ASKED)
+            out = await handlers._memory_get_by_id_at(by_id, INSTANTS)
+    finally:
+        read_receipts._notes.reset(token)
+    assert (out.verdict, out.value, out.sensitivity) == ("value", "4111 1111 1111 1111", "high")
+    assert [(key, row.version) for key, row in audited] == [("k", version)]
+    assert notes == {(MEMORY, "ns", "k"): {version: Noted(version, "", withheld=True)}}
+
+
 # ------------------------------------------------------------------ failing stores
 
 

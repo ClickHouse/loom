@@ -156,6 +156,14 @@ class KeyAnswer:
     def serves_value(self) -> bool:
         return self.verdict == "value" and self.row is not None and not self.refused
 
+    @property
+    def sensitivity(self) -> str:
+        """The label the answer carries: `high` for a key that is `high` in any version,
+        the stricter of the label then and now; else the version's own."""
+        if self.high:
+            return "high"
+        return "" if self.row is None else self.row.sensitivity
+
 
 @dataclass(frozen=True, slots=True)
 class PastRead:
