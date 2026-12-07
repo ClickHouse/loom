@@ -142,3 +142,36 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
     await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
   });
 });
+
+describe("Namespaces in your org: a join beside a request names the request on file", () => {
+  it("says the waiting request, not the role picked, when the join changes nothing", async () => {
+    // The page offered Join, though a writer request was filed meanwhile (another tab).
+    listMine.mockResolvedValue([]);
+    joinNamespace.mockResolvedValueOnce({
+      joined: false,
+      namespace: "alpha",
+      role: "writer",
+      status: "pending",
+      requested_role: null,
+      pending_admins: [],
+      joined_at: "",
+    } as never);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Your writer request on alpha is awaiting approval from an admin.", "ok"),
+    );
+  });
+
+  it("tells a caller whose access is the token's claim alone that a request leaves them none", async () => {
+    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Until then you have no access.");
+  });
+});

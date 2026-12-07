@@ -81,18 +81,28 @@ describe("PendingRequestBanner", () => {
   });
 
   it.each([
-    ["a member's request says they keep their role", pending, "You keep your viewer access meanwhile."],
+    [
+      "a member's request says they keep their role",
+      pending,
+      "You keep your viewer access meanwhile.",
+      "Keeps your current access; the request just leaves the admin queue.",
+    ],
     [
       "a request with no grant beside it says there is no access yet",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
       "You have no access to it until an admin approves.",
+      "The admins stop seeing it. You can ask again any time.",
     ],
-  ])("%s", async (_, entry, said) => {
+  ])("%s", async (_, entry, said, onWithdraw) => {
     vi.mocked(listMine).mockResolvedValue([entry]);
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    const user = userEvent.setup();
     render(<PendingRequestBanner />);
     await settle();
     expect(await screen.findByText(/request on/)).toHaveTextContent(
       `Your writer request on alerts is awaiting approval. ${said}`,
     );
+    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
   });
 });

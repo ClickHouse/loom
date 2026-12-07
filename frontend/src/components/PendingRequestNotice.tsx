@@ -9,7 +9,7 @@ import { IconButton } from "./IconButton";
 import { relativeTime } from "../lib/format";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
- *  so the "I can't write" 403 isn't mysterious, with Withdraw and Dismiss. */
+ *  so a refused call isn't mysterious, with Withdraw and Dismiss. */
 export function PendingRequestNotice({
   org,
   entry,

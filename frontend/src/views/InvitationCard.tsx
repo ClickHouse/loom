@@ -117,7 +117,8 @@ export function InvitationCard() {
         setRefusedSecret(current.secret);
       }
       // The server's words say why this link is refused; a generic "not found" lead-in before
-      // them would say it may have been deleted.
+      // them would say it may have been deleted. The accept refusals start with a common word,
+      // never a name, so the sentence takes a capital.
       const said = refusal?.serverMessage.trim();
       const text = said ? sentenceCase(asSentence(said)) : humanizeError(e);
       setError({ secret: current.secret, text });

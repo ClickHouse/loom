@@ -197,7 +197,7 @@ export function Browse() {
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
-        const asked = r.requested_role || role;
+        const asked = r.requested_role || r.role;
         // A member's request waits beside the role they hold; anyone else's row is the request
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
@@ -446,7 +446,7 @@ export function Browse() {
       {/* The Repositories hint: under the description, or inside the folded code section when there is one. */}
       {managedCode.length === 0 && repoHint && <div className="mb-3">{repoHint}</div>}
 
-      {/* It counts the public namespaces to join, not the ones you manage listed above them. */}
+      {/* It counts the public list below; the managed list has its own count. */}
       <ListToolbar
         label="Namespaces"
         count={
@@ -1016,14 +1016,13 @@ function JoinDialog({
   const visibleRoles = isUpgrade
     ? JOIN_ROLES.filter((opt) => roleRank[opt.value] > roleRank[currentRole ?? "viewer"])
     : JOIN_ROLES;
+  // A grant keeps its role beside a request; access from the token's claim alone (jwt) is
+  // capped by the request's row, which holds no role until it is approved.
+  const keepsAccess = currentRole === "viewer" || currentRole === "writer";
   if (!target) return null;
   const willPend = (r: JoinRole) => {
-    // Elevation requests need admin approval — but only when the
-    // requested role is actually higher than the caller's current
-    // role. Requesting a role you already have is a no-op (server
-    // returns joined:true immediately). Earlier this branch said
-    // "if (isUpgrade) return true" which over-flagged the dialog
-    // with "needs approval" badges on roles the user already had.
+    // An elevation needs an admin's approval only above the role held; asking for a role
+    // held changes nothing.
     if (isUpgrade && currentRole && roleRank[r] > roleRank[currentRole]) return true;
     const pending = JOIN_ROLES.find((x) => x.value === r)?.pending;
     return pending === "always" || (pending === "if-required" && requiresApproval);
@@ -1060,7 +1059,7 @@ function JoinDialog({
           text={
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
-              approved. {isUpgrade ? "You keep your current access meanwhile." : "Until then you have no access."}
+              approved. {keepsAccess ? "You keep your current access meanwhile." : "Until then you have no access."}
             </>
           }
         />

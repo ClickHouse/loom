@@ -241,6 +241,39 @@ describe("boot order", () => {
     expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify([`${NS}::writer`]));
   });
 
+  it("says a request was approved only where the row now holds the role asked for", async () => {
+    // Three requests waited at the last visit: lab's was approved, team's elevation was
+    // rejected (the row keeps viewer) and ops' request was rejected (no row, so no read).
+    localStorage.setItem("loom_pending_v1_alice", JSON.stringify(["lab::writer", "team::writer", "ops::viewer"]));
+    const held: Record<string, string> = { lab: "writer", team: "viewer" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        if (path === "grants.list") {
+          const ns = JSON.parse(String(init?.body)).namespace as string;
+          if (!held[ns]) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+          return json({
+            ...GENERIC,
+            rows: [{ subject: "alice", role: held[ns], status: "active", granted_by: "ann", granted_at: "" }],
+          });
+        }
+        return json(GENERIC);
+      }),
+    );
+    render(<App />);
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
+    expect(screen.queryByText(/request on (team|ops)/)).toBeNull();
+  });
+
   it("corrects the namespace when membership disagrees with the claims, once", async () => {
     // Saved pick is a joined namespace the claims do not carry: the provisional
     // paint uses the first claim; list_mine then says the pick is reachable.

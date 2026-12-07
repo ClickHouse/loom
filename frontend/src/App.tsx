@@ -39,6 +39,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
@@ -530,18 +531,21 @@ export default function App() {
           for (const key of priorPending) {
             if (nowPending.has(key)) continue;
             const [ns, requestedRole] = key.split("::");
-            // Look up the granted_by on the now-active grant. Best
-            // effort — if listGrants fails or we're not allowed,
-            // surface a generic toast.
+            // A rejected or withdrawn request leaves the row as it was (none, or the role held
+            // before), so only a row now holding the role asked for was approved.
             try {
               const r = await listGrants({ org: effectiveOrg, namespace: ns });
               const me = w.subject || "";
               const my = (r.rows || []).find((row) => row.subject === me);
-              if (my && my.status === "active" && !my.pending_role) {
+              if (
+                my?.status === "active" &&
+                !my.pending_role &&
+                RANK[my.role as MinRole] >= RANK[requestedRole as MinRole]
+              ) {
                 toast(`${my.granted_by} approved your ${requestedRole} request on ${ns}`, "ok");
               }
             } catch {
-              toast(`Your ${requestedRole} request on ${ns} was approved`, "ok");
+              /* no grant to read there: rejected, withdrawn, or the read failed; none is an approval */
             }
           }
           localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
