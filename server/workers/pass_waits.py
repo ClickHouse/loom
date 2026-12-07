@@ -45,12 +45,12 @@ def await_chain(task: asyncio.Task[Any]) -> list[str]:
 
 
 def pass_waits(
-    ctx: pass_context.PassContext, first: asyncio.Task[Any] | None
+    ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None
 ) -> tuple[list[str], int]:
     """One line per distinct await chain among the running tasks of the pass `ctx` names:
     how many tasks wait there, up to three of their names, and the chain. The chain of
-    `first` (the supervisor's task) comes first, then the others by how many tasks share
-    them. Also how many chains past `_MAX_LINES` it leaves out."""
+    `supervisor_task` comes first, then the others by how many tasks share them. Also how
+    many chains past `_MAX_LINES` it leaves out."""
     by_chain: dict[tuple[str, ...], list[str]] = {}
     lead: tuple[str, ...] | None = None
     for t in asyncio.all_tasks():
@@ -58,7 +58,7 @@ def pass_waits(
             continue
         chain = tuple(await_chain(t))
         by_chain.setdefault(chain, []).append(t.get_name())
-        if t is first:
+        if t is supervisor_task:
             lead = chain
     named = [(chain, sorted(names)) for chain, names in by_chain.items()]
     ordered = sorted(named, key=lambda kv: (kv[0] != lead, -len(kv[1]), kv[1]))

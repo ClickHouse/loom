@@ -497,12 +497,13 @@ lists the checks that prove a call reached the intended provider.
 - **Symptom:** the workers log repeats `<name>: pass exceeded its deadline`.
 - **Check:** a second before the deadline, the log names where the pass's still-running
   tasks wait, at WARNING, one line per distinct chain of awaits with how many tasks wait
-  there: `docker logs loom-workers 2>&1 | grep '<name>: pass near its deadline'`. The last
-  frame names the awaited call; a chain that ends in a context manager's `__aenter__` names
-  the line that enters it in the frame before, and one stepping an async generator ends at
-  the `async for` line. Wait lines with no `pass exceeded its deadline` after them belong to
-  a pass that ended in that last second: `grep '<name>: pass'` shows a `pass failed` line
-  for one that raised, and nothing more for one that finished.
+  there, and past 32 chains a line counting the rest:
+  `docker logs loom-workers 2>&1 | grep '<name>: pass near its deadline'`. The last frame
+  names the awaited call; a chain that ends in a context manager's `__aenter__` or
+  `__aexit__` names the line that enters or leaves it in the frame before, and one stepping
+  an async generator ends at the `async for` line. When no `pass exceeded its deadline`
+  follows the wait lines, the next `<name>:` line says how the pass ended, and none means
+  it returned.
 - **Fix:** the same call at each deadline is a hung call: check the statement, provider or
   subprocess it names. Different calls at each deadline mean the pass is too large for its
   deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged
