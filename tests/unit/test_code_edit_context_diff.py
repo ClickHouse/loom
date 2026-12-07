@@ -280,12 +280,13 @@ def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
         run_edit_context(EditRepo([]), diff=docs)
 
 
-def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
+def test_a_path_longer_than_a_name_is_refused_by_its_name(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
         run_edit_context(EditRepo([]), diff=diff)
-    # past the eighth name too: the whole diff is refused, not a later call's names
+    # past the read bound too: the whole diff is refused, not a later call's names
     head = "".join(f"--- a/s{n}.py\n+++ b/s{n}.py\n@@ -1 +1 @@\n-x\n+y\n" for n in range(8))
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
         run_edit_context(EditRepo([]), diff=head + diff)
@@ -309,7 +310,9 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     assert _read(out) == [f"{p}:3" for p in read]
     # a path a `path:line` name cannot spell names no line at all
     assert changed_line_names(_changed("Makefile")) == []
-    # nine docs hunks ahead of the code: the read still goes to the code's line
+    # nine docs hunks ahead of the code, past a bound of eight: the read still goes to the
+    # code's line
+    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
     )

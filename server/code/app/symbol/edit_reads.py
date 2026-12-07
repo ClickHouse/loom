@@ -37,8 +37,8 @@ async def batch_read_sources(
 ) -> list[CodeEditReadSource]:
     """Only resolved targets in a batch can supply member-read anchors. A diff's batch reads
     them for each round of eight targets that resolved definitions no earlier target did,
-    each round with the caps and bound one call of eight names has, and merges a source two
-    rounds read."""
+    one round after another, each with the caps and bound one call of eight names has, and
+    merges a source two rounds read."""
     seen: set[int] = set()
     fresh: list[set[int]] = []  # per target, the definitions no earlier target resolved
     for target in targets:
@@ -51,9 +51,8 @@ async def batch_read_sources(
         set().union(*fresh[start : start + EDIT_CONTEXT_MAX_NAMES])
         for start in range(0, len(fresh), EDIT_CONTEXT_MAX_NAMES)
     ]
-    read = await asyncio.gather(
-        *(read_sources_for_definitions(org, ns, definitions, resolved) for resolved in rounds)
-    )
+    # one round after another: a round holds as many pool slots as a call of eight does
+    read = [await read_sources_for_definitions(org, ns, definitions, r) for r in rounds]
     merged: dict[tuple[str, str, int, str], CodeEditReadSource] = {}
     for source in (source for sources in read for source in sources):
         key = (source.qualified_name, source.path, source.start_line, source.commit)

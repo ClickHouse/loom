@@ -5,16 +5,15 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from difflib import get_close_matches
 from typing import Any
 
 from server.code.api.models_common import _safe_path
-from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 from server.code.app.common import repo_relative
 from server.code.app.index import symbol_forms
+from server.code.app.symbol.eight_at_once import eight_at_once
 from server.code.domain.symbol_body import complete_source_span
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -118,19 +117,11 @@ async def symbols_at_locations(
     """`_symbols_at_location` for several lines, one read per distinct file, at most
     eight side by side; each file keeps the row bound of a read of it alone."""
     paths = list(dict.fromkeys(path for path, _ in locations))
-    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)  # a diff's batch spans many files
 
     async def read_file(path: str) -> list[dict[str, Any]]:
-        async with gate:
-            return await definitions_at_head(repo, org, ns, [path])
+        return await definitions_at_head(repo, org, ns, [path])
 
-    # a failed read cancels the reads still queued at the gate
-    try:
-        async with asyncio.TaskGroup() as group:
-            reads = [group.create_task(read_file(path)) for path in paths]
-    except ExceptionGroup as e:
-        raise e.exceptions[0] from e.exceptions[0].__cause__
-    by_path = {path: read.result() for path, read in zip(paths, reads, strict=True)}
+    by_path = dict(zip(paths, await eight_at_once(paths, read_file), strict=True))
     return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 
 
