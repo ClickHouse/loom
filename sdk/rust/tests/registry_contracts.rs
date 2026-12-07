@@ -4319,6 +4319,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:uri_prefix"
     );
     assert_eq!(
+        encoded["mine_decisions"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:mine_decisions"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"

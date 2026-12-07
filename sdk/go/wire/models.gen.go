@@ -6251,6 +6251,7 @@ type KnowledgeSourceAddInput struct {
 	CredentialMode *string                                `json:"credential_mode,omitempty"`
 	CrawlOptions   Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
 	Credential     *string                                `json:"credential,omitempty"`
+	MineDecisions  *bool                                  `json:"mine_decisions,omitempty"`
 	DryRun         *bool                                  `json:"dry_run,omitempty"`
 }
 
@@ -6350,6 +6351,7 @@ type KnowledgeSourceEntry struct {
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
 	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
 	URIPrefix      *string                             `json:"uri_prefix,omitempty"`
+	MineDecisions  *bool                               `json:"mine_decisions,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -6387,6 +6389,7 @@ type KnowledgeSourceInspectOutput struct {
 	ManagedBy          *string                             `json:"managed_by,omitempty"`
 	MaxDocuments       *int64                              `json:"max_documents,omitempty"`
 	URIPrefix          *string                             `json:"uri_prefix,omitempty"`
+	MineDecisions      *bool                               `json:"mine_decisions,omitempty"`
 	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -6573,15 +6576,16 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput struct {
-	Org          string                                `json:"org"`
-	Namespace    string                                `json:"namespace"`
-	Name         string                                `json:"name"`
-	AddItems     *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
-	AddLinks     *[]string                             `json:"add_links,omitempty"`
-	RemoveItems  *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
-	RemoveLinks  *[]string                             `json:"remove_links,omitempty"`
-	CrawlOptions Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
-	Include      Optional[[]string]                    `json:"include,omitempty"`
+	Org           string                                `json:"org"`
+	Namespace     string                                `json:"namespace"`
+	Name          string                                `json:"name"`
+	AddItems      *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
+	AddLinks      *[]string                             `json:"add_links,omitempty"`
+	RemoveItems   *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
+	RemoveLinks   *[]string                             `json:"remove_links,omitempty"`
+	CrawlOptions  Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
+	Include       Optional[[]string]                    `json:"include,omitempty"`
+	MineDecisions Optional[bool]                        `json:"mine_decisions,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.

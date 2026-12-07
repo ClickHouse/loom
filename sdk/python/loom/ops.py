@@ -13411,6 +13411,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -13442,6 +13443,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -13553,6 +13555,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13644,6 +13647,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13865,7 +13869,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
-    "Add items to a registered document source or remove them, or change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: Required[str]
     namespace: Required[str]
@@ -13876,10 +13880,11 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    mine_decisions: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
-    "Add items to a registered document source or remove them, or change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13890,6 +13895,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    mine_decisions: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
