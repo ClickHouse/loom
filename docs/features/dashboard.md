@@ -120,6 +120,14 @@ it says whether the words you paste stand in the document's text, exactly and on
 words, and shows the sentence they stand in. A document that a connected source serves
 is not checked. See [checking a quote](knowledge.md#checking-a-quote).
 
+In the Library, the add dialog's **Source link** takes the https address a document came
+from; a link that is not https is refused before anything is sent. A document's preview
+shows the link, which opens in a new tab, and its **Source date**, and its row shows the
+source date in place of the upload time. A document with neither shows no link and no
+source date. **Edit content** fills the link from the document and sends the document's
+source date back with the new content, because a write that leaves either out stores the
+document without it. See [source link and source date](knowledge.md#source-link-and-source-date).
+
 In the Library, **Stewardship…** in a document's row menu shows who answers for the
 document: its steward, its review interval and its review's state to every reader, and
 to a namespace admin the fields that name or change them. A review is recorded from the

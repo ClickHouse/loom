@@ -55,6 +55,18 @@ def stored_date(value: str) -> str | None:
     return at.isoformat() if _FIRST <= at < _END else None
 
 
+def served(link: object, date: object) -> tuple[str | None, str | None]:
+    """A document's link and date as a read serves them, from what its `metadata` holds
+    under `LINK_KEY` and `DATE_KEY`: the link when `display_link` accepts it and the
+    date when `stored_date` does, else None each. A stored value is never trusted on
+    the way out: a build that predates the write check, or a `metadata` written whole,
+    may hold any text there."""
+    return (
+        display_link(link) if isinstance(link, str) else None,
+        stored_date(date) if isinstance(date, str) and date else None,
+    )
+
+
 def fold(
     metadata: dict[str, Any], *, source_link: str | None, source_modified_at: str | None
 ) -> dict[str, Any]:
@@ -94,6 +106,7 @@ __all__ = [
     "MAX_LINK_CHARS",
     "display_link",
     "fold",
+    "served",
     "stored_date",
     "stored_link",
 ]

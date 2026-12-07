@@ -4237,6 +4237,8 @@ export interface KnowledgeGetOutput {
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
   content_sha256?: string | null;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -4573,6 +4575,8 @@ export interface KnowledgeListEntry {
   blob_content_type?: string;
   original_filename?: string;
   content_preview?: string;
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeListOutput {
