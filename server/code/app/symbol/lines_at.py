@@ -18,7 +18,7 @@ from typing import Any
 from server.code.app import at_commit
 from server.code.app.index import gitrepo
 from server.code.app.spans import code_span
-from server.code.app.symbol.eight_at_once import eight_at_once
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
@@ -82,7 +82,7 @@ async def names_at_head(
 
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
-        diffs = await eight_at_once(lined, diff_file, first_raised=ValidationError)
+        diffs = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
     hunks_by_path = dict(zip(lined, diffs, strict=True))
     out: list[str] = []
     differs: list[dict[str, Any]] = []

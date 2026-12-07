@@ -13,7 +13,7 @@ from typing import Any
 from server.code.api.models_common import _safe_path
 from server.code.app.common import repo_relative
 from server.code.app.index import symbol_forms
-from server.code.app.symbol.eight_at_once import eight_at_once
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.domain.symbol_body import complete_source_span
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -121,7 +121,7 @@ async def symbols_at_locations(
     async def read_file(path: str) -> list[dict[str, Any]]:
         return await definitions_at_head(repo, org, ns, [path])
 
-    by_path = dict(zip(paths, await eight_at_once(paths, read_file), strict=True))
+    by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
     return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
 
 

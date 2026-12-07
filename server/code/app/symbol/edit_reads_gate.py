@@ -1,4 +1,4 @@
-"""Read many items of one edit-context batch at most eight at a time."""
+"""Read many items of one edit-context batch at most `EDIT_CONTEXT_MAX_NAMES` at a time."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES
 
 
-async def eight_at_once[T, R](
+async def gather_edit_reads[T, R](
     items: Sequence[T],
     read: Callable[[T], Awaitable[R]],
     first_raised: type[BaseException] = Exception,

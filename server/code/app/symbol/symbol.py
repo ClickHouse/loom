@@ -1045,8 +1045,6 @@ async def _batched_edit_context(
     targets: list[CodeEditContextTarget] = []
     for name in requested:
         result = by_name[name]
-        if isinstance(result, BaseException):
-            raise result
         indices: list[int] = []
         for unit in result.definitions:
             # Optional enrichment can complete for one spelling of the same definition.
@@ -1135,25 +1133,16 @@ async def _batched_edit_context(
 
 async def _read_edit_targets(
     input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
-) -> dict[str, CodeSymbolOutput | BaseException]:
+) -> dict[str, CodeSymbolOutput]:
     """Each name's read, at most eight at a time; names that resolved to the same
-    definitions read them once (`_shared_read_key`). Once a read failed, the reads still
-    queued answer its error without starting, since the batch fails with it."""
+    definitions read them once (`_shared_read_key`). A failed read cancels the others
+    (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
+    from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 
-    reading = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
-    failed: list[BaseException] = []
-
-    async def read_target(name: str) -> CodeSymbolOutput | BaseException:
-        async with reading:
-            if failed:
-                return failed[0]
-            try:
-                with code_span("edit_context.target"):
-                    return await _edit_context_for_target(input, lookups[name], in_batch=True)
-            except Exception as e:
-                failed.append(e)
-                raise
+    async def read_target(name: str) -> CodeSymbolOutput:
+        with code_span("edit_context.target"):
+            return await _edit_context_for_target(input, lookups[name], in_batch=True)
 
     keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}
@@ -1161,11 +1150,14 @@ async def _read_edit_targets(
         first.setdefault(keys[name], name)
     readers = list(first.values())
     with code_span("edit_context.batch", seeds=len(readers)):
+        failed: Exception | None = None
         async with share_edit_example_reads():
-            results = await asyncio.gather(
-                *(read_target(name) for name in readers),
-                return_exceptions=True,
-            )
+            try:
+                results = await gather_edit_reads(readers, read_target)
+            except Exception as e:  # noqa: BLE001 — raised below, outside the group's wrap
+                failed = e
+        if failed is not None:
+            raise failed
     read = dict(zip(readers, results, strict=True))
     return {name: read[first[keys[name]]] for name in names}
 
