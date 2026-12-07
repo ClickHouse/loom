@@ -12,7 +12,9 @@ A position is one row of the order statement, named by the four columns the stat
 sorts by first and keeps one row of: the date, the namespace, the address and the
 document version. A document can hold several live versions of one date and a page can
 stop between two of them, so a position without the version would stand for rows the
-page did not read.
+page did not read. A mirrored copy is the one hit with no such row: its position is its
+date and the address it is served under, with the largest version
+(`search_order.copy_position`).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from server.core.errors import (
     CursorNeedsOrderRecentError,
     CursorVersionUnknownError,
 )
+from server.knowledge.domain.search_order import LAST_VERSION
 
 CURSOR_VERSION = 1
 # The longest text read as a cursor. An issued one is its document's address and
@@ -39,8 +42,6 @@ CURSOR_VERSION = 1
 MAX_CURSOR_CHARS = 16384  # not a setting: it bounds what is decoded, and tunes nothing
 # The seconds a `DateTime` column holds.
 _LAST_SECOND = 2**32 - 1
-# The largest `doc_version` its `UInt64` column holds.
-_LAST_VERSION = 2**64 - 1
 _FIELDS = {"v", "at", "ns", "uri", "dv", "f"}
 
 # A row's place in the order: its document's date (naive UTC, a whole second), namespace
@@ -111,7 +112,7 @@ def decode(cursor: str, digest: str) -> Position:
         or not _whole(at, _LAST_SECOND)
         or not isinstance(namespace, str)
         or not isinstance(uri, str)
-        or not _whole(doc_version, _LAST_VERSION)
+        or not _whole(doc_version, LAST_VERSION)
         or not isinstance(made_for, str)
     ):
         raise CursorInvalidError(

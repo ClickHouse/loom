@@ -22,7 +22,7 @@ from server.core import errors
 from server.core.datetimes import parse_iso_dt
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as ks
-from server.knowledge.app import pg_serving, source_search
+from server.knowledge.app import pg_serving, source_access, source_search, source_search_passes
 from server.knowledge.app import search as search_app
 from server.knowledge.app.search import answered_before, recent_page
 from server.knowledge.app.source_access import Admitted
@@ -637,9 +637,7 @@ def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
     the 3rd matches: the documents between them are unread, so the page holds the hit of
     the 20th alone, and a page with nothing at or after the stop is empty and continues
     from the stop. The same holds when the mirrored pass filled its pool on the 5th and
-    a copy of the 7th is older than the stop. A copy dated in the stop's own second, at
-    the stop's address, is placed by its version: one of an older version waits, as the
-    statement's own rows of that version do. Fails when a hit older than the stop is
+    a copy of the 7th is older than the stop. Fails when a hit older than the stop is
     served and the cursor moves past documents that were never read."""
 
     def at(day: int) -> datetime:
@@ -653,12 +651,6 @@ def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
     assert cut_page([copy], 3, edge, lambda h: h) == ([], stop)
     # The row the statement stopped at was read: its hit is served.
     assert cut_page([newer, stop, copy], 3, edge, lambda h: h) == ([newer, stop], stop)
-    older_version, newer_version = (at(10), "n", "c", 1), (at(10), "n", "c", 3)
-    assert cut_page([newer, older_version], 3, edge, lambda h: h) == ([newer], newer)
-    assert cut_page([newer, newer_version], 3, edge, lambda h: h) == (
-        [newer, newer_version],
-        newer_version,
-    )
     both = ordinary.with_mirrored(at(5), cut=False)
     assert both == PageEdge(True, stop, at(5))
     between = (at(7), "docs", "copy", 1)
@@ -671,12 +663,12 @@ async def test_the_mirrored_pass_continues_after_the_position(
 ) -> None:
     """On a later page the stream over a mirror's copies is bounded by the position's
     date in its statement, and a copy of that second counts only when the address it
-    is served under and its version sort after the position; a pool that fills names
-    its last copy. `pier` holds three copies dated in the position's second: the ones
-    at the position's version and newer are left out, and the older one counts. Fails
-    when a copy answered on an earlier page fills the pool again, a copy after the
-    position is dropped, as an older version at the position's own address is when the
-    position is compared without its version, or a filled pool reads as the end."""
+    is served under sorts after the position's; a pool that fills names its last copy.
+    `pier` holds three copies dated in the position's second, at the position's
+    address: none counts, the one of an older version included, since a mirror row's
+    version says nothing of what the page before answered at that address. Fails when
+    a copy at or before the position's address fills the pool again, a copy after it
+    is dropped, or a filled pool reads as the end."""
     opened: list[tuple[str, dict[str, Any]]] = []
     copies = (
         ("zeta", 9, 1),
@@ -726,7 +718,7 @@ async def test_the_mirrored_pass_continues_after_the_position(
     pool = await source_search.collect_leg(plan, _q(after=after), "recent", limit=3, filled=filled)
     assert [
         (item.candidate["source_uri"].split("#")[0], item.candidate["doc_version"]) for item in pool
-    ] == [("pier", 1), ("alpha", 1), ("older", 1)]
+    ] == [("alpha", 1), ("older", 1), ("oldest", 1)]
     assert filled["recent"] is pool[-1]
     [(sql, bound)] = opened
     assert "dated_at <= {c_at:DateTime}" in sql and bound["c_at"] == after[0]
@@ -736,6 +728,102 @@ async def test_the_mirrored_pass_continues_after_the_position(
     filled.clear()
     assert len(await source_search.collect_leg(plan, _q(), "recent", limit=9, filled=filled)) == 5
     assert filled == {} and "c_at" not in opened[-1][1]
+
+
+class _Proofs:
+    """In place of `SearchProofs`: every admitted copy stays admitted for the request."""
+
+    invalid = False
+
+    def __init__(self, _plan: Any, _model: str, items: tuple[Admitted, ...]) -> None:
+        self.mirrored = bool(items)
+
+    async def check(self) -> None:
+        return None
+
+    def fresh(self) -> bool:
+        return True
+
+
+def _mirrored(
+    monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, copies: list[dict[str, Any]]
+) -> None:
+    """Beside `_paged` and its `ch`: namespace `n` mirrors one source, and the reader is
+    admitted to each of `copies`, rows of the mirror's namespace. Their stream answers
+    as the mirrored statement does: newest first, and on a later page the rows dated at
+    or before the position's second."""
+
+    @asynccontextmanager
+    async def candidates(sql: str, params: dict[str, Any]) -> Any:
+        bound = params.get("c_at")
+        kept = [row for row in copies if bound is None or _place(row)[0] <= bound]
+        kept.sort(key=_place, reverse=True)
+
+        async def rows() -> Any:
+            for row in kept:
+                yield {**row, "distance": 1.0, "lexical": 0.0, "matched": []}
+
+        yield rows()
+
+    async def check(batch: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+        return [Admitted("n", row, {"version": 1}) for row in batch]
+
+    plan = SimpleNamespace(
+        org="o",
+        marked=True,
+        discovery_sources={(MIRROR, SID): "n"},
+        discovery_reader=None,
+        failed=False,
+        unread=False,
+        check=check,
+        current=lambda _item: True,
+    )
+
+    async def prepare(org: str, namespaces: list[str]) -> Any:
+        return plan
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_search_passes, "SearchProofs", _Proofs)
+    monkeypatch.setattr(source_search.store, "candidates", candidates)
+    monkeypatch.setattr(source_search.store, "get_client", lambda: ch)  # the keyed read
+    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+
+
+def _copy_row(uri: str, day: int, *, version: int = 1) -> dict[str, Any]:
+    """A mirrored copy's row at `version`, every version written as revision 1."""
+    return _page_row(f"{uri}#{SID}", day, version=version, ns=MIRROR) | {"revision": 1}
+
+
+@pytest.mark.parametrize(
+    ("stored", "copies", "version"),
+    [
+        # The copy holds two live versions of one date and is the page's last hit.
+        ([], [_copy_row("pier", 10, version=3), _copy_row("pier", 10, version=2)], 2**64 - 1),
+        # A stored document at the copy's address and date is the page's last hit.
+        ([_page_row("pier", 10, version=5)], [_copy_row("pier", 10)], 5),
+    ],
+)
+async def test_a_copy_at_the_address_a_page_ended_at_is_on_no_later_page(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: list[dict[str, Any]],
+    copies: list[dict[str, Any]],
+    version: int,
+) -> None:
+    """Namespace `n` mirrors a source. The first page ends at `n`/`pier`, dated the 10th:
+    at a copy that holds two live versions of that date, or at a stored document that
+    shadows a copy of that date whose mirror version is lower than its own. The next
+    page serves `pier` under no version, and serves the copy `dock` of the same second,
+    which sorts after the position. A served copy's position holds the largest version,
+    so every row of its address and second is at or after it. Fails when a copy is
+    placed by its mirror row's version, which is on no counter a position's version is
+    compared with: `pier` then answers on both pages."""
+    ch, _corpus = _paged(monkeypatch, [_page_row("a", 20), *stored, _page_row("e", 5)])
+    _mirrored(monkeypatch, ch, [*copies, _copy_row("dock", 10)])
+    assert await _pages(2) == [[("n", "a"), ("n", "pier")], [("n", "dock"), ("n", "e")]]
+    first = await ks.handle_knowledge_search(_input(namespaces=[], top_k=2))
+    assert first.next_cursor is not None
+    fields = _fields(first.next_cursor)
+    assert (fields["ns"], fields["uri"], fields["dv"]) == ("n", "pier", version)
 
 
 def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:

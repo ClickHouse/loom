@@ -41,7 +41,12 @@ from server.knowledge.domain import search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.search_cursor import PageEdge, Position
-from server.knowledge.domain.search_order import UNSCORED_SOURCE, check_recent, newest_first
+from server.knowledge.domain.search_order import (
+    UNSCORED_SOURCE,
+    check_recent,
+    copy_position,
+    newest_first,
+)
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -672,8 +677,11 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
 
 
 def _position(hit: _SearchHit) -> Position:
-    """A served hit's place in a search ordered by date: the row of the chunk it serves,
-    under the namespace and address it is served at."""
+    """A served hit's place in a search ordered by date, under the namespace and address
+    it is served at: the row of the chunk it serves, or for a mirrored copy the place of
+    every copy of that address and second."""
+    if hit._stored_at is not None:
+        return copy_position(hit._dated_at, hit.namespace, hit.source_uri)
     return newest_first(hit._dated_at, hit.namespace, hit.source_uri, hit._doc_version)
 
 

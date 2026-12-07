@@ -1658,8 +1658,12 @@ while True:
   copy older than the last stored document the page read waits for the page that reads
   down to it. When more copies than one pool (three times `top_k`) share one second, the
   page is served anyway so that paging moves on, and a document dated that second can
-  be left out; a larger `top_k` avoids it. A copy and a document Loom stores at the same
-  address are one hit while both are on one page, and can answer on two pages otherwise.
+  be left out; a larger `top_k` avoids it. A copy is placed by its date and the address it
+  is served under, not by its mirror row's version: its position holds the largest
+  document version, so a page that ends at an address and second leaves every copy of
+  that address and second out of the pages after it. A copy and a document Loom stores at
+  the same address are one hit while both are on one page, and can answer on two pages
+  otherwise.
 
 The order statement of a later page gains one comparison on the four columns it sorts
 by first, the ones it keeps one row of, as its first `PREWHERE` condition:

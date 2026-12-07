@@ -13,7 +13,7 @@ from server.core.diagnostics import private_work
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
-from server.knowledge.domain.search_order import newest_first
+from server.knowledge.domain.search_order import copy_position
 from server.knowledge.store import source_candidates as store
 from server.observability import degradations
 
@@ -40,8 +40,9 @@ async def collect_leg(
     """Close one ranked discovery stream when its admitted pool fills or it ends. A pool
     that fills names its last copy in `filled`: the stream was closed there, so copies
     may follow it. On a later page of a search ordered by date (`query.after`) a copy
-    counts only when its row, under the address it is served at, sorts after the
-    position: by date, then that namespace and address, then its document version."""
+    counts only when the date and the address it is served under sort after the
+    position (`search_order.copy_position`): a copy at the position's own address and
+    second is left out whatever its version, as one answered or shadowed there."""
     sources = {
         key: original
         for key, original in plan.discovery_sources.items()
@@ -61,8 +62,7 @@ async def collect_leg(
             key = (*family, int(item.candidate["chunk_idx"]))
             if after is not None:
                 dated_at = parse_iso_dt(item.candidate.get("dated_at"))
-                version = int(item.candidate["doc_version"])
-                if newest_first(dated_at, *family, version) >= after:
+                if copy_position(dated_at, *family) >= after:
                     continue  # answered on an earlier page, under its original address
             if family not in ordinary and key not in seen:
                 seen.add(key)
