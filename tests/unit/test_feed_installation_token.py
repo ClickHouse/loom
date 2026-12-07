@@ -169,6 +169,8 @@ def env(monkeypatch, keys, tmp_path, caplog):
         ],
     )
     ch.on("FROM feed_comments FINAL", [])
+    # The record ignores no label and no login.
+    ch.on("FROM feed_filters FINAL", [])
 
     @asynccontextmanager
     async def fence(name, **kwargs):
@@ -403,11 +405,11 @@ async def test_a_record_ahead_of_the_build_is_refused(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version):
     """Fails when `init` leaves an older record's version, writes the marker before a
     table, or rewrites a record that is current."""
-    assert app.SCHEMA_VERSION == 4
+    assert app.SCHEMA_VERSION == 5
     env.version = version
     events = []
 
@@ -428,10 +430,10 @@ async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version)
     monkeypatch.setattr(app.store, "database_uuid", AsyncMock(return_value=TARGET))
     monkeypatch.setattr(app.store, "owner", lambda ch: _owner(env))
     await app.initialize(ch, "team", OWNER)
-    marker = ("feed_owner", 4)
-    assert events.count(marker) == int(version != 4)
-    assert env.version == 4 and await app.require_owner(ch, "team", OWNER) == 4
-    if version != 4:
+    marker = ("feed_owner", 5)
+    assert events.count(marker) == int(version != 5)
+    assert env.version == 5 and await app.require_owner(ch, "team", OWNER) == 5
+    if version != 5:
         assert events[-1] == marker and len(events) == len(app.store.statements()) + 1
 
 
