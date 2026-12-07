@@ -526,7 +526,10 @@ async def test_day_statements_run_whole_at_the_remote_under_the_daily_budget(mon
         "(test_name, pull_request_number, check_name) IN ( SELECT test_name, pull_request_number, check_name FROM default.checks"
         in sql
     )
-    assert "toUInt32(runs), toUInt32(first_pass_from_end - 1)) AS tail" in sql
+    assert (
+        "if(first_pass_from_end = 0, toUInt32(runs), toUInt32(first_pass_from_end - 1)) AS tail"
+        in sql
+    )
     assert "groupArrayIf((pr, fails, tail, last_failed), pr > 0) AS per_pr_raw" in sql
     assert extra["max_execution_s"] == 60.0
     # the view path: a plain subquery over the clause
