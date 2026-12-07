@@ -1520,8 +1520,9 @@ need an operator (Keeper unreachable or its session expired, a read-only table, 
 insert of unknown status).
 
 A proof that ran past its 5-second deadline, or one of whose statements the store was
-too busy to run (every pooled connection of the process in use, ClickHouse short of the
-memory its queries share, or ClickHouse at its limit of simultaneous queries), ended
+too busy to run (ClickHouse short of the memory its queries share or at its limit of
+simultaneous queries, or, for the latch write a process sends between its two sessions,
+every pooled connection of the process in use), ended
 without a decision about the latch, whichever statement of the proof met it. The gate
 refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
@@ -1530,11 +1531,23 @@ cannot pass, while a busy store clears and the same request can then be admitted
 hint is the proof's own deadline, because a resend runs a whole new proof. Neither
 answer admits the request or caches an absence. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
-condition. A proof's stages are timed, whatever it decides: the wait for a slot, the
-channel open and the statements are the `stage` of
+condition. A proof's stages are timed, whatever it decides: the wait for a proof slot,
+the channel open and the statements are the `stage` of
 `loom.knowledge.session_proof.duration`
 ([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
 the decision, and a refusal's log line names the stage it ended in.
+
+Inside the process a proof waits on one thing: a gate of four proofs, held from its
+coordination session's entry to its exit. The wait counts inside the 5-second deadline,
+so a proof that gets no slot in time is refused with the 503 above. No other work holds
+those slots: streamed reads, which keep theirs for as long as their clients read, the
+request pool and the heartbeat each have a gate of their own
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+Each statement of the session goes out on the session's own connection, with no
+request-pool slot and without its caller's traffic-class settings, so a proof waits
+neither for a pool full of slow reads nor behind reads of a class above its caller's. A
+connection a proof returns is kept for the next, up to four, and a process that never
+runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
