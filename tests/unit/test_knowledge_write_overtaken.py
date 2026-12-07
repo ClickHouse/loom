@@ -1,7 +1,7 @@
 """A document write a delete overtook: under the ClickHouse authority `knowledge.add`,
-`knowledge.upsert` and `knowledge.bulk_add` leave none of their chunks live at an address
-whose delete landed while they ran, and a write that raced no delete pays one read of its
-addresses' versions."""
+`knowledge.upsert` and `knowledge.bulk_add` retire their own chunks at an address where
+they find a newer delete's row once their own row is in, and a write that raced no
+delete pays one read of its addresses' versions."""
 
 from __future__ import annotations
 
@@ -236,10 +236,30 @@ def test_a_failed_check_answers_older_not_retired(
     monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]
 ) -> None:
     """Fails when a write whose check could not read its addresses answers as if it
-    had: the row is in, and the caller must learn that the write is to be repeated."""
+    had, or answers that an earlier version still serves: the row is in, the address
+    held no earlier version, and an add retires none."""
+    store = _Writes(monkeypatch)
+    store.check_fails = True
+    with pytest.raises(documents_repo.OlderNotRetired) as refused:
+        write("first text")
+    assert "the document is written" in str(refused.value)
+    assert "earlier version" not in str(refused.value)
+    assert store.documents[URI].superseded_at is None
+    assert store.live_text(URI) == {"first text"}
+
+
+def test_an_add_repeated_after_a_failed_check_stores_a_further_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the repeat of an add whose check failed retires the first attempt's
+    chunks under the ClickHouse authority, where an add retires no earlier version: the
+    docs say both versions are then searched until an upsert or a delete of the address."""
     store = _Writes(monkeypatch)
     store.check_fails = True
     with pytest.raises(documents_repo.OlderNotRetired):
-        write("first text")
-    assert store.documents[URI].superseded_at is None
-    assert store.live_text(URI) == {"first text"}
+        _add("first text")
+    first = store.documents[URI].version
+    store.check_fails = False
+    _add("first text")
+    assert store.live(URI) == {first, store.documents[URI].version}
+    assert store.own_retirements == []

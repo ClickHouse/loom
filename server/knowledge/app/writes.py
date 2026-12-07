@@ -1040,12 +1040,12 @@ async def _retire_overtaken(
     replacing: bool = False,
 ) -> None:
     """Under the ClickHouse authority, retire a write's chunks (`own`: the version it
-    wrote of each source) at the sources a delete took while it ran and, for a
-    `replacing` load, at those a later write replaced. That delete or write retired what
-    loom.chunks held when its row landed, which misses chunks this write inserted after;
-    its row is newer, so this write reads it here, sequentially consistent: it may have
-    landed on another replica. Under the Postgres authority the second of two writes of
-    a source is refused, and drops its own chunks.
+    wrote of each source) at the sources where it finds, once its row is in, a tombstone
+    newer than that version and, for a `replacing` load, a newer live row. That delete
+    or write retired what loom.chunks held when it ran, which misses chunks this write
+    inserted after; its row is newer, so this write reads it here, once, sequentially
+    consistent: it may have landed on another replica. Under the Postgres authority the
+    second of two writes of a source is refused, and drops its own chunks.
 
     A newer tombstone retires them while they are live: the ones its delete retired stay
     that delete's alone, which a restore brings back. A newer live row retires a

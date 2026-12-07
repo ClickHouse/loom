@@ -2011,9 +2011,14 @@ it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dro
 cannot supersede the wrong document.
 
 A delete is a soft delete: the rows stay, marked superseded, and `include_superseded`
-reads them. A delete that lands while a write of the same `source_uri` is in flight wins
-when its row is the newer one: the address stays deleted and none of that write's chunks
-are searched. A delete of a source with no document row retires only its chunks older than
+reads them. Under the ClickHouse authority a write that finds, once its own row is
+stored, a newer delete's row at the same `source_uri` retires its own chunks: the
+address stays deleted and that write's text is not searched. A failure of that check
+answers a 503 that says the document is written. A repeated `knowledge.upsert` then
+finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
+`replace`, stores a further version beside the first, and both are searched until a
+`knowledge.upsert` or a `knowledge.delete` of the address. A delete of a source with no
+document row retires only its chunks older than
 `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` (never less than an ingest pass plus five
 minutes), since every writer inserts a new source's chunks before its row: a younger
 chunk may be a first write's still to commit, and keeps serving. No table TTL removes
@@ -2090,13 +2095,14 @@ change to the `source:*` tags or `source_*` metadata of a document a source's sy
 as every other write does, and then writes no entry of the batch.
 
 A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
-and the rest are written. A 503 that says an earlier version still serves means the new
-version is stored and the retirement did not finish; the repeat finishes it. Under the
-ClickHouse authority, loads of one address that run at the same time leave the newest
-one's version live, and a delete of an address that lands while a load of it runs wins
-when its row is the newer one: the address stays deleted and none of the load's chunks
-are searched. Under the Postgres authority the second of two such writes is refused (409
-`PRECONDITION_FAILED`) and its script sends the batch again.
+and the rest are written. A 503 that says the document is written means the new version
+is stored and a retirement of chunks at its address did not finish; the repeat finishes
+it. Under the ClickHouse authority, loads of one address that run at the same time
+leave the newest one's version live, and a load that finds, once its rows are stored, a
+newer delete's row at an address retires its own chunks there: the address stays
+deleted and the load's text is not searched. Under the Postgres authority the second of
+two such writes is refused (409 `PRECONDITION_FAILED`) and its script sends the batch
+again.
 
 Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
 empty. While a rollout serves two builds, a server that does not know the field adds
