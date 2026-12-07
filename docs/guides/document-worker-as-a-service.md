@@ -261,10 +261,10 @@ loom knowledge source assign --namespace team-docs --name product-docs \
 
 The first import uploads `documents_per_turn` pages a turn and goes on from the
 checkpoint, which holds a position in the sitemap and no address or text. Each turn
-asks Loom only for the copies of the pages it lists, so a turn costs the same at the
-start of an import and at its end. The import is paced by the namespace's write rate,
-one upload every two seconds at the default: about 43,000 uploads a day, so a site of
-100,000 pages takes about two and a half days.
+asks Loom only for the copies of the pages it lists, so a turn sends the same calls at
+the start of an import and at its end. The import is paced by the namespace's write
+rate, one upload every two seconds at the default: about 43,000 uploads a day, so
+50,000 pages, the most a profile lists, take a little over a day.
 
 A sitemap source is listed whole each turn. Assigned as above, without
 `changed_since`, it is due once every

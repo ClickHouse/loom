@@ -1212,9 +1212,11 @@ async def assigned_stored_at(
     """What the assigned source `source_id` holds at `uris`, as `assigned_stored` answers
     a copy, in address order: an address with no live copy of the source is left out.
 
-    One statement, which reads the documents and their chunks at the addresses alone:
-    each is a point of the sort key inside `(org, namespace)`, so the read follows the
-    addresses asked for and not what the source holds."""
+    One statement. In `loom.documents` each address is a point of the sort key inside
+    `(org, namespace)`, so the documents read follow the addresses asked for.
+    `loom.chunks` sorts by embedding model before address, in granules of up to 8,192
+    rows, so each address selects the whole granules its chunks lie in: the source's
+    whole chunk range once the addresses reach every granule of it."""
     wanted = sorted(set(uris))
     if not wanted:
         return []
