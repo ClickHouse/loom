@@ -6700,7 +6700,7 @@ class CodeCallersBody(TypedDict, total=False):
 
 
 class CodeCallersOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     edges: Required[list["CodeEdgeWire"]]
     seed_symbols: Required[list[str]]
@@ -6722,6 +6722,89 @@ class CodeCallersOutput(TypedDict, total=False):
     by_hop_counts: NotRequired[dict[str, int]]
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
     trace_run_id: NotRequired[str]
+
+
+class CodeLesson(TypedDict, total=False):
+    memory_key: NotRequired[str]
+    namespace: NotRequired[str]
+    excerpt: NotRequired[str]
+    code_state: NotRequired[str]
+    path: NotRequired[str]
+    changed_since: NotRequired[str]
+    code_moved: NotRequired[list[dict[str, Any]]]
+    rev: NotRequired[str]
+    first_written: NotRequired[str]
+    supersedes_key: NotRequired[str]
+    suggestion: NotRequired[str]
+    owner_symbol: NotRequired[str]
+    linked_symbols: NotRequired[list[str]]
+    use_guidance: NotRequired["UseGuidance"]
+
+
+class UseGuidance(TypedDict, total=False):
+    next_step: Required[
+        Literal[
+            "inspect_only",
+            "clarify_dispute",
+            "recheck_source",
+            "obtain_review",
+            "validate_lead",
+            "follow_if_applicable",
+        ]
+    ]
+    reasons: Required[
+        list[
+            Literal[
+                "diagnostic_only",
+                "dispute_unresolved",
+                "source_recheck_needed",
+                "code_recheck_needed",
+                "review_pending",
+                "review_hash_mismatch",
+                "required_evidence_unknown",
+                "procedure_candidate",
+                "human_review_current",
+                "process_review_current",
+                "no_attestation",
+                "review_unknown",
+                "source_asserted",
+                "source_unchanged",
+                "code_unchanged",
+                "freshness_unknown",
+                "dispute_unknown",
+            ]
+        ]
+    ]
+    source_class: Required[
+        Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
+    ]
+    lifecycle: Required["GuidanceLifecycle"]
+    review: Required[Literal["human", "process", "stale", "none", "unknown"]]
+    freshness: Required["GuidanceFreshness"]
+    dispute: Required[Literal["unresolved", "none", "unknown"]]
+
+
+class GuidanceLifecycle(TypedDict, total=False):
+    status: Required[str]
+    procedure_status: Required[
+        Literal[
+            "candidate",
+            "exercised",
+            "authored",
+            "quarantined",
+            "template",
+            "not_applicable",
+            "unknown",
+        ]
+    ]
+    review_requirement: Required[Literal["pending", "none", "unknown"]]
+
+
+class GuidanceFreshness(TypedDict, total=False):
+    source: Required[Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]]
+    code: Required[
+        Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
+    ]
 
 
 class CodeEdgeWire(TypedDict, total=False):
@@ -6805,7 +6888,7 @@ class CodeContextPackBody(TypedDict, total=False):
 
 
 class CodeContextPackOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     context: Required[str]
     tokens_used: Required[int]
@@ -7115,6 +7198,7 @@ class CodeEditContextInput(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7130,6 +7214,7 @@ class CodeEditContextBody(TypedDict, total=False):
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
+    diff: NotRequired[str]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -7155,6 +7240,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     summary: NotRequired[dict[str, list[str]]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
+    names_not_read: NotRequired[list[str]]
+    names_not_listed: NotRequired[int]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
 
 
@@ -7178,7 +7265,7 @@ class CodeUnit(TypedDict, total=False):
     examples: NotRequired[list[dict[str, Any]]]
     tests: NotRequired[list[dict[str, Any]]]
     test_link_state: NotRequired[str]
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_unread: NotRequired[bool]
     churn: NotRequired[int]
     amp: NotRequired[int]
@@ -7258,7 +7345,7 @@ class CodeEnclosingBody(TypedDict, total=False):
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     results: Required[list[dict[str, Any]]]
     resolved: Required[int]
@@ -7463,7 +7550,7 @@ class CodeGrepBody(TypedDict, total=False):
 
 
 class CodeGrepOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     lead: NotRequired[list[dict[str, Any]]]
     matches: Required[list[dict[str, Any]]]
@@ -7613,7 +7700,7 @@ class CodeImpactBody(TypedDict, total=False):
 
 
 class CodeImpactOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     impacted_symbols: Required[list[dict[str, Any]]]
     impacted_tests: Required[list[dict[str, Any]]]
@@ -7880,7 +7967,7 @@ class CodeOutlineBody(TypedDict, total=False):
 
 
 class CodeOutlineOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     path: Required[str]
     entries: Required[list[dict[str, Any]]]
@@ -8019,7 +8106,7 @@ class CodeReadBody(TypedDict, total=False):
 
 
 class CodeReadOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     results: Required[list["CodeReadRange"]]
     as_of: Required[dict[str, Any]]
@@ -8639,7 +8726,7 @@ class CodeSearchBody(TypedDict, total=False):
 
 
 class CodeSearchOutput(TypedDict, total=False):
-    lessons: NotRequired[list[dict[str, Any]]]
+    lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     results: Required[list["CodeUnit"]]
     route: Required[str]
@@ -9651,6 +9738,7 @@ class ContextPackOutput(TypedDict, total=False):
     rendered: Required[str]
     sections: Required[dict[str, str]]
     blocks: NotRequired[list["ContextBlock"]]
+    use_guidance: NotRequired[list["ContextUseGuidance"]]
     section_meta: NotRequired[dict[str, dict[str, Any]]]
     section_count: Required[int]
     truncated: NotRequired[bool]
@@ -9676,6 +9764,13 @@ class ContextBlock(TypedDict, total=False):
     priority: NotRequired[int]
     truncated: NotRequired[bool]
     source_count: NotRequired[int]
+
+
+class ContextUseGuidance(TypedDict, total=False):
+    section: Required[str]
+    citation: Required[str]
+    item_index: Required[int]
+    use_guidance: Required["UseGuidance"]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -11713,6 +11808,7 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
@@ -11735,10 +11831,12 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    replace: NotRequired[bool]
 
 
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
+    unchanged: NotRequired[list[str]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -12121,6 +12219,8 @@ class KnowledgeGetOutput(TypedDict, total=False):
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
     content_sha256: NotRequired[Optional[str]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -12574,6 +12674,8 @@ class KnowledgeListEntry(TypedDict, total=False):
     blob_content_type: NotRequired[str]
     original_filename: NotRequired[str]
     content_preview: NotRequired[str]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
 
 
 class KnowledgeMoveInput(TypedDict, total=False):
@@ -13153,6 +13255,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
 
 
 class SearchHit(TypedDict, total=False):
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     source_uri: Required[str]
     chunk_idx: Required[int]
     content: Required[str]
@@ -13208,6 +13311,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -13239,6 +13343,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -13350,6 +13455,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13441,6 +13547,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
+    mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13662,7 +13769,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
-    "Add items to a registered document source or remove them, or change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: Required[str]
     namespace: Required[str]
@@ -13673,10 +13780,11 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    mine_decisions: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
-    "Add items to a registered document source or remove them, or change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13687,6 +13795,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    mine_decisions: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -15182,6 +15291,7 @@ class MemorySearchHit(TypedDict, total=False):
     superseded_by: NotRequired[Optional[str]]
     superseded_at: NotRequired[Optional[str]]
     version: NotRequired[int]
+    version_text: NotRequired[str]
     created_at: NotRequired[str]
     namespace: NotRequired[str]
     code_state: NotRequired[
@@ -15197,6 +15307,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     verified: NotRequired[bool]
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -16516,6 +16627,7 @@ class MemoryForFileHit(TypedDict, total=False):
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     code_moved: NotRequired[list["CodeLink"]]
 
 
@@ -17205,6 +17317,7 @@ class MemoryListBody(TypedDict, total=False):
 class MemoryListOutput(TypedDict, total=False):
     entries: Required[list["MemoryListEntry"]]
     truncated: Required[bool]
+    rows_read: NotRequired[int]
     total: NotRequired[int]
     today: NotRequired[int]
     namespace_version: NotRequired[str]
@@ -18862,6 +18975,7 @@ class MemoryStackOutput(TypedDict, total=False):
 
 
 class StackEntry(TypedDict, total=False):
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     section: Required[Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]]
     memory_key: NotRequired[str]
     memory_type: NotRequired[str]
@@ -21359,6 +21473,7 @@ class ProcedureMatchOutput(TypedDict, total=False):
 
 
 class ProcedureMatch(TypedDict, total=False):
+    use_guidance: NotRequired[Optional["UseGuidance"]]
     name: Required[str]
     situation: Required[str]
     steps: Required[list[str]]
@@ -22052,8 +22167,8 @@ class SearchQueryOutput(TypedDict, total=False):
 
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
-    memory: NotRequired[dict[str, Any]]
-    knowledge: NotRequired[dict[str, Any]]
+    memory: NotRequired["SearchSection"]
+    knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
     conversations: NotRequired[dict[str, Any]]
     withheld: NotRequired[Optional[dict[str, Any]]]
@@ -22076,6 +22191,9 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+
+
+SearchSection = dict[str, Any]
 
 
 class SessionBriefDeleteInput(TypedDict, total=False):

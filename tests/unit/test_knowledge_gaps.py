@@ -1349,7 +1349,7 @@ async def test_both_callers_share_one_eligibility_function(
         assert (await gap_drafts.handle_gap_draft(request)).candidate_id == "c1"
         assert drafted == [{"queries": [question]}]
     gap = gap_drafts.BuiltGap(gid, question, ())
-    assert await curator_questions._eligibility("o", "ns", gap, 100) == walk_code
+    assert await curator_questions.eligibility("o", "ns", gap, 100) == walk_code
     # Each caller asked the one function, with the floor it read.
     assert asked == [(gid, 3), (gid, 3)]
     # The walk holds no read of the rules beside it.

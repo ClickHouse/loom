@@ -398,6 +398,9 @@ type CodeIndexStatusOutput = wire.CodeIndexStatusOutput
 // CodeLanguageCoverage is a model used by Loom operations.
 type CodeLanguageCoverage = wire.CodeLanguageCoverage
 
+// CodeLesson is a model used by Loom operations.
+type CodeLesson = wire.CodeLesson
+
 // CodeLink is a model used by Loom operations.
 type CodeLink = wire.CodeLink
 
@@ -721,6 +724,9 @@ type ContextPackInput = wire.ContextPackInput
 
 // ContextPackOutput is the response from context.pack.
 type ContextPackOutput = wire.ContextPackOutput
+
+// ContextUseGuidance is a model used by Loom operations.
+type ContextUseGuidance = wire.ContextUseGuidance
 
 // ConversationAppendInput is the request to conversation.append.
 type ConversationAppendInput = wire.ConversationAppendInput
@@ -1156,6 +1162,12 @@ type GrantsUnshareAgentOutput = wire.GrantsUnshareAgentOutput
 
 // GrepDependency is a model used by Loom operations.
 type GrepDependency = wire.GrepDependency
+
+// GuidanceFreshness is a model used by Loom operations.
+type GuidanceFreshness = wire.GuidanceFreshness
+
+// GuidanceLifecycle is a model used by Loom operations.
+type GuidanceLifecycle = wire.GuidanceLifecycle
 
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
@@ -3149,6 +3161,12 @@ type SearchQueryInput = wire.SearchQueryInput
 // SearchQueryOutput is the response from search.query.
 type SearchQueryOutput = wire.SearchQueryOutput
 
+// SearchSection is a model used by Loom operations.
+type SearchSection = wire.SearchSection
+
+// SearchSectionHit is a model used by Loom operations.
+type SearchSectionHit = wire.SearchSectionHit
+
 // SearchTraceHit is a model used by Loom operations.
 type SearchTraceHit = wire.SearchTraceHit
 
@@ -3646,6 +3664,9 @@ type UIVitalsOutput = wire.UIVitalsOutput
 
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung
+
+// UseGuidance is a model used by Loom operations.
+type UseGuidance = wire.UseGuidance
 
 // UserNamespaceGrant is a model used by Loom operations.
 type UserNamespaceGrant = wire.UserNamespaceGrant

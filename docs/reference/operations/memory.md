@@ -1376,6 +1376,7 @@ List memory keys under this identity, optionally filtered.
 | --- | --- | --- |
 | `entries` | `list[_MemoryListEntry]` | The matching rows in the requested order; empty on an `unchanged` poll. |
 | `truncated` | `bool` | true if more entries exist beyond `limit` |
+| `rows_read` | `int` | Rows this page read from `offset` before the authority dropped any: the next page's offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
@@ -2051,9 +2052,9 @@ Semantic search over the agent's own memory.
 | `per_speaker_quota` | `int \| None` | `None` | Per-speaker quota: each speaker in the fused pool is guaranteed up to this many rows of the top_k before the remainder fills by rank, so one voice of a two-party conversation cannot take the whole window. |
 | `min_body_chars` | `int` | `0` | Drop hits whose body is shorter than this many characters (0 = off). |
 | `graph_seed` | `Literal['', 'query', 'recent', 'both']` | `''` | Where the graph walk starts: "query" = the question's entities and nearest triples (the default); "recent" = the entities of this identity's newest memories (the session's when session_id is set), so what was just talked about reaches the… |
-| `diversify` | `Literal['', 'none', 'session']` | `''` | Evidence completion. "session": at most `diversify_session_cap` hits per source session in the block; the rest of a session's rows yield their slot to the next session in rank order. |
+| `diversify` | `Literal['', 'none', 'session']` | `''` | Evidence completion. "session": at most `diversify_session_cap` hits per source session in the block, past which only a row marked `newest_of_key` is served; the rest of a session's rows yield their slot to the next session in rank order. |
 | `diversify_session_cap` | `int \| None` | `None` | Per-session cap for diversify="session"; None = max(2, top_k // 3). |
-| `summary_cap` | `int \| None` | `None` | At most this many digest rows (source summary / entity_summary) in the final block; None or 0 = unbounded. |
+| `summary_cap` | `int \| None` | `None` | At most this many digest rows (source summary / entity_summary) in the final block, past which only one marked `newest_of_key` is served; None or 0 = unbounded. |
 | `chunk_cap_share` | `float \| None` | `None` | Fact rows first: the largest share of the block that verbatim chunk rows may hold; surplus slots go to the best unreached fact rows. |
 | `floor_mode` | `Literal['readmit', 'ids_only', 'drop'] \| None` | `None` | What happens to hits under the similarity floor when top_k is set. |
 | `min_similarity` | `float \| None` | `None` | The similarity below which a hit is noise for THIS read. |
@@ -2070,7 +2071,7 @@ Semantic search over the agent's own memory.
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
-| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a row served short ends with a mark naming the call that reads the rest, where one does. |
+| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
 | `bodies_returned` | `int` | Whole values the unit step of bodies "unit" and "source" served, where under "source" a hit counted here can then be served its passage instead. |
 | `bodies_elided` | `int` | Hits the unit step of bodies "unit" and "source" marked body_truncated, past `body_budget_tokens` or with no body read and a clip as long as the write-time clip, where under "source" a hit counted here can still be served a passage whole. |
@@ -2184,9 +2185,9 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `per_speaker_quota` | `int \| None` | `None` | Per-speaker quota: each speaker in the fused pool is guaranteed up to this many rows of the top_k before the remainder fills by rank, so one voice of a two-party conversation cannot take the whole window. |
 | `min_body_chars` | `int` | `0` | Drop hits whose body is shorter than this many characters (0 = off). |
 | `graph_seed` | `Literal['', 'query', 'recent', 'both']` | `''` | Where the graph walk starts: "query" = the question's entities and nearest triples (the default); "recent" = the entities of this identity's newest memories (the session's when session_id is set), so what was just talked about reaches the… |
-| `diversify` | `Literal['', 'none', 'session']` | `''` | Evidence completion. "session": at most `diversify_session_cap` hits per source session in the block; the rest of a session's rows yield their slot to the next session in rank order. |
+| `diversify` | `Literal['', 'none', 'session']` | `''` | Evidence completion. "session": at most `diversify_session_cap` hits per source session in the block, past which only a row marked `newest_of_key` is served; the rest of a session's rows yield their slot to the next session in rank order. |
 | `diversify_session_cap` | `int \| None` | `None` | Per-session cap for diversify="session"; None = max(2, top_k // 3). |
-| `summary_cap` | `int \| None` | `None` | At most this many digest rows (source summary / entity_summary) in the final block; None or 0 = unbounded. |
+| `summary_cap` | `int \| None` | `None` | At most this many digest rows (source summary / entity_summary) in the final block, past which only one marked `newest_of_key` is served; None or 0 = unbounded. |
 | `chunk_cap_share` | `float \| None` | `None` | Fact rows first: the largest share of the block that verbatim chunk rows may hold; surplus slots go to the best unreached fact rows. |
 | `floor_mode` | `Literal['readmit', 'ids_only', 'drop'] \| None` | `None` | What happens to hits under the similarity floor when top_k is set. |
 | `min_similarity` | `float \| None` | `None` | The similarity below which a hit is noise for THIS read. |

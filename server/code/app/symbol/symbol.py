@@ -12,6 +12,9 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_symbol import (
+    DIFF_NAMES_LISTED,
+    EDIT_CONTEXT_MAX_NAMES,
+    EDIT_NAME_CHARS,
     EDIT_TEST_CONTEXT_LINES,
     CodeEditContextInput,
     CodeEditContextTarget,
@@ -59,6 +62,7 @@ from server.code.app.symbol.resolve import (
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
+from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
@@ -691,7 +695,9 @@ def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:
     if not units or not enrichment:
         return
     for field, value in enrichment.items():
-        setattr(units[0], field, value)
+        setattr(
+            units[0], field, code_lessons.validate_python(value) if field == "lessons" else value
+        )
 
 
 def _alternatives(input: CodeSymbolInput, units: list[Any]) -> set[tuple[str, str]]:
@@ -763,6 +769,8 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
+    if input.diff:
+        return await _edit_context_for_diff(input)
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
@@ -771,6 +779,75 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     if input.at_commit:
         return await _edit_context_at_commit(input)
     return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for a diff: its changed lines' names (`changed_line_names`), the first
+    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the next `DIFF_NAMES_LISTED` listed in
+    `names_not_read` and any past them counted in `names_not_listed`."""
+    from server.code.app.symbol.diff import changed_line_names
+
+    if input.name or input.names or input.clues:
+        raise ValidationError("code.edit_context diff cannot be combined with name, names or clues")
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    changed = changed_line_names(input.diff)
+    if not changed:
+        raise ValidationError(
+            "code.edit_context diff changes no line of a file it keeps that a path:line name "
+            "can spell: it only adds, copies, deletes or renames files, or changes only paths "
+            "a name cannot spell (one without an extension such as Makefile, with a space, or "
+            "quoted), or it is not a unified diff with file headers (--- a/path, +++ b/path) "
+            "and hunks"
+        )
+    names = await _source_lines(CodeRepo(), org, ns, changed)
+    if not names:
+        raise ValidationError(
+            "code.edit_context diff changes only files the index reads no definitions from "
+            "(docs, plain config, a language it does not parse, or a path the repository "
+            "entry leaves out)"
+        )
+    if long := next((name for name in names if len(name) > EDIT_NAME_CHARS), ""):
+        raise ValidationError(
+            f"code.edit_context diff names {long[:200]!r}, longer than the "
+            f"{EDIT_NAME_CHARS} characters a name allows"
+        )
+    asked = CodeEditContextInput.model_validate(
+        {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
+    )
+    out = await handle_code_edit_context(asked)
+    rest = names[EDIT_CONTEXT_MAX_NAMES:]
+    out.names_not_read = rest[:DIFF_NAMES_LISTED]
+    out.names_not_listed = len(rest) - len(out.names_not_read)
+    return out
+
+
+async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
+    """The `path:line` names in files the index reads definitions from (`is_lane`): by the
+    language the index recorded for the file, or by its path for a file whose last ingest
+    failed (a file over the size cap records no language) and for a file the index does
+    not hold, which counts only where the namespace's repository entry takes it
+    (`takes_path`: its path prefixes and its config's denylist, without the ignore and
+    attributes files; a file refused only as generated is kept, since the ingest still
+    declares its definitions). Docs, plain config and paths the repository entry leaves
+    out take none of the reads a diff's names get."""
+    from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
+    from server.code.app.index.ingest_parse import detect_lang, is_lane
+    from server.code.domain.index.repos import repo_for_namespace
+
+    paths = {name: name.rsplit(":", 1)[0] for name in names}
+    rows = await repo.file_rows_for_paths(org, ns, list(dict.fromkeys(paths.values())))
+    cfg = repo_for_namespace(org, ns)
+    deny = denylist_for(cfg) if cfg is not None else default_denylist()
+    prefixes = tuple(cfg.path_prefixes) if cfg is not None else ()
+
+    def source(path: str) -> bool:
+        if path in rows and not rows[path].get("index_error"):
+            return is_lane(path, rows[path]["lang"])
+        in_scope = path in rows or takes_path(prefixes, deny, path, declared=True)
+        return in_scope and is_lane(path, detect_lang(path, b""))
+
+    kept = {path for path in set(paths.values()) if source(path)}
+    return [name for name in names if paths[name] in kept]
 
 
 async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:

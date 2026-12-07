@@ -192,6 +192,24 @@ describe("Ask about this in the memory drawer", () => {
     );
   });
 
+  it("is unavailable for a memory read in another namespace than the page's", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryInspector
+        identity={{ ...identity, namespace: "elsewhere" }}
+        memoryKey="api/rate-limit"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("the public API allows 100 requests a minute");
+    const ask = footer().getByRole("button", { name: "Ask AI about this memory" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    await user.click(ask);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(useDock.getState().item).toBeNull();
+  });
+
   it("is unavailable on a header namespace that holds no memories (the Graph opens the drawer there)", async () => {
     const tracker = { ...identity, namespace: "tracker-x" };
     useStore.setState({

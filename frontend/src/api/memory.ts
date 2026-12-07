@@ -26,6 +26,7 @@ export async function listMemories(
     known_version?: string;
     fields?: string[];
     previewChars?: number;
+    prefix?: string;
     // Only rows whose value or key holds this text, any case.
     contains?: string;
     // Only rows carrying every one of these tags, in any case.
@@ -55,6 +56,7 @@ export async function listMemories(
       // carries nothing else.
       ...(opts.fields ? { fields: opts.fields } : {}),
       ...(opts.previewChars ? { preview_chars: opts.previewChars } : {}),
+      ...(opts.prefix ? { prefix: opts.prefix } : {}),
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
@@ -282,6 +284,15 @@ export async function deleteMemory(id: Identity, key: string): Promise<{ tombsto
     ...id,
     memory_key: key,
   });
+}
+
+/** Tombstone only the selected writer's listed revision. */
+export async function deleteMemoryVersion(
+  id: Identity,
+  key: string,
+  version: string,
+): Promise<{ tombstoned: boolean }> {
+  return post("/v1/memory.delete_version", { ...id, memory_key: key, version });
 }
 
 export async function moveMemory(

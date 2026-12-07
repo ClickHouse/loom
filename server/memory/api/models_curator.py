@@ -171,7 +171,7 @@ class CuratorSetup(BaseModel):
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
     # opinions need as well; `gaps_on`, `capture_on`, `shared_documents` or
     # `no_mirrored_source`, without which a pass counts no repeated question as
-    # `draftable`.
+    # `draftable`; `under_draft_cap`, without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
@@ -204,10 +204,16 @@ class CuratorBudget(BaseModel):
 class CuratorQuestionCount(BaseModel):
     """How many of the questions people keep asking a pass decided one way."""
 
-    # `draftable` for a question a shared document could answer, else why not:
-    # `gaps_off`, `capture_off` or `mirrored_source`, which hold for every question of
-    # the pass; `gap_ineligible`, `erasure`, `definition_draft_exists`,
-    # `already_drafted`, `drafted_other_wording`, `no_evidence` or `sensitive_passage`.
+    # `draftable` for a question a shared document could answer and the pass did not
+    # take up, else why not: `gaps_off`, `capture_off` or `mirrored_source`, which hold
+    # for every question of the pass; `gap_ineligible`, `erasure`,
+    # `definition_draft_exists`, `already_drafted`, `drafted_other_wording`,
+    # `no_evidence` or `sensitive_passage`. For a question the pass took up to draft an
+    # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
+    # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
+    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
+    # `store_busy` or `draft_cap`, after which the next pass takes it up again.
     code: str
     # The code in words, the same on every surface.
     title: str

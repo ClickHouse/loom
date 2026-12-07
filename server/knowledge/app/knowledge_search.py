@@ -31,6 +31,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.use_guidance import guidance_for_row
 from server.observability import degradations
 from server.settings import settings
 
@@ -97,6 +98,11 @@ class _SearchRenderer:
         await synced_from.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
+        for hit in top:
+            # Publication checks establish access to this revision, independent of factual review.
+            hit.use_guidance = guidance_for_row(
+                {"source_class": hit.source_class}, code_state="not_applicable"
+            )
         if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
             gaps_app.record_miss(
                 op="knowledge.search",

@@ -1,0 +1,264 @@
+"""code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
+diff's old side and read as `names`; past eight, the rest are listed, not read."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from server.code.api.models_symbol import DIFF_NAMES_LISTED
+from server.code.app.index.ingest_parse import detect_lang, is_lane
+from server.code.app.symbol.diff import changed_line_names
+from server.code.domain.index import repos
+from server.core.errors import ValidationError
+from server.settings import settings
+from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
+from tests.unit.code_fixtures import repo_config
+
+
+def _changed(path: str) -> str:
+    """A diff that rewrites line 3 of `path`."""
+    return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
+
+
+def _read(out) -> list[str]:
+    """The names a diff's answer read, then the ones it listed to send next."""
+    return [t.name for t in out.edit_targets] + out.names_not_read
+
+
+@pytest.fixture(autouse=True)
+def _intel_on(monkeypatch):
+    code_plane_on(monkeypatch)
+
+
+DIFF = """\
+diff --git a/pkg/a/x.py b/pkg/a/x.py
+--- a/pkg/a/x.py
++++ b/pkg/a/x.py
+@@ -0,0 +1,1 @@
++import os
+@@ -11,3 +12,3 @@ class Reader:
+     def get(self):
+-        return self.a
++        return self.b
+     # end
+@@ -31,2 +32,3 @@ def close_reader():
+     pass
++    log()
+     return
+diff --git a/gone.py b/gone.py
+deleted file mode 100644
+--- a/gone.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-x = 1
+-y = 2
+"""
+
+
+def test_each_run_of_changed_lines_is_named_on_the_old_side() -> None:
+    # a rewrite names its first old line, an addition the old line it follows (line 1 at
+    # the top); a deleted file names none
+    assert changed_line_names(DIFF) == ["pkg/a/x.py:1", "pkg/a/x.py:12", "pkg/a/x.py:31"]
+
+
+def test_a_zero_context_diff_sent_as_headers_names_its_ranges() -> None:
+    headers = "--- a/src/f.cc\n+++ b/src/f.cc\n@@ -40,2 +40,3 @@\n@@ -90,0 +92,4 @@\n"
+    assert changed_line_names(headers) == ["src/f.cc:40", "src/f.cc:90"]
+
+
+def test_two_runs_of_a_hunk_are_two_names_and_a_rename_names_the_old_path() -> None:
+    # the lines are the old side's, and so is the path that holds them
+    diff = (
+        "--- a/old/x.py\n+++ b/new/x.py\n@@ -5,3 +5,3 @@\n-a\n+b\n c\n-d\n+e\n"
+        "--- a/y.py\n+++ b/y.py\n@@ -5,1 +5,1 @@\n-a\n+b\n"
+    )
+    assert changed_line_names(diff) == ["old/x.py:5", "old/x.py:7", "y.py:5"]
+
+
+def test_a_run_of_decorators_names_the_definition_it_decorates() -> None:
+    # old line 9 ends `f`, line 10 is `def g():`; the decorator added between is `g`'s
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -9,0 +10 @@\n+@cache\n@@ -20,0 +22 @@\n+    x = 1\n"
+    assert changed_line_names(diff) == ["m.py:10", "m.py:20"]
+    top = "--- a/m.py\n+++ b/m.py\n@@ -0,0 +1 @@\n+@cache\n"
+    assert changed_line_names(top) == ["m.py:1"]
+
+
+def test_a_changed_decorator_names_the_definition_below_it() -> None:
+    # rewritten on old line 10, `def test_a(x):` on line 11 where the parser's extent starts
+    rewritten = (
+        "--- a/m.py\n+++ b/m.py\n@@ -10,2 +10,2 @@\n"
+        '-@pytest.mark.parametrize("x", [1])\n+@pytest.mark.parametrize("x", [1, 2])\n'
+        " def test_a(x):\n"
+    )
+    assert changed_line_names(rewritten) == ["m.py:11"]
+    # added above an existing decorator on line 10, its `def` on line 11
+    above = (
+        "--- a/m.py\n+++ b/m.py\n@@ -9,3 +9,4 @@\n x = 1\n+@pytest.mark.slow\n"
+        ' @pytest.mark.parametrize("x", [1])\n def test_a(x):\n'
+    )
+    assert changed_line_names(above) == ["m.py:11"]
+
+
+def test_a_multi_line_decorator_call_names_the_definition_below_it() -> None:
+    # `@pytest.mark.parametrize(` on old line 10, its call to line 13, `def test_a` on 14
+    call = (
+        "--- a/m.py\n+++ b/m.py\n@@ -10,5 +10,5 @@\n @pytest.mark.parametrize(\n"
+        '     "x",\n-    [1],\n+    [1, 2],\n )\n def test_a(x):\n'
+    )
+    assert changed_line_names(call) == ["m.py:14"]
+
+
+def test_a_bracket_in_a_decorator_string_keeps_the_definition_below() -> None:
+    # line 10's string leaves a bracket open; the `def` the run rewrites is line 11
+    diff = (
+        "--- a/t.py\n+++ b/t.py\n@@ -10,4 +10,4 @@\n"
+        ' @pytest.mark.parametrize("s", ["f("])\n-def test_a(s):\n+def test_b(s):\n'
+        "     assert s\n x = 1\n"
+    )
+    assert changed_line_names(diff) == ["t.py:11"]
+
+
+def test_a_long_decorator_run_is_walked_once() -> None:
+    # 40,000 `@` lines ending in no definition: linear, and each run names its first line
+    diff = "--- a/m.py\n+++ b/m.py\n@@ -1,40000 +0,0 @@\n" + "-@a\n" * 39999 + "-x\n"
+    started = time.perf_counter()
+    assert changed_line_names(diff) == ["m.py:1"]
+    assert time.perf_counter() - started < 5
+
+
+def test_headers_only_hunks_stop_at_the_next_files_headers() -> None:
+    # hunks sent without their lines: the next `--- `/`+++ ` pair starts a file, as the
+    # shared parser reads it, so an added file names no line and a rename its old path
+    added = (
+        "--- a/f.py\n+++ b/f.py\n@@ -40,2 +40,3 @@\n--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,4 @@\n"
+    )
+    assert changed_line_names(added) == ["f.py:40"]
+    renamed = "--- a/f.py\n+++ b/f.py\n@@ -40,2 +40,3 @@\n--- a/old.py\n+++ b/new.py\n@@ -5 +5 @@\n"
+    assert changed_line_names(renamed) == ["f.py:40", "old.py:5"]
+
+
+def test_a_file_the_diff_adds_names_no_line() -> None:
+    added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
+    assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
+
+
+def test_a_copy_names_no_line_of_its_source() -> None:
+    # `git diff -C`: the `--- ` path is the unchanged file the copy was made from
+    copy = (
+        "diff --git a/orig.py b/new.py\nsimilarity index 90%\ncopy from orig.py\n"
+        "copy to new.py\n--- a/orig.py\n+++ b/new.py\n@@ -3 +3 @@\n-a\n+b\n"
+    )
+    after = "diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n"
+    assert changed_line_names(copy + after) == ["y.py:3"]
+
+
+def test_the_diff_reads_its_changed_lines_as_names() -> None:
+    span = {"start_line": 30, "end_line": 40}
+    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    out = run_edit_context(EditRepo([GET_IN_X, close]), diff=DIFF)
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("pkg/a/x.py:1", "not_found"),
+        ("pkg/a/x.py:12", "resolved"),
+        ("pkg/a/x.py:31", "resolved"),
+    ]
+    assert [d.unit_id for d in out.definitions] == ["get-x", "close"]
+    assert out.names_not_read == [] and "names_not_read" not in out.model_dump()
+    assert "names_not_listed" not in out.model_dump()
+
+
+def test_names_past_eight_are_listed_not_read() -> None:
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
+    out = run_edit_context(
+        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+    )
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 17, 2)]
+    assert out.names_not_read == ["pkg/a/x.py:17", "pkg/a/x.py:19"]
+
+
+@pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
+def test_a_diff_is_sent_alone(other) -> None:
+    with pytest.raises(ValidationError, match="diff cannot be combined"):
+        run_edit_context(EditRepo([]), diff=DIFF, **other)
+
+
+def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
+    deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
+    makefile = _changed("Makefile")
+    renamed = "diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n"
+    for diff in (deleted, makefile, renamed, "not a diff"):
+        with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
+            run_edit_context(EditRepo([]), diff=diff)
+    docs = _changed("docs/a.md")
+    with pytest.raises(ValidationError, match="changes only files the index reads no definit"):
+        run_edit_context(EditRepo([]), diff=docs)
+
+
+def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
+    path = "a" * 1022 + ".py"
+    diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
+    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
+        run_edit_context(EditRepo([]), diff=diff)
+    # past the eighth name too: the whole diff is refused, not a later call's names
+    head = "".join(f"--- a/s{n}.py\n+++ b/s{n}.py\n@@ -1 +1 @@\n-x\n+y\n" for n in range(8))
+    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
+        run_edit_context(EditRepo([]), diff=head + diff)
+
+
+def test_files_without_definitions_name_no_line(monkeypatch) -> None:
+    """Files the index reads no definitions from take none of the eight reads: by the
+    language it recorded for a file it holds, else by the path and the ingest's denylist.
+    A templated manifest, a YAML only its text marks as one, reads by its recorded
+    language."""
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
+
+    template = "deploy/c/templates/pod.yaml"
+    lang = detect_lang(template, b"apiVersion: v1\nkind: Pod\nname: {{ .Values.name }}\n")
+    assert is_lane(template, lang) and not is_lane(template, detect_lang(template, b""))
+    skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "deploy/values.yaml"]
+    skipped += ["vendor/lib/x.go", "web/app.min.js"]  # files the ingest's denylist refuses
+    read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
+    read += ["web/api.generated.ts"]  # refused only as generated: the ingest declares it
+    diff = "".join(_changed(p) for p in skipped + read)
+    out = run_edit_context(EditRepo([GET_IN_X], langs={template: lang}), diff=diff)
+    assert _read(out) == [f"{p}:3" for p in read]
+    # a path a `path:line` name cannot spell names no line at all
+    assert changed_line_names(_changed("Makefile")) == []
+    # nine docs hunks ahead of the code: the read still goes to the code's line
+    docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
+        f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
+    )
+    out = run_edit_context(EditRepo([GET_IN_X]), diff=docs + _changed("pkg/a/x.py"))
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:3"]
+    assert not out.names_not_read
+
+
+def test_a_source_file_whose_last_ingest_failed_is_read_by_its_path() -> None:
+    # a file over the size cap keeps its older definitions and records no language
+    out = run_edit_context(
+        EditRepo([GET_IN_X], errored=("web/big.ts", "docs/big.md")),
+        diff=_changed("web/big.ts") + _changed("docs/big.md"),
+    )
+    assert [t.name for t in out.edit_targets] == ["web/big.ts:3"]
+
+
+def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
+    entry = repo_config(path_prefixes=("src/",), exclude=("src/gen/**",))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)
+
+    diff = "".join(_changed(p) for p in ["utils/tool.py", "src/gen/api.py", "src/app.py"])
+    assert _read(run_edit_context(EditRepo([]), diff=diff)) == ["src/app.py:3"]
+    outside = _changed("utils/tool.py")
+    with pytest.raises(ValidationError, match="a path the repository entry leaves out"):
+        run_edit_context(EditRepo([]), diff=outside)
+
+
+def test_names_past_the_listed_bound_are_counted() -> None:
+    count = 8 + DIFF_NAMES_LISTED + 5
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
+    out = run_edit_context(
+        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+    )
+    assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
+    assert out.model_dump()["names_not_listed"] == 5

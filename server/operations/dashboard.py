@@ -176,7 +176,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.suites.submit_results",
             "memory.append_batch",
             "memory.bulk_set",
-            "memory.delete_version",
             "memory.export_evidence",
             "memory.import_evidence",
             "memory.keys",
