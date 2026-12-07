@@ -444,6 +444,20 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             )
         return 0
 
+    if getattr(args, "list", False) and getattr(args, "file", None):
+        # Listing reads only the local archive: it needs no token or namespace.
+        listed = Path(args.file).expanduser().resolve()
+        if not listed.is_file():
+            print(f"ERROR: file not found: {listed}", file=sys.stderr)
+            return 3
+        if listed.suffix.lower() != ".zip":
+            print(
+                "ERROR: --list, --title, --since, --until and --select require a .zip export.",
+                file=sys.stderr,
+            )
+            return 4
+        return _ingest_export_zip(args, listed, "")
+
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2

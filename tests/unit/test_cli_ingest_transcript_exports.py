@@ -580,6 +580,25 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     assert "\x1b" not in dry_lines[1]
 
 
+def test_listing_an_archive_needs_no_token_or_namespace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "export.zip"
+    _make_zip(src, _claude_export()[:1])
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+    )
+    for var in ("LOOM_API_KEY", "LOOM_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert shell._cmd_ingest_transcript(_args(src, list=True, token=None, namespace=None)) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 2
+    # Importing still asks for the token first.
+    assert shell._cmd_ingest_transcript(_args(src, select="1", token=None, namespace=None)) == 2
+    assert "--token is required" in capsys.readouterr().err
+
+
 def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:
     t0 = 1_739_200_000.000
     t2 = 1_739_200_000.001
