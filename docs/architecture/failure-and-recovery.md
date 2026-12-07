@@ -530,8 +530,9 @@ What it cannot take back:
   row names an original that is gone (and answers `kept`); the download then fails. Any
   write that names an existing original again shares this window.
 
-Concurrent writes: a text write (`knowledge.add`, `knowledge.upsert`) and the delete of a
-live document take no claim. Under the ClickHouse authority, a text write that lands on
+Concurrent writes: a text write (`knowledge.add`, `knowledge.upsert`) takes no claim, and
+the delete of a live document takes one only for its second look. Under the ClickHouse
+authority, a text write that lands on
 the same source during a restore can leave both versions' chunks searchable until the
 next write of that source; one that started before the restore stores its row under a
 lower version, so the restored row hides it: write it again. Under that authority a
