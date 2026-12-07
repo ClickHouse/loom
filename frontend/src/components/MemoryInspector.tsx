@@ -58,6 +58,7 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
 import { DiffView } from "./DiffView";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
@@ -1238,6 +1239,11 @@ export function MemoryInspector({
                         </Button>
                       </div>
                     </div>
+                  ) : detail.memory_type === "procedural" ? (
+                    <ProcedureValue
+                      value={detail.value}
+                      stored={<EncodedAwareValue raw={formatValue(detail.value)} />}
+                    />
                   ) : (
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
