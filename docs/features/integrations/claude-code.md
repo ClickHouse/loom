@@ -1938,10 +1938,11 @@ What it does not do:
   whole;
 - the factor is one and a half, whatever the machine and however the measured run was
   started: a run that takes longer than the timeout, such as one without the xdist
-  workers the measured run had, is cut by it, and a run stored at 401 to 600 s, whose
-  measured seconds are within the longest call, is said to need more than it; the 120 s
-  and the 600 s are Claude Code's defaults, and a host that sets another default or
-  another longest timeout gets a sentence computed against 120 s and 600 s all the same;
+  workers the measured run had, still outlives its call, and a run stored at 401 to
+  600 s, whose measured seconds are within the longest call, is said to need more than
+  it; the 120 s and the 600 s are Claude Code's defaults, and a host that sets another
+  default or another longest timeout gets a sentence computed against 120 s and 600 s all
+  the same;
 - the session's state holds eight test files, the one with the costliest whole run and
   the seven others run last: the runs of any other file are dropped;
 - a whole run started with xdist workers (`-n`) counts with the seconds it took, and the
