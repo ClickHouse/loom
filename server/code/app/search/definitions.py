@@ -66,6 +66,9 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # constant, a macro, an interface, a trait, an enum, a type alias, a module or a Prisma
 # model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
+# One template argument list with none nested in it. The C++ parser keeps the list in the
+# owner of a member defined outside its class (`Quota<T>::Quota`).
+_TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
 # that is a table of them.
@@ -159,8 +162,9 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
 def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The `(path, qualified name)` definitions among `symbols` that a bare name of a
     long report does not place: a class, a struct or a record (`_NOUN_KINDS`), and the
-    member function named after it (`Quota::Quota`, `Quota.Quota`), which the same word
-    reaches. That is the constructor in C++ and Java, and in every other language a
+    member function named after it (`Quota::Quota`, `Quota.Quota`, and `Quota<T>::Quota`
+    of a class template), which the same word reaches. That is the constructor in C++
+    and Java, and in every other language a
     method named after its type, a Go `func (l *Quota) Quota()` among them: no language
     is read. The kind is the symbol's: a chunk's `class_skeleton` is also that of a
     constant or a macro. A function that shares its file and its qualified name with a
@@ -175,8 +179,16 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
     return {
         (str(row["path"]), str(row["qualified_name"]))
         for row in symbols
-        if row["kind"] in _NOUN_KINDS or str(row["qualified_name"]) in constructors
+        if row["kind"] in _NOUN_KINDS or _untemplated(str(row["qualified_name"])) in constructors
     }
+
+
+def _untemplated(qualified_name: str) -> str:
+    """`qualified_name` without its template argument lists, nested ones included:
+    `DB::Quota<T>::Quota` is the constructor of `DB::Quota`."""
+    while (bare := _TEMPLATE_ARGS.sub("", qualified_name)) != qualified_name:
+        qualified_name = bare
+    return qualified_name
 
 
 def _chunked_function(function: str) -> tuple[str, ...]:

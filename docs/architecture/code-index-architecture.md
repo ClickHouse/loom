@@ -1079,7 +1079,7 @@ up reach for a changed class or module-level chunk (see Cost).
   class, a struct or a Java record that a `report` with a pasted block writes without an
   owner has no definition place (above), so a changed skeleton of one is served after
   the functions among the first 25 units, or where the table scores it in a file that
-  keeps the table's order (a FlatBuffers table). Another table serves either unit where
+  keeps the table's order (the table or struct of a FlatBuffers schema). Another table serves either unit where
   the fusion scored it. Through MCP, whose compact tool schema omits `kind_prior`, a
   deployment set to `functions_first` serves it at that place for a shorter question;
   the `cursor` of a continuation reaches it at its moved place on a later page.

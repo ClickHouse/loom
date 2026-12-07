@@ -1323,6 +1323,23 @@ def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constr
     ]
 
 
+def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
+    # the rows the C++ parser writes for `template <typename T> struct Quota` whose members
+    # are defined outside it: the owner of each keeps its template argument list
+    repo = _Defined(
+        ("src/Quota.h", "DB::Quota"),
+        ("src/Quota.cpp", "DB::Quota<T>::Quota"),
+        ("src/Quota.cpp", "DB::Quota<T>::limit"),
+        kinds={"DB::Quota": "struct"},
+    )
+    text = "A `Quota` is wrong in limit()."
+    assert _framed_leg(repo, text, long_report=True)[0] == ["DB::Quota<T>::limit"]  # type: ignore[arg-type]
+    assert sorted(_framed_leg(repo, text, long_report=False)[0]) == [  # type: ignore[arg-type]
+        "DB::Quota",
+        "DB::Quota<T>::Quota",
+    ]
+
+
 def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
     # the rows the Java parser writes for `record Point(int x, int y)` with a constructor
     repo = _Defined(
