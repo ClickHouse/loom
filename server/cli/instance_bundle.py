@@ -35,7 +35,7 @@ from uuid import UUID
 import anyio
 
 from server.cli._paths import write_private
-from server.identity.domain.instance_map import org_refusal
+from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
 VERSION = 1
@@ -305,7 +305,6 @@ def _shaped(m: dict[str, Any]) -> bool:
     namespaces are of its orgs, as every export writes them."""
     return (
         _names(m.get("orgs"))
-        and not any(map(org_refusal, m["orgs"]))
         and _by_org(m.get("namespaces"))
         and set(m["namespaces"]) == set(m["orgs"])
         and _by_org(m.get("content"))
@@ -357,6 +356,9 @@ class Bundle:
             raise BundleError(
                 f"the bundle's {MANIFEST} is not shaped as an export writes it: export it again"
             )
+        for org in manifest["orgs"]:  # which an erasure read takes as a parameter
+            if reason := org_refusal(org):
+                raise BundleError(f"the bundle's {MANIFEST} names {quoted(org)}: {reason}")
         if missing := sorted(SECTIONS - set(manifest["sections"])):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
         if other := sorted(set(manifest["sections"]) - SECTIONS):

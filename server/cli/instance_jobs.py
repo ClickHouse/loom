@@ -371,7 +371,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # map names finds the import from now on, and one requested since it was queued,
     # whose step may not have, ends it with no map. `instance.import` checked the map.
     rules = await in_thread(load_map, row["map_yaml"])
-    named = named_orgs(row["orgs"], rules)
+    named = await in_thread(named_orgs, row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
         return await _erased(erased, row["bundle_id"])

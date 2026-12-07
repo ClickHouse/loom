@@ -194,11 +194,12 @@ subjects: # "<org>/<subject>": rule
   acme/sa:ci-1a2b3c: drop
 ```
 
-An `orgs` entry naming an org no cell may hold, as for an export, is refused by name, by
-`loom instance import` and by `instance.import` (422). An org's name may hold `/`, so
-`instance.import` takes a key to name each of its prefixes up to a `/` as an org, and
-refuses (422) a key with a prefix no cell may hold and a map naming more than 10,000 orgs,
-counting those prefixes.
+An `orgs` entry naming an org no cell may hold, as for an export, and an entry holding a
+lone surrogate (a `\ud800` to `\udfff` escape) are refused by name, by `loom instance
+import` and by `instance.import` (422). An org's name may hold `/`, so `instance.import`
+takes a key to name each of its prefixes up to a `/` as an org, passing over an empty one,
+`-` and `*`, which name none. It refuses (422) a key with another prefix no cell may hold,
+and a map naming more than 10,000 orgs, counting those prefixes.
 
 - **Created namespaces.** A namespace is created under its own name, or the name the map
   gives it, owned by the source's owner under the mapped subject; where the map drops

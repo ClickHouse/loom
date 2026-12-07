@@ -212,17 +212,20 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         {**shaped, "sections": {**shaped["sections"], "bots": {"file": "bots.jsonl.gz"}}},
         {**shaped, "left_behind": {}},
         {**shaped, "left_behind": {**shaped["left_behind"], "rows": [{"kind": "memories"}]}},
-        # An org no cell may hold, which the transfer's erasure read takes as a parameter.
-        *(
-            {**shaped, "orgs": [org], "namespaces": {org: []}}
-            for org in ("\U0001f600" * 513, "\ud800", "b\x00c", "-")
-        ),
     ):
         (out / "manifest.json").write_text(json.dumps(broken))
         with pytest.raises(
             BundleError, match="^the bundle's manifest.json is not shaped as an export writes it"
         ):
             Bundle.open(out)
+    # An org no cell may hold, which the transfer's erasure read takes as a parameter, by name.
+    for org in ("\U0001f600" * 513, "\ud800", "b\x00c", "-"):
+        (out / "manifest.json").write_text(
+            json.dumps({**shaped, "orgs": [org], "namespaces": {org: []}})
+        )
+        with pytest.raises(BundleError) as refused:
+            Bundle.open(out)
+        assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         ({"version": 2}, "^the bundle is version 2; this build reads 1$"),
         ({"version": 2, "source": None}, "^the bundle is version 2;"),
@@ -996,14 +999,11 @@ def test_an_org_name_is_free_but_must_name_an_org() -> None:
         rules = {"orgs": {"acme": target}, "subjects": drop}
         p = _plan(rows, subjects={"x"}, targets={target: EMPTY}, rules=rules)
         assert p.problems == [], p.problems
-    # A target that names no org is refused by the map, by its entry; a bundle's org that
-    # names none, left unmapped, by the plan.
+    # A target that names no org is refused by the map, by its entry, as a bundle's org is
+    # when it opens.
     for target in ("*", "-"):
         with pytest.raises(MapError, match="^orgs.'acme': names an org no cell may hold"):
             parse_map({"orgs": {"acme": target}, "subjects": drop})
-    rules = {"subjects": {"-/x": "drop"}}
-    p = _plan([_ns("-", "team", "x")], subjects={"-": {"x"}}, targets={"-": EMPTY}, rules=rules)
-    assert any("names no org" in x for x in p.problems), p.problems
     # A source org's name may hold a `/` too: an earlier landing of it is still found.
     rows = [_ns("x/y", "team", "x")]
     landed = TargetOrg({"team": LANDED}, frozenset(), {("team", f"{SOURCE}/x/y/team"): AT})

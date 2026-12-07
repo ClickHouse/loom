@@ -49,7 +49,6 @@ from server.core.naming import (
     is_anonymous_user,
     is_reserved_name,
     is_sso_namespace_name,
-    named,
     slugify,
     validate_namespace_name,
 )
@@ -225,14 +224,6 @@ def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) 
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
     return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
-
-
-def _org_problem(org: str) -> str | None:
-    """Why nothing may land in target org `org`: it names no org (`naming.named`). An
-    org's name is otherwise free."""
-    if named(org, wildcard=True) is None:
-        return f"{org!r} names no org: map it to another target org"
-    return None
 
 
 def legacy_name(name: str, *, account: str = "") -> str:
@@ -732,9 +723,6 @@ def plan(
     emails: dict[str, str] = {}
     for org in sorted(selected):
         target_org = rules.orgs.get(org, org)
-        if bad := _org_problem(target_org):
-            p.problems.append(f"orgs.{org}: {bad}")
-            continue
         p.orgs[org] = target_org
         target = targets[target_org]
         # The names this import landed there and still holds; one someone registered since

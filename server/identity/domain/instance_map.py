@@ -3,11 +3,12 @@ parsed and checked with no target state, and the orgs it names. Pure."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core.cell import ORG_MAX_BYTES, named_org, org_name_refusal
+from server.core.cell import ORG_FREE, ORG_MAX_BYTES, named_org, org_name_refusal
 from server.core.errors import ValidationError
 
 NsAction = Literal["create", "merge", "skip"]
@@ -104,6 +105,16 @@ def _keyed(section: str, raw: Any) -> dict[str, Any]:
     return raw
 
 
+def _text(value: Any) -> bool:
+    """Whether `value` holds UTF-8 text only: a YAML escape may give a lone surrogate, which
+    no plan line, ledger row or response holds."""
+    try:
+        json.dumps(value, ensure_ascii=False, default=str, skipkeys=True).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def parse_map(raw: Any) -> MapFile:
     """The map file's YAML, parsed and checked (no target state needed)."""
     if raw is None:
@@ -114,6 +125,11 @@ def parse_map(raw: Any) -> MapFile:
     if unknown:
         # Quoted first: YAML keys may be numbers too, which do not sort with names.
         raise MapError(f"unknown map keys: {', '.join(sorted(map(quoted, unknown)))}")
+    for section in ("orgs", "namespaces", "subjects"):
+        entries = raw.get(section)
+        if isinstance(entries, dict) and not _text(entries):
+            key = next((k for k, v in entries.items() if not (_text(k) and _text(v))), "")
+            raise MapError(f"{section}.{quoted(key)}: holds a lone surrogate, which no name may")
     orgs = {} if raw.get("orgs") is None else raw["orgs"]
     if not isinstance(orgs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
@@ -173,20 +189,27 @@ def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
     the plan reads, which only lets an erasure in one of them hold the import at its
     queuing until it completes, end the import, or drop the bundle of one that began to
-    apply. A map naming an org no cell may hold (`org_refusal`), or more than
-    `MAP_ORGS_MAX` orgs, is refused: the set stays small, each name fits a query's field,
-    and no org a key may name goes unnamed."""
-    named = {*source_orgs, *rules.orgs, *rules.orgs.values()}  # `parse_map` checked these
+    apply. A prefix that names no tenant (`cell.ORG_FREE`), which no erasure is of, is
+    passed over; a key with a prefix no cell may hold otherwise (`org_refusal`), or a map
+    naming more than `MAP_ORGS_MAX` orgs, is refused: the set stays small, each name fits
+    a query's field, and no org a key may name goes unnamed. It reads up to every
+    character of the map: callers run it off the event loop."""
+    # Checked where they were read: the bundle's orgs when it opened, the map's by `parse_map`.
+    named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
     for section, keys in (("namespaces", rules.namespaces), ("subjects", rules.subjects)):
         for key in keys:
             i = key.find("/")
             while i >= 0 and len(named) <= MAP_ORGS_MAX:
-                at = f"{section}.{quoted(key)}"
                 if i > ORG_MAX_BYTES:  # as many bytes at least: no longer prefix fits
-                    raise MapError(f"{at}: names an org longer than {ORG_MAX_BYTES} bytes")
-                if reason := org_refusal(key[:i]):
-                    raise MapError(f"{at}: names an org no cell may hold: {reason}")
-                named.add(key[:i])
+                    raise MapError(
+                        f"{section}.{quoted(key)}: names an org longer than {ORG_MAX_BYTES} bytes"
+                    )
+                if (prefix := key[:i]) not in ORG_FREE:
+                    if reason := org_refusal(prefix):
+                        raise MapError(
+                            f"{section}.{quoted(key)}: names an org no cell may hold: {reason}"
+                        )
+                    named.add(prefix)
                 i = key.find("/", i + 1)
     if len(named) > MAP_ORGS_MAX:
         raise MapError(f"the map names more than {MAP_ORGS_MAX} orgs, counting each key's prefixes")

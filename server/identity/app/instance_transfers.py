@@ -164,7 +164,7 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
-    named = named_orgs(bundle["orgs"], rules)
+    named = await asyncio.to_thread(named_orgs, bundle["orgs"], rules)
     # The worker ends an import an erasure of these was requested for since it was queued,
     # counting the clock margin before it, and one not completed may yet find the import by
     # the org index and blank it: both are waited out.

@@ -751,19 +751,22 @@ async def _imported(
 async def test_a_map_is_parsed_off_the_event_loop(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A map runs to 1,000,000 characters, which PyYAML parses for about a second: the
-    handler that queues the import and the worker that runs it parse it in a thread."""
-    parsed_in: list[threading.Thread] = []
-    real = h.load_map
+    """A map runs to 1,000,000 characters, which PyYAML parses for about a second and
+    whose keys' prefixes take a third of one to name: the handler that queues the import
+    and the worker that runs it do both in a thread."""
+    ran_in: dict[str, list[threading.Thread]] = {"load_map": [], "named_orgs": []}
+    for name in ran_in:
+        real = getattr(h, name)
 
-    def load_map(text: str) -> Any:
-        parsed_in.append(threading.current_thread())
-        return real(text)
+        def traced(*args: Any, _real: Any = real, _name: str = name) -> Any:
+            ran_in[_name].append(threading.current_thread())
+            return _real(*args)
 
-    monkeypatch.setattr(h, "load_map", load_map)
-    monkeypatch.setattr(instance_jobs, "load_map", load_map)
+        monkeypatch.setattr(h, name, traced)
+        monkeypatch.setattr(instance_jobs, name, traced)
     assert (await _imported(ledger, monkeypatch, tmp_path, _planned([])))["status"] == "done"
-    assert len(parsed_in) == 2 and threading.main_thread() not in parsed_in
+    for threads in ran_in.values():
+        assert len(threads) == 2 and threading.main_thread() not in threads
 
 
 async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
@@ -877,11 +880,17 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
             "subjects.'acme/erin@ example.com'",
             "erin@",
         ),
-        # A lone surrogate, from YAML's \u escape, shown as its escape: no response holds it.
+        # A lone surrogate, from YAML's \u escape, in a key or a value: refused by the entry,
+        # shown as its escape, as no plan line or response holds it.
         (
-            'subjects:\n  "acme/frank@example.com\\ud800": 1',
-            "subjects.'acme/frank@example.com\\ud800': expected a target subject",
+            'subjects:\n  "acme/frank@example.com\\ud800": keep',
+            "subjects.'acme/frank@example.com\\ud800': holds a lone surrogate",
             "frank@",
+        ),
+        (
+            'subjects:\n  acme/hal@example.com: "x\\ud800"',
+            "subjects.'acme/hal@example.com': holds a lone surrogate",
+            "hal@",
         ),
         (
             'orgs:\n  gina@example.com: "-"',
@@ -898,7 +907,8 @@ def test_a_map_refusal_names_its_key_to_the_admin_and_not_to_the_request_log(
     subject reaches, keeps every quoted span out, so it never holds the key."""
     with pytest.raises(MapError) as refused:
         load_map(text)
-    assert shown in str(refused.value) and str(refused.value).encode()
+    assert shown in str(refused.value)
+    str(refused.value).encode()  # no lone surrogate: a response encodes the message
     _, logged = bounded_error(refused.value)
     assert kept_out not in logged and logged
 
@@ -982,15 +992,20 @@ def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
         ({"subjects": {wide + "/bob": "keep"}}, "subjects.'\U0001f600"),
         ({"orgs": {wide: "a"}}, "orgs.'\U0001f600"),
         ({"orgs": {"a": wide}}, "orgs.'a'"),
-        ({"orgs": {"a": "\ud800"}}, "orgs.'a'"),
         ({"orgs": {"a": "b\x00c"}}, "orgs.'a'"),
         ({"orgs": {"-": "a"}}, "orgs.'-'"),
-        ({"subjects": {"/bob": "keep"}}, "subjects.'/bob'"),
+        ({"subjects": {"b\x00c/bob": "keep"}}, "subjects.'b\x00c/bob'"),
     ):
         with pytest.raises(ValidationError, match="': names an org no cell may hold: ") as refused:
             named_orgs(["a"], parse_map(rules))
         assert str(refused.value).startswith(entry)
     assert named_orgs(["a"], parse_map({"orgs": {"a": "\U0001f600" * 512}}))[0] == "a"
+    # A prefix that names no tenant, which no erasure is of, is passed over: an org whose
+    # name starts with `/` takes entries.
+    with pytest.raises(ValidationError, match="^orgs.'a': holds a lone surrogate"):
+        parse_map({"orgs": {"a": "\ud800"}})
+    rules = parse_map({"namespaces": {"/acme/notes": "skip"}, "subjects": {"-/bob": "drop"}})
+    assert named_orgs(["/acme"], rules) == ["/acme"]
 
 
 @pytest.mark.parametrize("orgs", ["false", "no", "0", "''", "[]"])
