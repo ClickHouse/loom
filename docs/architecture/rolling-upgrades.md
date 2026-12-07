@@ -1978,10 +1978,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once it is older than
      `orphan_vector_reconcile_grace_seconds` (600), since a younger one may be a write
      between its memory insert and its embedding insert. So while the worker runs on N,
-     a row one of these ops stored through an N-1 replica cannot be searched until it
-     is older than the grace, where N-1's worker embeds it within a pass (5 to 30
-     seconds). This ends when no N-1 replica serves. While N-1 runs the worker (rule 6)
-     it embeds such a row within a pass and also stubs a write in flight, which can
+     a row `memory.copy_to` or `memory.cross_promote` stored through an N-1 replica
+     cannot be searched until it is older than the grace, where N-1's worker embeds it
+     within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
+     so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
+     found only by the full scan (every
+     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
+     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
+     stubs a write in flight, which can
      replace that write's vector and conflict mark. A copy rule's run is served by N
      alone (rule 92) and queues its stub. No stored shape differs, so a rollback leaves
      nothing behind. No gate holds the rollout, and the mixed-version gate does not
