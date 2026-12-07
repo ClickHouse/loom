@@ -302,6 +302,20 @@ describe("boot order", () => {
     expect(grantsRead(read, "gone")).toBe(false);
   });
 
+  it("names a repository's roles in its own words", async () => {
+    bootWith(
+      [
+        { ...member("code-x", "admin"), kind: "code" },
+        { ...member("code-app", "viewer"), kind: "code" },
+      ],
+      { "code-x": { role: "admin", by: "ann" }, "code-app": { role: "viewer", by: "bob" } },
+      // Approved, and approved at a lower role.
+      ["code-x::admin", "code-app::admin"],
+    );
+    expect(await screen.findByText("ann approved your maintainer request on code-x")).toBeInTheDocument();
+    expect(await screen.findByText("bob gave you reader on code-app")).toBeInTheDocument();
+  });
+
   it("keeps the waiting list when the membership read fails", async () => {
     const read = bootWith(500, {}, ["lab::writer"]);
     await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));

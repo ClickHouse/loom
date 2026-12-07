@@ -46,6 +46,7 @@ const row = () => screen.getByRole("button", { name: "alpha" }).closest<HTMLElem
 
 beforeEach(() => {
   invalidateShared();
+  delete browse[0].requires_approval;
   listMine.mockReset();
   // A reply queued by a test that stopped early must not answer the next one.
   joinNamespace.mockReset();
@@ -167,17 +168,30 @@ describe("Namespaces in your org: a join beside a request names the request on f
     );
   });
 
-  it("tells a caller whose access is the token's claim alone that a request leaves them none", async () => {
-    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
-    const user = userEvent.setup();
-    render(<Browse />);
-    await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
-    await user.click(await screen.findByRole("radio", { name: "Writer" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Until then you have no access.");
-    // A claim is no grant: on a namespace that takes viewers at once, so does this one.
-    await user.click(screen.getByRole("radio", { name: "Viewer" }));
-    expect(screen.getByRole("button", { name: "Join as viewer" })).toBeInTheDocument();
-  });
+  it.each([
+    [false, "Join as viewer"],
+    [true, "Request viewer"],
+  ])(
+    "tells a caller whose access is the token's claim alone that a grant caps it (approval: %s)",
+    async (requires, viewerButton) => {
+      browse[0].requires_approval = requires;
+      listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
+      const caps = "Your access here comes from your token, and a grant here caps it";
+      // A claim is no grant: whatever role is picked, the row a join writes caps the claim.
+      for (const [radio, button] of [
+        ["Writer", "Request writer"],
+        ["Viewer", viewerButton],
+      ]) {
+        await user.click(await screen.findByRole("radio", { name: radio }));
+        expect(screen.getByRole("dialog")).toHaveTextContent(caps);
+        expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
+      }
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("You keep your current access meanwhile.");
+    },
+  );
 
   it("names the request on file when a typed name's join changes nothing", async () => {
     listMine.mockResolvedValue([]);

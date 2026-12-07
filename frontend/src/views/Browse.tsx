@@ -1060,7 +1060,10 @@ function JoinDialog({
           text={
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
-              approved. {meanwhile(currentRole)}
+              approved.{" "}
+              {keepsAccess
+                ? "You keep your current access meanwhile."
+                : "The request itself gives no access until an admin approves it."}
             </>
           }
         />
@@ -1073,6 +1076,14 @@ function JoinDialog({
           text="This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed."
         />
       )}
+      {currentRole === "jwt" && (
+        <Alert
+          className="mt-3"
+          state="warning"
+          size="small"
+          text="Your access here comes from your token, and a grant here caps it: joining caps it at the role you join, and a request leaves you no access until an admin approves it, or at all if they reject it."
+        />
+      )}
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={onCancel}>
           Cancel
@@ -1083,15 +1094,6 @@ function JoinDialog({
       </ModalFooter>
     </Modal>
   );
-}
-
-/** What a caller can read while a request waits. */
-function meanwhile(currentRole: string | undefined): string {
-  if (currentRole === "viewer" || currentRole === "writer") return "You keep your current access meanwhile.";
-  // A token's claim on a namespace it names is capped by the request's row, which holds no role.
-  if (currentRole === "jwt") return "Until then you have no access.";
-  // A wildcard claim is capped by no row, so only the request is said to give nothing.
-  return "The request itself gives no access until an admin approves it.";
 }
 
 // Inline card that appears when no public row is named what the search holds: the caller
