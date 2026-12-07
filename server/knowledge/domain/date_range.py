@@ -12,7 +12,9 @@ from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.errors import DateRangeEmptyError
 
 # The first and last second a DateTime column holds. A bound outside them is moved to
-# the nearer one: it then keeps every row, or none, as the bound it stands for does.
+# the nearer one, which keeps the rows the bound keeps. An `until` before the first is
+# the exception: a document may be dated that second and the bound is inclusive, so
+# that range is `_NOTHING`.
 _FIRST = datetime(1970, 1, 1)
 _LAST = datetime(2106, 2, 7, 6, 28, 15)
 
@@ -32,13 +34,23 @@ class DateRange:
         return (self.since is None or at >= self.since) and (self.until is None or at <= self.until)
 
 
+# No date is at or after the last second and at or before the first.
+_NOTHING = DateRange(_LAST, _FIRST)
+
+
+def _utc(at: datetime) -> datetime:
+    """`at` as naive UTC; the nearer end of `datetime`'s own range when the offset
+    carries the time past it."""
+    try:
+        return to_naive_utc(at)
+    except OverflowError:
+        return datetime.max if at.year > 1 else datetime.min
+
+
 def _bound(at: datetime, *, up: bool) -> datetime:
     """`at` as naive UTC on a whole second of the column: a lower bound rounds up and
     an upper bound down, so a fraction of a second never admits a row outside it."""
-    try:
-        naive = to_naive_utc(at)
-    except OverflowError:  # an offset that carries the time past `datetime`'s own range
-        return _LAST if at.year > 1 else _FIRST
+    naive = _utc(at)
     if naive < _FIRST:
         return _FIRST
     if naive >= _LAST:
@@ -48,14 +60,17 @@ def _bound(at: datetime, *, up: bool) -> datetime:
 
 
 def date_range(since: datetime | None, until: datetime | None) -> DateRange | None:
-    """The range a request's `since` and `until` name; None when it names neither.
-    `DateRangeEmptyError` when `until` is earlier than `since`."""
+    """The range a request's `since` and `until` name; None when it names neither, and
+    one that holds no date when `until` is before the first second a document's date
+    can hold. `DateRangeEmptyError` when `until` is earlier than `since`."""
     if since is None and until is None:
         return None
     if since is not None and until is not None and until < since:
         raise DateRangeEmptyError(
             "until is earlier than since, so no document is inside the range: swap them"
         )
+    if until is not None and _utc(until) < _FIRST:
+        return _NOTHING
     return DateRange(
         None if since is None else _bound(since, up=True),
         None if until is None else _bound(until, up=False),

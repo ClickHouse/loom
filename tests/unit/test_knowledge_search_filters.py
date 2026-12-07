@@ -7,15 +7,22 @@ read.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
 from server.core.errors import DateRangeEmptyError
-from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeSearchInput
-from server.knowledge.app import knowledge_search
+from server.knowledge.api.models_knowledge import (
+    KnowledgeListInput,
+    KnowledgeSearchInput,
+    _SearchHit,
+)
+from server.knowledge.app import knowledge_search, source_search
 from server.knowledge.app.search import (
     HybridSearchQuery,
     _common_where,
@@ -25,6 +32,7 @@ from server.knowledge.app.search import (
 )
 from server.knowledge.domain.date_range import DateRange, date_range
 from server.knowledge.store import source_candidates
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -35,6 +43,8 @@ UNTIL = datetime(2024, 3, 31, 12, 0, 0)
 RANGE = DateRange(SINCE, UNTIL)
 # Loom wrote this chunk long before any `since_seconds` window a test asks for.
 LONG_AGO = "2021-06-01 00:00:00"
+MIRROR = "acl-" + "1" * 24  # the namespace that holds a mirrored source's copies
+SID = "11111111-1111-4111-8111-111111111111"
 
 
 def _chunk(
@@ -173,10 +183,13 @@ class _Recorder:
         return []
 
 
-def test_the_filters_reach_every_leg_and_the_mirrored_pass() -> None:
-    """The vector, lexical and exact-key statements of the ordinary pass and of the
-    mirrored pass each carry the two date terms and the every-tag term: fails when one
-    statement lacks a term, so that leg would rank documents outside the filter."""
+async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The vector, lexical and exact-key statements of the ordinary pass, and the three
+    the pass over a mirrored source's copies opens, each carry the two date terms and
+    the every-tag term: fails when one statement lacks a term, so that leg would rank
+    documents outside the filter."""
     q = _q(
         tags=["billing", "open"],
         tags_every=True,
@@ -187,15 +200,40 @@ def test_the_filters_reach_every_leg_and_the_mirrored_pass() -> None:
         keys=["deploys"],
     )
     ch = _Recorder()
-    for leg in (hybrid_search, lexical_search, keys_search):
-        asyncio.run(leg(q, ch=ch))
-    where, params = _common_where(q)
-    params.update(toks=q.tokens, keys=q.keys)
+    for search in (hybrid_search, lexical_search, keys_search):
+        await search(q, ch=ch)
+
+    opened: list[tuple[str, dict[str, Any]]] = []
+
+    @asynccontextmanager
+    async def candidates(sql: str, params: dict[str, Any]) -> Any:
+        opened.append((sql, params))
+
+        async def rows() -> Any:
+            for row in ():
+                yield row
+
+        yield rows()
+
+    monkeypatch.setattr(source_search.store, "candidates", candidates)
+    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    plan: Any = SimpleNamespace(
+        org="o",
+        discovery_sources={(MIRROR, SID): "ns"},
+        discovery_reader=None,
+        failed=False,
+        unread=False,
+        check=AsyncMock(return_value=[]),
+    )
     legs: tuple[source_candidates.Leg, ...] = ("semantic", "lexical", "keys")
-    mirrored = [
-        source_candidates.statement(where, params, leg=leg, access_keys=["k"]) for leg in legs
-    ]
-    statements = [*ch.statements, *mirrored]
+    for leg in legs:
+        assert await source_search.collect_leg(plan, q, leg, limit=5) == []
+    assert not plan.failed
+    # One statement a leg, each over the namespace that holds the copies.
+    assert len({sql for sql, _bound in opened}) == 3
+    assert all(bound["nss"] == [MIRROR] for _sql, bound in opened)
+
+    statements = [*ch.statements, *opened]
     assert len(statements) == 6
     for sql, bound in statements:
         assert "dated_at >= {dated_since:DateTime}" in sql
@@ -228,6 +266,40 @@ def test_the_request_bounds_become_whole_utc_seconds() -> None:
     assert far == DateRange(datetime(1970, 1, 1), datetime(2106, 2, 7, 6, 28, 15))
 
 
+def test_an_until_before_the_first_second_holds_no_document() -> None:
+    """The first second a document's date can hold is a date sources report, and
+    `until` is inclusive: a range that ends before that second keeps no document, the
+    one dated exactly then included. Fails when such an `until` is moved to that second."""
+    first = datetime(1970, 1, 1, tzinfo=UTC)
+    later = datetime(2024, 3, 10, tzinfo=UTC)
+    before = (
+        datetime(1960, 1, 1, tzinfo=UTC),
+        first - timedelta(microseconds=1),
+        # An offset that carries the time before the first one Python holds.
+        datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=2))),
+    )
+    for until in before:
+        for since in (None, until):
+            got = date_range(since, until)
+            assert got is not None and got.since is not None and got.until is not None
+            # The statement binds both, and no date is at or after the one and at or
+            # before the other.
+            assert got.since > got.until
+            assert not got.holds(first) and not got.holds(later)
+    at_first = date_range(None, first)
+    assert at_first is not None and at_first.holds(first) and not at_first.holds(later)
+
+
+@needs_clickhouse
+def test_a_search_until_before_the_first_second_finds_no_document() -> None:
+    """The statement run with that range returns nothing, the document its source dates
+    at the first second included; `until` at that second returns it."""
+    first = datetime(1970, 1, 1, tzinfo=UTC)
+    chunk = _chunk("first-second", source_date=first.isoformat())
+    assert _found(_q(dated=date_range(None, datetime(1960, 1, 1, tzinfo=UTC))), chunk) == set()
+    assert _found(_q(dated=date_range(None, first)), chunk) == {"first-second"}
+
+
 def test_until_earlier_than_since_is_refused_and_an_instant_is_a_range() -> None:
     at = datetime(2024, 3, 1, tzinfo=UTC)
     with pytest.raises(DateRangeEmptyError) as refused:
@@ -248,7 +320,22 @@ def test_a_bound_without_an_offset_is_refused(model: Any, field: str) -> None:
     )
 
 
-def test_each_filter_marks_the_search_as_filtered() -> None:
-    """An empty answer to a search narrowed by date or by every tag is no gap: fails
-    when a filter is missing from the hard filters and its misses are recorded."""
-    assert {"since", "until", "tags_every"} <= set(knowledge_search._HARD_FILTERS)
+def test_each_filter_marks_the_search_as_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search narrowed by date or by every tag that finds nothing close is no gap, and
+    the every-tag switch with no tag narrows nothing, so its miss is one: fails when a
+    filter's miss is recorded, or the bare switch hides a miss."""
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    at = datetime(2024, 3, 1, tzinfo=UTC)
+    far = _SearchHit(
+        source_uri="doc", chunk_idx=0, content="", tags=[], distance=1.5, similarity=-0.5
+    )
+
+    def missed(**fields: Any) -> bool:
+        input = KnowledgeSearchInput(org="o", namespace="ns", query="deploy window", **fields)
+        return knowledge_search._missed(input, [far], skipped=False, dropped=False)
+
+    assert missed()
+    assert not missed(since=at)
+    assert not missed(until=at)
+    assert not missed(tags=["billing", "open"], tags_every=True)
+    assert missed(tags_every=True)

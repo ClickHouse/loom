@@ -79,6 +79,39 @@ def test_list_keeps_the_documents_dated_inside_the_range() -> None:
     assert len(unbounded) == 7
 
 
+@needs_clickhouse
+def test_the_column_reads_a_source_date_without_an_offset_as_utc() -> None:
+    """A `metadata` written whole may hold a text the `source_modified_at` field
+    refuses. The column dates the document by a time or a day without an offset, read
+    as UTC, although a read serves no source date for it; a text that is no time, or a
+    time from 2100 on, leaves the write time. Fails when the column reads such a text
+    another way than the feature page says."""
+    old, inside = "2021-06-01 00:00:00", "2024-03-10 00:00:00"
+    no_offset = {"time-without-offset": "2024-03-10T00:00:00", "day-alone": "2024-03-10"}
+    setup = [
+        "SET enable_quantized_codec = 1",
+        ddl("documents"),
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        *(_doc(uri, source_date=text, written=old) for uri, text in no_offset.items()),
+        _doc("no-time-written-inside", source_date="yesterday", written=inside),
+        _doc("no-time-written-outside", source_date="yesterday", written=old),
+        _doc("past-2100-written-inside", source_date="2150-01-01T00:00:00+00:00", written=inside),
+    ]
+    rows = asyncio.run(
+        documents_repo.list_with_chunk_counts(
+            "o", ["ns"], dated=DateRange(SINCE, UNTIL), ch=LocalCH(*setup)
+        )
+    )
+    assert {r["source_uri"] for r in rows} == {
+        *no_offset,
+        "no-time-written-inside",
+        "past-2100-written-inside",
+    }
+    for text in no_offset.values():
+        assert source_fields.served(None, text) == (None, None)
+
+
 @pytest.fixture
 def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
     """A plan over one mirrored source of `team`, and `add(uri, dated_at)` to put a copy
@@ -170,12 +203,12 @@ async def test_list_filters_by_date_under_a_mirror(mirror: tuple[Any, Any]) -> N
 
 def test_a_head_row_is_dated_as_the_column_dates_a_document() -> None:
     """Under the Postgres authority a mirrored copy's date comes from its head: the
-    stored source date, or the write time when the head holds none or a text that is no
-    such time. Fails when a head without a source date gets no date, which would drop
-    every such copy from a dated list."""
+    stored source date, or the write time when the head holds none, a text that is no
+    time or a time from 2100 on. Fails when a head without a source date gets no date,
+    which would drop every such copy from a dated list."""
     written = datetime(2025, 1, 1, 8, 0, tzinfo=UTC)
     dated = source_access._dated({"ingested_at": written}, "2024-03-01T12:00:00+00:00")
     assert dated["dated_at"] == SINCE.replace(tzinfo=UTC)
-    for absent in (None, "", "yesterday", "2024-03-01T12:00:00", "2150-01-01T00:00:00+00:00"):
+    for absent in (None, "", "yesterday", "2150-01-01T00:00:00+00:00"):
         assert source_access._dated({"ingested_at": written}, absent)["dated_at"] == written
     assert "dated_at" not in source_access._dated({}, "2024-03-01T12:00:00+00:00")

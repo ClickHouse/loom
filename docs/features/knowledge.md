@@ -1493,6 +1493,13 @@ therefore filtered whole: an undated document is inside the range when it was wr
 inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
 that sends it with `since` or `until` applies both.
 
+The date compared is not always the `source_modified_at` a read answers. A write that
+names `source_modified_at` only inside `metadata` is not checked, and `dated_at` also
+reads a time or a day there that has no offset (`2024-03-01T12:00:00`, `2024-03-01`), as
+UTC. That document is filtered by that date, while `knowledge.get` and `knowledge.list`
+answer its `source_modified_at` as `null`. Send the date in the `source_modified_at`
+field, which refuses a time without an offset.
+
 The range and `tags_every` are terms of the statements that select candidates, in every
 leg and in the pass over a [mirrored source's](#who-reads-a-sources-copies) copies, so a
 filtered search fills its page from the documents inside the filter. They read no

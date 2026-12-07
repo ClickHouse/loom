@@ -347,9 +347,9 @@ async def _attempt(
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.
+# `tags_every` is not one: it narrows only a search that names `tags`.
 _HARD_FILTERS = (
     "tags",
-    "tags_every",
     "since_seconds",
     "since",
     "until",

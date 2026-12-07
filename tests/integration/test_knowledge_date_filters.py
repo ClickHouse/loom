@@ -133,7 +133,8 @@ async def test_search_and_list_keep_the_documents_dated_inside_the_range(
         # `since_seconds` reads the write time and `since` the document's date: both apply.
         assert _uris(await _search(c, org, top_k=20, since_seconds=3600, **bounds)) == inside
         assert await _search(c, org, top_k=20, since_seconds=3600, since=AFTER, until=AFTER) != []
-        assert await _search(c, org, since_seconds=3600, since="2031-01-01T00:00:00Z") == []
+        tomorrow = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        assert await _search(c, org, since_seconds=3600, since=tomorrow) == []
 
         # A range that holds no document answers an empty page.
         empty = {"since": "2022-01-01T00:00:00Z", "until": "2022-12-31T00:00:00Z"}
