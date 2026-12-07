@@ -1346,6 +1346,7 @@ def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
             "template <typename T> struct Quota { Quota(); int limit(); };\n"
             "template <typename T> Quota<T>::Quota() {}\n"
             "template <typename T> int Quota<T>::limit() { return 1; }\n"
+            "template <typename T> struct Quota<std::vector<T>> { Quota(); };\n"
             "template <typename T> Quota<std::vector<T>>::Quota() {}\n"
             "}\n"
         }
@@ -1393,7 +1394,11 @@ def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> 
         "pkg.Quota::Quota",
     ]
     # an enum in a namespace of its name has the constructor's spelling and is no function
-    enum = _cpp({"src/Quota.h": "struct Quota {};\nnamespace Quota { enum Quota { Hard }; }\n"})
+    enum = _cpp(
+        {
+            "src/Quota.h": "namespace DB { struct Quota {}; }\nnamespace Quota { enum Quota { Hard }; }\n"
+        }
+    )
     assert _framed_leg(enum, "A `Quota` is wrong.", long_report=True)[0] == ["Quota::Quota"]  # type: ignore[arg-type]
 
 

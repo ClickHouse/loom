@@ -66,9 +66,9 @@ _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
 # constant, a macro, an interface, a trait, an enum, a type alias, a module or a Prisma
 # model, are placed like any definition.
 _NOUN_KINDS = frozenset({"class", "struct", "record"})
-# One template argument list with none nested in it. The C++ parser keeps the list in the
-# owner of a member defined outside its class (`Quota<T>::Quota`), and in the name of a
-# class nested in a specialisation (`Outer<int>::Inner`).
+# One template argument list with none nested in it. The C++ parser keeps the list in
+# the owner of a member defined outside its class (`Quota<T>::Quota`), and in the name
+# of a class nested in a specialisation (`Outer<int>::Inner`).
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 # Literals read from one query, and the chunks one read returns for each. A literal
 # with that many chunks is held by more definitions than say where, or by one function
@@ -187,10 +187,10 @@ def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
 def _spellings(qualified_name: str) -> list[str]:
     """`qualified_name` as a member defined outside it can spell its owner: whole, and
     without its leading namespaces, which a C++ file that opens them with `using
-    namespace` leaves out (`Quota::Quota` of `DB::Quota`). A qualified name does not tell
-    that spelling from any other function whose owner is the type's name alone, a Python
-    function named after its top-level module (`Quota` of `Quota.py`) among them, which
-    is dropped where a type of the name is indexed."""
+    namespace` leaves out (`Quota::Quota` of `DB::Quota`). A qualified name does not
+    tell that spelling from any other function whose owner is the type's name alone, a
+    Python function named after its top-level module (`Quota` of `Quota.py`) among
+    them, which is dropped where a type of the name is indexed."""
     parts = qualified_name.split("::")
     return ["::".join(parts[at:]) for at in range(len(parts))]
 
