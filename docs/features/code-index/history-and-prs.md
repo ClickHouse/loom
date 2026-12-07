@@ -171,13 +171,15 @@ the PRs of its files (every file that defines a name), newest first; a `numbers`
 answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it. A PR
-touched the span when the tracker record's diff names the function; without that record,
-only when a review comment falls inside the span. A title or description that names the
-function is not evidence: text about its class, another class's member of the same name or a
-quoted error message names it too. Its `regression_prs` names up to three PRs behind the
-summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole window
-whatever `limit` serves. Each carries its title as the one-line cause, its merge date and
-`kinds` (`fix`, `revert`, `caused_issue` with the issue numbers). A fix says `fix_by`:
+names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's
+diff names it, or, without that record, when a review comment falls inside the span. Here a
+title or description that holds the function's name does not name it: text about its class,
+another class's member of the same name or a quoted error message holds it too. So with no
+tracker bound, a fix whose title names the function counts as a fix of its file (`fix_prs`),
+which makes no regression gap in a review brief. Its `regression_prs` names up to three PRs
+behind the summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole
+window whatever `limit` serves. Each carries its title as the one-line cause, its merge date
+and `kinds` (`fix`, `revert`, `caused_issue` with the issue numbers). A fix says `fix_by`:
 `title` when its title says fix, crash, regression and the like, or `linked_issue` when it
 is counted only for closing an issue, which a feature or performance PR does too. A PR
 behind more of the counts comes first, then every entry before a `linked_issue` fix, then a

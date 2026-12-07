@@ -163,7 +163,8 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert summary["caused_issues"] == [100] and summary["authors"] == ["a", "b", "c"]
     assert summary["note"].startswith(
         "3 PRs touched this function in the 60-PR window (2026-06-01 → 2026-09-01); "
-        "2 name the function outright (1 fix); 1 were fixes; 1 revert"
+        "2 name the function in its diff or a review comment inside it (1 fix); 1 were fixes; "
+        "1 revert"
     )
     assert "2 open issues name it today" in summary["note"]
 
@@ -643,4 +644,20 @@ def test_without_tracker_rows_only_a_review_comment_names_the_function() -> None
     assert by == {21433: "unknown", 14050: "unknown", 900: "named"}
     summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=False)
     assert summary["named_fix_prs"] == 1
+    assert "1 names the function in a review comment inside it (1 fix)" in summary["note"]
     assert [e["pr_number"] for e in _evidence(rows)] == [900]
+    # with no tracker bound, fix titles alone are fixes of the file, which decide nothing
+    from server.code.app.index.review_brief import history_verdict
+
+    titles_only = sh.build_rows(
+        prs[:2],
+        issue_facts={},
+        comments=[],
+        span=(1200, 1400),
+        tracker_facts={},
+        tracker_edges=[],
+        frames=["Exception"],
+        qa_ok=False,
+    )
+    row = sh.summarize(titles_only, window_prs=10, open_issues=0, qa_ok=False)
+    assert history_verdict([{**row, "verdict": "history"}]) == "file_fixes"

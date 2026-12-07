@@ -1047,12 +1047,11 @@ def settings_verdict(rows: list[dict[str, Any]]) -> str:
 
 
 def history_verdict(rows: list[dict[str, Any]]) -> str:
-    """`regressions` only on function-level evidence — a fix PR that NAMES
-    the function (title, body or a review comment in its span; QA's diff
-    match when bound), a revert, or an issue traced back to a PR touching
-    it. A fix that merely touched the file is `file_fixes`: on a hot file
-    nearly every window holds one, so it decides nothing. `clean` when the
-    window holds neither."""
+    """`regressions` only on function-level evidence — a fix PR that NAMES the function
+    (QA's diff match when bound, else a review comment in its span), a revert, or an issue
+    traced back to a PR touching it. A fix that merely touched the file, its title naming
+    the function or not, is `file_fixes`: on a hot file nearly every window holds one, so it
+    decides nothing. `clean` when the window holds neither."""
     if not rows:
         return "no_symbols"
     if any(

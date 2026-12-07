@@ -4,10 +4,10 @@ from loom's merged-PR record (files, linked issues, reverts, inline review comme
 (whether the diff names the symbol, test presence, CI result, first release, what the PR
 caused) and the open issues that name the symbol today.
 
-The loom record is file-level: a PR that touched the file is a PR that
-MAY have touched the function. The QA diff text settles it per PR
-(`touches_symbol` true / false); without QA it stays `unknown`. Every
-count is a floor, and the summary says so.
+The loom record is file-level: a PR that touched the file is a PR that MAY have touched the
+function. The QA diff text settles it per PR (`touches_symbol` true / false); without QA it
+stays `unknown`, or `named` when a review comment falls inside the span. Every count is a
+floor, and the summary says so.
 """
 
 from __future__ import annotations
@@ -222,7 +222,8 @@ def summarize(
         )
     if named:
         parts.append(
-            f"{len(named)} name{'' if len(named) != 1 else 's'} the function outright"
+            f"{len(named)} name{'' if len(named) != 1 else 's'} the function in"
+            f" {'its diff or ' if qa_ok else ''}a review comment inside it"
             f" ({len(named_fixes)} fix{'es' if len(named_fixes) != 1 else ''})"
         )
     if fixes:
