@@ -312,11 +312,12 @@ got it. The whole link is a fragment, which a browser never sends to a server or
 Referer. Namespaces in your org moves it out of the address into the tab's session
 storage, where it waits until the person accepts it or closes the card, or the server
 refuses it; where the browser refuses that storage, the page holds it until it reloads. It
-is kept for the person signed in when the page took it, and shown to no one else: a page
-signed in to that org as anyone else drops it unread, so however that person left the
-tab, the next account signed in there is never offered it. A link taken while signed in
-to another org waits for the sign-in to the org it names, which it asks for; that sign-in
-becomes the person it is kept for, and a page in any third org shows nothing.
+is kept for one person and shown to no one else: the one signed in when the page took it
+or, for a link taken while signed in to another org, the first account signed in to the
+org it names (the page asks for that sign-in) that opens Namespaces in your org. A page
+signed in to the keeper's org as anyone else drops it unread, so however the keeper left
+the tab, the next account signed in there is never offered it, and a page in any third
+org shows nothing.
 
 ## Consistency
 

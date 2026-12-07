@@ -83,11 +83,18 @@ describe("takeInviteLink", () => {
   it.each([
     ["its keeper", ANN, "s3cret", "s3cret"],
     ["someone else in the org it was kept in", { subject: "bob", org: "dev" }, null, null],
-    ["an account in a third org", { subject: "carol", org: "zeta" }, null, "s3cret"],
+    ["an account in another org", { subject: "carol", org: "zeta" }, null, "s3cret"],
   ])("shows a link only to its keeper: read by %s, it is given %s and kept %s", (_, who, given, left) => {
     keep({ secret: "s3cret", org: "dev", namespace: "alerts" });
     expect(keptInviteLink(who)?.secret ?? null).toBe(given);
     expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret ?? null).toBe(left);
+  });
+
+  it("shows a link kept in one org for another to no one in a third, and keeps it", () => {
+    const ann = { subject: "ann", org: "acme" };
+    keep({ secret: "s3cret", org: "dev", namespace: "alerts" }, ann);
+    expect(keptInviteLink({ subject: "carol", org: "zeta" })).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.keeper).toEqual(ann);
   });
 
   it("keeps a link opened in another org for the sign-in to its own org, and for no one after", () => {
