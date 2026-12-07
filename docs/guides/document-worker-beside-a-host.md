@@ -119,9 +119,10 @@ Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed d
   ended, or `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (86,400) for a `listed`
   source that is not asked for changes. `knowledge.source.sync_now` makes it due at once.
   A change reaches Loom on the first run of the job after the source is due.
-- **Every hit says its age.** A search hit of a copy carries `synced_from`: the source,
-  the upstream's title, link and document id, the subject that uploaded it and
-  `synced_at`, the last time the worker read the source without an error.
+- **Every hit says its age.** A search hit of a copy carries the upstream's title and
+  link (`title`, `source_link`) and `synced_from`: the source, the upstream's document
+  id, the subject that uploaded it and `synced_at`, the last time the worker read the
+  source without an error.
 - **Copies are retired past the age bound.** When no turn ended without an error for
   `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` (seven days at the default), Loom
   retires the source's copies; the next turn imports them again
