@@ -230,6 +230,57 @@ def test_a_namespace_older_than_its_window_lists_the_window() -> None:
     assert clean.gaps == [] and clean.retention_days == 30
 
 
+@pytest.mark.parametrize("below_a_full_page", [1, 0])
+def test_a_full_page_of_a_life_the_window_removed_answers_not_retained(
+    below_a_full_page: int,
+) -> None:
+    """A key deleted and written again holds an earlier life the window has removed. A
+    read at a record time inside it answers `not_retained` whether that life fills the
+    page of versions read or falls one short: no version below the page can answer, so
+    the answer was not cut."""
+    from server.memory.store import past_time as store
+
+    old = NOW - timedelta(days=60)
+    alive = NOW - timedelta(days=5)
+    head = _head(_ns(alive), created=alive)
+    count = store.VERSIONS_PER_KEY - below_a_full_page
+    rows = [_row(_ns(old) + i, created_at=old.replace(tzinfo=None)) for i in range(count)]
+    rows.reverse()  # newest first, as the statement returns them
+    answer = _judge(
+        _bounds(head.version, first_write=old),
+        head,
+        rows=rows,
+        instants=Instants(clock="record", record_ns=_ns(NOW - timedelta(days=45))),
+        window=past_time.Window(days=30, may_have_removed=True),
+    )
+    assert (answer.verdict, answer.gaps) == ("not_retained", frozenset())
+
+
+def test_a_full_page_the_window_keeps_is_still_cut() -> None:
+    """A full page whose oldest version the window keeps may have versions below it:
+    an answer that finds none in the page says it was cut."""
+    from server.memory.store import past_time as store
+
+    born = NOW - timedelta(days=5)
+    version = _ns(NOW - timedelta(days=1))
+    world = Instants(
+        clock="world", record_ns=version + store.VERSIONS_PER_KEY, world=NOW - timedelta(days=90)
+    )
+    rows = [
+        _row(version + i, created_at=born.replace(tzinfo=None), valid_at=NOW.replace(tzinfo=None))
+        for i in reversed(range(store.VERSIONS_PER_KEY))
+    ]
+    newest = rows[0].version
+    answer = _judge(
+        _bounds(newest, first_write=born),
+        _head(newest, created=born),
+        rows=rows,
+        instants=world,
+        window=past_time.Window(days=30, may_have_removed=False),
+    )
+    assert "cut" in answer.gaps and answer.row is None
+
+
 @pytest.mark.parametrize(
     ("row", "may_have_removed"),
     [

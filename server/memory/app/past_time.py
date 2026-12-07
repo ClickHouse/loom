@@ -282,9 +282,16 @@ def judge(
         return absent("pending", verdict="pending")
     if bounds.high and _passed(head.expires_at, 0, now):
         return absent()  # a `high` key past its expiry is never served
+    # A full page may leave versions below it unread: the answer can be cut.
     truncated = len(rows) >= store.VERSIONS_PER_KEY
     if window is not None:
-        # A version of an earlier life of the key that the window has removed.
+        # A version of an earlier life of the key that the window has removed. Within a
+        # life `created_at` does not rise as the version falls, so when the window has
+        # removed the lowest version read it has removed every unread one below it, and
+        # the page is not cut. A restored snapshot can carry an older `created_at` at a
+        # newer version; the answer there is still `not_retained`, which serves nothing.
+        if truncated and _passed(min(rows, key=lambda r: r.version).created_at, window.days, now):
+            truncated = False
         rows = [r for r in rows if not _passed(r.created_at, window.days, now)]
     decision = decide(
         rows,
