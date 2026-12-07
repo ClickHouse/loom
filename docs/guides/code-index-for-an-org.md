@@ -14,13 +14,13 @@ holds, and a caller outside the org is refused.
 
 One entry indexes one branch of one repository. Two routes write an entry:
 
-| Route                                                                  | Who reads the index                                                                                             | A restart                                                                                                                  |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| An entry of `LOOM_CODE_REPOS_JSON`                                     | with `org_readable`, every authenticated principal of the org, with no grant; without it, a member with a grant | the setting is read at startup: an edit takes a restart of the server and the workers, and the entry lasts while it is set |
-| `code.repo.add`, or **Repositories → Add repository** in the dashboard | a member with a grant: an entry added this way is never org-readable                                            | the entry is a row in ClickHouse (`loom.code_repos`): it is listed without a restart and is still listed after one         |
+| Route                                                                  | Who reads the index                                                                                                                                         | A restart                                                                                                                  |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| An entry of `LOOM_CODE_REPOS_JSON`                                     | with `org_readable`, every authenticated principal of the org, with no grant; without it, a member with a grant or a token whose claim covers the namespace | the setting is read at startup: an edit takes a restart of the server and the workers, and the entry lasts while it is set |
+| `code.repo.add`, or **Repositories → Add repository** in the dashboard | a member with a grant or a token whose claim covers the namespace: an entry added this way is never org-readable                                            | the entry is a row in ClickHouse (`loom.code_repos`): it is listed without a restart and is still listed after one         |
 
-The steps below take the first route, the only one on which a member needs no grant.
-[The second route](#add-from-the-dashboard-instead) is at the end of the page.
+The steps below take the first route, the only one on which every member reads with no
+grant. [The second route](#add-from-the-dashboard-instead) is at the end of the page.
 
 ## Steps
 
@@ -49,7 +49,10 @@ The steps below take the first route, the only one on which a member needs no gr
    and an entry that sets both `restricted` and `org_readable`.
 
 3. **Build each entry's first index.** A configured entry is not indexed until this has
-   run for it ([first index](../operations/code-index-operations.md#first-index)):
+   run for it ([first index](../operations/code-index-operations.md#first-index)). Run it
+   in the container that runs the workers (`loom-workers` on the stack of
+   `dev/docker-compose.cloud.yml`; the [runbook](../operations/code-index-operations.md)
+   names the others):
 
    ```bash
    docker exec loom-workers loom code backfill --namespace code-widgets --org acme --embed
@@ -65,8 +68,8 @@ The steps below take the first route, the only one on which a member needs no gr
   entry's `org`, with no grant and no join. A token of another org is refused, and so is
   an end user a service acts for.
 - An index that is not org-readable is read by a member who holds a grant on its
-  namespace, or a token that names it. Any other member's read answers
-  `AUTH_INSUFFICIENT`.
+  namespace, or a token whose claim covers it: one that names the namespace, or carries
+  `*`. Any other member's read answers `AUTH_INSUFFICIENT`.
 - `org_readable` widens reads only. `code.refresh` (writer) and the `code.repo.*` admin
   operations need a grant on the namespace.
 
@@ -76,16 +79,17 @@ Grants, join policies and restricted namespaces are in
 ## What a member sees
 
 A member installs the plugin and opens a session in a checkout. At session start the
-plugin asks `code.repos` about the checkout's git remotes and prints one line about the
-code index. The lines below are the Claude Code plugin's.
+plugin asks `code.repos` about the checkout's git remotes and prints one line that starts
+with one of the sentences below (a session with the memory plane on adds the repository's
+memory tag to the same line). The sentences are the Claude Code plugin's.
 
-| State                                                                            | The session's line                                                                                                                              |
+| State                                                                            | The line starts with                                                                                                                            |
 | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | Not indexed                                                                      | `# Loom code index: <owner>/<name> is not in this Loom's code index.`                                                                           |
 | Indexed and readable                                                             | `# Loom code index: <repo> @ <branch>; pass namespace "<namespace>" on loom_code_* calls.`                                                      |
 | Indexed, not readable: the namespace is open to join                             | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).` |
-| Indexed, not readable: a maintainer approves each reader                         | the same line, ending `(a maintainer approves readers).`                                                                                        |
-| Indexed, not readable: the member's request is waiting                           | the same line, ending `(a request to join is pending).`                                                                                         |
+| Indexed, not readable: a maintainer approves each reader                         | the same sentence, with `(a maintainer approves readers).`                                                                                      |
+| Indexed, not readable: the member's request is waiting                           | the same sentence, with `(a request to join is pending).`                                                                                       |
 | Indexed, restricted: the member holds a grant, the token names no such namespace | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                              |
 
 - A session whose MCP connection already carries the checkout's namespace prints no line
@@ -97,8 +101,8 @@ code index. The lines below are the Claude Code plugin's.
 
 ## Check that it worked
 
-Ask `code.repos` with a member's token, one that holds no grant on the namespace. The
-dashboard's Repositories page shows the same rows.
+Ask `code.repos` with a member's token, one with no grant on the namespace and no claim
+that covers it. The dashboard's Repositories page shows the same rows.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repos" \
@@ -120,12 +124,12 @@ show whether members do.
 
 ## Troubleshooting
 
-| Refusal                                         | Cause                                                                                      | Fix                                                                                                |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `AUTH_INSUFFICIENT` on a member's `code.*` read | the entry is not org-readable and the member holds no grant on its namespace               | set `org_readable` on the entry and restart, or give the member a `viewer` grant (`grants.create`) |
-| `REPO_NOT_INDEXED` on `code.repo.add_branch`    | the entry of `LOOM_CODE_REPOS_JSON` has no first index                                     | run `loom code backfill` for it (step 3)                                                           |
-| `REPO_EXISTS` on `code.repo.add`                | the branch is indexed here already, by an entry of either route, or its namespace is taken | members read or join the index that exists                                                         |
-| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON`, which the operation does not retire           | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
+| Refusal                                         | Cause                                                                                                            | Fix                                                                                                |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `AUTH_INSUFFICIENT` on a member's `code.*` read | the entry is not org-readable, and the member holds no grant on its namespace and no token whose claim covers it | set `org_readable` on the entry and restart, or give the member a `viewer` grant (`grants.create`) |
+| `REPO_NOT_INDEXED` on `code.repo.add_branch`    | the entry of `LOOM_CODE_REPOS_JSON` has no first index                                                           | run `loom code backfill` for it (step 3)                                                           |
+| `REPO_EXISTS` on `code.repo.add`                | the branch is indexed here already, by an entry of either route, or its namespace is taken                       | members read or join the index that exists                                                         |
+| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON`, which the operation does not retire                                 | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
 
 Each code is in the [error reference](../reference/errors.md#error-codes).
 
