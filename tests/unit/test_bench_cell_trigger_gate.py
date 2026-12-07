@@ -536,6 +536,7 @@ def test_statistics_pair_the_arm_p99s_and_judge_throughput_not_time():
     ("on", "off", "verdict"),
     [
         ([1] * 5, [1] * 5, "pass"),
+        ([11] * 5, [1] * 5, "pass"),  # four 10 ms rises: the budget itself passes
         ([20] * 5, [1] * 5, "fail"),
         # Pair 0 runs on the empty namespace: its -100 ms does not offset four 19 ms rises.
         ([1, 20, 20, 20, 20], [101, 1, 1, 1, 1], "fail"),
@@ -1052,9 +1053,17 @@ async def test_restore_preserves_primary_failure_and_survives_second_cancellatio
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("cleanup_failure", [False, True])
+@pytest.mark.parametrize(
+    ("cleanup_failure", "latency", "verdict"),
+    [
+        (False, "pass", "PASS"),
+        (False, "unresolved", "PASS"),
+        (False, "fail", "FAIL"),
+        (True, "pass", "INVALID"),
+    ],
+)
 def test_final_verdict_follows_native_cleanup_and_artifact_close(
-    monkeypatch, tmp_path, capsys, cleanup_failure
+    monkeypatch, tmp_path, capsys, cleanup_failure, latency, verdict
 ):
     import sys
 
@@ -1085,10 +1094,10 @@ def test_final_verdict_follows_native_cleanup_and_artifact_close(
     def native(*_a, **_kw):
         order.append("native_cleanup")
         return {
-            "latency_verdict": "pass",
+            "latency_verdict": latency,
             "throughput_within_limit": True,
             "p99_delta_ms": 0.0,
-            "p99_delta_bounds_ms": [0.0, 0.0],
+            "p99_delta_bounds_ms": [-1.0, 1.0],
             "throughput_loss": 0.0,
         }
 
@@ -1101,10 +1110,14 @@ def test_final_verdict_follows_native_cleanup_and_artifact_close(
             raise OSError("secret-token")
 
     monkeypatch.setattr(gate.os, "fsync", sync)
-    assert gate.main() == int(cleanup_failure)
+    assert gate.main() == int(verdict != "PASS")
     final = capsys.readouterr().out
     assert "secret-token" not in final
-    assert json.loads(final)["verdict"] == ("INVALID" if cleanup_failure else "PASS")
+    record = json.loads(final)
+    assert record["verdict"] == verdict
+    if not cleanup_failure:
+        assert record["latency_verdict"] == latency
+        assert record["p99_delta_bounds_ms"] == [-1.0, 1.0]
     assert '"verdict": "PASS"' not in output.read_text()
 
 

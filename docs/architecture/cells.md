@@ -1132,16 +1132,16 @@ read-only scope, lists any tenancy row the directory does not place.
   from adding a row for an org the cell does not hold or moving a row to one; an update
   that keeps a row's org, and a delete, are not refused. The org triggers' cost is one
   setting lookup per marked row, and one read of the state and a `loom.tenancy` lookup per
-  unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired 95%
-  interval is not wholly above 10 ms (a run resolves a rise of about 80 ms) and a delivery
-  pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in `enforced`
-  with the orgs held. Every Loom write on a cell is marked, so it pays the setting lookup
-  alone, measured on the statements with the triggers on and off (no cost distinguishable
-  from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
-  results](../benchmarks/results.md)). These statement timings do not establish either
-  gate. Both require the end-to-end `memory.set` and delivery-pass acceptance workload on
-  an attached cell. `loom.tenancy` itself has its own guard, since a tenancy row makes an
-  org held: `tenancy_record`, a
+  unmarked row; the gate they ship under is a `memory.set` p99 rise whose paired interval
+  is not wholly above 10 ms (one run's spread is tens of milliseconds, so a rise near 10 ms
+  reads `unresolved` and does not fail it) and a delivery pass's rows per second at
+  `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in `enforced` with the orgs held. Every
+  Loom write on a cell is marked, so it pays the setting lookup alone, measured on the
+  statements with the triggers on and off (no cost distinguishable from zero: six rounds
+  range from −0.36 to 0.49 µs a row, [benchmark results](../benchmarks/results.md)). These
+  statement timings do not establish either gate. Both require the end-to-end `memory.set`
+  and delivery-pass acceptance workload on an attached cell. `loom.tenancy` itself has its
+  own guard, since a tenancy row makes an org held: `tenancy_record`, a
   row-level `AFTER INSERT OR UPDATE OF org` origin trigger with the same marker `WHEN`,
   calls `loom.tenancy_refuse_unmarked()` (migration 012), which refuses, `LT001`, an
   unmarked session's tenancy row, or an update that moves one to another org, in every state
