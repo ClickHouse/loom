@@ -473,8 +473,9 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
     """(`diff` with the old side of each hunk of a file in `since` moved to where its
     lines are at a later commit, the files of `since` that cannot be placed so). `since`
     holds a file's `-U0` hunks from the diff's old side to that later commit. A hunk
-    is placed when the later commit changed none of its old lines and inserted no line
-    between two of them; a file with a hunk that is not keeps its line numbers. Other
+    is placed when the later commit changed none of its old lines, context lines
+    included, and inserted no line between two of them; a file with a hunk that is not
+    keeps its line numbers. Other
     files pass unchanged."""
     out: list[str] = []
     moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
@@ -510,15 +511,16 @@ def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[s
 
 
 def _moved(since: list[Hunk], start: int, count: int) -> int | None:
-    """Where old line `start` of a hunk of `count` old lines (none: lines inserted after
-    line `start`) is at the later commit; None when a hunk of `since` changed one of
-    those lines or inserted lines between two of them."""
-    last = max(start + count - 1, start)
+    """Where old line `start` of a hunk of `count` old lines is at the later commit; None
+    when a hunk of `since` changed one of those lines or inserted lines between two of
+    them. A hunk of no old lines inserts between line `start` and the next one, so both
+    of those are its lines: the definition holding them is where it lands."""
+    end = start + count - 1 if count else start + 1
     for h in since:
         if h.old_len == 0:
-            if start <= h.old_start < start + count - 1:
+            if start <= h.old_start < end:
                 return None
-        elif h.old_start <= last and start < h.old_start + h.old_len:
+        elif h.old_start <= end and start < h.old_start + h.old_len:
             return None
     return placed(since, start).line
 

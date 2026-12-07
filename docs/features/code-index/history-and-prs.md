@@ -365,11 +365,12 @@ the head). A merged PR's brief sends it the diff reversed, whose old side is the
 commit, so its lines fall on the functions the PR changed or added there; an open PR's
 brief sends the diff as written, whose old side is its base. A changed source file that
 differs between that old side and the commit the rows are at has its line numbers on
-other code there. One `git diff --name-only` on the mirror finds them, and a failed read
-keeps the brief unstored. A merged PR's such file has its diff's lines placed at the
-rows' commit, from one `git diff -U0` of the file between the merge commit and that
-commit, when that change rewrote none of the PR's lines and inserted none between two of
-them. Any other such file is `drifted`: the brief reads it as unread and places no
+other code there. One `git diff --name-only` on the mirror finds those files, and a
+failed read keeps the brief unstored. For a merged PR, such a file's diff lines are
+placed at the rows' commit, from one `git diff -U0` of the file between the merge commit
+and that commit, when that change rewrote no line of the diff's hunks (context lines
+included) and inserted none between two of them; a failed read keeps the brief
+unstored. Any other such file is `drifted`: the brief reads it as unread and places no
 line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
 hold, so its drift is read off the blobs it names: a file is drifted when the old blob
 its `index` line names is not the file at the path its lines are placed on (its new

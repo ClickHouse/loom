@@ -1502,9 +1502,10 @@ async def _drift(
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
 
 
-# The git reads of one brief's drifted files run this many at a time, and a file's change
-# since its PR placed from at most this many hunks; a longer list places nothing.
+# A merged brief places the lines of at most this many drifted files, read this many at
+# a time; a file whose change since the merge has more hunks than this is not placed.
 # not a setting: bounds on the brief's git reads, not tunables
+_SINCE_FILES = 50
 _SINCE_READS = 8
 _SINCE_HUNKS = 10_000
 
@@ -1512,26 +1513,34 @@ _SINCE_HUNKS = 10_000
 async def _hunks_since(
     git_dir: str, side: str, rows_at: str, paths: tuple[str, ...]
 ) -> dict[str, list[lines_since.Hunk]]:
-    """The `-U0` hunks of each of `paths` from `side` to `rows_at`, by path. A path whose
-    read raised (a file deleted or renamed since) or ran past `_SINCE_HUNKS` hunks is
-    left out: its lines are not placed, and it stays drifted."""
+    """The `-U0` hunks of each of the first `_SINCE_FILES` of `paths` from `side` to
+    `rows_at`, by path. A path `rows_at` holds no file at (deleted or renamed since), or
+    one whose change has more than `_SINCE_HUNKS` hunks, is left out: its lines are not
+    placed, and it stays drifted. A read that fails leaves its path out too, and keeps the
+    brief unstored, as a later build may read it."""
     from server.code.app.index import gitrepo
 
+    wanted = paths[:_SINCE_FILES]
+    if not wanted:
+        return {}
     gate = asyncio.Semaphore(_SINCE_READS)
 
     async def read(path: str) -> list[lines_since.Hunk] | None:
         async with gate:
-            try:
-                headers, cut = await gitrepo.file_hunk_headers(
-                    git_dir, side, path, rows_at, path, max_headers=_SINCE_HUNKS
-                )
-            except gitrepo.GitError as e:
-                logger.info("review_brief: %s since %s not read: %s", path, side[:12], e)
-                return None
+            headers, cut = await gitrepo.file_hunk_headers(
+                git_dir, side, path, rows_at, path, max_headers=_SINCE_HUNKS
+            )
         return None if cut else lines_since.hunks("\n".join(headers))
 
-    reads = await asyncio.gather(*(read(p) for p in paths))
-    return {p: h for p, h in zip(paths, reads, strict=True) if h is not None}
+    try:
+        held = (await gitrepo.blob_ids_at(git_dir, [rows_at], set(wanted))).get(rows_at, {})
+        present = [p for p in wanted if p in held]
+        reads = await asyncio.gather(*(read(p) for p in present))
+    except (gitrepo.GitError, OSError) as e:
+        degradations.partial("git_mirror", "drift_unread", e)
+        logger.info("review_brief: lines since %s not read: %s", side[:12], e)
+        return {}
+    return {p: h for p, h in zip(present, reads, strict=True) if h is not None}
 
 
 def _placeable(
@@ -1539,7 +1548,7 @@ def _placeable(
 ) -> dict[str, list[lines_since.Hunk]]:
     """The files of `since` whose hunks of `mapped`, the diff impact reads, can all be
     placed at the later commit (`placed_old_side`)."""
-    unplaced = placed_old_side(mapped, since)[1] if since else set()
+    unplaced = placed_old_side(mapped, since)[1]
     return {p: h for p, h in since.items() if p not in unplaced}
 
 

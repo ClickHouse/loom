@@ -2561,7 +2561,7 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
     ) -> tuple[Any, bool, list[Any]]:
         run, seen = _mirror(_SHIFT_DIFF, moved)
         monkeypatch.setattr(gitrepo, "run", run)
-        monkeypatch.setattr(gitrepo, "file_hunk_headers", _gone_since)
+        monkeypatch.setattr(gitrepo, "blob_ids_at", _gone_since)
         repo = _HeadlessRepo() if headless else _ShiftRepo()
         common: dict[str, Any] = {
             "git_dir": "/mirror",
@@ -2600,11 +2600,14 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
         assert not [a for a in seen if "--name-only" in a]
 
 
-async def _gone_since(*a: Any, **kw: Any) -> tuple[list[str], bool]:
-    """The mirror's `-U0` read of a file the head no longer holds at its path."""
-    from server.code.app.index import gitrepo
+async def _gone_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+    """The mirror's read of the files the head holds, when it no longer holds them."""
+    return {sha: {} for sha in shas}
 
-    raise gitrepo.GitError("fatal: path does not exist")
+
+async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+    """The mirror's read of the files the head holds, when it holds them all."""
+    return {sha: {p: "b" * 40 for p in paths} for sha in shas}
 
 
 class _MovedShiftRepo(_ShiftRepo):
@@ -2648,6 +2651,7 @@ async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
         return since, False
 
     monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
     repo = _MovedShiftRepo()
     payload = await review_brief_build.build_for_merge(
         repo,
@@ -2668,6 +2672,106 @@ async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
         assert verdict == ("covered_no_gaps", [])
     else:
         assert verdict[0] == "unsettled" and "symbols:drifted:1" in verdict[1]
+
+
+@pytest.mark.parametrize("fails", ["blob_ids_at", "file_hunk_headers"])
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstored(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """A read of a drifted file's change since the merge that fails (a timeout, a mirror
+    git cannot read) places nothing and may succeed later: the file stays drifted and the
+    brief is served unstored, so a later read builds it again."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
+    monkeypatch.setattr(gitrepo, "run", run)
+
+    async def headers(*a: Any, **kw: Any) -> tuple[list[str], bool]:
+        return ["@@ -11,0 +12,5 @@"], False
+
+    async def timeout(*a: Any, **kw: Any) -> Any:
+        raise gitrepo.GitError("git timed out")
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
+    monkeypatch.setattr(gitrepo, fails, timeout)
+    repo = _MovedShiftRepo()
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/mirror",
+            pr_number=7,
+            title="t",
+            merge_sha="m" * 40,
+            parent_sha=PARENT,
+            changed_paths=[_SHIFT],
+            call=_WiringCalls(covered=True, repo=repo),
+        )
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    assert "symbols:drifted:1" in verdict[1] and payload["stored"] is False
+
+
+class _MovedGetFooRepo(_WiringRepo):
+    """`_GetFooRepo` at a head three lines past the file's line 2."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            {**f, "start_line": f["start_line"] + 3, "end_line": f["end_line"] + 3}
+            for f in await _GetFooRepo().functions_for_paths()
+        ]
+
+
+@pytest.mark.parametrize("runs_placed", [True, False])
+@pytest.mark.asyncio
+async def test_a_placed_merged_diff_folds_the_wiring_it_adds_at_the_head(
+    monkeypatch: pytest.MonkeyPatch, runs_placed: bool
+) -> None:
+    """A PR adds `getFoo`'s registration; three lines were inserted above it since. Placed
+    at the head, the added lines hold the registration there and it folds; with the added
+    runs left at the merge commit's lines it would keep its row."""
+    from server.code.domain.lines_since import Hunk
+
+    lines = _GET_FOO_TEXT.splitlines()[19:23]
+    diff = _file_diff(_GET_FOO, "@@ -19,0 +20,4 @@\n" + "".join(f"+{ln}\n" for ln in lines))
+    if not runs_placed:
+        monkeypatch.setattr(review_brief_build, "placed_runs", lambda runs, since: runs)
+    repo = _MovedGetFooRepo()
+    inp = dataclasses.replace(
+        _inputs(), diff=diff, changed_paths=[_GET_FOO], since={_GET_FOO: [Hunk(2, 0, 3, 3)]}
+    )
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(covered=True, repo=repo),
+        repo=repo,
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    sym = payload["sections"]["symbols"]
+    if runs_placed:
+        assert sym["rows"] == [] and sym["collapsed"] == {"registration": 1}
+    else:
+        assert [r["qualified_name"] for r in sym["rows"]] == ["DB::REGISTER_FUNCTION"]
+
+
+def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
+    """A later insertion just above a hunk or just after its last line moves it; one
+    between two of its lines, a rewrite of one of them (a context line too), or, for a
+    hunk of no old lines, a change to the line after its insertion point, does not. A
+    removal above moves it up."""
+    from server.code.domain.lines_since import Hunk
+
+    moved = rb._moved
+    assert moved([Hunk(9, 0, 10, 2)], 10, 3) == 12
+    assert moved([Hunk(12, 0, 13, 2)], 10, 3) == 10
+    assert moved([Hunk(11, 0, 12, 2)], 10, 3) is None
+    assert moved([Hunk(12, 1, 12, 1)], 10, 3) is None
+    assert moved([Hunk(2, 3, 2, 0)], 10, 3) == 7
+    assert moved([Hunk(11, 1, 11, 1)], 10, 0) is None
+    assert moved([Hunk(10, 0, 11, 1)], 10, 0) is None
+    assert moved([Hunk(12, 1, 12, 1)], 10, 0) == 10
 
 
 def test_placed_old_side_moves_whole_files_only() -> None:
