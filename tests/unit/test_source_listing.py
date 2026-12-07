@@ -58,6 +58,7 @@ def world(monkeypatch):
             "description": "Description",
             "tags": ["source-id:" + sid, *tags],
             "ingested_at": NOW + timedelta(seconds=stamp),
+            "dated_at": NOW + timedelta(seconds=stamp),
             "superseded_at": None,
             "blob_path": "",
             "blob_size": 0,

@@ -16,11 +16,11 @@
 // folder outside a checkout and a checkout with no remote have no row.
 //
 // The test cost line, in a session that has the test report, where an earlier
-// session stored what a whole run of a slow test file costs in this repository
-// (lib/test-cost.mjs): the file, its case count and seconds, the seconds of a
-// run filtered with -k, to check a change with -k selections, and the timeout a
-// whole run fits in. A row whose file the checkout does not hold prints
-// nothing.
+// session stored what a whole run of a slow test file costs in this
+// repository (lib/test-cost.mjs): the file, its case count and seconds, the
+// seconds of a run filtered with -k, to check a change with -k selections,
+// and the shell call timeout a whole run needs where that is over the
+// default. A row whose file the checkout does not hold prints nothing.
 //
 // The command conventions lines, in a Claude Code session on a POSIX host,
 // with or without the test report: for each flag that three or more earlier

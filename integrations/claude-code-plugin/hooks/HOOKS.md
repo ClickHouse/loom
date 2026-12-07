@@ -1145,16 +1145,19 @@ in.
   `Test cost in this repository (measured in earlier sessions): a whole run
 of <path> collects about <N> cases and takes about <S> s. A run filtered
 with -k takes about <s> s. Check a change with -k selections of the cases
-it affects. A whole run does not end within the default 120 s timeout of a
-shell call; it ends within one call given a timeout of <T> ms.` The
-  middle sentence is printed where a filtered run was measured, and the
-  last one for a run over 120 s, the default of a shell call under Claude
-  Code. `<T>` is one and a half times the run's seconds, up to the next
-  ten: pytest's seconds leave out the interpreter's start, and a busy
-  machine runs slower. Over 600 s, the longest a call can ask for by
-  default, the sentence ends after its first clause (`renderCost` in
-  lib/test-cost.mjs). namespace.audit
-  leaves reads of the row's key out of its exact-key count (`exact_key_store`
+it affects. A whole run needs a shell call timeout of about <T> ms, more
+than the default 120000 ms.` The sentence on a filtered run is printed
+  where one was measured. `<T>` is one and a half times the run's seconds,
+  rounded up to a multiple of ten seconds and given in milliseconds. The
+  half is there because pytest's seconds leave out the interpreter's
+  start, and a busy machine runs slower. The last sentence is printed
+  where that timeout is over 120 s, the default of a shell call under
+  Claude Code (a run over 80 s). Where the timeout is over 600 s, the
+  longest a call can ask for by default (a run over 400 s), the sentence
+  names that limit and ends
+  `more than the longest a call can ask for, 600000 ms` in place of the
+  default (`renderCost` in lib/test-cost.mjs). namespace.audit leaves
+  reads of the row's key out of its exact-key count (`exact_key_store`
   from rule version 3) and the mentor out of the agent's exact-key reads
   (`HOOK_READ_KEYS` in server/memory/domain/namespace_shapes.py), so the
   read brings neither the namespace-health line nor the mentor's

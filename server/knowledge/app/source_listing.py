@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import heapq
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, request_work
@@ -15,16 +14,17 @@ from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_list_proofs import ListProofs
+from server.knowledge.domain import list_order
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.list_order import Position
 from server.knowledge.store import source_documents as store
 from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentListRow
 
-type Position = tuple[datetime, str, str]
 type Family = tuple[str, str]
 
 
@@ -38,8 +38,9 @@ def _family(item: Admitted) -> Family:
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
 
 
-def _position(item: Admitted) -> Position:
-    return to_naive_utc_second(item.document["ingested_at"]), *_family(item)
+def _position(item: Admitted, order: str = "ingested") -> Position:
+    """The copy's place in a list in `order`, under the address it is served at."""
+    return list_order.position(order, item.document, *_family(item))
 
 
 def _same(before: Admitted, after: Admitted) -> bool:
@@ -55,7 +56,7 @@ def _same(before: Admitted, after: Admitted) -> bool:
 
 
 def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None) -> bool:
-    if cursor and _position(item) >= (to_naive_utc_second(cursor[0]), *cursor[1:]):
+    if cursor and _position(item, input.order) >= (to_naive_utc_second(cursor[0]), *cursor[1:]):
         return False
     uri = _family(item)[1]
     prefixes = [prefix for prefix in input.uri_prefix if prefix]
@@ -107,7 +108,7 @@ class _Selection:
             )
             for item in batch:
                 if _family(item) not in shadows:
-                    heapq.heappush(self.heap, (_position(item), item))
+                    heapq.heappush(self.heap, (_position(item, self.input.order), item))
                     if len(self.heap) > self.input.limit + 1:
                         heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — conditional shadow failure invalidates the mirror leg
@@ -147,6 +148,8 @@ class _Selection:
                 if item is not None:
                     if _family(item) != family:
                         self.plan.failed = True
+                    # The copy an address serves is its last written one in either
+                    # order; the order places the address by that copy.
                     elif self.winner is None or (_position(item), namespace, uri) > (
                         _position(self.winner),
                         self.winner.candidate["namespace"],
@@ -286,6 +289,8 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "description": row.get("description") or "",
         "tags": public_tags(row["tags"]),
         "ingested_at": row["ingested_at"],
+        # The date the selection placed the copy by, so the merge places it the same.
+        "dated_at": item.document["dated_at"],
         "superseded_at": None,
         "chunk_count": int(row["chunk_count"]),
         "blob_path": row.get("blob_path") or "",

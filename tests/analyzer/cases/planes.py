@@ -661,6 +661,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
     )
+    # The list by the documents' dates: its first page, and a later one.
+    await D.list_with_chunk_counts(
+        ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
+    )
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:

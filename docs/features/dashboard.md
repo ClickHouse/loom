@@ -116,6 +116,13 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
+In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
+at the source** (newest first by the date of each document at its source, or its write
+time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
+by the server, or by title, chunks or size over the documents loaded so far. A server a
+release behind lists by upload only, so the sort goes back to **Latest upload** and says
+the other is not available. See [listing by date](knowledge.md#listing-by-date).
+
 In the Library, a document's preview has **Check a quote** (`knowledge.citations.check`):
 it says whether the words you paste stand in the document's text, exactly and on whole
 words, and shows the sentence they stand in. A document that a connected source serves
