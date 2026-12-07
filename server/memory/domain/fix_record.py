@@ -14,17 +14,16 @@ whatever wrote them; a client that reports none is read by its edit tool's calls
 the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
 output closes with a runner's summary; one made with the change stashed is none
-(`_stashed`). The extractor is then asked for one fact that
-states the cause and names the changed definitions beside their files, which is what the
-code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
-keys it by its session and the definitions it names and ends it with the commands that
-passed (nothing checks that those tests exercise the changed definitions). A record it
-leaves out stays as its cause, a fact tagged as true of the code before the session's
-change (`_cause_fact`). A run whose result the observation does
-not show (its summary lies in the part of the output that was not stored, or the
-command ran the tests more than once and only the end of its output was stored) counts as
-no pass: a record that claims a pass nobody saw costs the next session more than a
-missing one.
+(`_stashed`). The extractor is then asked for one fact that states the cause and names
+the changed definitions beside their files, which is what the code link pass links a
+memory by; `settle` keeps at most one, checks it against the edits, keys it by its
+session and the definitions it names and ends it with the commands that passed (nothing
+checks that those tests exercise the changed definitions). A record it leaves out stays
+as its cause, a fact tagged as true of the code before the session's change
+(`_cause_fact`). A run whose result the observation does not show (its summary lies in
+the part of the output that was not stored, or the command ran the tests more than once
+and only the end of its output was stored) counts as no pass: a record that claims a pass
+nobody saw costs the next session more than a missing one.
 
 On a deployment that turned the model calls of a session capture off, no extractor is
 asked. A client that reads the checkout names the definitions the change is in, beside
@@ -114,11 +113,13 @@ _SHOWS = re.compile(
     r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)"
     r"(?:\s|$)"
 )
-# A `git stash` command with the word after it, where it has one. Options of `git` may
-# stand before `stash` (`git -C repo stash`).
-_STASH = re.compile(r"\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*stash\b(?:\s+([a-z]+))?")
+# A `git stash` command with the word after it on its line, where it has one. Options of
+# `git` may stand before `stash` (`git -C repo stash`), eight at most, which bounds the
+# work of a match.
+_STASH = re.compile(r"\bgit[ \t]+(?:-\S+[ \t]+(?:[^-\s]\S*[ \t]+)?){0,8}stash\b(?:[ \t]+([a-z]+))?")
 # The stash commands that bring a change back, and the ones that leave the tree as it is.
-# Any other (`git stash`, `push`, `save`, `-u`) puts the session's change away.
+# Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
+# away, one that stashes a part of it (`--keep-index`, a path) too.
 _STASH_BACK = frozenset({"pop", "apply", "branch"})
 _STASH_IDLE = frozenset({"list", "show", "drop", "clear", "create", "store"})
 # Where a pipeline ends. Its stages, which `|` joins, run once, together.
@@ -298,7 +299,7 @@ def _stashed(command: str) -> bool | None:
     script a shell is handed too. A command that names no runner outside quoted text may
     have run its tests after any of its stash commands, so each of them counts as a run.
     A run with the change put away says how the tree was without it."""
-    script = _QUOTED.sub("''", _handed(" ".join(_script(command))))
+    script = _QUOTED.sub("''", _handed("\n".join(_script(command))))
     moves = [
         (m.start(), m[1] not in _STASH_BACK)
         for m in _STASH.finditer(script)
