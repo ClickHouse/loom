@@ -171,7 +171,7 @@ async def reconcile_row_facts(
 # The triples the rows {ids} link that are stored only as facet edges. A revision or a
 # retirement closes no facet edge, so the reads that decide a close leave them out.
 # This build writes no such link (`write_entity_triples`): the build before it would
-# close the edge by one, so the readers ship first (rolling-upgrade rule 115).
+# close the edge by one, so the readers ship first (rolling-upgrade rule 116).
 FACET_LINKS_SQL = """
     SELECT subject, relation, object
     FROM loom.entity_triples

@@ -78,7 +78,7 @@ async def _read_chunks(
         "AND namespace IN {nss:Array(String)} AND embedding_model = {model:String} "
         + ("AND embedding_dim > 0 " if embedded_only else "")
         + "AND "
-        + live_chunk_sql()
+        + live_chunk_sql(namespaces="nss", model="model")
         + " "
         "AND (namespace, source_uri, chunk_idx, doc_version, "
         "JSONExtractUInt(chunk_metadata, 'revision')) "

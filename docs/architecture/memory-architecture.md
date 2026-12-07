@@ -190,7 +190,9 @@ the call and writes nothing. Writers that store a memory without its vector
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
 call: `embedding_dim = 0` and a zero vector. The orphan scan of `embedding_worker`
 queues a memory whose key holds no live embedding row, such as a write that stopped
-before its stub.
+before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
+a younger one may be a write between its memory insert and its embedding insert, and a
+stub over that writer's vector would be filled without the write's conflict mark.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is
@@ -642,7 +644,7 @@ supersession) are not followed: their losers' triples stay open, a known gap.
 A facet edge (the agent's file, concept or topic) is no row's: the write links it to
 no row, and no revision or retirement closes it. The reads that decide a close also
 leave out a triple stored only as a facet, so a row linked to one closes nothing by it
-([rolling upgrades](rolling-upgrades.md), rule 115).
+([rolling upgrades](rolling-upgrades.md), rule 116).
 
 A triple another live row's links still state stays open, unless a newer successor's
 repair closes it (above). A row whose current value has no link its extractor stated
@@ -776,7 +778,7 @@ each write one. Links are only added: one at a value the row was revised from st
 the row's erasure deletes them all. A value written without such a link (by a build one
 release behind, which links only what a write states, or by a write whose link insert
 failed) is judged by the link at the value it was revised from, as under Revisions
-([rolling upgrades](rolling-upgrades.md), rule 115). A facet edge is the exception: no
+([rolling upgrades](rolling-upgrades.md), rule 116). A facet edge is the exception: no
 row is linked to it.
 
 `loom.derived_facts` is retracted by the read under the same rule. The search's aggregate

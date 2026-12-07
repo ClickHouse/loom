@@ -461,8 +461,11 @@ async def run_pass(
         # This is the repair, not the path: a writer that stores a memory without its
         # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
         # write that failed between its memory insert and its stub and left the key with
-        # no live embedding row. The stub is the one a writer queues, under the model
-        # this embedder fills it with (`embedding_stub_row`).
+        # no live embedding row. It takes a head only once it is older than the grace
+        # (`in_flight_cutoff`): a younger one may be a write between its two inserts,
+        # and a stub over that writer's vector is filled without its conflict mark.
+        # The stub is the one a writer queues, under the model this embedder fills it
+        # with (`embedding_stub_row`).
         try:
             orphans = await memory_repo.find_memories_without_embedding_rows(
                 batch_size=cfg.batch_size,

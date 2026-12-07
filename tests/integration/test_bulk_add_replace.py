@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL  # noqa: E402
+from server.knowledge.domain.live_chunks import live_chunk_sql  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("kreload")
@@ -27,7 +27,8 @@ def _live_chunks(ch_client: Any, ns: str) -> dict[str, dict[int, list[str]]]:
     """Each address's live chunk text by the version that wrote it."""
     rows = ch_client.query(
         "SELECT source_uri, doc_version, content FROM loom.chunks"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND " + LIVE_CHUNK_SQL,
+        " WHERE org = {org:String} AND namespace = {ns:String} AND "
+        + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns},
     ).result_rows
     live: dict[str, dict[int, list[str]]] = {}

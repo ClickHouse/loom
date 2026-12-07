@@ -252,7 +252,7 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "namespace IN {nss:Array(String)}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
-        live_chunk_sql(),
+        live_chunk_sql(namespaces="nss", model="model"),
     ]
     params: dict[str, Any] = {
         "org": q.org,
