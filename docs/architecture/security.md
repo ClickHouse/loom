@@ -665,18 +665,19 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
-emails and nonce-bound id_tokens (a refresh's ID token, from Loom's own token request,
-is checked without one), sends PKCE to the provider, and refuses a callback whose
-`iss` names another issuer (RFC 9207). An ID token that lacks `email_verified`, or
-`groups` while a platform-admin group is set, is completed from the issuer's UserInfo
-endpoint with the access token issued beside it (`oidc.with_userinfo`): the reply counts
-only for the ID token's `sub` (OpenID Connect Core 5.3.2). Where the ID token has no
-`email_verified`, UserInfo's `email` and `email_verified` replace its address together,
-so that verification applies only to the address UserInfo names; `groups` is filled only
-where the token has none. An ID token's own `email_verified` or `groups` is never
-overridden. With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
-is the only way in: password sign-in and self-signup are refused, since a local password
-would bypass the provider's MFA and outlive a deactivation there.
+emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
+checked without one) and the UserInfo reply for the ID token's `sub`, sends PKCE to the
+provider, and refuses a callback whose `iss` names another issuer (RFC 9207). An ID
+token that lacks `email_verified`, or `groups` while a platform-admin group is set, is
+completed from the issuer's UserInfo endpoint with the access token issued beside it
+(`oidc.with_userinfo`): the reply counts only for the ID token's `sub` (OpenID Connect
+Core 5.3.2). Where the ID token has no `email_verified`, UserInfo's `email` and
+`email_verified` replace its address together, so that verification applies only to the
+address UserInfo names; `groups` is filled only where the token has none. An ID token's
+own `email_verified` or `groups` is never overridden. With
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider is the only way in: password sign-in and
+self-signup are refused, since a local password would bypass the provider's MFA and
+outlive a deactivation there.
 
 A verified email reaches a password account only once the account is linked to it
 (`loom.sso_links`, `server/auth/sso_links.py`). Self-signup never verified the email it was

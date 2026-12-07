@@ -71,8 +71,10 @@ together, so that verification applies only to the address UserInfo names;
 `groups` is filled only where the ID token has none. A provider with no UserInfo
 endpoint, or one that refuses the read, leaves the ID token's claims as they
 are, and Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx
-or throttles the read with 429 counts as away: the sign-in page offers to start
-again, and a refresh answers 503 and is retried.
+or throttles the read with 429 counts as away: a sign-in that needs
+`email_verified` from it offers to start again, one that needs only `groups`
+signs in without the platform-admin role, and a refresh answers 503 and is
+retried.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Loom maps no group to a
@@ -599,11 +601,11 @@ below. The cache TTL alone is not the cross-process observation bound; the linke
 architecture describes the complete read budget.
 
 Loom keys a SCIM user on an email: of the request's `emails` entries with an
-address, the one marked primary, else the first work one, else the first; or
-its `userName` when it sends none (Loom logs a warning when a user is created
-or renamed with a `userName` other than that address). That address must be
-the one the provider puts in the ID token's `email` claim, since that is what
-a sign-in carries.
+address, the one marked primary, else the first work one, else the first; or its
+`userName` when it sends none (Loom logs a warning when a user is created or
+renamed with a `userName` other than that address). That address must be the one
+a sign-in carries: the ID token's `email` claim, or UserInfo's `email` when the
+ID token has no `email_verified` (as with Okta).
 
 In Okta, on the app integration from [Okta setup](#okta-setup):
 
@@ -893,17 +895,17 @@ addresses so that address is the user's own, not the proxy's for everyone.
 
 When Loom cannot reach the identity provider at the issuer's own host (its
 public name resolves to an address only browsers reach, for example), set
-`LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at, such
-as `http://idp.example:8080`: a scheme, a host and an optional port, nothing
-else. Loom's own calls to the issuer's host then go there, with the path kept and
-the issuer's host in the `Host` header: the discovery document
-(`<base>/<issuer path>/.well-known/openid-configuration`), the token,
-revocation and UserInfo endpoints, and the keys ID tokens are checked with. The browser still
-goes to the issuer's `authorization_endpoint`, an endpoint the document names on
-another host is called as it is, a bot trust's keys are always fetched from the
-https address it names, and the document and every ID token must still name
-`LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect. A
-plain `http` base sends the client secret and each person's access token
+`LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at,
+such as `http://idp.example:8080`: a scheme, a host and an optional port,
+nothing else. Loom's own calls to the issuer's host then go there, with the path
+kept and the issuer's host in the `Host` header: the discovery document
+(`<base>/<issuer path>/.well-known/openid-configuration`), the token, revocation
+and UserInfo endpoints, and the keys ID tokens are checked with. The browser
+still goes to the issuer's `authorization_endpoint`, an endpoint the document
+names on another host is called as it is, a bot trust's keys are always fetched
+from the https address it names, and the document and every ID token must still
+name `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect.
+A plain `http` base sends the client secret and each person's access token
 unencrypted: use one only on a network you trust.
 
 ## ClickHouse Keeper

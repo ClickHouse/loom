@@ -4,8 +4,9 @@ In the code flow a provider may serve `email_verified` and `groups` only at User
 (OpenID Connect Core 5.4). Loom reads it only when the verified ID token lacks one of
 them and names a subject, and takes the reply only for that `sub`: UserInfo's `email`
 and `email_verified` together where the ID token has no `email_verified`, and `groups`
-where it has none. Sign-in and the platform-admin refresh check both read it, with the access token
-issued beside the ID token.
+where it has none. Sign-in and the platform-admin refresh check both read it, with the
+access token issued beside the ID token. At sign-in, UserInfo being away costs only the
+group when the ID token verifies its own email.
 """
 
 from __future__ import annotations
@@ -129,7 +130,6 @@ async def test_a_userinfo_outage_raises_provider_away(monkeypatch, respond) -> N
     [
         ({**_THIN, "email_verified": True, "groups": ["admins"]}, "admins"),
         ({**_THIN, "email_verified": True}, ""),  # groups are not asked for
-        ({"email": "ada@example.com"}, "admins"),  # no subject to bind a reply to
     ],
 )
 async def test_nothing_is_read_when_nothing_is_missing(
@@ -138,6 +138,14 @@ async def test_nothing_is_read_when_nothing_is_missing(
     seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
     monkeypatch.setattr(settings, "oidc_platform_admin_group", group)
     assert await oidc.with_userinfo(dict(claims), "at-1") == claims
+    assert seen == []
+
+
+async def test_an_id_token_without_a_subject_sends_no_read(monkeypatch) -> None:
+    seen = _userinfo(monkeypatch, _answer(sub="u1", email_verified=True))
+    assert await oidc.with_userinfo({"email": "ada@example.com"}, "at-1") == {
+        "email": "ada@example.com"
+    }
     assert seen == []
 
 
@@ -278,6 +286,17 @@ async def test_a_userinfo_outage_at_sign_in_answers_unavailable_and_revokes(monk
     assert page.status_code == 503 and b'href="/me?sign_in=sso"' in page.body
     assert revoked == ["r1"]
     counted.assert_not_awaited()
+
+
+async def test_a_userinfo_outage_at_sign_in_costs_only_the_group_of_a_verified_email(
+    monkeypatch,
+) -> None:
+    # Read only for the group: the person signs in without the role, as before the read.
+    _userinfo(monkeypatch, lambda request: httpx.Response(503))
+    verified = {**_THIN, "email_verified": True}
+    claims = await oauth._with_userinfo_at_sign_in(dict(verified), "at-1")
+    assert oidc.verified_email(claims) == "ada@example.com"
+    assert not oidc.in_platform_admin_group(claims)
 
 
 async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(

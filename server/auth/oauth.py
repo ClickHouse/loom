@@ -667,6 +667,22 @@ class _Spent(Exception):
 _exchanging: set[str] = set()
 
 
+async def _with_userinfo_at_sign_in(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
+    """`claims` completed from UserInfo for a sign-in. An ID token with its own
+    `email_verified` reads UserInfo only for the group, so UserInfo being away costs only
+    the group: the person signs in without the platform-admin role, as before UserInfo was
+    read. Away while `email_verified` is missing raises, and the sign-in starts again."""
+    from server.auth import oidc
+
+    try:
+        return await oidc.with_userinfo(claims, access_token)
+    except oidc.PROVIDER_AWAY as e:
+        if "email_verified" not in claims:
+            raise
+        log.warning("oidc callback: UserInfo is away (%s); signing in without the group", e)
+        return claims
+
+
 async def _exchange_at_idp(
     request: Request, code: str, pending: dict[str, Any], address: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -705,7 +721,7 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-        id_claims = await oidc.with_userinfo(id_claims, str(tokens["access_token"]))
+        id_claims = await _with_userinfo_at_sign_in(id_claims, str(tokens["access_token"]))
     except oidc.PROVIDER_AWAY as e:
         log.warning(
             "oidc callback: the identity provider's discovery, keys or UserInfo are away: %s", e
