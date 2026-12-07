@@ -1233,6 +1233,9 @@ class MemoryRedactOutput(BaseModel):
     # redact reached or a shared copy's key, deleted with it, across the org for a
     # profile key.
     precedent_rows_deleted: int = 0
+    # The typed records of a decision deleted with the redacted versions they were
+    # written with: records, not rows. 0 for any other memory and on a repeat.
+    records_deleted: int = 0
 
 
 class MemorySweepExpiredInput(BaseModel):

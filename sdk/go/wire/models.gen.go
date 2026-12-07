@@ -9320,6 +9320,7 @@ type MemoryRedactOutput struct {
 	RedactedAt           Optional[string]   `json:"redacted_at,omitempty"`
 	CacheRowsDeleted     *int64             `json:"cache_rows_deleted,omitempty"`
 	PrecedentRowsDeleted *int64             `json:"precedent_rows_deleted,omitempty"`
+	RecordsDeleted       *int64             `json:"records_deleted,omitempty"`
 }
 
 // MemoryReindexInput is the request to memory.reindex.

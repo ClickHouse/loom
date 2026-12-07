@@ -8492,6 +8492,7 @@ export interface MemoryRedactOutput {
   redacted_at?: string | null;
   cache_rows_deleted?: number;
   precedent_rows_deleted?: number;
+  records_deleted?: number;
 }
 
 export interface MemoryReindexInput {

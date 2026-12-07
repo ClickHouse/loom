@@ -1915,6 +1915,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      by TTL a week after they expire. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
 
+112. **A redacted decision version's record** (`records_deleted` on `memory.redact`;
+     no migration): N's `memory.redact` of a historical version of a decision deletes
+     the typed records written with the redacted versions from `loom.memory_records`,
+     `loom.memory_record_versions`, `loom.memory_record_fields` and
+     `loom.memory_record_conflicts`. N-1 scrubs the version rows and their other
+     derived rows, leaves the record, and answers without `records_deleted`. So a
+     redaction an N-1 replica serves during the rollout, and every redaction made
+     before the upgrade, keeps its record until the redaction is made again on N: a
+     repeat of `memory.redact` on the same `(memory_id, version)` reaches the same
+     versions and deletes their records (`memory.history` lists the versions that
+     carry `redacted_at`). `loom reconcile` runs again the redactions recorded after
+     its restore point, through the same path, so each of those deletes its records
+     too; it does not run every recorded redaction again. N-1 needs nothing for a
+     record N deleted: its record reads no longer find it. After a rollback N-1
+     leaves the records of the redactions it serves.
+     `tests/unit/test_redact_decision_records.py` checks the purge and the replay
+     of a recorded redaction; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
