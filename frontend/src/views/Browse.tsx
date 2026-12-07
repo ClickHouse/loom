@@ -842,7 +842,7 @@ const SpaceRow = memo(function SpaceRow({
         }
       >
         <Button type="secondary" htmlType="button" onClick={join}>
-          Request upgrade
+          {role === "jwt" ? "Join" : "Request upgrade"}
         </Button>
       </Tip>
     ) : (
@@ -1040,7 +1040,7 @@ function JoinDialog({
       onOpenChange={(v) => {
         if (!v) onCancel();
       }}
-      title={`${isUpgrade ? "Request elevation on" : "Join"} ${target.ns}`}
+      title={`${keepsAccess ? "Request elevation on" : "Join"} ${target.ns}`}
       description={
         currentRole === "jwt"
           ? "Your token gives you access here. Pick the role you want."
@@ -1107,7 +1107,7 @@ function ClaimCapNotice() {
       className="mt-3"
       state="warning"
       size="small"
-      text="Your access here comes from your token, and a grant here caps it: joining caps it at the role you join, and a request leaves you no access until an admin approves it, or at all if they reject it."
+      text="Your access here comes from your token, and a grant here caps it: joining caps it at the role you join, and a request leaves you no access until an admin approves it, or at all if it is rejected or withdrawn."
     />
   );
 }

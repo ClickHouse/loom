@@ -289,12 +289,16 @@ describe("boot order", () => {
         docs: { role: "viewer", by: "bob" },
         lab2: 503,
       },
-      // Approved; an elevation rejected (alice's own row stays); approved at a lower role;
+      // Approved; an elevation rejected (alice's own row stays); approved at a lower role (or a role an admin set before a rejection);
       // approved with its granter unread; a request rejected with no grant left.
       ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer"],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
-    expect(await screen.findByText("bob approved your admin request on docs as viewer")).toBeInTheDocument();
+    // An approval at a lower role and a role an admin set before a rejection read alike.
+    expect(
+      await screen.findByText("Your admin request on docs is no longer waiting: you're a viewer there"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/approved your admin request on docs/)).toBeNull();
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
     await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
     expect(screen.queryByText(/ on (ops|gone)\b/)).toBeNull();
@@ -309,11 +313,13 @@ describe("boot order", () => {
         { ...member("code-app", "viewer"), kind: "code" },
       ],
       { "code-x": { role: "admin", by: "ann" }, "code-app": { role: "viewer", by: "bob" } },
-      // Approved, and answered at a lower role, which may be the one held ("Reader instead").
+      // Approved, and one below the role asked for ("Reader instead", or a rejection after a change).
       ["code-x::admin", "code-app::admin"],
     );
     expect(await screen.findByText("ann approved your maintainer request on code-x")).toBeInTheDocument();
-    expect(await screen.findByText("bob approved your maintainer request on code-app as reader")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your maintainer request on code-app is no longer waiting: you're a reader there"),
+    ).toBeInTheDocument();
   });
 
   it("keeps the waiting list when the membership read fails", async () => {

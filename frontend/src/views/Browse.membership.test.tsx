@@ -47,6 +47,7 @@ const row = () => screen.getByRole("button", { name: "alpha" }).closest<HTMLElem
 beforeEach(() => {
   invalidateShared();
   delete browse[0].requires_approval;
+  vi.mocked(toast).mockClear();
   listMine.mockReset();
   // A reply queued by a test that stopped early must not answer the next one.
   joinNamespace.mockReset();
@@ -178,21 +179,23 @@ describe("Namespaces in your org: a join beside a request names the request on f
       listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" } as unknown as MyNamespaceEntry]);
       const user = userEvent.setup();
       render(<Browse />);
-      await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
-      expect(screen.getByRole("dialog")).toHaveTextContent("Your token gives you access here.");
+      // A claim is no grant: the row offers a join, and the dialog is a newcomer's.
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("Join alpha");
+      expect(dialog).toHaveTextContent("Your token gives you access here.");
       const caps = "Your access here comes from your token, and a grant here caps it";
-      // A claim is no grant: whatever role is picked, the row a join writes caps the claim.
-      for (const [radio, button] of [
-        ["Writer", "Request writer"],
-        ["Viewer", viewerButton],
-      ]) {
-        await user.click(await screen.findByRole("radio", { name: radio }));
-        expect(screen.getByRole("dialog")).toHaveTextContent(caps);
-        expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
-      }
-      // The notice says what a request does to the claim; the request's alert does not say it again.
-      expect(screen.getByRole("dialog")).not.toHaveTextContent("You keep your current access meanwhile.");
-      expect(screen.getByRole("dialog")).not.toHaveTextContent("The request itself gives no access");
+      // Whatever role is picked, the row a join writes caps the claim.
+      await user.click(await screen.findByRole("radio", { name: "Writer" }));
+      expect(dialog).toHaveTextContent(caps);
+      expect(screen.getByRole("button", { name: "Request writer" })).toBeInTheDocument();
+      // The notice says what the request does to the claim; the request's alert does not say it again.
+      expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
+      expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
+      expect(dialog).not.toHaveTextContent("The request itself gives no access");
+      await user.click(screen.getByRole("radio", { name: "Viewer" }));
+      expect(dialog).toHaveTextContent(caps);
+      expect(screen.getByRole("button", { name: viewerButton })).toBeInTheDocument();
     },
   );
 

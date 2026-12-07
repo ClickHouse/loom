@@ -521,11 +521,13 @@ export default function App() {
         }
 
         // A request gone from the waiting list since the last visit was decided, and the
-        // membership list says how: no row after a rejected or withdrawn request that had no
-        // grant beside it, the role held before after a rejected or withdrawn elevation (whose
-        // granter is still the requester), and an admin's grant after an approval, at the role
-        // asked for or a lower one. Without that list nothing is decided, and the list is kept.
-        if (membershipRead)
+        // membership list says what is left: no row after a rejected or withdrawn request that
+        // had no grant beside it, the requester's own row after a rejected or withdrawn
+        // elevation, and an admin's grant at the role asked for or more after an approval. An
+        // admin's grant below it is an approval at a lower role, or a role an admin set while
+        // the request waited before it was rejected or withdrawn: the line says only where the
+        // person stands. Without that list nothing is decided, and the list is kept.
+        if (membershipRead) {
           try {
             const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
             const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
@@ -554,14 +556,17 @@ export default function App() {
                     : `Your ${word(asked)} request on ${ns} was approved`,
                   "ok",
                 );
-              // At a lower role, which may be the one already held ("Reader instead").
               else if (granter)
-                toast(`${granter} approved your ${word(asked)} request on ${ns} as ${word(row.role)}`, "ok");
+                toast(
+                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
+                  "ok",
+                );
             }
             localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
           } catch {
             /* notification check is best-effort */
           }
+        }
       } catch (e) {
         // Still unavailable after whoami's retries: the toast says so, and the token stays
         // for the next load. A sign-in link refused on the way says so and leaves no note,
