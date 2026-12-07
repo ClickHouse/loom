@@ -285,7 +285,9 @@ many leading segments of its path, `path:<segment>`:
 - A segment over 59 characters is left out, because a tag holds 64 characters at most.
   The page is uploaded with its other tags.
 - A copy keeps the tags of its last upload. A page whose revision did not change is
-  not uploaded again, so it takes its tags with its next change.
+  not uploaded again, in a full listing too, so it takes its tags with its next change.
+  On a source that already holds copies, a `path:` filter finds only the pages uploaded
+  since the option was set.
 
 The tags filter a search and the library as any document tag does:
 
@@ -294,10 +296,8 @@ loom call knowledge.search --namespace team-docs query="rotate a token" \
   tags:='["path:reference"]'
 ```
 
-`path_tag_segments` is part of the profile's digest when it is 1, 2 or 3: set or change
-it, print the digest again and assign each source with the digest `--check` prints. A
-profile that sets it to 0 has the digest of the profile without the key, so an upgrade
-of the worker changes no approved digest.
+`path_tag_segments` is part of the profile's digest, as every key is: set or change it,
+print the digest again and assign each source with the digest `--check` prints.
 
 ### The reader's network rules
 

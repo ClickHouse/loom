@@ -496,20 +496,15 @@ async def test_the_upload_says_markdown() -> None:
 def test_the_option_changes_the_digest() -> None:
     """Fails when two profiles that differ only in `path_tag_segments` have one digest,
     so a source approved on one is claimed with the other; when a profile that does not
-    name the option, or sets it to 0, loses the digest its sources are approved on; or
-    when a value outside 0 to 3 starts the process."""
+    name the option loses the digest its sources are approved on; when a profile that
+    writes the default out has the digest of the file that does not; or when a value
+    outside 0 to 3 starts the process."""
     plain = profile()
     # The digest of this profile as a worker without the option prints it.
     assert plain.digest == "705ce0d35d619d411d3090129f2c3dd151b6c1fda6d9769e7956b24ae80fef5d"
-    assert profile(path_tag_segments=0).digest == plain.digest
-    digests = {profile(path_tag_segments=count).digest for count in (1, 2, 3)}
-    assert len(digests) == 3 and plain.digest not in digests
-    # Only the sitemap reader's option is left out of a digest, and only at 0.
-    other = {"reader": "pages", "origin": ORIGIN}
-    assert (
-        parse_profile(json.dumps({**other, "path_tag_segments": 0}).encode()).digest
-        != parse_profile(json.dumps(other).encode()).digest
-    )
+    # The digest is of the file's JSON, so a default written out is another digest.
+    digests = {profile(path_tag_segments=count).digest for count in (0, 1, 2, 3)}
+    assert len(digests) == 4 and plain.digest not in digests
     for bad in (-1, 4, "1", True, False, None, [1]):
         with pytest.raises(ValueError):
             Site({}).site(profile(path_tag_segments=bad))
