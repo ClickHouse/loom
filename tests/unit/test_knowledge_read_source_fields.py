@@ -126,11 +126,12 @@ def test_a_stored_date_that_is_no_time_is_served_as_null(date: str) -> None:
         {"source_link": 7, "source_modified_at": {"at": 1}},
         {"source_link": [LINK], "source_modified_at": None},
         "not json",
+        "[1, 2]",
     ],
 )
 def test_a_metadata_that_holds_no_text_there_serves_neither(metadata: Any) -> None:
-    """Fails when a value that is not text, or a metadata no parser reads, fails the
-    read or is served."""
+    """Fails when a value that is not text, a metadata no parser reads or one that is
+    not an object fails the read or is served."""
     got = document_reads._get_output(_document(metadata), "plan")
     assert got.found and (got.source_link, got.source_modified_at) == (None, None)
     stored = metadata if isinstance(metadata, str) else json.dumps(metadata)
@@ -160,9 +161,7 @@ def test_list_fields_accepts_the_two_names() -> None:
     assert _listed("", "", ["title", "source_link"]) == {**bare, "source_link": None}
 
 
-async def test_the_list_statement_reads_the_link_column_and_the_metadata_date(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_list_statement_reads_the_link_column_and_the_metadata_date() -> None:
     """Fails when the page read stops selecting the `source_link` column or the
     metadata's date, or reads the document's text or its whole metadata for them."""
     page = [{**_list_row(LINK, DATE), "chunk_count": None}]

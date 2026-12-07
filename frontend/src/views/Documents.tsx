@@ -1949,7 +1949,7 @@ export function Documents() {
             {previewLink && (
               <>
                 <span>·</span>
-                <ExternalLink href={previewLink} size="sm" rel="noopener noreferrer">
+                <ExternalLink href={previewLink} size="sm">
                   Source link
                 </ExternalLink>
               </>

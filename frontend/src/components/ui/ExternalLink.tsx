@@ -5,8 +5,6 @@ import { Link } from "@clickhouse/click-ui/Link";
 type ExternalLinkProps = {
   href: string;
   className?: string;
-  /** The link's `rel`, `noreferrer` unless given. */
-  rel?: string;
 } & (
   | {
       children: ReactNode;
@@ -30,13 +28,13 @@ type ExternalLinkProps = {
  * icon link).
  */
 export function ExternalLink(props: ExternalLinkProps) {
-  const { href, className = "", rel = "noreferrer" } = props;
+  const { href, className = "" } = props;
   if (props.children === undefined) {
     return (
       <a
         href={href}
         target="_blank"
-        rel={rel}
+        rel="noopener noreferrer"
         aria-label={`${props.label} (opens in a new tab)`}
         className={`inline-flex items-center justify-center shrink-0 min-h-6 min-w-6 rounded text-text-muted hover:text-text hover:bg-surface-3 pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${className}`}
       >
@@ -47,7 +45,13 @@ export function ExternalLink(props: ExternalLinkProps) {
   // `inline`, not Click UI's inline-flex: a URL that wraps keeps the icon after its last
   // character instead of beside the middle line.
   return (
-    <Link href={href} target="_blank" rel={rel} size={props.size ?? "md"} className={`inline ${className}`}>
+    <Link
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      size={props.size ?? "md"}
+      className={`inline ${className}`}
+    >
       {props.children} <span className="sr-only">(opens in a new tab)</span>
       <Icon name="popout" size="xs" aria-hidden="true" className="inline-block align-middle ml-1" />
     </Link>

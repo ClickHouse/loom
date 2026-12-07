@@ -42,6 +42,7 @@ from server.knowledge.domain import source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.sources import json_object
 from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
@@ -516,13 +517,9 @@ def _get_output(
 ) -> KnowledgeGetOutput:
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
-    try:
-        metadata = json.loads(row.metadata) if row.metadata else {}
-    except json.JSONDecodeError:
-        metadata = {}
-    held = metadata if isinstance(metadata, dict) else {}
+    metadata = json_object(row.metadata)
     link, date = source_fields.served(
-        held.get(source_fields.LINK_KEY), held.get(source_fields.DATE_KEY)
+        metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
     )
     return KnowledgeGetOutput(
         found=True,

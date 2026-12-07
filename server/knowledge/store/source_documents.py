@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
@@ -13,6 +12,7 @@ from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
@@ -322,11 +322,7 @@ async def list_projection(
 def _source_fields(metadata: object) -> dict[str, str]:
     """The text a stored `metadata` holds under the source link and source date keys,
     '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
-    try:
-        held = json.loads(metadata) if isinstance(metadata, str) else None
-    except ValueError:
-        held = None
-    held = held if isinstance(held, dict) else {}
+    held = json_object(metadata if isinstance(metadata, str) else "")
     return {
         key: held[key] if isinstance(held.get(key), str) else "" for key in (LINK_KEY, DATE_KEY)
     }
