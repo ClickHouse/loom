@@ -22,7 +22,7 @@ changed what, with tamper evidence.
 Loom enables self-hosted adoption telemetry by default. It measures deployment and
 feature usage to inform product development. The server aggregates activity locally
 and sends one report per completed 12-hour UTC window. It also sends snapshots of
-today's activity for eligible contact domains every five minutes.
+today's activity for eligible contact domains every 30 minutes.
 
 ### Where telemetry is sent
 
@@ -38,9 +38,9 @@ Replicas sharing that authority report under one UUID. If the worker detail show
 `missing_deployment_id` on a deployment that applies migrations manually, start the
 server once with `LOOM_BOOT_MIGRATE=true` to record its authority. Completed windows
 start at midnight and noon UTC and allow an hour for ledger rows to arrive. The
-worker checks for reports and snapshots every five minutes. It also checks as
-soon as it acquires the lease if the latest completed window is unacknowledged.
-A failed delivery is retried while its window is the latest completed one.
+worker checks for due reports and snapshots every five minutes. It checks for
+an unacknowledged report when it acquires the lease. It retries a failed report
+while that report covers the latest completed window.
 
 ### What is sent
 
