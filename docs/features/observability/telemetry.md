@@ -449,30 +449,42 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, runs one proof against ClickHouse before it is admitted
+declaration, waits for one proof against ClickHouse before it is admitted, and
+requests that wait at the same time share that proof
 ([the session rule](../../architecture/document-sources.md#the-session-rule)). With
-`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request runs no proof and
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
-every request to such an op, declared or not.
+the requests to such an op, declared or not, which share it the same way.
 
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
 | `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
+| `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
   proofs hold), `channel_open` (opening the coordination session's channel, with its
   ready check) and `statements` (everything after, a refused proof's cleanup of its own
   key included).
-- `outcome`: `absent` (the request is admitted), `set` (the latch is set: a 409 for a
-  request, the confirmed write for `ensure`), `unreadable` (503: the proof passed its
-  deadline or met a store too busy to run a statement) and `unavailable` (409: every
-  other refusal). A cancelled proof reached no decision and records nothing.
-- `proof`: `enabled` (the check a request runs) or `ensure` (a process writing the latch
-  and confirming it, which enters two sessions and adds them up).
+- `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
+  request, the confirmed write for `ensure`), `unreadable` (the proof passed its
+  deadline or met a store too busy to run a statement) and `unavailable` (every other
+  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
+  while it has time left, and answers 503 or 409 by the last proof it waited for. A
+  cancelled proof reached no decision and records nothing.
+- `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
+  latch and confirming it, which enters two sessions and adds them up).
 
-The 5-second deadline bounds the sum of a proof's stages, the cleanup aside. A high
-`gate_wait` under `unreadable` is a process with more proofs at once than proof slots; a
-high `channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
+`members` counts the requests still waiting when the proof decided. A request that
+stopped waiting first, at its own 5-second deadline or because its client disconnected,
+is not counted, so a proof that outlived every request records 0. The proofs a process
+runs are the count of this histogram; its sum over that count is the requests a proof
+serves.
+
+The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
+aside. `gate_wait` is outside it: a group of requests waits for a slot for as long as one
+of them has time left, so a high `gate_wait` is a process whose four slots are held by
+slow proofs. A high `channel_open` or `statements` is a busy ClickHouse, since a proof's
+statements go
 out on its session's own connection and wait for no pooled one. At most once a minute
 per process, either stage also counts one read of the migration ledger, which waits up
 to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the

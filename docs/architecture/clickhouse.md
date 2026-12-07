@@ -960,7 +960,9 @@ coordination session, in which a
 [session-protection proof](document-sources.md#the-session-rule) runs, sends on a
 connection of its own, and a connection a session returns is kept for the next one, up
 to four. Its statements take no request-pool slot, so a proof finishes while the pool is
-full of slow reads, and a slow download holds no slot a proof needs.
+full of slow reads, and a slow download holds no slot a proof needs. Requests that wait
+for a proof share one, so four is the most proofs a process runs at any request rate; a
+proof waits for its slot inside the deadlines of the requests that wait for it.
 
 Best-effort work a request adds beside its own reads, such as the code ops' `lead`
 block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
