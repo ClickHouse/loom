@@ -565,7 +565,8 @@ async def _check_delegated(
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
-            # The token's own ceiling refuses it, which no grant of its creator's lifts.
+            # The token's own ceiling refuses it. No grant lifts that for any op but a
+            # repository member's own write, which `member_writes` decides after this.
             raise PermissionError(denied)
     grant = (
         known_grant
@@ -761,18 +762,21 @@ def _scoped_refusal(
     namespace: str,
     *,
     cap: int | None,
-    member_write: bool = False,
+    member_write: bool,
 ) -> PermissionError:
-    own = _scoped_role(auth, required_role, org, namespace, cap=None)
     if member_write and _is_code_namespace(org, namespace):
         # A join makes the caller a member of the repository, and a member's own writes there
-        # need a read and a grant only (`member_writes`), whatever the token's role reaches.
+        # need a read and a grant only (`member_writes`), whatever the token's role reaches:
+        # the caller can take that remedy alone.
+        held = _scoped_role(auth, required_role, org, namespace, cap=cap)
         return _refused(
             f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
-            f"{own.name if own else 'no access'} there.",
+            f"{held.name if held else 'no access'} there. To hold it: a token minted with "
+            f"{required_role.name} on that namespace.",
             org,
             namespace,
         )
+    own = _scoped_role(auth, required_role, org, namespace, cap=None)
     if cap is not None:
         # Either the grant or the token's own role may be the lower one here, and
         # raising one alone admits nothing while the other stays below the role. A join

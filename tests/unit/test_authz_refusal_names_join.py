@@ -4,12 +4,13 @@ Every code row is private and the join is the read, so a principal holding no gr
 code namespace is one click from access — the refusal text must say so, and so must a
 scoped token's refusal of a member's own write there, which a join admits. A caller who
 holds a grant there is a member already, whose remedy is a raised grant, and a scoped
-token whose own role refuses any other op, or a delegated token whose ceiling refuses,
-is not helped by a join: their refusals say nothing of it, nor does a refusal on an
-ordinary memory namespace or a restricted one. A role refusal on a repository or a
-memory namespace also says how the role is held. Pure unit: the repo config and the
-grant lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and
-this pins that it makes no read: the fake CH client raises on any use)."""
+token whose own role refuses any other op, or a delegated token whose ceiling refuses
+any op but a member's own write, is not helped by a join: their refusals say nothing of
+it, nor does a refusal on an ordinary memory namespace or a restricted one. A role
+refusal on a repository or a memory namespace also says how the role is held. Pure unit:
+the repo config and the grant lookup are patched; no CH (the scoped-resolve path is
+CH-free by invariant and this pins that it makes no read: the fake CH client raises on
+any use)."""
 
 from __future__ import annotations
 
@@ -102,30 +103,64 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "capped"),
+    [
+        pytest.param(_scoped(), False, id="unnamed"),
+        pytest.param(_scoped(CODE_NS, "writer"), True, id="capped-writer"),
+    ],
+)
 async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, capped: bool
 ) -> None:
     """A repository member's own write needs a read and a grant (`member_writes`), so a
     scoped token's memory.set there is refused with the join before one, and admitted
-    after it, through the transports' gate."""
+    after it, through the transports' gate. A token whose claim is capped at a grant that
+    is gone holds no access there, whatever role it was minted with."""
+    from types import SimpleNamespace
+
+    from server.code.app import member_writes
+
+    joined = False
+
+    async def _cap(*_a: object) -> int | None:
+        if not capped:
+            return None
+        return grant_rank("viewer") if joined else 0
+
+    async def _grant(*_a: object) -> Role | None:
+        return Role.VIEWER if joined else None
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
+    with pytest.raises(PermissionError) as ei:
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
+        f"To hold it: a token minted with WRITER on that namespace.{authz._JOIN_HINT}"
+    )
+
+    joined = True
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
+    assert member_writes.admitted_as_code_member()
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_token_s_member_write_on_a_memory_namespace_names_no_join(plane) -> None:
+    """The member rule widens only a repository: on a memory namespace the refusal keeps
+    the scoped text, with no join."""
     from types import SimpleNamespace
 
     from server.code.app import member_writes
 
     op = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(_scoped(), op, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(_scoped(), op, org=ORG, namespace=MEMORY_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there."
-        f"{authz._JOIN_HINT}"
+        f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
+        f"{SCOPED_HOW.format(role='WRITER')}"
     )
-
-    async def _joined(*_a: object) -> Role:
-        return Role.VIEWER
-
-    monkeypatch.setattr(authz, "_lookup_grant", _joined)
-    await member_writes.authorize_op(_scoped(), op, org=ORG, namespace=CODE_NS)
-    assert member_writes.admitted_as_code_member()
 
 
 @pytest.mark.asyncio
@@ -312,8 +347,8 @@ async def test_a_repository_member_is_never_told_to_join(
 ) -> None:
     """A refusal of a caller who holds a grant on the repository (or whose token's
     creator does) leaves out the join hint: they are a member already, whose remedy is a
-    raised grant. So does one where the token's own ceiling refuses, which a join would
-    not lift."""
+    raised grant. So does one where the token's own ceiling refuses an op other than a
+    member's own write, which a join would not lift."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         return grant_rank("viewer") if auth.ns_roles else None
