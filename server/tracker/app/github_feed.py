@@ -93,6 +93,13 @@ async def _observe(ch: _CHClient, spec: _Provider, repo: str, token: str) -> _Ob
     return _Observation(ident, private, observed, context)
 
 
+def _replayed(cursors: str) -> str:
+    """The cursors of a repository first observed public: every stream starts again, and
+    a rebuild cursor stays, so a list change that waits for its rebuild still gets it."""
+    kept = json.loads(cursors)
+    return json.dumps({"documents": kept["documents"]} if "documents" in kept else {})
+
+
 def identity(org: str, actor: str = _GITHUB_ACTOR) -> dict[str, str]:
     if not org or org == "-":
         raise domain.FeedInputError("feed requires an explicit organization")
@@ -272,9 +279,11 @@ async def configure(
             is_private=int(proof.private),
             available=1,
             visible_until=proof.observed + timedelta(seconds=VISIBILITY_TTL_S),
-            cursors=existing["cursors"]
-            if existing and (proof.private or not existing["is_private"])
-            else "{}",
+            cursors="{}"
+            if not existing
+            else existing["cursors"]
+            if proof.private or not existing["is_private"]
+            else _replayed(existing["cursors"]),
             max_pages=max_pages,
         )
         uncertain(True)
@@ -431,7 +440,7 @@ async def _publish(
             cursor = None
         # Reset before the first public write so an interrupted replay resumes.
         if current["is_private"] and not proof.private:
-            current["cursors"] = "{}"
+            current["cursors"] = _replayed(current["cursors"])
         current |= dict(
             is_private=int(proof.private),
             available=1,

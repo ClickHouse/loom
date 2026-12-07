@@ -152,7 +152,7 @@ replica at different times. This is a polling observation with a bounded expiry,
 rather than an instant permission mirror. Normal tracker privacy and direct grant
 checks still apply.
 
-When a repository becomes public, configuration or sync resets its cursors and
+When a repository becomes public, configuration or sync resets its stream cursors and
 scheduled turns replay all streams within the same page budget. An item becomes public
 after its row and stored comments have been refreshed under public observations.
 Deleted upstream rows require erasure of the retained copies; replay cannot refresh them.

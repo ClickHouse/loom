@@ -372,6 +372,53 @@ async def test_a_sync_goes_on_with_an_unfinished_rebuild_until_its_turn_ends(mem
     assert len(memory.batches) == 3
 
 
+@pytest.mark.parametrize("observer", ["sync", "configure"])
+async def test_a_list_change_outlasts_a_private_repository_observed_public(
+    memory, monkeypatch, observer
+):
+    """Fails when the reset of the stream cursors drops the rebuild a list change asked
+    for. The replay returns no stored issue, as for issues deleted upstream."""
+    monkeypatch.setattr(app, "DOCUMENT_BATCH", 2)
+    streams = dict.fromkeys(app.provider.STREAMS, NOW.isoformat())
+    memory.rows[REPO] = _repository(is_private=1, cursors=json.dumps(streams))
+    memory.issues = {n: issue | {"is_private": 1} for n, issue in _five_issues().items()}
+    await _rebuild()
+    assert [row["deleted"] for row in memory.documents.values()] == [0] * 5
+    await _ignore(label=["spam"])
+    assert _cursors(memory) == streams | {"documents": 0}
+    # The fixture's provider observes the repository public from here on.
+    if observer == "configure":
+        monkeypatch.setattr(app, "seal", lambda purpose, token: "sealed-secret")
+        monkeypatch.setattr(app.store, "put_provider", AsyncMock())
+        await app.configure(
+            object(),
+            org="team",
+            owner_uuid=OWNER,
+            repo=REPO,
+            token="read-only-secret",
+            allowed_repos={REPO},
+            provider_name="github",
+            open_repos=set(),
+        )
+        # The stream cursors are reset and the rebuild the change asked for is kept.
+        assert _cursors(memory) == {"documents": 0} and memory.rows[REPO]["is_private"] == 0
+        report = await app.documents(
+            object(), org="team", owner_uuid=OWNER, repo=REPO, allowed_repos={REPO}
+        )
+        assert report["repositories"][REPO]["rebuild_cursor"] == 0
+    del memory.batches[:]
+    await _sync()
+    assert [call.args[3] for call in app.provider.pages.await_args_list] == [None] * len(streams)
+    assert memory.rows[REPO]["is_private"] == 0 and _cursors(memory) == {}
+    # The turn went on with the rebuild, so no row keeps what the list hides.
+    assert memory.batches == [[1, 2], [3, 4], [5]]
+    hidden = {number: row["deleted"] for number, row in memory.documents.items()}
+    assert hidden == {1: 1, 2: 0, 3: 0, 4: 1, 5: 0}
+    assert memory.documents[1]["body"] == "" and memory.documents[2]["body"] != ""
+    # A document stays private until its stored rows carry the public observation.
+    assert [row["is_private"] for row in memory.documents.values()] == [1] * 5
+
+
 async def test_a_turn_out_of_time_or_without_a_cursor_starts_no_batch(memory):
     memory.issues = _five_issues()
     spec = app._PROVIDERS["github"]

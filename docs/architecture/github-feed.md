@@ -111,7 +111,7 @@ current. Feed writers require SharedMergeTree storage or a single self-hosted se
 following the [read-your-writes guarantees](clickhouse.md#read-your-writes).
 The setting alone does not cover acknowledged writes on self-hosted replicated tables.
 Writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTree`
-for the seven feed tables in the connected record database. Replicated, distributed
+for every feed table in the connected record database. Replicated, distributed
 and unrecognized table engines are refused before the job can publish.
 
 Each GitHub repository has independent item, issue-comment and review-comment cursors; a
@@ -291,8 +291,10 @@ key of the repository's `cursors`, beside the stream cursors, and leaves the row
 the last batch. A cut rebuild resumes after that number and repeats at most the batch
 whose cursor was not written; a repeated document replaces itself. A rebuild makes no
 request: it takes the repository's stored privacy and the time of its last
-observation. A private-to-public reset clears the rebuild cursor with the stream
-cursors, and the replay it starts composes each issue again.
+observation. A private-to-public reset clears the stream cursors and keeps the rebuild
+cursor, so a rebuild that waits or was cut still finishes, including for an issue the
+replay does not return. A document it composes stays private until the issue's row
+and its stored comments carry the public observation.
 
 A `sync` whose repository row holds a rebuild cursor after its streams goes on with
 that rebuild, batch by batch under the same lease. It starts no batch once the turn's
@@ -431,7 +433,7 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - Content and its privacy classification share one raw row version. Contract privacy
   and UUIDs include every stored component's classification, even when tables lag
   independently.
-- A private-to-public transition resets cursors before public publication, so retries
+- A private-to-public transition resets stream cursors before public publication, so retries
   replay retained content without dropping its private classification prematurely.
 - The record-wide writer lease covers publication and checkpoint writes. An uncertain
   send retains its claim until it settles; a cursor advances only after acknowledged writes.
