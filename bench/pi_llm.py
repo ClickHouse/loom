@@ -65,7 +65,15 @@ is `{"status", "code", "retryable"}`, read from the response's JSON detail, or
 `{"status": 0, "code": "NETWORK"}` for a transport error, which no call
 resends. A broken run's receipt is that code, or `request_error` when the
 answer carried none.
-Exit 1 when every episode of the run errored.
+
+The exit code follows the gate, so a caller reads the comparison from it:
+  0  the gate reads `pass`, or the run makes no comparison (no `--gate`, or
+     kinds that pair no question)
+  1  the gate reads `fail`, or every episode of the run errored
+  2  the run did not start: no token, an unhealthy server, or `--audit-out`
+     without its judge key or ClickHouse
+  3  the gate reads `unresolved` or `withheld`: the run could not say
+`--dry` exits 1 when its self-check fails, else by the same rule.
 
 Usage:
   LOOM_API_KEY=... python bench/pi_llm.py --base-url http://localhost:7777 \\
@@ -638,6 +646,10 @@ def _line(row: dict) -> str:
 
 Episode = Callable[[int, int], Awaitable[list[dict[str, Any]]]]
 
+# The exit code of a run by its gate's verdict. 3 and not 1 for a gate with no
+# verdict: a caller tells "the comparison failed" from "the run could not say".
+GATE_EXIT = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
+
 
 async def _run_depths(
     args: argparse.Namespace, depths: list[int], episode: Episode
@@ -667,8 +679,9 @@ def _finish(
     items: list[dict[str, Any]],
     table: list[dict],
 ) -> int:
-    """The headline, the gate and `--out` of a run's rows. Returns 1 when every
-    episode errored."""
+    """The headline, the gate and `--out` of a run's rows. Returns the run's
+    exit code: 1 when every episode errored, else `GATE_EXIT` of the gate's
+    verdict, and 0 for a run with no comparison."""
     hi = [r for r in table if r["kind"] == "current" and r["depth"] >= 10]
     if hi:
         avg_stale = sum(r["stale_rate"] for r in hi) / len(hi)
@@ -711,7 +724,12 @@ def _finish(
     if table and not any(r["n"] for r in table):
         print("every episode errored: no measurement was taken", file=sys.stderr)
         return 1
-    return 0
+    if gate is None:
+        return 0
+    code = GATE_EXIT[gate.verdict]
+    if code:
+        print(f"the gate reads {gate.verdict}: exit {code}", file=sys.stderr)
+    return code
 
 
 def _scripted_post(

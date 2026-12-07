@@ -28,9 +28,11 @@ verdict:
                 health counts and no accuracy, delta or bound
     pass        the 95% lower bound clears `min_delta_pp`
     fail        the 95% upper bound is below `min_delta_pp`
-    unresolved  the interval straddles the threshold — inside the measured
-                null band (`|delta| < band_pp`) it is the noise floor, not a
-                null result; outside it the run is under-powered (more n).
+    unresolved  the interval straddles the threshold. Inside a measured null
+                band (`|delta - threshold| < band_pp`) it is the noise floor,
+                not a null result; outside it the run is under-powered (more
+                n). Under `DEFAULT_BAND_PP` the reason says the band was not
+                measured for the harness and sorts the distance as neither.
   An item unusable in either arm leaves both denominators, and the excluded
   count prints with every result (`printed_lines`).
 * `JudgeCalibration` — the judge's TPR/FPR measured once on known-correct and
@@ -424,23 +426,42 @@ class GateResult:
 
 
 def verdict_for(
-    delta_pp: float, lb_pp: float, ub_pp: float, *, band_pp: float, min_delta_pp: float = 0.0
+    delta_pp: float,
+    lb_pp: float,
+    ub_pp: float,
+    *,
+    band_pp: float = DEFAULT_BAND_PP,
+    min_delta_pp: float = 0.0,
 ) -> tuple[str, str]:
-    """pass / fail / unresolved with the reason the record quotes."""
+    """pass / fail / unresolved with the reason the record quotes. Pass and
+    fail read the interval alone. An unresolved reason states the delta and
+    the distance the band is compared with, `|delta - threshold|`."""
     if lb_pp > min_delta_pp:
         return "pass", f"lower bound {lb_pp:+.2f} clears {min_delta_pp:+.2f}"
     if ub_pp < min_delta_pp:
         return "fail", f"upper bound {ub_pp:+.2f} is below {min_delta_pp:+.2f}"
-    if abs(delta_pp - min_delta_pp) < band_pp:
+    distance = abs(delta_pp - min_delta_pp)
+    stated = (
+        f"interval straddles {min_delta_pp:+.2f}; delta {delta_pp:+.2f} is {distance:.2f} pp "
+        "from it"
+    )
+    if band_pp == DEFAULT_BAND_PP:
+        # The default is one harness's band at one n: it cannot say whether
+        # another run's distance is noise.
         return (
             "unresolved",
-            f"interval straddles {min_delta_pp:+.2f} and |delta| {abs(delta_pp):.2f} is inside "
-            f"the ±{band_pp:.1f} pp null band — the noise floor, not a null result",
+            f"{stated}, and the null band was not measured for this harness "
+            f"(default ±{band_pp:.1f} pp) — raise n, or measure the band",
+        )
+    if distance < band_pp:
+        return (
+            "unresolved",
+            f"{stated}, inside the measured ±{band_pp:.1f} pp null band — the noise floor, "
+            "not a null result",
         )
     return (
         "unresolved",
-        f"interval straddles {min_delta_pp:+.2f} with |delta| {abs(delta_pp):.2f} outside the "
-        f"±{band_pp:.1f} pp band — under-powered; raise n",
+        f"{stated}, outside the measured ±{band_pp:.1f} pp null band — under-powered; raise n",
     )
 
 
@@ -636,7 +657,7 @@ def add_gate_arguments(
         help="print the statistical verdict block of a published comparison: delta, 95%% "
         "paired clustered bootstrap CI over majority labels, per-item flip rate and a "
         "verdict pass|fail|unresolved (unresolved = the CI straddles the threshold; inside "
-        "the null band it is the noise floor, not a null). Run health is checked on every "
+        "a measured null band it is the noise floor, not a null). Run health is checked on every "
         "comparison, with or without this flag, and a withheld comparison has no block",
     )
     p.add_argument(
@@ -644,7 +665,8 @@ def add_gate_arguments(
         type=float,
         default=DEFAULT_BAND_PP,
         help=f"the measured null band in pp (default {DEFAULT_BAND_PP}: two identical "
-        "single-trial LoCoMo ask runs at n=164); pass the band a null pair measured",
+        "single-trial LoCoMo ask runs at n=164); pass the band a null pair measured. An "
+        "unresolved reason under the default says the band was not measured for the harness",
     )
     p.add_argument(
         f"--{prefix}-min-delta",

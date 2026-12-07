@@ -7,8 +7,11 @@ import asyncio
 import inspect
 import itertools
 import json
+import os
 import random
 import re
+import shutil
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
@@ -286,24 +289,42 @@ def test_a_kind_asked_without_its_twin_is_not_an_item_of_the_gate() -> None:
     assert pi_llm.planned_pairs(20, (1, 2), ("current", "asof")) == []
 
 
+_PAIRED = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20"]
+# What a scripted reader answers one question of (episode, depth): a reply, or
+# `{"_err": ...}` for a question whose requests failed.
+Reply = Callable[[pi_llm.Question, int, int], dict[str, Any]]
+
+
+def _gold(q: pi_llm.Question, _ep: int, _depth: int) -> dict[str, Any]:
+    return {"answer": f"The assigned module is {q.gold}."}
+
+
+async def _finished(flags: list[str], reply: Reply) -> int:
+    """The exit code `_finish` gives the rows of a run whose every question
+    is answered once by `reply`."""
+    args = pi_llm._parse(flags)
+    depths = [int(d) for d in args.depths.split(",")]
+
+    async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
+        return [
+            pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply(q, ep, depth), q)])
+            for q in pi_llm.questions(ep, depth, args.kinds)
+        ]
+
+    items, table = await pi_llm._run_depths(args, depths, episode)
+    return pi_llm._finish(args, depths, "run", {}, items, table)
+
+
+def _broken_at_depth_1(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # Three two-fact questions at depth 1 get no answer: their requests failed.
+    failed = (q.kind, depth) == ("current_2hop", 1) and ep < 3
+    return {"_err": _NO_CODE} if failed else _gold(q, ep, depth)
+
+
 async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_questions(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    flags = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20", "--gate"]
-    args = pi_llm._parse(flags)
-
-    async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
-        rows = []
-        for q in pi_llm.questions(ep, depth, args.kinds):
-            # Three two-fact questions at depth 1 get no answer: their requests failed.
-            failed = (q.kind, depth) == ("current_2hop", 1) and ep < 3
-            answer = {"answer": f"The assigned module is {q.gold}."}
-            reply = {"_err": _NO_CODE} if failed else answer
-            rows.append(pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply, q)]))
-        return rows
-
-    items, table = await pi_llm._run_depths(args, [1, 2], episode)
-    assert pi_llm._finish(args, [1, 2], "run", {}, items, table) == 0
+    assert await _finished([*_PAIRED, "--gate"], _broken_at_depth_1) == 3
     printed = capsys.readouterr().out
     # Three broken runs of forty are above the limit: the comparison is withheld.
     assert "broken=3 share=0.0750" in printed and "VERDICT WITHHELD" in printed
@@ -320,6 +341,60 @@ async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_qu
     assert {(accuracy, clean) for _, _, _, accuracy, _, _, clean, *_ in lines} == {
         ("100.0%", "100.0%")
     }
+
+
+def _two_fact_wrong(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    wrong = q.kind == "current_2hop"
+    return {"answer": "no module on record"} if wrong else _gold(q, ep, depth)
+
+
+def _one_two_fact_wrong(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    wrong = (q.kind, ep, depth) == ("current_2hop", 0, 2)
+    return {"answer": "no module on record"} if wrong else _gold(q, ep, depth)
+
+
+async def test_the_exit_code_follows_the_gate(capsys: pytest.CaptureFixture[str]) -> None:
+    # A caller reads the exit code: 0 for a gate that did not pass reads as a pass.
+    flags = [*_PAIRED, "--gate", "--gate-min-delta", "-4"]
+    cases: list[tuple[Reply, str, int]] = [
+        # Both arms clean on all forty items: the interval is the point 0, above -4.
+        (_gold, "PASS", 0),
+        # Every two-fact answer wrong: 100 points below the one-fact questions.
+        (_two_fact_wrong, "FAIL", 1),
+        # One two-fact answer of forty wrong: -2.5 points, and the interval of
+        # twenty resampled episodes reaches below -4.
+        (_one_two_fact_wrong, "UNRESOLVED", 3),
+        # Three broken runs of forty are above the failure limit.
+        (_broken_at_depth_1, "WITHHELD", 3),
+    ]
+    for reply, verdict, code in cases:
+        assert await _finished(flags, reply) == code, verdict
+        captured = capsys.readouterr()
+        assert f"VERDICT {verdict} " in captured.out
+        # A run that exits non-zero for its gate says so where a failure is read.
+        assert (f"the gate reads {verdict.lower()}" in captured.err) == bool(code)
+
+
+async def test_every_episode_errored_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
+    def refused(_q: pi_llm.Question, _ep: int, _depth: int) -> dict[str, Any]:
+        return {"_err": _NO_CODE}
+
+    # No pair is usable, so the gate is withheld: a run that measured nothing
+    # is a failed run, not one that could not say.
+    assert await _finished([*_PAIRED, "--gate"], refused) == 1
+    captured = capsys.readouterr()
+    assert "VERDICT WITHHELD" in captured.out and "every episode errored" in captured.err
+    assert await _finished(_PAIRED, refused) == 1
+
+
+async def test_a_run_without_a_gate_exits_0(capsys: pytest.CaptureFixture[str]) -> None:
+    # The rows that fail the gate: without `--gate` no comparison is made.
+    assert await _finished(_PAIRED, _two_fact_wrong) == 0
+    assert "VERDICT" not in capsys.readouterr().out
+    # `--gate` on kinds that pair no question makes no comparison either.
+    lone = ["--kinds", "current,asof", "--depths", "1,2", "--episodes", "20", "--gate"]
+    assert await _finished(lone, _gold) == 0
+    assert "the run asks no item as both" in capsys.readouterr().out
 
 
 def test_the_planned_run_is_wide_enough() -> None:
@@ -350,6 +425,39 @@ def test_the_planned_run_is_wide_enough() -> None:
     boot = paired_bootstrap(deltas, [clusters[k] for k in keys])
     assert (boot.wins, boot.ties, boot.losses) == (70, 560, 70)
     assert 3.0 < 100 * (boot.ub - boot.lb) / 2 < DEFAULT_BAND_PP
+
+
+def test_make_bench_revision_prints_each_legs_code_and_fails_when_one_is_not_0(
+    tmp_path: Path,
+) -> None:
+    make = shutil.which("make") or pytest.skip("needs make")
+    # An interpreter that runs no leg: it exits with the code named for the
+    # `pi_llm.py` leg and 0 for the others.
+    fake = tmp_path / "python"
+    fake.write_text(
+        '#!/bin/sh\ncase "$*" in *bench/pi_llm.py*) exit "$PI_LLM_CODE" ;; esac\nexit 0\n'
+    )
+    fake.chmod(0o755)
+    # Not the flags of a `make` this test may run under.
+    env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+
+    def target(pi_llm_code: int) -> tuple[int, str]:
+        done = subprocess.run(
+            [make, "bench-revision", f"PYTHON={fake}", f"OUT={tmp_path / 'out'}"],
+            cwd=ROOT,
+            env={**env, "PI_LLM_CODE": str(pi_llm_code)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout.splitlines()[-1]
+
+    legs = "models_used=0 pi_llm={} fama_forgetting=0 forget_switch_eval=0"
+    assert target(0) == (0, "bench-revision: exit codes " + legs.format(0))
+    # A gate that could not say is a leg that did not pass: the target fails,
+    # and its last line names the leg and its code.
+    code, last = target(3)
+    assert code != 0 and last == "bench-revision: exit codes " + legs.format(3)
 
 
 _DRY = ["--dry", "--kinds", ",".join(pi_llm.KINDS), "--depths", "1,2,5", "--episodes", "4"]
@@ -403,7 +511,9 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
     # A kind asked without its twin pairs with nothing: the as-of questions of
     # this run are no items, and the questions asked today still publish.
     lone = ["--dry", "--kinds", "current,current_2hop,asof", "--depths", "2", "--episodes", "4"]
-    assert await pi_llm.main([*lone, "--gate", "--out", str(out)]) == 0
+    # Both arms are clean and the threshold is 0: the gate cannot say, and the
+    # run exits by its verdict once the self-check has passed.
+    assert await pi_llm.main([*lone, "--gate", "--out", str(out)]) == 3
     header = json.loads(out.read_text().splitlines()[0])
     assert (header["gate"]["n"], header["gate"]["excluded"]) == (4, 0)
     assert header["gate"]["verdict"] == "unresolved"
@@ -615,7 +725,8 @@ async def test_an_unconfirmed_registration_is_a_named_broken_run(
     out = tmp_path / "pi_llm.jsonl"
     kinds = ",".join(pi_llm.KINDS)
     flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--kinds", kinds, "--gate"]
-    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    # Half the run's items are broken: the gate is withheld and the run exits 3.
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 3
     rows = _questions_of(out)
     lost = [r for r in rows if r["ep"] == 0]
     ns = lost[0]["namespace"]
@@ -768,7 +879,8 @@ async def test_a_refused_row_names_the_servers_code(
     out = tmp_path / "pi_llm.jsonl"
     kinds = ",".join(pi_llm.KINDS)
     flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--kinds", kinds, "--gate"]
-    assert await pi_llm.main([*flags, "--out", str(out)]) == 0
+    # Half the run's items are broken: the gate is withheld and the run exits 3.
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 3
     rows = _questions_of(out)
     lost = [r for r in rows if r["ep"] == 0]
     ns = lost[0]["namespace"]

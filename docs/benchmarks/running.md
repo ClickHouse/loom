@@ -279,8 +279,8 @@ are refused. The committed reports and their comparison are in
 `make bench-revision` runs four harnesses on one generated corpus: the episodes of
 `pi_llm.py`, in which a team owns a coined project and the project's module is updated
 `depth` times. Committed code rebuilds the corpus, so it needs no download. The legs run
-in one shell: a leg with failed cases does not stop the next, and the target exits
-non-zero if any leg did.
+in one shell: a leg that exits non-zero does not stop the next. The target's last line
+prints each leg's exit code, and the target exits non-zero if any of them is not 0.
 
 ```bash
 make bench-revision-dry          # offline: the flags, the scorer, the gate and the JSONL writer
@@ -363,6 +363,20 @@ or an arm's share of broken runs is above `--gate-failure-limit`. Otherwise it r
 `pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
 when the upper bound is below it, and `unresolved` when the interval straddles it; an
 unresolved run needs more episodes, not more repeats.
+
+The exit code of `pi_llm.py` follows the gate, so a caller reads the comparison from it:
+
+| Exit | The run                                                                                                              |
+| ---- | -------------------------------------------------------------------------------------------------------------------- |
+| 0    | the gate reads `pass`, or the run makes no comparison: no `--gate`, or `--kinds` that pair no question               |
+| 1    | the gate reads `fail`, or every episode errored                                                                      |
+| 2    | sent no write: no token, an unhealthy server, or `--audit-out` without `OPENAI_API_KEY` or the ClickHouse connection |
+| 3    | the gate reads `unresolved` or `withheld`: the run could not say                                                     |
+
+A run that exits 1 or 3 for its gate names the verdict on stderr. `--dry` exits 1 when its
+self-check fails, and by the table otherwise. In `make bench-revision` a gate that did not
+pass is a leg that did not pass: the last line reads `pi_llm=1` or `pi_llm=3` and the
+target exits non-zero.
 
 Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
 `stale_sentences_masked`, which show whether the second hop and the supersession filter
