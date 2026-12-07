@@ -25,7 +25,7 @@ async def test_custom_exit_is_used_only_outside_a_local_phase(pg_clock):
 
     before = pg_clock()
     assert await owner.run(opening, AsyncMock(return_value=17), opening_s=0.3) == 17
-    assert before + 0.09 <= owner.close_end <= pg_clock() + 0.09
+    assert owner.close_end == pytest.approx(before + 0.09)
     assert conn.executed == ["CLOSE"]
 
 
@@ -121,7 +121,7 @@ async def test_failed_phase_keeps_its_end_instead_of_custom_exit(pg_clock):
     before = pg_clock()
     with pytest.raises(TimeoutError):
         await owner.run(opening, body, opening_s=0.1)
-    assert before < owner.close_end <= before + 0.1
+    assert owner.close_end == pytest.approx(before + 0.04)
     assert owner.close_end == owner.phase_end
     assert conn.executed == ["CLOSE"]
 

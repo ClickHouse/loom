@@ -37,7 +37,8 @@ async def test_direct_owner_keeps_first_close_failure_and_retrieves_child(
             aborted.append(True)
             raise secondary
 
-    owner = cell_control.Owner(exit_s=0.2)
+    # On the wall clock for the reason the outer-signal test below gives.
+    owner = cell_control.Owner(exit_s=10)
     owner.conn = Connection()
     close = AsyncMock(side_effect=first)
     monkeypatch.setattr(cell_control.pg, "close_owned", close)
