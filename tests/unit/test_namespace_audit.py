@@ -1152,7 +1152,7 @@ async def test_hot_key_completeness_compares_counts_of_one_statement(
 # code: (rule version, its built-in thresholds now, the thresholds at that version)
 _THRESHOLDS = {
     "exact_key_store": (
-        3,
+        4,
         (
             na.EXACT_KEY_STORE_RATIO,
             na.EXACT_KEY_STORE_MIN_GETS,
@@ -1160,12 +1160,18 @@ _THRESHOLDS = {
             tuple(sorted(na.STRUCTURED_TYPES)),
             na.HOOK_READ_KEYS,
         ),
-        (20.0, 200, 20, ("procedural",), "repo:%/test-cost/pytest"),
+        (
+            20.0,
+            200,
+            20,
+            ("procedural",),
+            r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$",
+        ),
     ),
     "intentional_exact_key_reads": (
-        2,
+        3,
         (tuple(sorted(na.STRUCTURED_TYPES)), na.HOOK_READ_KEYS),
-        (("procedural",), "repo:%/test-cost/pytest"),
+        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$"),
     ),
     "hand_rolled_index_rows": (
         1,
@@ -1678,8 +1684,9 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_a_hooks_read_of_a_test_cost_row_is_left_out_of_the_object_store_gauge() -> None:
+async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge() -> None:
     cost = "repo:315f533aed/test-cost/pytest"
+    flags = "repo:315f533aed/command-flags/shell"
     typed = "repo:4be07d21c6/test-cost/pytest"
     rows = [
         _memory_row(cost, minutes_ago=10, value="a whole run of tests/test_big.py takes 140 s"),
@@ -1688,7 +1695,8 @@ async def test_a_hooks_read_of_a_test_cost_row_is_left_out_of_the_object_store_g
             typed, minutes_ago=10, memory_type="procedural", value="a whole run takes 90 s"
         ),
         # One read a session, over HTTP: the key in the column, a hit or a miss alike.
-        *(_ledger_row("memory.get", key=cost) for _ in range(150)),
+        *(_ledger_row("memory.get", key=cost) for _ in range(100)),
+        *(_ledger_row("memory.get", key=flags) for _ in range(50)),
         *(_ledger_row("memory.get", key=typed) for _ in range(30)),
         *(_ledger_row("memory.get", key="repo:9f3c2a71be/test-cost/pytest") for _ in range(100)),
         *(_ledger_row("memory.get", key="team/fact") for _ in range(3)),

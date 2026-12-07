@@ -290,7 +290,12 @@ export async function runSession({
       }
     });
     return {
-      ops: [...new Set(server.ops)].filter((op) => op !== "health").sort(),
+      // A bug report's read of the command conventions row is left out: it is
+      // sent only where the search has not answered first, and never on
+      // Windows (command-flags.test.mjs holds it).
+      ops: [...new Set(server.requests.filter((r) => !/\/command-flags\//.test(r.raw)).map((r) => r.op))]
+        .filter((op) => op !== "health")
+        .sort(),
       requests: server.requests.filter((r) => r.op !== "health"),
       startText: start.map((d) => d.stdout).join(""),
       promptContext: context.join(""),

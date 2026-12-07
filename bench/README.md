@@ -51,7 +51,8 @@ The rules every quoted number follows:
   for a comparison that passes run health.
 - **A bench read is an evaluation read.** Harnesses send `auto_touch: false` and
   `reinforce: false` (`measurement_fields()` in `_gate.py`) unless `--credit`.
-- **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`).
+- **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`):
+  erased when the run ends, 50 per purging `erasure.request`.
 - **Re-baseline after an embedder change**: a new embedder moves the distance
   distribution, so recorded thresholds no longer apply.
 - **Small slices are noisy.** On the 36-question conceptual slice of

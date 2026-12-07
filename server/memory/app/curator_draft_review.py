@@ -31,13 +31,20 @@ _REFUSED_BEFORE_INSERT = frozenset(
 )
 
 
-async def require_fleet() -> None:
-    """An older build lists a draft to every reader of the namespace, so no draft is
-    reviewed while one may serve."""
+async def fleet_ready() -> bool:
+    """Whether every live replica keeps a draft from everyone but the namespace's
+    administrators: it has the migration that adds the draft's evidence. A fleet that
+    cannot be read is not ready (`fleet_at`)."""
     from server.auth.machines import fleet_at
     from server.core.ch import get_client
 
-    if not await fleet_at(get_client(), CURATOR_DRAFT_MIGRATION):
+    return await fleet_at(get_client(), CURATOR_DRAFT_MIGRATION)
+
+
+async def require_fleet() -> None:
+    """An older build lists a draft to every reader of the namespace, so no draft is
+    reviewed while one may serve."""
+    if not await fleet_ready():
         raise OverloadedError(
             "not every replica keeps a curator's draft private; retry after the rollout",
             retry_after_s=30,
