@@ -1,0 +1,614 @@
+"""A read of memory at a past record time or about a world time.
+
+`read_keys` answers a set of keys of one namespace from their version history
+(`server.memory.store.past_time`) with the rule every read of the past applies
+(`server.memory.domain.past_time.decide`), and states what the answer covers. Four checks
+keep content that is gone from coming back: the head check (`head_verdict`: a key with
+no head, an erasure stamped on the head in place, a retention window that has passed),
+the erasure fence (an erasure still running, or just finished), the refusal probe (a
+text its writer deleted) and the label check (a key that is `high` in any version is
+`high` in every one).
+
+A read of the past writes nothing: no touch, no recall count, no usage event.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from server.core import pg
+from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import PastTimeUnsupportedError, ValidationError
+from server.core.past_time import (
+    Coverage,
+    Gap,
+    Instants,
+    Kind,
+    KindCoverage,
+    ValidBasis,
+    bound_time,
+    build_coverage,
+    resolve_instants,
+)
+from server.identity.app.request_scope import request_scope
+from server.memory.domain.past_time import Decision, Verdict, decide
+from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.store import history as history_store
+from server.memory.store import past_time as store
+from server.memory.store import refusals as refusal_store
+from server.memory.store.history import HistoryVersion
+from server.memory.store.past_time import Head, KeyBounds, KeyId
+from server.memory.store.rows import MemoryRow, parse_memory_value, version_time
+from server.settings import settings
+
+Since = Literal["current", "changed", "deleted"]
+# The tag a consolidation leaves on the row it writes from several users' rows.
+_CONSOLIDATED = "consolidated"
+_BASES = ("stated", "anchor", "first_write")
+
+
+def instants_of(
+    op: str,
+    *,
+    known_as_of: datetime | None,
+    as_of: datetime | None,
+    version: int | None = None,
+    stated_dates_only: bool = False,
+    todays: dict[str, Any] | None = None,
+) -> Instants | None:
+    """The instants a point read is asked at, or None for a read with no time field.
+    `todays` names the arguments only today's state answers and their values: any that
+    is set beside a time field is refused, and so is `stated_dates_only` without one."""
+    instants = resolve_instants(
+        known_as_of=known_as_of, as_of=as_of, version=version, now=utc_now()
+    )
+    if instants is None:
+        if stated_dates_only:
+            raise ValidationError(
+                "stated_dates_only applies to a read at another time; send it with "
+                "known_as_of or as_of, or leave it out"
+            )
+        return None
+    set_today = sorted(name for name, value in (todays or {}).items() if value)
+    if set_today:
+        raise PastTimeUnsupportedError(
+            f"{op} cannot combine a time field with {', '.join(set_today)}: "
+            f"{'it reads' if len(set_today) == 1 else 'they read'} today's state. "
+            "Send the time field without it, or read today's state without the time field."
+        )
+    return instants
+
+
+@dataclass(frozen=True, slots=True)
+class Window:
+    """The retention window in force on a namespace's memory."""
+
+    days: int
+    # The namespace was registered longer ago than the window: keys may have left.
+    may_have_removed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Fence:
+    """What the erasures unfinished at the read's start, or finished since, may reach."""
+
+    # A namespace or list erasure that may cover the namespace: every row is dropped.
+    whole: bool = False
+    # The users a user erasure names: their versions are dropped, and every version a
+    # consolidation wrote.
+    users: frozenset[str] = frozenset()
+
+    def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
+        if self.whole:
+            return True
+        if not self.users:
+            return False
+        return key[1].lower() in self.users or any(
+            r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class KeyAnswer:
+    """What one key answers at the instants asked."""
+
+    decision: Decision[MemoryRow]
+    # The item fields of the version that decided; None when none is served.
+    recorded_at: datetime | None = None
+    superseded_at: datetime | None = None
+    since: Since | None = None
+    # The key is `high` in some version.
+    high: bool = False
+    # The text matches a deletion and is not served.
+    refused: bool = False
+    # The head check or the fence hid the key: it answers as one that never existed.
+    dropped: bool = False
+    gaps: frozenset[str] = frozenset()
+
+    @property
+    def verdict(self) -> Verdict:
+        return self.decision.verdict
+
+    @property
+    def row(self) -> MemoryRow | None:
+        return self.decision.row
+
+    @property
+    def found(self) -> bool:
+        return self.verdict in ("value", "redacted") and self.row is not None
+
+    @property
+    def serves_value(self) -> bool:
+        return self.verdict == "value" and self.row is not None and not self.refused
+
+
+@dataclass(frozen=True, slots=True)
+class PastRead:
+    # By the `memory_key` asked.
+    answers: dict[str, KeyAnswer]
+    coverage: Coverage
+
+
+@dataclass(slots=True)
+class _Tally:
+    gaps: set[str] = field(default_factory=set)
+    basis: dict[str, int] = field(default_factory=lambda: dict.fromkeys(_BASES, 0))
+    undated: int = 0
+
+
+def _passed(at: datetime | None, days: int, now: datetime) -> bool:
+    return at is not None and as_aware_utc(at) + timedelta(days=days) <= now
+
+
+def window_due(head: Head, window: Window | None, now: datetime) -> bool:
+    """Whether the retention window in force removes the key: its head is due by the
+    head's own retention expression (`coalesce(expires_at, created_at)` plus the window),
+    or the versions of its current life are (`created_at` plus the window, which every
+    version of that life carries). The earlier of the two decides, so the answer does
+    not depend on whether a merge has removed the rows yet. Every read of memory at
+    another time applies this one test."""
+    if window is None:
+        return False
+    return _passed(head.expires_at or head.created_at, window.days, now) or _passed(
+        head.created_at, window.days, now
+    )
+
+
+def head_verdict(
+    head: Head | None, bounds: KeyBounds | None, window: Window | None, now: datetime
+) -> Literal["serve", "drop", "not_retained", "pending"]:
+    """Whether a key's history may be served, from its head. No head (purged, or removed
+    by a retention TTL): no history is served. A window that has passed is tested before
+    a history that lags, so a head its writer keeps with a later expiry answers
+    `not_retained`, never `pending`. A head above the history's newest row: the history
+    is behind. A head deleted where the history's row at that version is not: an erasure
+    stamped it in place, and the key is dropped."""
+    if head is None:
+        return "drop"
+    if window_due(head, window, now):
+        return "not_retained"
+    if bounds is None or head.version > bounds.newest:
+        return "pending"
+    if head.tombstoned_at is not None and bounds.last_delete != head.version:
+        return "drop"
+    return "serve"
+
+
+def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
+    """`deleted` when a delete of the key lies above the version; `current` when none
+    does and the key's newest version has its content and status (a touch, a
+    verification or an entity re-emit is not a change); `changed` otherwise."""
+    if bounds.last_delete is not None and bounds.last_delete > row.version:
+        return "deleted"
+    same = bounds.newest_sha256 == str(row.content_sha256) and bounds.newest_status == row.status
+    return "current" if same else "changed"
+
+
+def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds) -> datetime | None:
+    above = [r.version for r in rows if r.version > row.version]
+    nxt = min(above) if above else bounds.next_above
+    return None if nxt is None else version_time(nxt)
+
+
+def judge(
+    key: KeyId,
+    rows: Sequence[MemoryRow],
+    bounds: KeyBounds | None,
+    head: Head | None,
+    instants: Instants,
+    *,
+    window: Window | None,
+    fence: Fence,
+    stated_dates_only: bool,
+    now: datetime,
+) -> KeyAnswer:
+    """What one key answers: the head check, the fence and the label check, then the
+    rule over the versions read."""
+
+    def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
+        # As a key that never existed answers: nothing held, or still pending.
+        never: Decision[MemoryRow] = decide(
+            [],
+            instants.record_ns,
+            instants.world,
+            served=None,
+            ends_apply=False,
+            settled=instants.settled,
+        )
+        decision = never if verdict is None else Decision[MemoryRow](verdict)
+        return KeyAnswer(decision, dropped=verdict is None, gaps=frozenset(gaps))
+
+    if bounds is None and head is None:
+        return absent()
+    if fence.drops(rows, key):
+        return absent()
+    state = head_verdict(head, bounds, window, now)
+    if state == "drop":
+        return absent()
+    if state == "not_retained":
+        return absent("retention_window", verdict="not_retained")
+    if state == "pending" or bounds is None or head is None:
+        return absent("pending", verdict="pending")
+    if bounds.high and _passed(head.expires_at, 0, now):
+        return absent()  # a `high` key past its expiry is never served
+    truncated = len(rows) >= store.VERSIONS_PER_KEY
+    if window is not None:
+        # A version of an earlier life of the key that the window has removed.
+        rows = [r for r in rows if not _passed(r.created_at, window.days, now)]
+    decision = decide(
+        rows,
+        instants.record_ns,
+        instants.world,
+        served=None if instants.world is None else LIVE_STATUSES,
+        ends_apply=False,
+        expiry_applies=True,
+        stated_dates_only=stated_dates_only,
+        anonymized_through=bounds.anonymized_through,
+        first_write=bounds.first_write,
+        settled=instants.settled,
+        exact_version=instants.version,
+        truncated=truncated,
+    )
+    gaps = {"cut"} if decision.cut else set()
+    row = decision.row
+    if row is None:
+        return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))
+    return KeyAnswer(
+        decision,
+        recorded_at=version_time(row.version),
+        superseded_at=_superseded_at(row, rows, bounds),
+        since=_since(row, bounds),
+        high=bounds.high,
+        gaps=frozenset(gaps),
+    )
+
+
+async def _window(org: str, namespace: str, now: datetime) -> Window | None:
+    """The retention window in force: the namespace's `retention_days` when above zero,
+    else `retention_memory_days` when above zero, else none; none under the Postgres
+    authority, where no memory window is applied."""
+    if pg.enabled():
+        return None
+    from server.identity.app.registration import namespace_row
+
+    row = await namespace_row(org, namespace)
+    days = int((row or {}).get("retention_days") or 0) or int(settings.retention_memory_days)
+    if days <= 0:
+        return None
+    return Window(days, _passed((row or {}).get("created_at"), days, now))
+
+
+async def _fence(org: str, namespace: str, started_s: int) -> Fence:
+    """The erasures that were unfinished when the read started, or have finished since.
+    A failed read of the ledger fails the request."""
+    from server.erasure.app import ledger_reads
+    from server.erasure.domain.scopes import may_cover
+
+    rows = await ledger_reads.unfinished_reaching(
+        org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+    )
+    users: set[str] = set()
+    for r in rows:
+        scope_type, value = str(r["scope_type"]), str(r["scope_value"])
+        if scope_type == "user_id":
+            users.add(value.lower())
+        elif may_cover(scope_type, value, namespace):
+            return Fence(whole=True)
+    return Fence(users=frozenset(users))
+
+
+async def _refused(org: str, namespace: str, answers: dict[str, KeyAnswer]) -> set[str]:
+    """The keys whose served text matches a refusal. A version at or below its key's
+    newest delete is probed with the erasure-only scope, as retained history of a
+    deleted key is: a point deletion refuses its own value from being written again,
+    which must not hide the history that deletion kept."""
+    groups: dict[tuple[str, bool], list[str]] = {}
+    for key, answer in answers.items():
+        row = answer.row
+        if answer.verdict != "value" or row is None:
+            continue
+        groups.setdefault((row.user_id or "-", answer.since == "deleted"), []).append(key)
+    ch = get_client()
+    refused: set[str] = set()
+
+    async def matches(user_id: str, erasure_only: bool, keys: list[str]) -> bool:
+        values = [row.value for k in keys if (row := answers[k].row) is not None]
+        return await refusal_store.refused_values(
+            ch, (org, namespace, user_id), values, erasure_only=erasure_only
+        )
+
+    for (user_id, erasure_only), keys in groups.items():
+        if not await matches(user_id, erasure_only, keys):
+            continue
+        if len(keys) == 1:
+            refused.add(keys[0])
+            continue
+        for key in keys:
+            if await matches(user_id, erasure_only, [key]):
+                refused.add(key)
+    return refused
+
+
+def _coverage(
+    instants: Instants,
+    namespace: str,
+    answers: Sequence[KeyAnswer],
+    *,
+    retained_from: int,
+    window: Window | None,
+) -> Coverage:
+    tally = _Tally()
+    for answer in answers:
+        tally.gaps |= answer.gaps
+        decision = answer.decision
+        basis = decision.valid_basis
+        if instants.world is not None and basis is not None and not answer.dropped:
+            tally.basis[basis] += 1
+            if basis != "stated":
+                tally.undated += 1
+        elif decision.date_not_stated:
+            tally.undated += 1
+    kind: Kind = "memory"
+    gaps: list[Gap] = []
+    if retained_from and instants.record_ns < retained_from:
+        gaps.append(Gap(kind=kind, reason="before_retained_history"))
+    if "retention_window" in tally.gaps or (window is not None and window.may_have_removed):
+        gaps.append(Gap(kind=kind, reason="retention_window"))
+    if "pending" in tally.gaps or not instants.settled:
+        gaps.append(Gap(kind=kind, reason="pending"))
+    if "cut" in tally.gaps:
+        gaps.append(Gap(kind=kind, reason="cut"))
+    if tally.undated:
+        gaps.append(Gap(kind=kind, reason="date_not_stated", count=tally.undated))
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[
+            KindCoverage(
+                kind=kind,
+                level="exact",
+                retained_from=bound_time(retained_from) if retained_from else None,
+            )
+        ],
+        gaps=gaps,
+        todays=["access"],
+        retention_days=None if window is None else window.days,
+        valid_basis=None if instants.world is None else ValidBasis(**tally.basis),
+    )
+
+
+def unresolved(instants: Instants) -> PastRead:
+    """The answer for an id that resolves to no namespace the caller reaches: a coverage
+    that names no namespace and no retained history, the same for a foreign id and one
+    that never existed."""
+    return PastRead({}, _coverage(instants, "", [], retained_from=0, window=None))
+
+
+async def _located(
+    org: str,
+    namespace: str,
+    identity: tuple[str, str, str],
+    memory_keys: Sequence[str],
+    instants: Instants,
+    *,
+    widen: bool,
+) -> tuple[dict[str, KeyId], dict[KeyId, list[MemoryRow]]]:
+    """The identity each asked key is read under, and the versions read for it. The
+    exact identity answers when it holds a version of the key at or below the record
+    bound; otherwise, with `widen`, the identity of the same user that holds the key's
+    newest version then, as a read with no time field widens. The `*` agent takes the
+    newest holder in the caller's scope at once."""
+    scope = request_scope()
+    agent, user_id, session_id = identity
+    ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
+    record_ns = instants.record_ns
+    if agent == "*":
+        user = None if user_id in ("-", "*") else user_id
+        ids |= await store.holders_at(
+            org, namespace, list(ids), record_ns, user_id=user, scope=scope
+        )
+        return ids, await store.versions_at(
+            org, namespace, list(ids.values()), record_ns, scope=scope
+        )
+    versions = await store.versions_at(org, namespace, list(ids.values()), record_ns, scope=scope)
+    missing = [k for k, key_id in ids.items() if key_id not in versions] if widen else []
+    if missing:
+        wider = await store.holders_at(
+            org, namespace, missing, record_ns, user_id=user_id, scope=scope
+        )
+        ids |= wider
+        versions |= await store.versions_at(
+            org, namespace, list(wider.values()), record_ns, scope=scope
+        )
+    return ids, versions
+
+
+async def read_keys(
+    org: str,
+    namespace: str,
+    identity: tuple[str, str, str],
+    memory_keys: Sequence[str],
+    instants: Instants,
+    *,
+    stated_dates_only: bool = False,
+    widen: bool = True,
+) -> PastRead:
+    """What each of `memory_keys` under `identity` (agent, user_id, session_id) answers
+    at `instants`, and what the answers cover.
+
+    Under the Postgres authority the read first waits until ClickHouse holds the
+    namespace's committed revisions, or answers 503 PROJECTION_BEHIND. A store that
+    fails fails the request: there is no partial answer."""
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    started_s = int(time.time())
+    now = utc_now()
+    scope = request_scope()
+    memory_keys = list(dict.fromkeys(memory_keys))
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    with sequential_reads():
+        ids, versions = await _located(org, namespace, identity, memory_keys, instants, widen=widen)
+        held = list(ids.values())
+        bounds = await store.key_bounds(org, namespace, held, instants.record_ns, scope=scope)
+        retained_from = await history_store.earliest_version_in_namespace(
+            org, namespace, scope=scope
+        )
+        window = await _window(org, namespace, now)
+        heads = await store.heads(org, namespace, held, scope=scope)
+    fence = await _fence(org, namespace, started_s)
+    answers = {
+        key: judge(
+            key_id,
+            versions.get(key_id, []),
+            bounds.get(key_id),
+            heads.get(key_id),
+            instants,
+            window=window,
+            fence=fence,
+            stated_dates_only=stated_dates_only,
+            now=now,
+        )
+        for key, key_id in ids.items()
+    }
+    for key in await _refused(org, namespace, answers):
+        answers[key] = replace(answers[key], refused=True)
+    coverage = _coverage(
+        instants, namespace, list(answers.values()), retained_from=retained_from, window=window
+    )
+    return PastRead(answers, coverage)
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryGuard:
+    """What `memory.history` withholds, so that it returns a revision's text only where
+    a read of that exact version would."""
+
+    memory_key: str
+    # Keys whose history is not served: no head, an erasure, or a window that has passed.
+    hidden: frozenset[KeyId]
+    # Per key, the newest version an expiry anonymized, with its redaction time and reason.
+    anonymized: dict[KeyId, tuple[int, datetime | None, str]]
+    # The (memory_id, version) of each revision whose text matches a deletion.
+    refused_rows: frozenset[tuple[str, int]]
+
+    def _key(self, r: HistoryVersion) -> KeyId:
+        return (r.agent, r.user_id, r.session_id, self.memory_key)
+
+    def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None, str] | None:
+        mark = self.anonymized.get(self._key(r))
+        return mark if mark is not None and r.version <= mark[0] else None
+
+    def hides(self, r: HistoryVersion) -> bool:
+        return self._key(r) in self.hidden
+
+    def refused(self, r: HistoryVersion) -> bool:
+        return (r.memory_id, r.version) in self.refused_rows
+
+    def withholds(self, r: HistoryVersion) -> bool:
+        return self._marker(r) is not None or self.refused(r)
+
+    def redacted_at(self, r: HistoryVersion) -> Any:
+        mark = self._marker(r)
+        return r.redacted_at or (mark[1] if mark else None)
+
+    def redaction_reason(self, r: HistoryVersion) -> str:
+        mark = self._marker(r)
+        return str(r.redaction_reason or (mark[2] if mark else ""))
+
+
+async def history_guard(
+    org: str, namespace: str, memory_key: str, rows: Sequence[HistoryVersion], started_s: int
+) -> HistoryGuard:
+    """The guards of a read by exact version, for the versions `memory.history` lists:
+    the head check and the erasure fence per key, the newest anonymized version, and
+    the refusal probe on each text that would be returned."""
+    if not rows:
+        return HistoryGuard(memory_key, frozenset(), {}, frozenset())
+    now = utc_now()
+    scope = request_scope()
+    by_key: dict[KeyId, list[HistoryVersion]] = {}
+    for r in rows:
+        by_key.setdefault((r.agent, r.user_id, r.session_id, memory_key), []).append(r)
+    ids = list(by_key)
+    with sequential_reads():
+        bounds = await store.key_bounds(
+            org, namespace, ids, max(r.version for r in rows), scope=scope
+        )
+        window = await _window(org, namespace, now)
+        heads = await store.heads(org, namespace, ids, scope=scope)
+    fence = await _fence(org, namespace, started_s)
+    hidden = frozenset(
+        key
+        for key, versions in by_key.items()
+        if fence.drops(versions, key)
+        or head_verdict(heads.get(key), bounds.get(key), window, now) in ("drop", "not_retained")
+    )
+    anonymized: dict[KeyId, tuple[int, datetime | None, str]] = {}
+    for key, bound in bounds.items():
+        through = bound.anonymized_through
+        if through is None:
+            continue
+        at = next((r for r in by_key[key] if r.version == through), None)
+        anonymized[key] = (
+            through,
+            None if at is None else at.redacted_at,
+            str(at.redaction_reason) if at is not None else "expired:anonymize",
+        )
+    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset())
+    # A version at or below its key's newest delete is retained history of a deleted
+    # key: only an erasure's refusal withholds it.
+    groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
+    for key, versions in by_key.items():
+        if key in hidden:
+            continue
+        held = bounds.get(key)
+        last_delete = None if held is None else held.last_delete
+        for r in versions:
+            if not r.value or r.redacted_at is not None or guard.withholds(r):
+                continue
+            retained = last_delete is not None and r.version <= last_delete
+            groups.setdefault((r.user_id, retained), []).append(r)
+    ch = get_client()
+    refused: set[tuple[str, int]] = set()
+
+    async def matches(user_id: str, erasure_only: bool, members: list[HistoryVersion]) -> bool:
+        return await refusal_store.refused_values(
+            ch,
+            (org, namespace, user_id),
+            [parse_memory_value(r.value) for r in members],
+            erasure_only=erasure_only,
+        )
+
+    for (user_id, erasure_only), members in groups.items():
+        if not await matches(user_id, erasure_only, members):
+            continue
+        for r in members:
+            if len(members) == 1 or await matches(user_id, erasure_only, [r]):
+                refused.add((r.memory_id, r.version))
+    return replace(guard, refused_rows=frozenset(refused))

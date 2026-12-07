@@ -8,12 +8,13 @@ than duplicating.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
+from server.memory.domain.past_time import StartBasis, Verdict
 
 # Open string at the wire so operators can register custom taxonomies via
 # tag_registry. Core four (semantic/procedural/preference = searchable+embedded,
@@ -140,3 +141,50 @@ def set_next_hint(
             "write-time invariant."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
+
+
+# What a time field on a point read means, as the tool listing shows it.
+KNOWN_AS_OF_HELP = "Record time: answer as a read at that instant would have."
+AS_OF_HELP = "World time: answer what held on that date."
+
+
+class PastTimeItem(BaseModel):
+    """What an answer for a past record time or a world time says about the version it
+    serves. Every field is absent from an answer to a request with no time field."""
+
+    # What the key answers at the instants asked: `value` (the version's fields are
+    # served), `redacted` (a version was held and its content has been removed),
+    # `no_recorded_assertion` (nothing was held), `not_retained` (history of that time
+    # is no longer kept), `withdrawn` (the version held was not in force; `status` says
+    # why), `ended` (the content had ended by then) or `pending` (writes at that time may
+    # still arrive).
+    verdict: Verdict | None = None
+    # When the version served was committed.
+    recorded_at: datetime | None = None
+    # When the version's content starts to hold, and where that time came from: `stated`
+    # by the writer, the time its text is `anchor`ed to, or the key's `first_write`.
+    valid_from: datetime | None = None
+    valid_basis: StartBasis | None = None
+    # What happened to the key after the version served: `current` (its content and
+    # status are still the key's), `changed`, or `deleted`.
+    since: Literal["current", "changed", "deleted"] | None = None
+    # When the next version of the key was committed; None when there is none.
+    superseded_at: datetime | None = None
+    # False when the time the version's status took effect is not recorded.
+    status_dated: bool | None = None
+    # When the version's content was removed and why; set with `verdict: "redacted"`.
+    redacted_at: datetime | None = None
+    redaction_reason: str | None = None
+    # `refused` when the version's text matches a deletion and is not served.
+    withheld: Literal["refused"] | None = None
+
+
+PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
+
+
+def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:
+    """`data` without the fields only an answer for another time carries (and `extra`):
+    the wire shape of a read with no time field is the one it had before them."""
+    for name in (*PAST_TIME_ITEM_FIELDS, *extra):
+        data.pop(name, None)
+    return data

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -58,6 +59,7 @@ from server.memory.api.models_temporal import (
     _OutlineSession,
 )
 from server.memory.app import webhooks
+from server.memory.app.past_time import history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -399,6 +401,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
+    started_s = int(time.time())
     behind = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads() if behind else nullcontext():
         rows = await memory_repo.list_history(
@@ -413,20 +416,25 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             limit=input.limit,
             scope=request_scope(),
         )
+    guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
+    rows = [r for r in rows if not guard.hides(r)]
     out_rows = [
         _MemoryHistoryRow(
             memory_id=r.memory_id,
             version=r.version,
-            value=memory_repo.parse_memory_value(r.value),
+            value=None if guard.withholds(r) else memory_repo.parse_memory_value(r.value),
             confidence=float(r.confidence),
             source_trace=r.source_trace,
             pinned=bool(r.pinned),
             created_at=r.created_at,
             expires_at=r.expires_at,
             tombstoned_at=r.tombstoned_at,
-            redacted_at=r.redacted_at,
-            redaction_reason=r.redaction_reason,
-            content_sha256=_content_sha256_of_stored(r.value) if r.value else "",
+            redacted_at=guard.redacted_at(r),
+            redaction_reason=guard.redaction_reason(r),
+            content_sha256=(
+                _content_sha256_of_stored(r.value) if r.value and not guard.withholds(r) else ""
+            ),
+            withheld="refused" if guard.refused(r) else None,
             actor=r.actor,
             source_class=r.source_class,
             agent=r.agent,
@@ -453,8 +461,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     audited = [
         {"memory_key": input.memory_key, "memory_id": str(r.memory_id), "version": r.version}
         for r in rows
-        # a redacted version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
     if audited:
         note_budget_shape("audited")

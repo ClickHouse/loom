@@ -274,7 +274,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ident,
         "k1",
         ch=ch,
-        as_of=as_of,
+        include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
@@ -283,7 +283,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         "00000000-0000-0000-0000-000000000001",
         org=ORG,
         ch=ch,
-        as_of=as_of,
+        include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
         namespace=NS,
@@ -323,6 +323,29 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+
+
+async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a read of memory at another time, whole-namespace and narrowed."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import history, past_time
+
+    scope = (
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
+    record_ns = 1_700_000_000_000_000_000
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    await past_time.key_bounds(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    await past_time.heads(ORG, NS, ids, scope=scope, ch=ch)
+    await past_time.holders_at(
+        ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
+    )
+    await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
+    await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -760,6 +783,7 @@ def cases() -> list[Case]:
                 "order_by": ("created_at_desc", "created_at_asc"),
             },
         ),
+        Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,

@@ -77,6 +77,15 @@ class AsOfAmbiguousError(ValidationError):
     status_code = 422
 
 
+class PastTimeUnsupportedError(ValidationError):
+    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
+    op cannot honour, or combines one with an argument that only today's state answers.
+    The message names the field and the op. Nothing was read at another time."""
+
+    code = "PAST_TIME_UNSUPPORTED"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 

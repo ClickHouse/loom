@@ -341,7 +341,12 @@ def _check_groups(
 
 
 async def _matches_clickhouse(
-    ch: _CHClient, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
+    ch: _CHClient,
+    key: tuple[str, str, str],
+    inspected: list[Any],
+    *,
+    erasure_only: bool = False,
+    wait: bool = True,
 ) -> bool:
     scope = _CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE
     params = {
@@ -373,7 +378,8 @@ async def _matches_clickhouse(
         "AND (scope_type != 'namespace' OR scope_value = {ns:String}) LIMIT {erasures:UInt32}",
         params={**params, "erasures": _ERASURE_ROWS},
     )
-    _wait_for_erasures(lengths, key[1])
+    if wait:
+        _wait_for_erasures(lengths, key[1])
     scans = _scans(inspected, _sizes(lengths))
     if await _found_clickhouse(ch, in_scope, params, _candidates(scans)):
         return True
@@ -509,7 +515,12 @@ async def lock_postgres(
 
 
 async def _matches_postgres(
-    conn: Any, key: tuple[str, str, str], inspected: list[Any], *, erasure_only: bool = False
+    conn: Any,
+    key: tuple[str, str, str],
+    inspected: list[Any],
+    *,
+    erasure_only: bool = False,
+    wait: bool = True,
 ) -> bool:
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
     longest = _max_units(inspected)
@@ -533,7 +544,8 @@ async def _matches_postgres(
         refusals.ANCHOR,
         _ERASURE_ROWS,
     )
-    _wait_for_erasures(lengths, key[1])
+    if wait:
+        _wait_for_erasures(lengths, key[1])
     scans = _scans(inspected, _sizes(lengths))
     if await _found_postgres(conn, key, scope, _candidates(scans)):
         return True
@@ -627,6 +639,26 @@ async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> N
             await check_postgres(conn, policy)
     else:
         await check_clickhouse(ch, policy)
+
+
+async def refused_values(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> bool:
+    """Whether the refusal policy of `key` (org, namespace, user_id) matches any of
+    `values`: the digest match the write fence runs, for a read. It takes no lease, lock
+    or transaction and does not wait on an unfinished erasure: the caller has read the
+    erasure ledger itself. `erasure_only` matches refusals an erasure recorded and leaves
+    out those of a point deletion."""
+    inspected = [refusals.inspect(v) for v in values]
+    if not inspected:
+        return False
+    if pg.enabled():
+        async with pg.connection() as conn:
+            return await _matches_postgres(
+                conn, key, inspected, erasure_only=erasure_only, wait=False
+            )
+    with sequential_reads():
+        return await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only, wait=False)
 
 
 async def without_forgotten[T](

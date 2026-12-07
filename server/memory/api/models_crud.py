@@ -21,7 +21,17 @@ from pydantic import (
 )
 
 from server.core.naming import present
-from server.memory.api.models_common import FileRefs, MemorySetPeer, MemoryType, _Identity
+from server.core.past_time import Coverage
+from server.memory.api.models_common import (
+    AS_OF_HELP,
+    KNOWN_AS_OF_HELP,
+    FileRefs,
+    MemorySetPeer,
+    MemoryType,
+    PastTimeItem,
+    _Identity,
+    without_past_time_fields,
+)
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.expire_reasons import caller_reason
@@ -51,9 +61,19 @@ class MemoryGetInput(_Identity):
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
     include_recall_breakdown: bool = False
-    # As-of replay filter: restrict to rows with coalesce(valid_at, created_at) <= as_of.
-    # None = current row.
-    as_of: datetime | None = None
+    # Record time: the answer a read with no time field would have given at that instant,
+    # from the key's version history. None = what is held now.
+    known_as_of: datetime | None = Field(default=None, description=KNOWN_AS_OF_HELP)
+    # World time: the version whose content held on that date, among those held at
+    # `known_as_of` (now when it is not sent). None = no world-time question.
+    as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
+    # That exact revision of the key, by its version stamp, whatever was written after
+    # it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS).
+    version: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
+    # With a time field: withhold a version whose world start was not stated by its
+    # writer (the answer is `no_recorded_assertion` and the coverage counts it). Refused
+    # without a time field.
+    stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
     # carries only those plus `found` / `unchanged` (and `resolved_from` when set);
@@ -104,7 +124,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow):
+class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -120,6 +140,12 @@ class MemoryGetOutput(ProjectedRow):
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        # The verdict and its item fields only on an answer for another time; the
+        # coverage on the answer itself, not on an entry of a bulk read.
+        if self.verdict is None:
+            without_past_time_fields(data, "coverage")
+        elif self.coverage is None:
+            data.pop("coverage", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -128,8 +154,12 @@ class MemoryGetOutput(ProjectedRow):
         self.version_text = None if self.version is None else str(self.version)
         return self
 
-    # False when no live, unexpired row of this user holds the key.
+    # False when no live, unexpired row of this user holds the key. With a time field:
+    # true when a version answers (`verdict` is `value` or `redacted`).
     found: bool
+    # What an answer for another time covers and what it may leave out; only on an
+    # answer to a request that sent a time field.
+    coverage: Coverage | None = None
     # True when `if_version` matched the live row: version below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
@@ -151,7 +181,7 @@ class MemoryGetOutput(ProjectedRow):
     created_at: datetime | None = None
     # Last write to this key; distinct from created_at, which is preserved across updates.
     updated_at: datetime | None = None
-    # When the row expires (memory.get hides it after that, with `as_of` only a high one;
+    # When the row expires (memory.get hides it after that;
     # memory.list serves it until the expiry sweep, and memory.bulk_get does too, except a
     # high one); None = no expiry.
     expires_at: datetime | None = None
@@ -984,17 +1014,33 @@ class MemoryKeysOutput(BaseModel):
 class MemoryGetByIdInput(BaseModel):
     org: str
     memory_id: str  # UUID returned by memory.set
-    # As-of replay filter — see MemoryGetInput.as_of.
-    as_of: datetime | None = None
+    # Record time and world time, as on memory.get: the answer comes from the version
+    # history of the id's key and carries a verdict and a coverage block.
+    known_as_of: datetime | None = Field(default=None, description=KNOWN_AS_OF_HELP)
+    as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
+    # With a time field: withhold a version whose world start its writer did not state.
+    stated_dates_only: bool = False
     # True answers a 'high' row without its value or hash, and audits no sensitive read.
     omit_high_value: bool = False
 
 
-class MemoryGetByIdOutput(BaseModel):
-    # False when no live row carries this id in the org (with `as_of`, one that was also
-    # valid then), the caller cannot read its namespace, or it can read more than one
-    # holding it (a restored namespace keeps the ids; use memory.get by key).
+class MemoryGetByIdOutput(PastTimeItem):
+    @model_serializer(mode="wrap")
+    def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.verdict is None:
+            without_past_time_fields(data, "coverage", "status")
+        return data
+
+    # False when no live row carries this id in the org, the caller cannot read its
+    # namespace, or it can read more than one holding it (a restored namespace keeps the
+    # ids; use memory.get by key). With a time field: true when a version of the id's
+    # key answers (`verdict` is `value` or `redacted`).
     found: bool
+    # What an answer for another time covers; only with a time field.
+    coverage: Coverage | None = None
+    # The lifecycle status of the version served; only with a time field.
+    status: str | None = None
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""

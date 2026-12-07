@@ -799,7 +799,10 @@ class MemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        version: int | None = None,
+        stated_dates_only: bool = False,
         if_version: int | None = None,
         fields: builtins.list[str] | None = None,
         follow: bool = False,
@@ -812,9 +815,15 @@ class MemoryClient:
         served). Default False: the exact row, with `canonical_key` naming
         the canonical when the row is a duplicate.
 
-        `as_of` replays valid time (not transaction time): the row that was
-        true at that real-world moment, filtered by
-        `coalesce(valid_at, created_at) <= as_of`.
+        A time field reads the key's version history. `known_as_of` is a record
+        time: the answer a read with no time field would have given at that
+        instant. `as_of` is a world time: the version whose content held on that
+        date, among those held at `known_as_of` (now when it is not sent).
+        `version` asks for one exact revision and excludes the other two.
+        `stated_dates_only` withholds a version whose world start its writer did
+        not state. With a time field the whole answer is returned, never None:
+        `verdict` says what the key answers and `coverage` what the answer covers.
+        `follow` and `if_version` read today's state and are refused with one.
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
@@ -824,8 +833,7 @@ class MemoryClient:
             user_id, session_id, run_id=run_id, agent_id=agent_id
         )
         payload["memory_key"] = memory_key
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, version, stated_dates_only)
         if fields:
             payload["fields"] = list(fields)
         if if_version is not None:
@@ -836,7 +844,7 @@ class MemoryClient:
         if follow:
             payload["follow"] = True
         result = await self._agent.transport.post("/v1/memory.get", payload)
-        if not result.get("found"):
+        if not result.get("found") and not at_a_time:
             return None
         return result
 
@@ -1716,7 +1724,9 @@ class MemoryClient:
         self,
         memory_id: str,
         *,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        stated_dates_only: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -1724,16 +1734,17 @@ class MemoryClient:
         user_id, session_id) without the caller knowing which.
         Returns None when no live row matches.
 
-        `as_of` replays valid time — see `get(as_of=...)`.
+        `known_as_of`, `as_of` and `stated_dates_only` read the version history
+        of the id's key, as on `get`: with one the whole answer is returned,
+        never None, with its `verdict` and `coverage`.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         result = await self._agent.transport.post(
             "/v1/memory.get_by_id",
             payload,
         )
-        if not result.get("found"):
+        if not result.get("found") and not at_a_time:
             return None
         return result
 
@@ -2104,6 +2115,9 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         fields: builtins.list[str] | None = None,
+        known_as_of: datetime | None = None,
+        as_of: datetime | None = None,
+        stated_dates_only: bool = False,
     ) -> dict[str, Any]:
         """Fetch many memory entries in one round-trip.
 
@@ -2112,9 +2126,14 @@ class MemoryClient:
         `found.found` against each entry's own `found: bool`.
 
         `fields` whitelists the fields of every entry
-        (each keeps `found`); None = every field."""
+        (each keeps `found`); None = every field.
+
+        `known_as_of`, `as_of` and `stated_dates_only` read each key's version
+        history, as on `get`: `results` then holds an entry for every key asked,
+        each with its `verdict`, and the answer carries one `coverage`."""
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["memory_keys"] = list(memory_keys)
+        _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if fields:
             payload["fields"] = list(fields)
         return await self._agent.transport.post("/v1/memory.bulk_get", payload)
@@ -2570,3 +2589,22 @@ class MemoryClient:
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
         return await self._agent.transport.post("/v1/memory.link", payload)
+
+
+def _time_fields(
+    payload: dict[str, Any],
+    known_as_of: datetime | None,
+    as_of: datetime | None,
+    version: int | None,
+    stated_dates_only: bool,
+) -> bool:
+    """Add the time fields a caller set to `payload`; whether any names a time."""
+    if known_as_of is not None:
+        payload["known_as_of"] = known_as_of.isoformat()
+    if as_of is not None:
+        payload["as_of"] = as_of.isoformat()
+    if version is not None:
+        payload["version"] = int(version)
+    if stated_dates_only:
+        payload["stated_dates_only"] = True
+    return known_as_of is not None or as_of is not None or version is not None

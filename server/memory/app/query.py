@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from server.auth.context import current_auth
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
@@ -783,7 +784,6 @@ async def follow_duplicate(input: Any, row: Any) -> tuple[Any, str | None]:
             target,
             org=input.org,
             namespace=input.namespace,
-            as_of=input.as_of,
             include_usage_totals=True,
             fresh=True,
             scope=request_scope(),
@@ -821,6 +821,54 @@ async def _canonical_keys_for_rows(org: str, namespace: str, rows: list[Any]) ->
     return {k: by_id.get(cid, "") for k, cid in dups.items()}
 
 
+async def _bulk_get_at(
+    input: MemoryBulkGetInput, instants: Instants, keep: frozenset[str] | None
+) -> MemoryBulkGetOutput:
+    """memory.bulk_get for another time: every key asked gets an entry with its verdict,
+    under one coverage block; `missing` lists the keys whose entry has `found: false`.
+    A key is read literally: a chunk id has no version history of its own."""
+    from server.memory.app import past_time
+    from server.memory.app.get_output import past_output
+    from server.memory.app.read_receipts import note_row
+
+    read = await past_time.read_keys(
+        input.org,
+        input.namespace,
+        (input.agent, input.user_id, input.session_id),
+        input.memory_keys,
+        instants,
+        stated_dates_only=input.stated_dates_only,
+        widen=False,
+    )
+    results: dict[str, MemoryGetOutput] = {}
+    served: list[tuple[str, MemoryRow]] = []
+    for key, answer in read.answers.items():
+        out = past_output(answer, None)
+        out._projection = keep
+        results[key] = out
+        if answer.serves_value and answer.row is not None:
+            served.append((key, answer.row))
+    high = [(key, row) for key, row in served if read.answers[key].high]
+    if high:
+        note_budget_shape("audited")
+    await _audit.emit_many(
+        "memory.sensitive_read",
+        org=input.org,
+        namespace=input.namespace,
+        actor=writer_actor(input.agent),
+        subjects=[
+            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
+            for key, row in high
+        ],
+    )
+    if served:
+        _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
+    for _, row in served:
+        note_row(row)
+    missing = [k for k in input.memory_keys if not results[k].found]
+    return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
+
+
 async def handle_memory_bulk_get(
     input: MemoryBulkGetInput,
 ) -> MemoryBulkGetOutput:
@@ -830,17 +878,28 @@ async def handle_memory_bulk_get(
 
     Excludes tombstoned rows from `found`. Missing keys land in `missing`."""
     import server.memory.store as memory_repo
+    from server.memory.app import past_time
     from server.operations import read_projection
 
     # One whitelist for every entry; an unknown name is a 422
     # before the read. None = every field.
+    instants = past_time.instants_of(
+        "memory.bulk_get",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        stated_dates_only=input.stated_dates_only,
+    )
     keep = read_projection.resolve(
         MemoryGetOutput,
         list(input.fields or []),
-        always=read_projection.GET_ALWAYS,
+        always=read_projection.GET_ALWAYS
+        if instants is None
+        else read_projection.GET_ALWAYS | {"verdict"},
     )
     if not input.memory_keys:
         return MemoryBulkGetOutput(results={}, missing=[])
+    if instants is not None:
+        return await _bulk_get_at(input, instants, keep)
 
     identity = memory_repo.Identity(
         org=input.org,

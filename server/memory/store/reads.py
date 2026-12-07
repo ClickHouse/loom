@@ -89,7 +89,6 @@ async def get_by_key(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-    as_of: datetime | None = None,
     include_tombstoned: bool = False,
     include_usage_totals: bool = False,
     fresh: bool = False,
@@ -102,9 +101,7 @@ async def get_by_key(
     way search does; the default keeps expired rows visible because most
     callers are write paths that must carry the row's columns
     forward (set, touch, lock, delete) or decide about its expiry
-    (update_by_id's EXPIRED). Under `as_of`, a replay serves expired rows
-    (it asks about a past instant), except a 'high' row past its retention
-    window, which stays hidden.
+    (update_by_id's EXPIRED).
 
     FINAL because loom.memory is ReplacingMergeTree(version).
 
@@ -112,14 +109,11 @@ async def get_by_key(
     (memory.restore) can rebuild a full version row via
     build_memory_version_row.
 
-    `as_of` restricts to rows valid as of that time (replay). The OR form
-    (not coalesce) keeps the `created_at` index prune fast.
-
     `scope`: the request's read scope (`identity.domain.read_scope`); a
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
     """
     ch = ch or _default_client()
-    if pg.enabled() and as_of is None:
+    if pg.enabled():
         head = await pg_memory.head_by_key(
             (
                 identity.org,
@@ -137,15 +131,9 @@ async def get_by_key(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
-    as_of_clause = "AND " + as_of_predicate("valid_time") if as_of is not None else ""
     tomb_clause = "" if include_tombstoned else "AND tombstoned_at IS NULL"
-    if not include_expired and as_of is None:
+    if not include_expired:
         tomb_clause += " AND (expires_at IS NULL OR expires_at > now())"
-    elif not include_expired:
-        # An as_of replay reads past expiry, but never a 'high' row past its retention window.
-        tomb_clause += (
-            " AND NOT (sensitivity = 'high' AND expires_at IS NOT NULL AND expires_at <= now())"
-        )
     params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -154,8 +142,6 @@ async def get_by_key(
         "sid": identity.session_id,
         "key": memory_key,
     }
-    if as_of is not None:
-        params["as_of"] = as_of
     # Wildcard agent ⇒ namespace-wide lookup, matching how memory.list /
     # memory.search treat `*` ("drop the per-agent filter"). Used by the
     # dashboard search re-fetch to hydrate a hit whose writer agent the caller
@@ -174,10 +160,9 @@ async def get_by_key(
     # part before the FINAL merge, so only the granules that hold the key
     # read their remaining ~60 columns. Sort-key columns are identical across
     # a row's versions, so the filter cannot drop a newer version or
-    # resurrect an older one; `tombstoned_at`, `expires_at` and the as-of
-    # window are not key columns and stay in WHERE, after the merge.
-    post_clauses = " ".join(c for c in (tomb_clause, as_of_clause) if c)
-    where_clause = f"WHERE {post_clauses[4:]}" if post_clauses.startswith("AND ") else ""
+    # resurrect an older one; `tombstoned_at` and `expires_at` are not key
+    # columns and stay in WHERE, after the merge.
+    where_clause = f"WHERE {tomb_clause[4:]}" if tomb_clause.startswith("AND ") else ""
     # A point read's cost is the value column of the granule that holds the
     # row, whatever the statement shape (the same row read with or without
     # FINAL, located first or not, costs one granule); the table's granule is
@@ -357,7 +342,6 @@ async def get_by_id(
     org: str,
     namespace: str,
     ch: _CHClient | None = None,
-    as_of: datetime | None = None,
     include_usage_totals: bool = False,
     fresh: bool = False,
     strong: bool = False,
@@ -371,15 +355,14 @@ async def get_by_id(
     keeps its memory ids, so every lookup names the namespace; an op addressed by the id
     alone finds it first (`id_namespace.namespace_for_id`).
 
-    `as_of`: bi-temporal filter — see `get_by_key`. `fresh`: the row may have
-    been written moments ago — on a miss, read once more with sequential
-    consistency (see `_point_lookup`).
+    `fresh`: the row may have been written moments ago — on a miss, read once more
+    with sequential consistency (see `_point_lookup`).
 
     `scope`: a row outside the read scope is not found (None), never refused.
     `include_tombstoned`: a deleted row is returned too, as get_by_key's.
     """
     ch = ch or _default_client()
-    if pg.enabled() and as_of is None:
+    if pg.enabled():
         head = await pg_memory.head_by_id(
             memory_id,
             scope=scope,
@@ -431,9 +414,6 @@ async def get_by_id(
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
     params = {**params, "ca": key["created_at"], "k": str(key["memory_key"])}
-    if as_of is not None:
-        where.append(as_of_predicate("valid_time"))
-        params["as_of"] = as_of
 
     row = await _point_lookup(
         ch,
