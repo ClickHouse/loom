@@ -9,12 +9,14 @@ applies complete batches idempotently.
 
 Run it per merge or nightly. The C/C++ harness configures CMake (compile
 database only) when `build/compile_commands.json` or `build/CMakeCache.txt` is
-missing, or the cache was made in another directory or names a compiler the
-host no longer has, and reconfigures on the existing `build/` cache before a
-full index and for a window that adds a translation unit or edits a
-`CMakeLists.txt` or `.cmake` file; a configure that fails fails the run. A CI
-job that builds with clang can reuse its build tree only when it configured
-this checkout's own `build/` directory.
+missing, or the cache was made in another directory or names a compiler other
+than the one it picks (`CC` and `CXX`, or else the first of `clang-22`,
+`clang-21`, `clang-18` and `clang` on `PATH`), and reconfigures on the existing
+`build/` cache before a full index and for a window that adds a translation
+unit or edits a `CMakeLists.txt` or `.cmake` file; a configure that fails fails
+the run. A CI job that builds with clang can reuse its build tree only when it
+configured this checkout's own `build/` directory with the compiler the harness
+picks.
 
 ## Contract
 
@@ -131,6 +133,10 @@ python3 scripts/scip_harness/scip_to_delta.py \
   after fixing the cause
 - the fast (tree-sitter) tier keeps serving throughout — scip rows only
   ever _upgrade_ answers
+- text that is not UTF-8 in a document (documentation, a display name;
+  scip-typescript can write it, and python-protobuf refuses it) is read with
+  each such byte as `?`, and the converter names the document once on
+  stderr; a path or a symbol that is not UTF-8 still fails the run
 
 ## Getting scip-clang
 
@@ -158,7 +164,7 @@ bazel build //indexer:scip-clang --config=release
 cp bazel-bin/indexer/scip-clang <loom checkout>/var/bin/scip-clang
 ```
 
-ClickHouse checkout prerequisites for a full index: clang >= 21
+ClickHouse checkout prerequisites for a full index: clang 22
 (apt.llvm.org), then a configure-only cmake for compile_commands.json:
 `cmake -DCOMPILER_CACHE=disabled -DENABLE_RUST=0 ...` (no build needed).
 
@@ -202,11 +208,15 @@ What the converter makes of a scip-typescript symbol
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
-enough), `pnpm` on PATH for a pnpm workspace. **An unbuilt monorepo loses
-every cross-package reference**: a package's `exports` table points at its
-`dist/`, which does not exist, so `import { f } from "@langfuse/shared"`
-resolves to nothing. Run `scip_ts_paths.py <checkout>` first — it derives
-`compilerOptions.paths` from the workspace packages' `exports` (dist → src)
-into each consumer's `tsconfig.json` (backups beside them; `--restore`
-puts them back) — or build the packages. Measured on langfuse: 4,603 files,
-~4 min, a 384 MB index.
+enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other
+`workspaces` root (`yarn-modern`, from `scripts/install-code-toolchains.sh`,
+instead when its `yarn.lock` is a modern lockfile). The first `yarn-modern` on
+PATH must be found through an absolute PATH entry: the harness runs inside the
+checkout, where a relative entry would find a file the repository committed.
+**An unbuilt monorepo loses every cross-package reference**: a package's
+`exports` table points at its `dist/`, which does not exist, so
+`import { f } from "@langfuse/shared"` resolves to nothing. Run
+`scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
+the workspace packages' `exports` (dist → src) into each consumer's
+`tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
+packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.

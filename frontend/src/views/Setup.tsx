@@ -70,7 +70,11 @@ export function Setup() {
   // A link or browser history can change the tab without remounting Settings.
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
-    const sync = () => setTab(readTabParam());
+    const sync = () => {
+      // The Review queue owns `tab` too, and a navigation carries it between the two pages.
+      if (urlParam("tab") !== null && !isSettingsTab(urlParam("tab"))) setViewParam("tab", null);
+      setTab(readTabParam());
+    };
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
@@ -179,10 +183,10 @@ export function Setup() {
 }
 
 const PRIVACY_STARTERS: PrivacyFilterStarter[] = [
-  { pattern: "sk-[A-Za-z0-9]{20,}", label: "API keys" },
-  { pattern: "AKIA[0-9A-Z]{16}", label: "AWS key IDs" },
-  { pattern: "xoxb-[0-9A-Za-z-]{20,}", label: "Slack bot tokens" },
-  { pattern: "\\b\\d{3}-\\d{2}-\\d{4}\\b", label: "US SSNs" },
+  { pattern: "sk-[A-Za-z0-9]{20,}", pattern_type: "regex", label: "API keys" },
+  { pattern: "AKIA[0-9A-Z]{16}", pattern_type: "regex", label: "AWS key IDs" },
+  { pattern: "xoxb-[0-9A-Za-z-]{20,}", pattern_type: "regex", label: "Slack bot tokens" },
+  { pattern: "\\b\\d{3}-\\d{2}-\\d{4}\\b", pattern_type: "regex", label: "US SSNs" },
 ];
 
 /** The Memory tab: what is never saved, seeding from a document, and, for a namespace

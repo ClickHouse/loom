@@ -4,11 +4,10 @@ import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  blockPointers,
   instructionStatus,
   missingBlockMessage,
   noBlockReason,
-  setupMode,
+  promptsGetPointers,
   setupPointers,
 } from "../lib/agent-instructions.mjs";
 import {
@@ -18,7 +17,6 @@ import {
   loomConfig,
   loomConfigPath,
   loomTokenPath,
-  normalizeUrl,
   planeEnabled,
   promptContextOn,
   requestJson,
@@ -27,6 +25,7 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
   entryIsFixed,
   helperEnvHidden,
@@ -38,10 +37,12 @@ import {
   installRecall,
   ranAsPlugin,
   sameServer,
+  savedServerLabel,
   statusServerUrl,
+  useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
-import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
+import { lastLookup } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -79,11 +80,15 @@ export async function clientStatus({
   // token. Unset where the `source` line compares nothing.
   mcpToken,
   configUrl = "",
-  // The server an agent's exchange went to: the hooks' server, which may
+  // The server an agent's exchange went to: the hooks' server (under Claude
+  // Code's plugin the endpoint's base, which `useHooksServer` set), which may
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
-  // unset outside a checkout and where setup writes no block.
+  // unset outside a checkout and where `noBlockReason` gives a reason (memory
+  // mode, a checkout no index holds). Its state is "none" where prompts get
+  // pointers and the file holds no block, which is as setup leaves it and
+  // gets no line.
   instructions,
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.
@@ -91,7 +96,7 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
-  fetchImpl = fetch,
+  fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
 } = {}) {
@@ -132,12 +137,13 @@ export async function clientStatus({
     // The MCP header helper sends the saved token to this server, whatever
     // the lookup here resolved: another token than this check's, none, or a
     // config token saved for another server.
-    const saved = normalizeUrl(configUrl);
+    const saved = String(configUrl || "").trim();
     let warn = "";
     if (mcpToken !== undefined && mcpToken !== token) {
       warn = `; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and ${mcpToken ? "send another token" : "find no token"}`;
     } else if (saved && !sameServer(saved, serverUrl)) {
-      warn = `${tokenKind === "config" ? ", which" : `; ${loomConfigPath()}`} names ${saved}; this check uses ${serverUrl}`;
+      const label = savedServerLabel(saved) || "an invalid server URL";
+      warn = `${tokenKind === "config" ? ", which" : `; ${loomConfigPath()}`} names ${label}; this check uses ${serverUrl}`;
     }
     add("source", warn ? "WARN" : "PASS", `token from ${tokenSourceName(tokenKind)}${warn}`);
   }
@@ -179,7 +185,7 @@ export async function clientStatus({
     stranded ? "WARN" : "PASS",
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
-  if (instructions) {
+  if (instructions && instructions.state !== "none") {
     const { file, state, client } = instructions;
     // The PASS line names the rule that makes Claude Code read an AGENTS.md,
     // for a person whose client follows another one.
@@ -215,58 +221,69 @@ export async function clientStatus({
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
-  const { token, kind } = tokenLookup();
-  // Under Codex the MCP entry's URL is unknown here: the check runs against
-  // the hooks' server. The source line compares the saved token where the
-  // helper lacks LOOM_API_KEY, which the SessionStart hook recorded: this
-  // shell has no CLAUDE_PLUGIN_ROOT.
-  const fixed = entryIsFixed();
-  const envHidden = helperEnvHidden(process.env, ranAsPlugin());
-  const config = loomConfig();
-  const root = gitToplevel(process.cwd());
-  const mode = setupMode(process.env, installMode());
-  const setting = setupPointers(process.env, installPointers());
-  // The lookup the hooks cached, and the server their prompts are searched on.
-  const asked = { serverUrl: hooksServerUrl() };
-  const result = await clientStatus({
-    serverUrl: fixed ? resolveServerUrl() : statusServerUrl(),
-    token,
-    scope: resolveScope(process.cwd()),
-    tokenKind: kind,
-    mcpToken: envHidden ? helperToken(config.token) : undefined,
-    configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
-    exchangeUrl: resolveServerUrl(),
-    instructions:
-      root && !noBlockReason(root, mode, asked)
-        ? instructionStatus(
-            root,
-            fixed ? "codex" : "claude-code",
-            blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
-            setting === "auto",
-          )
-        : undefined,
-    pointers: {
-      setting,
-      // The option reaches hooks alone: what the last SessionStart saved stands in.
-      contextOn: promptContextOn({
-        LOOM_PROMPT_CONTEXT: process.env.LOOM_PROMPT_CONTEXT,
-        CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || installContext(),
-      }),
-      codePlane: planeEnabled("code", { LOOM_MODE: mode }),
-      root,
-      serverUrl: asked.serverUrl,
-    },
-    // The option reaches hooks alone: the one the last SessionStart saved
-    // stands in for it, below the variable as for the hooks. Code mode has
-    // no recall for the setting to turn off.
-    unknownRecall:
-      mode === "code"
-        ? ""
-        : unknownRecallValue({
-            LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
-            CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
-          }),
-  });
+  let result;
+  try {
+    // Validate configuration before resolving a token or making a request.
+    // Under Codex the MCP entry's URL is unknown here: the check runs against
+    // the hooks' server. The source line compares the saved token where the
+    // helper lacks LOOM_API_KEY, which the SessionStart hook recorded: this
+    // shell has no CLAUDE_PLUGIN_ROOT.
+    const fixed = entryIsFixed();
+    // The agent token's exchange and every hooks' lookup here use the hooks' server.
+    useHooksServer();
+    const exchangeUrl = resolveServerUrl();
+    const serverUrl = fixed ? exchangeUrl : statusServerUrl();
+    const envHidden = helperEnvHidden(process.env, ranAsPlugin());
+    const config = loomConfig();
+    const { token, kind } = tokenLookup();
+    const root = gitToplevel(process.cwd());
+    const mode = installMode();
+    const setting = setupPointers(process.env, installPointers());
+    // The lookup the hooks cached, and the server their prompts are searched on.
+    const asked = { serverUrl: hooksServerUrl() };
+    result = await clientStatus({
+      serverUrl,
+      token,
+      scope: resolveScope(process.cwd()),
+      tokenKind: kind,
+      mcpToken: envHidden ? helperToken(config.token) : undefined,
+      configUrl: !fixed && (envHidden || kind === "config") && String(config.token || "").trim() ? config.url : "",
+      exchangeUrl,
+      instructions:
+        root && !noBlockReason(root, mode, asked)
+          ? instructionStatus(
+              root,
+              fixed ? "codex" : "claude-code",
+              promptsGetPointers(setting, lastLookup(root, undefined, asked)),
+              setting === "auto",
+            )
+          : undefined,
+      pointers: {
+        setting,
+        // The option reaches hooks alone: what the last SessionStart saved stands in.
+        contextOn: promptContextOn({
+          LOOM_PROMPT_CONTEXT: process.env.LOOM_PROMPT_CONTEXT,
+          CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || installContext(),
+        }),
+        codePlane: planeEnabled("code", { LOOM_MODE: mode }),
+        root,
+        serverUrl: asked.serverUrl,
+      },
+      // The option reaches hooks alone: the one the last SessionStart saved
+      // stands in for it, below the variable as for the hooks. Code mode has
+      // no recall for the setting to turn off.
+      unknownRecall:
+        mode === "code"
+          ? ""
+          : unknownRecallValue({
+              LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
+              CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
+            }),
+    });
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    result = { ok: false, checks: [{ name: "server", grade: "FAIL", detail: error.message }] };
+  }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;
 }

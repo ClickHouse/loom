@@ -37,11 +37,13 @@ from server.memory.api.models_temporal import (
     MemoryOutcomeRunInput,
     MemoryOutcomeRunOutput,
 )
+from server.memory.app.provenance import label_actor
 from server.memory.domain.lock import refuses_retirement
 from server.memory.store import categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
+from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +87,9 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     if row is None:
         return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     memory_id = str(row.memory_id)
+    # The label belongs to the run the transport bound this request to, if any, and to
+    # the caller's principal: `run.retract_credit` cancels it by either.
+    run_id, actor = current_ledger_run(), label_actor()
 
     if input.outcome in ("positive", "used"):
         try:
@@ -96,6 +101,8 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 # positive outcome (promote gate + reinforcement).
                 event_type="evidence" if input.outcome == "positive" else "used",
                 event_count=int(input.weight),
+                run_id=run_id,
+                actor=actor,
                 ch=ch,
             )
         except Exception:  # noqa: BLE001 — a failed usage write reports recorded=False
@@ -117,6 +124,8 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 namespace=input.namespace,
                 event_type="harm",
                 event_count=int(input.weight),
+                run_id=run_id,
+                actor=actor,
                 ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — best effort, the audit row stands
@@ -407,11 +416,9 @@ async def handle_memory_resolve_orphan_duplicates(
 
     Scans for active-head rows stuck at status='duplicate' whose canonical is
     gone (duplicate_of empty, or pointing at a memory that's no longer a live
-    active head), then re-emits each with status='active' — carrying every
-    column forward via the RMT version-re-emit path (conflicts_repo.
-    mark_active_by_ids → memory_repo.write_versions_by_ids). Reused rather than
-    a bespoke writer because the need is identical to the conflicts 'contract'/
-    'allow' status flip: re-emit the same rows active, nothing else changes.
+    active head), then re-emits each with status='active', carrying every
+    column forward (conflicts_repo.mark_active_by_ids →
+    memory_repo.write_versions_by_ids).
 
     `dry_run=True` returns the candidates without writing. Idempotent: a
     re-activated row is no longer status='duplicate', so a re-run finds nothing.
@@ -650,6 +657,9 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     )
     applied = 0
     event_type = {"positive": "evidence", "used": "used", "negative": "harm"}[input.outcome]
+    # The labels belong to the run named (else the one the transport bound) and the
+    # caller's principal: `run.retract_credit` cancels them by either.
+    run_id, actor = ledger_run_for(input.run_id), label_actor()
     for r in id_rows:
         try:
             await memory_repo.record_usage_event(
@@ -658,6 +668,8 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
                 namespace=input.namespace,
                 event_type=event_type,
                 event_count=int(input.weight),
+                run_id=run_id,
+                actor=actor,
                 ch=ch,
             )
             applied += 1

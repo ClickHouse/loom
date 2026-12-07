@@ -16,6 +16,7 @@ code_embed_recovery worker retries.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import time
 from collections.abc import Mapping
@@ -51,9 +52,12 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     """One ingest pass. With org+namespace, only that configured repo runs
     (the code.refresh trigger addresses a single namespace); without, every
     configured repo runs (the poller cadence)."""
+    from server.code.domain.index.repos import derived_once
+
     result = CodeIngestResult()
     with record_pass("code_ingest") as rec:
-        await _run(result, org, namespace)
+        with derived_once():  # each entry is asked whether it is restricted
+            await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease.
         await _record_tier_health(result)
         log_pass_errors(logger, "code_ingest", result.errors)
@@ -745,7 +749,7 @@ def _stage_plan(
     completion writes) counts as moved, so the heal is scoped to it plus
     whatever else moved; a combined move that no stage explains heals every
     stage."""
-    from server.code.domain.extract.extractor_stamp import STAGES, moved_stages
+    from server.code.domain.extract.extractor_stamp import STAGES, heal_stages, moved_stages
 
     if not value:
         return "first", frozenset(), {}
@@ -762,8 +766,7 @@ def _stage_plan(
         # first divergence, or the extractor moved again mid-migration
         moved = moved_stages(recorded, current_stages)
         detail = {"target": current, "cursor": 0, "stages": sorted(moved or STAGES)}
-    stages = frozenset(str(s) for s in (detail.get("stages") or STAGES) if s in STAGES)
-    return "heal", (stages or frozenset(STAGES)), detail
+    return "heal", heal_stages(detail), detail
 
 
 async def _record_stage_stamps(
@@ -798,13 +801,15 @@ def _heal_languages(
     progress keeps the families it started with (`detail["languages"]`); a
     fresh one takes the families whose stamp moved; a namespace with no
     family record heals every family, as does a move no family explains."""
-    from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, moved_languages
+    from server.code.domain.extract.extractor_stamp import (
+        LANGUAGE_FAMILIES,
+        heal_families,
+        moved_languages,
+    )
 
     kept = detail.get("languages")
     if isinstance(kept, list) and kept:
-        return frozenset(str(x) for x in kept if x in LANGUAGE_FAMILIES) or frozenset(
-            LANGUAGE_FAMILIES
-        )
+        return heal_families(kept)
     if not any(recorded.get(lang) for lang in LANGUAGE_FAMILIES):
         return frozenset(LANGUAGE_FAMILIES)
     moved = moved_languages(recorded, current)
@@ -906,11 +911,13 @@ async def _maybe_rechunk(
     namespace is fully at; detail = JSON. Keys `extractor_stamp_chunk` /
     `_symbol` / `_edge`: the per-stage stamps it is fully
     at. While migrating, `extractor_stamp`'s detail carries {target, cursor,
-    total, stages} and each pass re-ingests the next
-    `code_extractor_rechunk_per_pass` live paths (sorted, so the cursor is
-    stable across passes) through the reconcile heal path — same code as a
-    content repair, and it never touches the git_head watermark — scoped to
-    the stages whose stamp moved, so an unchanged file skips the blocks whose
+    total, stages, languages, through} and each pass re-ingests the next
+    `code_extractor_rechunk_per_pass` live paths of those language families
+    in sorted order, after `through`, the last path healed (`code.impact`
+    places the lines of a file up to it; a detail without it starts at the
+    first path), through the reconcile heal path — same code as a content
+    repair, and it never touches the git_head watermark — scoped to the
+    stages whose stamp moved, so an unchanged file skips the blocks whose
     extractor did not. When the cursor reaches the end the value becomes the
     target and the stage keys are rewritten. A new stamp appearing
     mid-migration restarts the cursor at 0 against the new target with the
@@ -967,14 +974,18 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
-        cursor = int(detail.get("cursor") or 0)
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
-        detail["languages"] = sorted(langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
         paths = _scope_paths(sorted(hashes), langs)
+        # The heal goes on after the last path it healed, so a file added or deleted between
+        # passes moves no path past it unhealed. A detail an older build wrote names no
+        # path, and the index it names may have skipped one: the heal starts again at the
+        # first path, so `through` never covers a file it did not heal.
+        through = str(detail.get("through") or "")
+        cursor = bisect.bisect_right(paths, through) if through else 0
         batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
-        identical = int(detail.get("identical") or 0)
+        identical = int(detail.get("identical") or 0) if through else 0
         attempted, identical_now = await _rechunk_batch(
             repo,
             cfg,
@@ -989,7 +1000,14 @@ async def _maybe_rechunk(
         )
         identical += identical_now
         cursor += attempted
-        progress = {"at": int(time.time()), "stages": sorted(stages), "identical": identical}
+        if attempted:
+            through = batch[attempted - 1]
+        progress = {
+            "at": int(time.time()),
+            "stages": sorted(stages),
+            "languages": sorted(langs),
+            "identical": identical,
+        }
         if cursor >= len(paths):
             await repo.set_state(
                 cfg.org,
@@ -1019,7 +1037,13 @@ async def _maybe_rechunk(
                 "extractor_stamp",
                 value,
                 detail=json.dumps(
-                    {**progress, "target": current, "cursor": cursor, "total": len(paths)}
+                    {
+                        **progress,
+                        "target": current,
+                        "cursor": cursor,
+                        "total": len(paths),
+                        "through": through,
+                    }
                 ),
             )
             logger.warning(

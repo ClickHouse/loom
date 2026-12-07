@@ -148,13 +148,13 @@ Verification accepts only `HS256` and `RS256`; `alg=none` is rejected. The
 Roles are ordered; a higher role satisfies every check for a lower one. Each op declares its
 `required_role` (`GET /v1/operations`, and the [operations reference](../reference/operations.md)).
 
-| Role             | Grants                                                                                                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                                                                                                                                                                              |
-| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                        |
-| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                 |
-| `org_admin`      | Org-wide views (for example `cost.summary` without a namespace). A recognised gate with no in-product assignment path.                                                                                                                             |
-| `platform_admin` | Cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, and to its emails only when an IdP verified them; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
+| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
+| `org_admin`      | Org-wide views (for example `cost.summary` without a namespace). A recognised gate with no in-product assignment path.                                                                                                                                                                                                                                                                                             |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
@@ -171,10 +171,19 @@ A call on `(org, namespace)` is allowed when:
    [restricted namespaces](#restricted-namespaces-classificationrestricted));
 2. for a **scoped** token (`ns_roles`): its role for that namespace reaches the op's role,
    and a write also needs the namespace in `ns_write` when the token has one. Nothing else
-   widens it, except that a viewer grant lets it read a code namespace;
+   widens it, except that a viewer grant lets it read a code namespace, and that an agent
+   of a workload trust settles the conflicts of its own namespace
+   ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
    for writes) and a role in `roles` reaches the op's role, or a live grant on the
-   namespace does.
+   namespace does. A platform admin's own authority (a flat token that is not delegated
+   and acts for no other subject) covers every namespace of every org but a repository
+   (a namespace with a repository entry), whatever `namespaces` names and whatever grant
+   its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
+   its checks at writer or above. A third-party MCP client's OAuth session gets none of
+   this authority: it keeps its claim and grants, and, holding the role, still passes
+   every other check that admits the role, though it changes no person's sign-in and
+   registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
@@ -247,6 +256,7 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   server or another, and a pending or rejected request caps it at no access. A scoped
   token keeps its own role there, capped at the grant. A namespace an operator named at
   mint that was never granted to the subject keeps its claim; revoke the token for that.
+  No grant caps a `*` claim or a platform admin's own authority.
 - **A grant under an email reaches the account only once the email is verified.** An SSO
   account's email is verified (the identity provider vouched for it), and so is an email
   linked to a password account (`loom sso adopt`, `loom sso link`, a password link, or its
@@ -475,8 +485,9 @@ read or write passes only when **all** hold:
 An authenticated platform administrator using its own unscoped authority can read every
 registered repository, including restricted entries. This authority remains subject to
 deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
-It does not extend to scoped or delegated tokens, impersonated subjects, writes or other
-namespace kinds ([repository read authority](../architecture/security.md#restricted-namespaces)).
+It does not extend to scoped or delegated tokens, impersonated subjects, writes or
+restricted namespaces that are not repositories
+([repository read authority](../architecture/security.md#restricted-namespaces)).
 No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
 the generic "cannot access" message, so it does not reveal whether the namespace exists.
 If the classification cannot be read, access is denied.

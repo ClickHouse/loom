@@ -35,6 +35,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 _REJECTED_PUBLIC_KEYS = ("revision", "digest", "reason", "before", "after", "steps")
@@ -176,7 +177,8 @@ async def _goal_similarities(
     try:
         goal_vec = await get_embedder().embed(goal)
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
-    except Exception:
+    except Exception as err:  # the match runs on the situation axis alone
+        degradations.partial("procedure.match", "goal_axis_dropped", err)
         log.warning(
             "procedure.match: goal axis unavailable, matching on situation only", exc_info=True
         )
@@ -197,6 +199,7 @@ async def _procedure_rows(
     A 'high' row is never a candidate: the locate leaves it out, so under the wildcard
     agent the plain row the search matched answers, and no key read is audited."""
     import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import note_row
 
     rows: dict[tuple[str, str], Any] = {}
     for ns, keys in keys_by_ns.items():
@@ -211,11 +214,13 @@ async def _procedure_rows(
             found = await memory_repo.get_many_by_keys(
                 identity, keys, scope=request_scope(), exclude_high_sensitivity=True
             )
-        except Exception:  # noqa: BLE001 — an unreadable namespace drops its candidates, not the match
+        except Exception as exc:  # noqa: BLE001 — an unreadable namespace drops its candidates, not the match
+            degradations.partial("procedure", "rows_unread", exc)
             continue
         for row in found:
             if isinstance(row.value, dict):
                 rows[(ns, row.memory_key)] = row
+                note_row(row)  # the body a match is built from
     return rows
 
 
@@ -563,6 +568,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
                 if len(notes) >= input.max_notes:
                     break
         except Exception as e:  # noqa: BLE001 — notes are evidence, not the answer
+            degradations.partial("procedure.locate", "failure_notes_unread", e)
             log.debug("procedure.locate: failure notes unavailable: %s", e)
 
     rendered = render_local_context(ctx, name=name)

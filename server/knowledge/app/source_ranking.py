@@ -107,6 +107,7 @@ def rank(
                 namespace=proof.namespace,
                 source_uri=hit.source_uri.rsplit("#", 1)[0],
                 tags=public_tags(hit.tags),
+                stored_at=(hit.namespace, hit.source_uri),
             )
         key = (hit.namespace, hit.source_uri, hit.chunk_idx)
         if key not in seen:

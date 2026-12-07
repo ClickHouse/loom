@@ -503,6 +503,23 @@ test("after a test command whose output was cut, the hook adds the report's dige
   assert.match(context(await afterCommand(box)), /^- assert 1 == 3$/m);
 });
 
+test("an invalid MCP endpoint adds no option and no digest: the hooks stop before the report", {
+  skip: WINDOWS,
+}, async (t) => {
+  const box = sandbox(t);
+  const envFile = path.join(box.tmp, "session-env.sh");
+  fs.writeFileSync(envFile, "export OTHER=1\n");
+  // An origin, not the complete endpoint, under Claude Code's plugin.
+  const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9" };
+  const start = await startSession(box, { CLAUDE_ENV_FILE: envFile, ...invalid });
+  assert.deepEqual([start.code, start.stderr], [0, ""]);
+  assert.equal(fs.readFileSync(envFile, "utf8"), "export OTHER=1\n");
+  assert.equal(fs.existsSync(box.report), false);
+  // A report left from a valid start gets no digest either.
+  written(box, ONE_FAILED);
+  assert.deepEqual(await afterCommand(box, { extra: invalid }), { code: 0, stdout: "", stderr: "" });
+});
+
 test("the hook names a file of the checkout where the failure was raised", { skip: WINDOWS }, async (t) => {
   const box = sandbox(t);
   fs.mkdirSync(path.join(box.cwd, "tests"));

@@ -1,9 +1,12 @@
 """The hook contract uses requests and replies served by the existing wire models."""
 
+import asyncio
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
@@ -15,12 +18,15 @@ from server.code.api.models_symbol import (
     CodeSymbolOutput,
 )
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
-from server.code.app.search import priors, shape
+from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
+from server.code.app.search.state import CodeSearchResult
 from server.code.app.symbol import neighbours
+from server.code.domain import deadline
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index import verdicts
+from server.code.domain.units import CodeUnit
 from server.settings import Settings
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
@@ -110,6 +116,58 @@ def test_prompt_pack_reads_a_bug_report_as_the_search_does():
     for case in wire["issue"]:
         read = shape.classify_query_shape(case["query"]) == "issue"
         assert read == case["issue"], case["query"]
+
+
+def test_prompt_pack_sends_a_deadline_the_search_takes():
+    """The hook sends `deadline_ms` with the search it asks the pick for, held to the
+    bounds the search has: a refused request is a prompt with no pointers."""
+    wire = _intent()
+    assert wire["deadline_min_ms"] == deadline.MIN_MS
+    assert wire["deadline_max_ms"] == deadline.MAX_MS
+    for sent in (wire["deadline_min_ms"], wire["deadline_max_ms"]):
+        request = CodeSearchInput(query="upload fails", deadline_ms=sent)
+        budget = deadline.start(request.deadline_ms)
+        assert budget is not None and budget.ms == sent
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=wire["deadline_max_ms"] + 1)
+    # What the floor keeps the hook from sending: no deadline at all, and a refusal.
+    assert deadline.start(CodeSearchInput(query="upload fails", deadline_ms=0).deadline_ms) is None
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=-1)
+
+
+def test_prompt_pack_prints_a_cause_sentence_no_longer_than_the_search_serves():
+    """The hook drops a cause sentence over the length the search serves one at. The
+    fixture holds the figure to the search here, and the plugin's tests hold the hook to
+    the fixture."""
+    assert _intent()["cause_max_chars"] == rerank._CAUSE_MAX_CHARS
+
+
+def test_prompt_pack_texts_name_what_the_search_starts_a_pick_with():
+    """The hook's header, its notes and the integration page say how much of the deadline
+    the search needs left to start a pick, which is how low the pick's bound can be set.
+    The fixture holds the figure to the search here, and the plugin's tests hold the texts
+    to the fixture."""
+    floor = _intent()["pick_start_floor_ms"]
+    units = [CodeUnit(unit_id="u", path="a.py", start_line=1, end_line=1)]
+    started = []
+
+    async def pick(picker, query, ranked):
+        started.append(query)
+        return ranked, 1, "high"
+
+    def cut_with(left_ms: int) -> list[str]:
+        budget = deadline.Budget(ms=left_ms)
+        with (
+            patch.object(rerank, "_pick_units", pick),
+            patch.object(deadline.Budget, "left_ms", lambda self: left_ms),
+        ):
+            plan = ("builtin:pick", 1, 0, object())
+            asyncio.run(rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget)))
+        return budget.cut
+
+    assert cut_with(floor - 1) == ["rerank skipped"] and started == []
+    assert cut_with(floor) == [] and started == ["q"]
 
 
 def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():

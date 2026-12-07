@@ -19,7 +19,7 @@ COPY sdk ./sdk
 # `pip install -e .` without a compiler).
 # [aws] (boto3) ships in the image for `loom export-analytics` and for
 # LOOM_DOCUMENT_OBJECT_STORE=s3 (document originals in a bucket).
-# [code] extras (tree-sitter, numpy) ship in the image: the code-plane
+# [code] extras (tree-sitter) ship in the image: the code-plane
 # workers and the async code.refresh path lazy-import them at runtime,
 # so a plain "." install boots green and then crashes on first ingest.
 # [local-embedder] (fastembed plus onnxruntime) ships in the image: the
@@ -104,13 +104,16 @@ ENV PATH=/usr/local/node/bin:$PATH
 # The npm the Node tarball bundles carries cross-spawn 7.0.6, which has a critical
 # fixed CVE the release scan refuses, so a pinned npm replaces it: this one bundles no
 # cross-spawn. The server still runs `npm ci` (the TypeScript tier). A new NPM_VERSION
-# needs the sha256 of its registry tarball too.
+# needs the sha256 of its registry tarball too. Scorecard flags any `npm install`, even
+# of a checked tarball, so the step unpacks the tarball, which bundles npm's
+# dependencies, into lib/node_modules/npm, where Node's bin/npm and bin/npx point.
 ARG NPM_VERSION=11.21.3
 ARG NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
 RUN curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors --retry-delay 3 "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" -o /tmp/npm.tgz \
     && printf '%s  /tmp/npm.tgz\n' "${NPM_SHA256}" | sha256sum -c - \
-    && npm install -g --no-fund --no-audit /tmp/npm.tgz && rm /tmp/npm.tgz \
-    && npm --version
+    && rm -rf /usr/local/node/lib/node_modules/npm && mkdir /usr/local/node/lib/node_modules/npm \
+    && tar -C /usr/local/node/lib/node_modules/npm --strip-components=1 -xzf /tmp/npm.tgz && rm /tmp/npm.tgz \
+    && test "$(npm --version)" = "${NPM_VERSION}"
 COPY scripts/install-code-toolchains.sh /tmp/install-code-toolchains.sh
 COPY scripts/code-toolchains /tmp/code-toolchains
 RUN LOOM_CODE_TOOLCHAIN_PREFIX=/usr/local/node sh /tmp/install-code-toolchains.sh \
@@ -153,19 +156,19 @@ FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0
 # the compiler tiers run inside it). It needs user namespaces, which Docker's
 # default seccomp profile blocks: see "Repository-job sandbox" in
 # docs/operations/code-index-operations.md for the container options.
-# clang 21, lld, the llvm tools, cmake and ninja: the C++ tier's CMake configure
+# clang 22, lld, the llvm tools, cmake and ninja: the C++ tier's CMake configure
 # (plain http: apt checks the signature against the pinned key).
 COPY --from=cpp-builder /out/llvm.gpg /usr/share/keyrings/llvm.gpg
-RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixie/ llvm-toolchain-trixie-21 main" \
+RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixie/ llvm-toolchain-trixie-22 main" \
       >/etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
     bubblewrap \
     ca-certificates \
-    clang-21 \
+    clang-22 \
     cmake \
     git \
-    lld-21 \
-    llvm-21 \
+    lld-22 \
+    llvm-22 \
     ninja-build \
     xz-utils \
     && rm -rf /var/lib/apt/lists/* \

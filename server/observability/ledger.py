@@ -11,12 +11,13 @@ way.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
 
@@ -43,19 +44,23 @@ def current_hint_code() -> str:
     return _hint_code_var.get()
 
 
-def run_id_of(raw_args: dict[str, Any] | None) -> str:
+def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     """The run a request names, as the ledger column stores it.
 
     Identity-class, so project_args strips it from `args`; it rides its own
     column instead. Only a string or int is accepted, bounded, '-' (the
     SDK's "no run" sentinel) and whitespace count as no run.
 
+    `declared` is the fields of the op's input. A `run_id` the input has no
+    field for names no run: the request's receipts read the input
+    (`ledger_run_for`), and the row names the run they name.
+
     A request that names no run of its own takes the transport-bound ledger
     run (the MCP session's implicit run, or the SDK's ambient
     run sent as `X-Loom-Run-Id`) — a label for the row, never a filter."""
     from server.observability.run_context import clean_run_id, current_ledger_run
 
-    raw = (raw_args or {}).get("run_id")
+    raw = (raw_args or {}).get("run_id") if "run_id" in declared else None
     if raw is None or isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return current_ledger_run()
     return clean_run_id(str(raw)) or current_ledger_run()
@@ -150,6 +155,12 @@ def _dispatch_event(event: AgentEvent) -> bool:
     return True
 
 
+def _private_status(result: Any) -> str:
+    """The closed `status` of a payload-free op's result, or ''."""
+    status = result.get("status") if isinstance(result, dict) else getattr(result, "status", None)
+    return status if isinstance(status, str) and status in PRIVATE_STATUSES else ""
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -205,19 +216,31 @@ def emit_agent_event(
         project_result,
         response_tokens_of,
     )
+    from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
+    # A payload-free op's row keeps only its closed outcome status; the error still sets
+    # the status class.
+    private = retains_no_payload(op_name)
+    private_status = ""
+    if private:
+        private_status = _private_status(result)
+        raw_args = result = None
     acc = cost_accumulator.current()
-    args: dict[str, str] = {}
-    run_id = run_id_of(raw_args)
-    if raw_args:
-        # A request addressed at a restricted namespace
-        # leaves no text in the ledger — identifiers and the digest stay.
-        args = project_args(
+    # A name no op has declares no `run_id`: its row takes the run bound to the request.
+    op = OPERATIONS_BY_NAME.get(op_name)
+    run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
+    # A request addressed at a restricted namespace
+    # leaves no text in the ledger — identifiers and the digest stay.
+    args = (
+        project_args(
             redact_args(
                 raw_args, str(identity.get("org") or ""), str(identity.get("namespace") or "")
             )
             or {}
         )
+        if raw_args
+        else {}
+    )
     if acc is not None and acc.cost_estimated:
         args.update(out_cost_estimated="true", out_model_usage_status="unknown")
     # A row with no request arguments of its own still names what it
@@ -230,30 +253,15 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    # The request's own work bag — ClickHouse rows
-    # and bytes from every statement's response summary, identifier
-    # injection counts, legs skipped under schema skew, and observed ask or
-    # code stages when the result carries no partition of its own.
-    try:
-        from server.core import request_work as _request_work
-        from server.observability.event_args import (
-            request_work_columns,
-            request_work_stage_columns,
-        )
-
-        _bag = _request_work.current()
-        if _bag is not None:
-            args.update(request_work_columns(_bag))
-            if "out_stage_ms" not in args:
-                args.update(request_work_stage_columns(_bag))
-    except Exception:  # noqa: BLE001 — telemetry never drops the event
-        pass
+    _add_request_work(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
-    if not success and error is not None:
+    if private_status:
+        args["out_status"] = private_status
+    if not success and error is not None and not private:
         _cls, _msg = bounded_error(error)
         args["error_class"] = _cls
         if _msg:
@@ -303,21 +311,44 @@ def emit_agent_event(
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
     )
-    if not _dispatch_event(event):
-        return
-    # Same numbers as OTel counters, so spend trends live beside latency and
-    # retrieval quality instead of only in agent_events. Both transports reach
-    # here, so this covers HTTP and MCP in one place. Never raises.
+    if _dispatch_event(event):
+        _record_cost_metrics(op_name, identity["namespace"], acc, success, error_code)
+
+
+def _add_request_work(args: dict[str, str]) -> None:
+    """The request's own work bag — ClickHouse rows and bytes from every statement's
+    response summary, identifier injection counts, legs skipped under schema skew, and
+    observed ask or code stages when the result carries no partition of its own."""
+    try:
+        from server.core import request_work as _request_work
+        from server.observability.event_args import (
+            request_work_columns,
+            request_work_stage_columns,
+        )
+
+        _bag = _request_work.current()
+        if _bag is not None:
+            args.update(request_work_columns(_bag))
+            if "out_stage_ms" not in args:
+                args.update(request_work_stage_columns(_bag))
+    except Exception:  # noqa: BLE001 — telemetry never drops the event
+        pass
+
+
+def _record_cost_metrics(
+    op_name: str, namespace: str, acc: Any, success: bool, error_code: str
+) -> None:
+    """Same numbers as OTel counters, so spend trends live beside latency and retrieval
+    quality instead of only in agent_events. Both transports reach here, so this covers
+    HTTP and MCP in one place. Never raises."""
     try:
         from server.observability import metrics as _metrics
 
         if not success and acc is not None and acc.cost_usd > 0:
-            _metrics.record_paid_error(
-                op_name, namespace=identity["namespace"], error_code=error_code
-            )
+            _metrics.record_paid_error(op_name, namespace=namespace, error_code=error_code)
         _metrics.record_cost(
             op_name,
-            namespace=identity["namespace"],
+            namespace=namespace,
             cost_usd=(acc.cost_usd if acc else 0.0),
             embed_tokens=(acc.embed_tokens if acc else 0),
             llm_input_tokens=(acc.llm_input_tokens if acc else 0),

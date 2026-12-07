@@ -17,6 +17,7 @@ import {
   codeScopeLine,
   headerMay,
   indexStatusBody,
+  instructionsRouteCode,
   localFirstBlock,
   notIndexedLine,
   opensConversation,
@@ -30,6 +31,7 @@ import {
   wantsRuns,
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
   HEADER_NOTE_MS,
@@ -137,6 +139,16 @@ test("the plugin's own MCP entry is Claude Code's: its hooks run with CLAUDE_PLU
   // Codex names its client on every hook command, whatever variables it exports.
   assert.equal(ownsMcpEntry({ CLAUDE_PLUGIN_ROOT: "/p" }, "codex"), false);
   assert.equal(ownsMcpEntry({ CLAUDE_PLUGIN_ROOT: "/p", LOOM_CLIENT: "my-agent" }), false);
+});
+
+test("the startup instructions route code only for an owned plugin endpoint with a known coding roster", () => {
+  for (const toolset of ["coding", "coding+tracker", "tracker+coding", "tasks+coding"])
+    assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), true, toolset);
+  for (const toolset of [null, "all", "core", "tracker", "readonly", "assistant", "core+tracker"])
+    assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), false, String(toolset));
+  for (const schemaProfile of [null, "compact", "full"])
+    assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile }), false, String(schemaProfile));
+  assert.equal(instructionsRouteCode(null), false);
 });
 
 test("the code block resolves the checkout from the payload cwd, not the hook process's cwd", () => {
@@ -304,18 +316,24 @@ test("the prompt recall follows the primer in a plugin's wiring with the recall 
     assert.equal(recallFollows({ ...plugin, ...env }, "claude-code"), true, String(mode));
     assert.equal(recallFollows(env, "codex"), true, String(mode));
   }
-  assert.equal(recallFollows({ ...plugin, CLAUDE_PLUGIN_OPTION_MODE: "memory" }, "claude-code"), true);
+  const endpoint = (mode) => ({
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}`,
+  });
+  assert.equal(recallFollows({ ...plugin, ...endpoint("memory") }, "claude-code"), true);
+  // The plugin's plane is its endpoint's: there LOOM_MODE does not turn memory off.
+  assert.equal(recallFollows({ ...plugin, ...endpoint("code") }, "claude-code"), false);
+  assert.equal(recallFollows({ ...plugin, LOOM_MODE: "code" }, "claude-code"), true);
   for (const off of [
     { LOOM_PROMPT_RECALL: "off" },
     { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "false" },
     { LOOM_PROMPT_CONTEXT: "off" },
     { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
-    // The recall is the memory plane's.
-    { LOOM_MODE: "code" },
   ]) {
     assert.equal(recallFollows({ ...plugin, ...off }, "claude-code"), false, JSON.stringify(off));
     assert.equal(recallFollows(off, "codex"), false, JSON.stringify(off));
   }
+  // The recall is the memory plane's; Codex takes its plane from LOOM_MODE.
+  assert.equal(recallFollows({ LOOM_MODE: "code" }, "codex"), false);
   // A hand-wired client (hooks/hooks.generic.json) wires no recall, whatever it names itself.
   assert.equal(recallFollows({}, "claude-code"), false);
   assert.equal(recallFollows({ LOOM_CLIENT: "my-agent" }), false);
@@ -481,6 +499,19 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => 
 /** What marks a hook Claude Code runs for its plugin. */
 const PLUGIN = { CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL("..", import.meta.url)) };
 
+function pluginEndpoint(url, mode = "both") {
+  return `${url}/mcp?toolset=coding&schema_profile=plugin${mode === "both" ? "" : `&mode=${mode}`}`;
+}
+
+// The spawned hooks' client is this process: its identity, queried once (each
+// query is a `ps` or WMI call on macOS and Windows).
+let ownIdentity;
+function receiptKey(endpoint, session = "s1") {
+  ownIdentity ??= processIdentity(process.pid);
+  assert.ok(ownIdentity?.born);
+  return projectReceiptKey({ identity: ownIdentity, session }, endpoint);
+}
+
 function startSession(url, cwd, home, { client, env = {}, source } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
@@ -509,18 +540,14 @@ const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "cod
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
  *  removed after the test; `slug` null leaves a folder outside any checkout.
- *  The checkout is set up (its instruction files hold the block setup writes
- *  for an indexed checkout at the default pointers setting) unless `setUp` is
- *  false. */
-function checkout(t, slug = "x/y", setUp = true) {
+ *  It holds no instruction file, which is how setup leaves an indexed
+ *  checkout at the default pointers setting. */
+function checkout(t, slug = "x/y") {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
-    for (const name of setUp ? ["CLAUDE.md", "AGENTS.md"] : []) {
-      fs.writeFileSync(path.join(dir, name), `${instructionBlock(true)}\n`);
-    }
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -533,11 +560,16 @@ test("the Claude Code plugin's session in an indexed checkout hears one line; an
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
-  // The `mode` option's default, set or not; a value that is no mode is the default.
-  for (const mode of [undefined, "both", "Both", "all"]) {
-    const env = { ...PLUGIN, ...(mode ? { CLAUDE_PLUGIN_OPTION_MODE: mode } : {}) };
+  // The default endpoint and explicit plugin-profile endpoints with a coding part.
+  for (const toolset of [undefined, "coding", "coding+tracker"]) {
+    const env = {
+      ...PLUGIN,
+      ...(toolset
+        ? { CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=${toolset}&schema_profile=plugin` }
+        : {}),
+    };
     const out = await startSession(loom.url, dir, home, { env });
-    assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), String(mode));
+    assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), String(toolset));
   }
   // Codex and a hand-wired client mount an entry the hook cannot see, whether
   // or not the host exports the variable Claude Code marks its plugin with.
@@ -555,32 +587,69 @@ test("the Claude Code plugin's session in an indexed checkout hears one line; an
   }
 });
 
-test("a session in one mode asks for and hears that plane's parts alone", async (t) => {
-  // A home and a server of its own each: the hook caches a server's answers under its home.
-  const sent = async (env) => {
+test("the owned endpoint selects the SessionStart plane even when LOOM_MODE differs", async (t) => {
+  const sent = async (query, env = PLUGIN) => {
     const { home, dir } = checkout(t);
     const loom = await fakeLoom();
     t.after(loom.close);
-    const out = await startSession(loom.url, dir, home, { env });
+    const out = await startSession(loom.url, dir, home, {
+      env: {
+        ...env,
+        ...(query ? { CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&${query}` } : {}),
+      },
+    });
     return { out, ops: [...new Set(loom.ops)].filter((op) => op !== "health").sort() };
   };
-  // Code: the checkout's namespace, no memory tag, and no memory request.
-  const code = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" });
+  const code = await sent("schema_profile=plugin&mode=code");
   assert.match(code.out, new RegExp(`^${SCOPE_OWN}\n$`));
   assert.deepEqual(code.ops, ["code.index_status", "code.repos"]);
-  // Memory: the tag for what it saves, no code line, and no code request.
-  const memory = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" });
-  assert.match(memory.out, new RegExp(`^# Loom memory primer: ${TAG_OWN}\n$`));
+  const memory = await sent("schema_profile=plugin&mode=memory", { ...PLUGIN, LOOM_MODE: "code" });
+  // The primer says the variable does not change the planes, then the memory primer alone.
+  assert.match(
+    memory.out,
+    new RegExp(
+      `^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects memory;[^\n]*\n+# Loom memory primer: ${TAG_OWN}\n$`,
+    ),
+  );
   assert.deepEqual(memory.ops, ["collection.list", "context.pack", "task.counts"]);
-  // Both: the union of the two.
-  const both = await sent(PLUGIN);
+  const both = await sent("schema_profile=plugin&mode=both");
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());
-  // A wiring with no install option names its mode in LOOM_MODE; the option outranks it.
-  const codex = await sent({ LOOM_MODE: "code" });
-  assert.deepEqual(codex.ops, code.ops);
-  assert.doesNotMatch(codex.out, /memory primer|records this conversation/);
-  const option = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" });
-  assert.deepEqual(option.ops, memory.ops);
+  const handWired = await sent(null, { LOOM_MODE: "code" });
+  assert.deepEqual(handWired.ops, code.ops);
+  assert.doesNotMatch(handWired.out, /memory primer|records this conversation/);
+});
+
+for (const toolset of ["all", "core", "tracker"]) {
+  test(`the plugin's session on the ${toolset} toolset, whose startup instructions route no code lookup, keeps the routing`, async (t) => {
+    const { home, dir } = checkout(t);
+    const loom = await fakeLoom();
+    t.after(loom.close);
+    const out = await startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=${toolset}&schema_profile=plugin` },
+    });
+    // The header still binds the namespace, so the scope line stays short.
+    assert.match(out, new RegExp(`^${SCOPE_OWN}\n\n# Loom code index: this repository is indexed`));
+    assert.match(out, /Use Loom first when indexed evidence is needed: loom_code_symbol for definitions/);
+    assert.match(out, new RegExp(`\n\n# Loom memory primer: ${TAG_OWN}\n`));
+    // Only `all` lists the conversation write tools.
+    assert.equal(/the Stop hook records this conversation/.test(out), toolset === "all");
+  });
+}
+
+test("explicit endpoints without known plugin-profile coding instructions keep the routing", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  for (const query of [
+    "toolset=coding",
+    "toolset=coding&schema_profile=standard",
+    "toolset=coding+other&schema_profile=plugin",
+  ]) {
+    const out = await startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?${query}` },
+    });
+    assert.match(out, /Use Loom first when indexed evidence is needed/, query);
+  }
 });
 
 test("each session's collections line reflects the server's current access decision", async (t) => {
@@ -588,13 +657,40 @@ test("each session's collections line reflects the server's current access decis
   let response = { collections: [{ namespace: "col-handbook", role: "viewer" }] };
   const loom = await fakeLoom({ collections: () => response });
   t.after(loom.close);
-  const start = () => startSession(loom.url, dir, home, { env: PLUGIN });
+  const endpoint = `${loom.url}/mcp?toolset=coding&schema_profile=plugin`;
+  const start = () =>
+    startSession(loom.url, dir, home, { env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint } });
 
   assert.match(await start(), /"collection":"col-handbook"/);
   response = null;
   assert.doesNotMatch(await start(), /col-handbook/);
   response = { collections: [{ namespace: "col-research", role: "viewer" }] };
   assert.match(await start(), /"collection":"col-research"/);
+  assert.equal(loom.ops.filter((op) => op === "collection.list").length, 3);
+});
+
+test("SessionStart asks for collections only on eligible endpoint rosters and modes", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({
+    collections: () => ({ collections: [{ namespace: "col-handbook", role: "writer" }] }),
+  });
+  t.after(loom.close);
+  for (const [query, reads, writes] of [
+    ["toolset=coding", true, true],
+    ["toolset=readonly", true, false],
+    ["toolset=assistant", false, false],
+    ["toolset=unknown", true, true],
+    ["toolset=coding&mode=code", false, false],
+  ]) {
+    const before = loom.ops.length;
+    const endpoint = `${loom.url}/mcp?schema_profile=plugin&${query}`;
+    const out = await startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
+    });
+    assert.equal(loom.ops.slice(before).filter((op) => op === "collection.list").length, Number(reads), query);
+    assert.equal(out.includes('"collection":"col-handbook"'), reads, query);
+    assert.equal(out.includes("call knowledge.add"), writes, query);
+  }
 });
 
 // The server adds the tag to a save only on a connection the helper's header
@@ -628,18 +724,14 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   assert.equal(readCache(dir, Date.now(), home, asked).indexed, true);
 });
 
-test("headerMay: the plugin's own entry, at a start the helper runs at, reading the folder the hook reads", () => {
-  const env = { CLAUDE_PLUGIN_ROOT: "/p", CLAUDE_PROJECT_DIR: "/work/app" };
-  const at = (source, extra = {}, cwd = "/work/app") => headerMay({ source, cwd }, { ...env, ...extra });
+test("headerMay: the plugin's own entry at a start the helper runs at", () => {
+  const env = { CLAUDE_PLUGIN_ROOT: "/p" };
+  const at = (source, extra = {}) => headerMay({ source }, { ...env, ...extra });
   assert.equal(at("startup"), true);
   assert.equal(at("resume"), true);
   // A cleared or compacted session keeps the connection it has, whatever that carries.
   for (const source of ["clear", "compact", undefined]) assert.equal(at(source), false, String(source));
   assert.equal(at("startup", { LOOM_MCP_CODE_SCOPE: "off" }), false);
-  // The helper reads the client's project folder: another one is another checkout's header.
-  assert.equal(at("startup", {}, "/work/other"), false);
-  assert.equal(at("startup", { CLAUDE_PROJECT_DIR: "" }), false);
-  assert.equal(at("startup", { CLAUDE_PROJECT_DIR: "/work/app/" }), true);
   // Another wiring's entry is not the plugin's.
   assert.equal(at("startup", { CLAUDE_PLUGIN_ROOT: "" }), false);
 });
@@ -648,13 +740,13 @@ test("headerCarries: the helper's note of the scope it gave the checkout's conne
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-note-")));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const entry = { indexed: true, org: "o", namespace: "code-x" };
-  const key = "/work/app";
+  const key = receiptKey("https://loom.example/mcp?toolset=coding&schema_profile=plugin");
   // No note: the helper did not run, or has not got there yet.
   assert.equal(headerCarries(key, entry, { tmp }), false);
   noteHeaderScope(key, entry, { tmp });
   assert.equal(headerCarries(key, entry, { tmp }), true);
   // Another checkout's note, another namespace, an entry with no index.
-  assert.equal(headerCarries("/work/other", entry, { tmp }), false);
+  assert.equal(headerCarries(receiptKey("https://other.example/mcp"), entry, { tmp }), false);
   assert.equal(headerCarries(key, { ...entry, namespace: "code-y" }, { tmp }), false);
   assert.equal(headerCarries(key, { indexed: false }, { tmp }), false);
   assert.equal(headerCarries(key, null, { tmp }), false);
@@ -673,23 +765,22 @@ test("headerCarries: the helper's note of the scope it gave the checkout's conne
 test("the plugin's new session on a connection that carries the checkout is told neither its namespace nor its tag", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
-  // What Claude Code gives the hooks of a session it starts: the folder it was
-  // started in, which its MCP headers helper reads too.
-  const started = (dir, env = {}, source = "startup") => ({
-    env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, ...env },
+  const endpoint = pluginEndpoint(loom.url);
+  const started = (env = {}, source = "startup") => ({
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint, ...env },
     source,
   });
   const HIT = { indexed: true, org: "o", namespace: "code-x" };
   // A checkout whose connection the helper gave `entry`'s scope a moment ago; "no helper" leaves no note.
-  const connected = (entry = HIT, slug) => {
+  const connected = (entry = HIT, slug, key = receiptKey(endpoint)) => {
     const box = checkout(t, slug);
-    if (entry !== "no helper") noteHeaderScope(box.dir, entry, { tmp: box.home });
+    if (entry !== "no helper") noteHeaderScope(key, entry, { tmp: box.home });
     return box;
   };
   const told = new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`);
   {
     const { home, dir } = connected();
-    assert.equal(await startSession(loom.url, dir, home, started(dir)), "");
+    assert.equal(await startSession(loom.url, dir, home, started()), "");
     assert.deepEqual([...new Set(loom.ops)].filter((op) => op !== "health").sort(), [
       "code.index_status",
       "code.repos",
@@ -698,40 +789,51 @@ test("the plugin's new session on a connection that carries the checkout is told
       "task.counts",
     ]);
     // A resumed process connects again.
-    noteHeaderScope(dir, HIT, { tmp: home });
-    assert.equal(await startSession(loom.url, dir, home, started(dir, {}, "resume")), "");
+    noteHeaderScope(receiptKey(endpoint), HIT, { tmp: home });
+    assert.equal(await startSession(loom.url, dir, home, started({}, "resume")), "");
     // A cleared or compacted session keeps the connection it has: the note is another connection's.
     for (const source of ["clear", "compact"]) {
-      noteHeaderScope(dir, HIT, { tmp: home });
-      assert.match(await startSession(loom.url, dir, home, started(dir, {}, source)), told, source);
+      noteHeaderScope(receiptKey(endpoint), HIT, { tmp: home });
+      assert.match(await startSession(loom.url, dir, home, started({}, source)), told, source);
     }
   }
   // Index only: nothing at all.
   {
-    const { home, dir } = connected();
-    assert.equal(await startSession(loom.url, dir, home, started(dir, { CLAUDE_PLUGIN_OPTION_MODE: "code" })), "");
+    const codeEndpoint = pluginEndpoint(loom.url, "code");
+    const { home, dir } = connected(HIT, undefined, receiptKey(codeEndpoint));
+    assert.equal(
+      await startSession(loom.url, dir, home, started({ CLAUDE_PLUGIN_OPTION_SERVER_URL: codeEndpoint })),
+      "",
+    );
   }
-  // The header switched off, or a helper that reads another folder: both lines, whatever the note says.
-  for (const env of [{ LOOM_MCP_CODE_SCOPE: "off" }, { CLAUDE_PROJECT_DIR: os.tmpdir() }]) {
+  {
     const { home, dir } = connected();
-    assert.match(await startSession(loom.url, dir, home, started(dir, env)), told, JSON.stringify(env));
+    assert.match(await startSession(loom.url, dir, home, started({ LOOM_MCP_CODE_SCOPE: "off" })), told);
+  }
+  for (const key of [
+    receiptKey(endpoint, "other"),
+    receiptKey(`${endpoint}&mode=both`),
+    projectReceiptKey({ identity: { ...processIdentity(process.pid), born: "other" }, session: "s1" }, endpoint),
+  ]) {
+    const { home, dir } = connected(HIT, undefined, key);
+    assert.match(await startSession(loom.url, dir, home, started()), told);
   }
   // No helper ran, it sent no scope (no token, a lookup of its own that found no index or got
   // no answer), or it sent another repository's: both lines.
   for (const sent of ["no helper", null, { indexed: false }, { ...HIT, namespace: "code-other" }]) {
     const { home, dir } = connected(sent);
-    assert.match(await startSession(loom.url, dir, home, started(dir)), told, JSON.stringify(sent));
+    assert.match(await startSession(loom.url, dir, home, started()), told, JSON.stringify(sent));
   }
   // A note from an earlier session's connection is not this one's.
   {
     const { home, dir } = checkout(t);
-    noteHeaderScope(dir, HIT, { tmp: home, now: Date.now() - HEADER_NOTE_MS - 1000 });
-    assert.match(await startSession(loom.url, dir, home, started(dir)), told);
+    noteHeaderScope(receiptKey(endpoint), HIT, { tmp: home, now: Date.now() - HEADER_NOTE_MS - 1000 });
+    assert.match(await startSession(loom.url, dir, home, started()), told);
   }
   // A checkout no index holds has no header to carry: it is told so, and its tag.
   {
     const { home, dir } = connected(HIT, "z/w");
-    const out = await startSession(loom.url, dir, home, started(dir));
+    const out = await startSession(loom.url, dir, home, started());
     assert.match(out, new RegExp(`^# Loom code index: z\\/w is not in this Loom's code index\\. ${TAG_OWN}\n$`));
   }
 });
@@ -740,9 +842,10 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   const { home, dir } = checkout(t);
   const loom = await fakeLoom({ status: { fetch_overdue: true, clone_fetched_at: "2026-09-24T13:17:00+00:00" } });
   t.after(loom.close);
-  noteHeaderScope(dir, { indexed: true, org: "o", namespace: "code-x" }, { tmp: home });
+  const endpoint = pluginEndpoint(loom.url, "code");
+  noteHeaderScope(receiptKey(endpoint), { indexed: true, org: "o", namespace: "code-x" }, { tmp: home });
   const out = await startSession(loom.url, dir, home, {
-    env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_OPTION_MODE: "code" },
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
     source: "startup",
   });
   assert.match(
@@ -753,12 +856,13 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   );
 });
 
-test("the session's first hook and its MCP headers helper, started together, ask the server once", async (t) => {
+test("the session's first hook and its MCP headers helper, started together, ask the server at most once each and scope the checkout", async (t) => {
   // Slow enough that both have started before either is answered.
   const loom = await fakeLoom({ delayMs: 400 });
   t.after(loom.close);
   const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
-  const headers = (dir, home) =>
+  const endpoint = pluginEndpoint(loom.url, "code");
+  const headers = (home) =>
     new Promise((resolve) => {
       const child = spawn(process.execPath, [helper], {
         cwd: home,
@@ -768,7 +872,9 @@ test("the session's first hook and its MCP headers helper, started together, ask
           TMPDIR: home,
           LOOM_BASE_URL: loom.url,
           LOOM_API_KEY: TOKEN,
-          CLAUDE_CODE_MCP_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=code#${dir}`,
+          CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+          // Above a slow host's process queries and the hook's start, both inside the wait.
+          LOOM_MCP_CONTEXT_WAIT_MS: "10000",
         }),
         stdio: ["ignore", "pipe", "ignore"],
       });
@@ -778,21 +884,27 @@ test("the session's first hook and its MCP headers helper, started together, ask
     });
   const primer = (dir, home) =>
     startSession(loom.url, dir, home, {
-      env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_OPTION_MODE: "code" },
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
       source: "startup",
     });
   const asked = (op, from = 0) => loom.ops.slice(from).filter((o) => o === op).length;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  // The helper asks, and the hook takes its answer: the connection carries
-  // the checkout and the helper has said so, and the session is told nothing.
+  // The helper starts first and waits for the context this hook publishes;
+  // the connection carries the checkout either way. The helper's note can
+  // come after the hook's short wait for it: then the session also gets the
+  // scope line, which it does not need but which does no harm.
   {
     const { home, dir } = checkout(t);
-    const sent = headers(dir, home);
+    const sent = headers(home);
     await pause(150);
     const [carried, out] = await Promise.all([sent, primer(dir, home)]);
     assert.equal(carried["X-Loom-Code-Scope"], "o/code-x");
-    assert.equal(out, "");
-    assert.deepEqual([asked("code.repos"), asked("code.index_status")], [1, 1], loom.ops.join(", "));
+    assert.ok(out === "" || new RegExp(`^${SCOPE_OWN}\n$`).test(out), out);
+    // One lookup, or two on a slow start: the helper waits for the context this
+    // hook publishes before it asks, and may ask once the hook has finished.
+    const lookups = asked("code.repos");
+    assert.ok(lookups >= 1 && lookups <= 2, loom.ops.join(", "));
+    assert.equal(asked("code.index_status"), lookups, loom.ops.join(", "));
     // The claim is let go with the answer.
     assert.deepEqual(
       fs.readdirSync(home).filter((name) => name.startsWith("loom-lookup-")),
@@ -807,7 +919,7 @@ test("the session's first hook and its MCP headers helper, started together, ask
     const from = loom.ops.length;
     const told = primer(dir, home);
     await pause(150);
-    const [carried, out] = await Promise.all([headers(dir, home), told]);
+    const [carried, out] = await Promise.all([headers(home), told]);
     assert.equal(carried["X-Loom-Code-Scope"], "o/code-x");
     assert.ok(out === "" || new RegExp(`^${SCOPE_OWN}\n$`).test(out), out);
     assert.deepEqual(
@@ -881,6 +993,25 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   fs.rmSync(held);
 });
 
+test("a lookup that times out keeps the answer another process wrote meanwhile", async (t) => {
+  const { home, dir } = checkout(t);
+  const good = { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null };
+  // No answer from the server (a timeout), while the session's other process writes its answer.
+  const post = async () => {
+    writeCache(dir, { ...good, ts: Date.now() }, home, { token: TOKEN });
+    return null;
+  };
+  const { entry } = await lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs: 1000 });
+  assert.equal(entry.namespace, "code-shared");
+  assert.equal(readCache(dir, Date.now(), home, { token: TOKEN }).namespace, "code-shared");
+  // An answer cached before the lookup began is not one written meanwhile: the
+  // timeout is recorded, so the next call asks again.
+  writeCache(dir, { ts: Date.now() - 60 * 1000, indexed: false }, home, { token: TOKEN });
+  const stale = await lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post: async () => null, timeoutMs: 1000 });
+  assert.equal(stale.entry.unresolved, true);
+  assert.equal(readCache(dir, Date.now(), home, { token: TOKEN }).unresolved, true);
+});
+
 test("a dead claim is removed while it is the one that was read, and a claim taken since stays", (t) => {
   const { home } = checkout(t, "");
   const key = "checkout";
@@ -908,15 +1039,12 @@ test("a dead claim is removed while it is the one that was read, and a claim tak
 });
 
 // A link needs a privilege on Windows, where a short temp path is the second spelling.
-test("the helper's note and a lookup's claim are the checkout's under every spelling of its path", {
+test("a lookup's claim is the checkout's under every spelling of its path", {
   skip: process.platform === "win32",
 }, async (t) => {
   const { home, dir } = checkout(t);
   const link = path.join(home, "link");
   fs.symlinkSync(dir, link);
-  const hit = { indexed: true, org: "o", namespace: "code-x" };
-  noteHeaderScope(link, hit, { tmp: home });
-  assert.equal(headerCarries(dir, hit, { tmp: home }), true);
   // A claim held under one spelling is waited for by a lookup under the other.
   const held = askedStatePath("lookup", dir, home, { token: TOKEN });
   fs.writeFileSync(held, JSON.stringify({ pid: process.pid, until: Date.now() + 30000 }), { mode: 0o600 });
@@ -951,86 +1079,103 @@ test("two lookups of a checkout no index holds, started together, ask the server
   assert.deepEqual(asked, ["code.repos"]);
 });
 
-test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
-  const { home, dir } = checkout(t, "x/y", false);
+/** A session whose prompts get no code pointers: the block is the one setup writes there. */
+const UNPOINTED = { LOOM_PROMPT_PACK: "off" };
+
+test("a checkout without the instruction block hears so once where its prompts get no pointers, and the hook writes nothing to it", async (t) => {
+  const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
   const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
-  const first = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const env = { ...PLUGIN, ...UNPOINTED };
+  const first = await startSession(loom.url, dir, home, { env });
   assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
-  const second = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const second = await startSession(loom.url, dir, home, { env });
   assert.match(second, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), "said once");
   assert.deepEqual(fs.readdirSync(dir), [".git"]);
-  // Codex reads AGENTS.md and is told its own command; an older block is named as one to update.
-  const codex = checkout(t, "x/y", false);
+  // Codex reads AGENTS.md and is told its own command; an older or edited block is named as one to update.
+  const codex = checkout(t);
   fs.writeFileSync(path.join(codex.dir, "AGENTS.md"), `${instructionBlock().replace("## Loom", "## Loom (older)")}\n`);
-  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex", env: UNPOINTED });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
-  // The block follows the prompt's code pointers: one written without them is named
-  // as one to update in a session whose setting turns them on, and the reverse.
-  for (const [written, session] of [
-    [false, { LOOM_PROMPT_PACK: "on" }],
-    [true, { LOOM_PROMPT_PACK: "off" }],
-  ]) {
-    const other = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(other.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
-    const said = await startSession(loom.url, other.dir, other.home, { client: "codex", env: session });
-    assert.match(said, /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./);
-    const same = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(same.dir, "AGENTS.md"), `${instructionBlock(!written)}\n`);
-    const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
-    assert.doesNotMatch(quiet, /instruction block/);
-  }
-  // At the default the text follows each checkout's index, and the file is one the
-  // repository's checkouts share: a current block of either text is not called outdated.
-  for (const written of [true, false]) {
-    for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
-      const shared = checkout(t, "x/y", false);
-      fs.writeFileSync(path.join(shared.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
-      const quiet = await startSession(loom.url, shared.dir, shared.home, { client: "codex", env: session });
-      assert.doesNotMatch(quiet, /instruction block/, `${written} ${JSON.stringify(session)}`);
-    }
-  }
-  // An edited block is still one to update, and a missing one to write.
-  const edited = checkout(t, "x/y", false);
-  fs.writeFileSync(
-    path.join(edited.dir, "AGENTS.md"),
-    `${instructionBlock(true).replace("## Loom", "## Loom (mine)")}\n`,
-  );
-  assert.match(
-    await startSession(loom.url, edited.dir, edited.home, { client: "codex" }),
-    /AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./,
-  );
+  // The current block is as setup leaves it.
+  const done = checkout(t);
+  fs.writeFileSync(path.join(done.dir, "AGENTS.md"), `${instructionBlock()}\n`);
+  const quiet = await startSession(loom.url, done.dir, done.home, { client: "codex", env: UNPOINTED });
+  assert.doesNotMatch(quiet, /instruction block/);
 });
 
-test("a session that turns the prompt's context off is not told the pointers block is for the other setting", async (t) => {
+test("where a session's prompts get pointers its checkout needs no block: none is not missing, and one is named for removal", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
-  // An install with the pointers on, in a repository that committed their block.
+  const start = async (block, env) => {
+    const { home, dir } = checkout(t);
+    if (block) fs.writeFileSync(path.join(dir, "AGENTS.md"), `${block}\n`);
+    return startSession(loom.url, dir, home, { client: "codex", env });
+  };
+  const removal = String.raw`^Loom: [^\n]*AGENTS\.md holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`\$loom-setup\` removes it\. Tell the user once\.\n`;
+  const edited = instructionBlock().replace("## Loom", "## Loom (mine)");
+  // At the default in an indexed checkout, and with the pointers on: no file, no line.
+  for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }, { LOOM_PROMPT_PACK: "on" }]) {
+    assert.doesNotMatch(await start("", session), /instruction block/, JSON.stringify(session));
+  }
+  // With them on, a block the file holds is one setup removes.
+  for (const block of [instructionBlock(), edited]) {
+    assert.match(await start(block, { LOOM_PROMPT_PACK: "on" }), new RegExp(removal));
+  }
+  // At the default the file is one the repository's checkouts share, and a clone of a fork of it gets no
+  // pointers: its current block is left alone. An older or edited one is no checkout's.
+  for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
+    assert.doesNotMatch(await start(instructionBlock(), session), /instruction block/, JSON.stringify(session));
+    assert.match(await start(edited, session), new RegExp(removal), JSON.stringify(session));
+  }
+});
+
+test("while its index is being built, or after it stopped on an error, a checkout's prompts may get no pointers: the block is one it needs", async (t) => {
+  for (const standing of [{ stage: "embedding", searchable: false }, { stage: "error" }]) {
+    const loom = await fakeLoom({ repos: { repos: [{ ...REPOS.repos[0], ...standing }] } });
+    t.after(loom.close);
+    for (const setting of ["auto", "on"]) {
+      const env = { LOOM_PROMPT_PACK: setting };
+      const held = checkout(t);
+      fs.writeFileSync(path.join(held.dir, "AGENTS.md"), `${instructionBlock()}\n`);
+      const kept = await startSession(loom.url, held.dir, held.home, { client: "codex", env });
+      assert.doesNotMatch(kept, /instruction block/, `${standing.stage} ${setting}`);
+      const bare = checkout(t);
+      assert.match(
+        await startSession(loom.url, bare.dir, bare.home, { client: "codex", env }),
+        /^Loom: [^\n]*AGENTS\.md has no Loom instruction block[^\n]*`\$loom-setup` writes it\./,
+        `${standing.stage} ${setting}`,
+      );
+    }
+  }
+});
+
+test("a session that turns the prompt's context off hears about the block what one with it on would", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // An install with the pointers on, in a repository that holds no block.
   const pointers = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
-    const { home, dir } = checkout(t, "x/y", false);
-    fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+    const { home, dir } = checkout(t);
     const out = await startSession(loom.url, dir, home, { env: { ...pointers, ...silenced } });
     assert.doesNotMatch(out, /instruction block/);
     // What the setup and status scripts read is the install's answer, not this session's.
     assert.equal(installPointers({ tmp: home }), "on");
   }
-  // Nor is one at the default setting, whose prompts get the pointers in this indexed checkout.
-  const auto = checkout(t, "x/y", false);
-  fs.writeFileSync(path.join(auto.dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  // A session at the default setting hears nothing either: its prompts get the pointers in this indexed checkout.
+  const auto = checkout(t);
   const silent = await startSession(loom.url, auto.dir, auto.home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
   assert.doesNotMatch(silent, /instruction block/);
   assert.equal(installPointers({ tmp: auto.home }), "auto");
-  // The same switch with the pointers off does not turn the block into the pointers one.
-  const { home, dir } = checkout(t, "x/y", false);
-  fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  // The same switch with the pointers off does not make the checkout one that needs no block.
+  const { home, dir } = checkout(t);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
   const out = await startSession(loom.url, dir, home, { env });
-  assert.match(out, /CLAUDE\.md holds a Loom instruction block from [^\n]*`\/loom:loom-setup` updates it\./);
+  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/loom:loom-setup` writes it\./);
   assert.equal(installPointers({ tmp: home }), "off");
 });
 
@@ -1038,28 +1183,30 @@ test("a session is not asked to set up a checkout where setup writes no block, o
   const loom = await fakeLoom();
   t.after(loom.close);
   const start = async (slug, env) => {
-    const { home, dir } = checkout(t, slug, false);
+    const { home, dir } = checkout(t, slug);
     return startSession(loom.url, dir, home, { env });
   };
+  const endpointFor = (mode) => ({
+    ...PLUGIN,
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=${mode}`,
+  });
   // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
   const unindexed = String.raw`# Loom code index: z\/w is not in this Loom's code index\.`;
-  assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
+  assert.match(await start("z/w", endpointFor("code")), new RegExp(`^${unindexed}\n$`));
   assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
-  // Nor is a block such a checkout holds called outdated, whichever text it is and
-  // whatever the pointers setting: its prompts get no pointers, and setup writes nothing.
-  for (const pointers of [true, false]) {
-    for (const setting of ["auto", "on", "off"]) {
-      const held = checkout(t, "z/w", false);
-      fs.writeFileSync(path.join(held.dir, "CLAUDE.md"), `${instructionBlock(pointers)}\n`);
-      const out = await startSession(loom.url, held.dir, held.home, { env: { ...PLUGIN, LOOM_PROMPT_PACK: setting } });
-      assert.doesNotMatch(out, /instruction block/, `${setting}, pointers block ${pointers}`);
-    }
+  // Nor is a block such a checkout holds named, whatever the pointers setting:
+  // its prompts get no pointers, and setup writes nothing.
+  for (const setting of ["auto", "on", "off"]) {
+    const held = checkout(t, "z/w");
+    fs.writeFileSync(path.join(held.dir, "CLAUDE.md"), `${instructionBlock()}\n`);
+    const out = await startSession(loom.url, held.dir, held.home, { env: { ...PLUGIN, LOOM_PROMPT_PACK: setting } });
+    assert.doesNotMatch(out, /instruction block/, setting);
   }
   // Memory mode lists no code tool.
-  assert.doesNotMatch(await start("x/y", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }), /instruction block/);
+  assert.doesNotMatch(await start("x/y", { ...endpointFor("memory"), ...UNPOINTED }), /instruction block/);
   // The switch, for a person who declined the block or a harness with a fresh folder each run.
-  assert.match(await start("x/y", PLUGIN), /^Loom: [^\n]*has no Loom instruction block/);
-  assert.doesNotMatch(await start("x/y", { ...PLUGIN, LOOM_SETUP_LINE: "false" }), /instruction block/);
+  assert.match(await start("x/y", { ...PLUGIN, ...UNPOINTED }), /^Loom: [^\n]*has no Loom instruction block/);
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, ...UNPOINTED, LOOM_SETUP_LINE: "false" }), /instruction block/);
 });
 
 test("the setup line needs this session's own lookup to find the checkout in an index", async (t) => {
@@ -1077,15 +1224,17 @@ test("the setup line needs this session's own lookup to find the checkout in an 
   // The session's answer is the one setup reads: it writes nothing there.
   assert.equal(readCache(bare.dir, Date.now(), bare.home, { serverUrl: loom.url, token: TOKEN }).indexed, false);
   // No lookup at all: the indexed checkout's session says nothing of a block it cannot vouch for.
-  const off = checkout(t, "x/y", false);
-  const quiet = await startSession(loom.url, off.dir, off.home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } });
+  const off = checkout(t);
+  const quiet = await startSession(loom.url, off.dir, off.home, {
+    env: { ...PLUGIN, ...UNPOINTED, LOOM_CODE_MAP: "false" },
+  });
   assert.match(quiet, /^# Loom memory primer: Save memory about this repository/);
   assert.doesNotMatch(quiet, /instruction block/);
   // A lookup the server did not answer.
   const down = await fakeLoom({ repos: null });
   t.after(down.close);
-  const late = checkout(t, "x/y", false);
-  const out = await startSession(down.url, late.dir, late.home, { env: PLUGIN });
+  const late = checkout(t);
+  const out = await startSession(down.url, late.dir, late.home, { env: { ...PLUGIN, ...UNPOINTED } });
   assert.match(out, /^# Loom code index: the repository lookup did not answer within the hook's bound;/);
   assert.doesNotMatch(out, /instruction block/);
 });
@@ -1199,24 +1348,26 @@ test("a session hears the real reason its checkout's index is not read, the same
   );
 });
 
-test("in a checkout whose index is another repository's, auto calls neither block text outdated and on asks for the pointers one", async (t) => {
+test("in a checkout whose index is another repository's, auto asks for the block and on for none", async (t) => {
   // The checkout's origin is a fork; the server lists the repository it was forked from.
   const loom = await fakeLoom({
     repos: { repos: [{ ...REPOS.repos[0], matched_via: "fork_of", checkout_slug: "me/y" }] },
   });
   t.after(loom.close);
-  const start = async (pointersBlock, env) => {
-    const { home, dir } = checkout(t, "me/y", false);
-    fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock(pointersBlock)}\n`);
+  const start = async (block, env) => {
+    const { home, dir } = checkout(t, "me/y");
+    if (block) fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock()}\n`);
     return startSession(loom.url, dir, home, { client: "codex", env });
   };
-  // Its prompts get no pointers under auto. The repository it was forked from may have
-  // committed the pointers text for its own checkouts: neither text is called outdated.
+  // Its prompts get no pointers under auto: the block is as setup leaves it, and a file without it is one to set up.
   assert.doesNotMatch(await start(true, {}), /instruction block/);
-  assert.doesNotMatch(await start(false, {}), /instruction block/);
-  // `on` searches that index, so there the search block is the outdated one.
-  assert.doesNotMatch(await start(true, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
-  assert.match(await start(false, { LOOM_PROMPT_PACK: "on" }), /AGENTS\.md holds a Loom instruction block from/);
+  assert.match(await start(false, {}), /AGENTS\.md has no Loom instruction block/);
+  // `on` searches that index, so there the checkout needs no block.
+  assert.doesNotMatch(await start(false, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
+  assert.match(
+    await start(true, { LOOM_PROMPT_PACK: "on" }),
+    /AGENTS\.md holds a Loom instruction block, which [^\n]*`\$loom-setup` removes it/,
+  );
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {
@@ -1245,7 +1396,10 @@ test("a new session on another branch than its bookmark names hears no bookmark;
   });
   t.after(loom.close);
   // Memory mode: the primer's memory parts alone, with no code lookup to wait for.
-  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  const MEMORY = {
+    ...PLUGIN,
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
+  };
   const start = async (source, opts = {}) => {
     const sent = loom.packs.length;
     const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source }));
@@ -1286,7 +1440,11 @@ test("a new session outside any checkout keeps a bookmark that names a branch", 
   t.after(loom.close);
   await startSession(loom.url, dir, home, {
     // A checkout above the temporary folder does not answer for it.
-    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", GIT_CEILING_DIRECTORIES: path.dirname(dir) },
+    env: {
+      ...PLUGIN,
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
+      GIT_CEILING_DIRECTORIES: path.dirname(dir),
+    },
     source: "startup",
   });
   assert.deepEqual(
@@ -1301,7 +1459,7 @@ test("a plugin's new session asks the pack for no search and prints the memories
   const LISTED = "<memories>\n- [conventions/format source=fact] Run make format before committing.\n</memories>";
   const loom = await fakeLoom({ pack: (body) => ({ rendered: "query" in body ? "" : LISTED }) });
   t.after(loom.close);
-  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
   const start = async (opts) => {
     const sent = loom.packs.length;
     const out = await startSession(loom.url, dir, home, opts);
@@ -1334,4 +1492,32 @@ test("a plugin's new session asks the pack for no search and prints the memories
     assert.match(bodies[0].query, /^Resume work on /, JSON.stringify(opts));
     assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
   }
+});
+
+/** The `token_budget` of every `context.pack` a memory-mode session sends with
+ *  LOOM_CONTEXT_TOKEN_BUDGET set to `value`; undefined leaves it unset. */
+async function sentBudgets(t, value) {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, {
+    env: {
+      LOOM_MODE: "memory",
+      // A checkout above the temporary folder does not answer for it.
+      GIT_CEILING_DIRECTORIES: path.dirname(dir),
+      ...(value === undefined ? {} : { LOOM_CONTEXT_TOKEN_BUDGET: value }),
+    },
+  });
+  return loom.packs.map((body) => body.token_budget);
+}
+
+// `context.pack` takes a `token_budget` of 200 to 12,000 and refuses any
+// other: a budget sent as typed outside that range is a session with no primer.
+test("a budget below the server's floor is sent as the floor", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "150"), [200]);
+  assert.deepEqual(await sentBudgets(t, undefined), [1200]);
+});
+
+test("a budget above its ceiling is sent as the ceiling", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "20000"), [12000]);
 });

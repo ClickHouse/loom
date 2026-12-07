@@ -69,10 +69,12 @@ const BINARY_EXT = new Set([
   ".ttf",
 ]);
 
-/** owner/name from any git remote URL shape, lower-cased; "" if unparseable. */
+/** owner/name from any git remote URL shape, lower-cased, without a trailing
+ *  `/` or `.git`; "" if unparseable. */
 export function repoSlug(remoteUrl) {
   const u = String(remoteUrl || "")
     .trim()
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
@@ -396,7 +398,7 @@ export function denySymbolGrepWithAnswer(ctx, answer) {
   const { pattern, symbol } = ctx;
   return (
     `loom-code-shunt: ${JSON.stringify(String(pattern))} names a symbol. ${answer}${answer.includes("\n") ? "\n" : " "}` +
-    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))} uses_brief: true.` +
+    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead counts the callers and lists the first three; loom_code_callers for all or more hops.` +
     scopeSentence(ctx)
   );
 }

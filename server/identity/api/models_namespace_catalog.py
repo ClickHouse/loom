@@ -347,7 +347,10 @@ class NamespaceAuditSummary(BaseModel):
     # Searchable-type embedding rows the worker gave up on with an error of their own (a
     # row still being retried, or whose model call was held or unbilled, is index_backlog).
     unembedded_rows: int = 0
-    # Ledger counts over `window_seconds`.
+    # Ledger counts over `window_seconds`. `gets` leaves out the reads of a repository's test
+    # cost row (key `repo:<id>/test-cost/pytest`) and command conventions row (key
+    # `repo:<id>/command-flags/shell`), which a coding-agent plugin's prompt hook sends in a
+    # session whatever its agent does.
     gets: int = 0
     searches: int = 0
     sets: int = 0

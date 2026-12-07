@@ -139,12 +139,9 @@ def guide_audit_subject(input: NamespaceGuideSetInput, response: dict[str, Any])
 
 
 def _every_replica_erases_guides() -> bool:
-    """Whether every live replica runs a build with loom.namespace_guides: an
-    older one's namespace erasure has no step for the table, so a guide written
-    while it serves could outlive an erasure it runs. Unknown (no recent
-    heartbeat read) counts as no."""
-    live = instances.live_rows()
-    return bool(live) and all(int(r["schema_version"] or 0) >= _GUIDES_MIGRATION for r in live)
+    """Whether every live replica runs a build with loom.namespace_guides
+    (`instances.every_live_replica_at`)."""
+    return instances.every_live_replica_at(_GUIDES_MIGRATION)
 
 
 def _stored_summary(input: NamespaceGuideSetInput, row: dict[str, Any] | None) -> str:

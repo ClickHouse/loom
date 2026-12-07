@@ -4,13 +4,15 @@ With a writer's token: the listing carries no write tool, `loom_memory_set` is r
 and writes nothing, `loom_memory_search` answers the full hit (session included) and
 records no recall usage even when the call asks for it, while the same search over HTTP
 does; namespace.audit counts the assistant's calls as inspector calls, not as the
-namespace's own reads; and the assistant's MCP session opens no run.
+namespace's own reads; and the assistant's MCP session opens no run. With a viewer's
+token and ten conflicts waiting, `loom_namespace_worklist` lists five with the total.
 """
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -220,3 +222,66 @@ async def test_the_assistant_reads_without_writing_or_recording_usage(
 
     await eventually(_control_run, description="the core session opens a run")
     assert _runs(ORG) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    org, ns = unique_org("assistant-worklist"), "worklist"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="assistant")
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    # Ten conflicted rows written directly: the read under test needs no embedding.
+    ch_client.insert(
+        "loom.memory",
+        [
+            [org, ns, "bot", "-", "-", f"deploy/rule-{n}", "semantic", f"value {n}", 1]
+            + [at + timedelta(seconds=n), at + timedelta(seconds=n), str(uuid.uuid4())]
+            + ["conflicted"]
+            for n in range(10)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "version",
+            "created_at",
+            "updated_at",
+            "memory_id",
+            "status",
+        ],
+    )
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        listed = {t["name"]: t for t in (await _rpc(c, token, "tools/list", {}))["tools"]}
+        assert "limit" not in listed["loom_namespace_worklist"]["inputSchema"]["properties"]
+
+        # The call asks for every row; the connection's limit replaces it.
+        res = await _rpc(
+            c,
+            token,
+            "tools/call",
+            {"name": "loom_namespace_worklist", "arguments": {"namespace": ns, "limit": 100}},
+        )
+        assert not res.get("isError"), res
+        out = res["structuredContent"]
+        kinds = {k["kind"]: k for k in out["kinds"]}
+        assert [i["kind"] for i in out["items"]] == ["conflict"] * 5
+        assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
+        assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)
+        # No read was served: the order is the oldest write first.
+        assert [i["memory_key"] for i in out["items"]] == [f"deploy/rule-{n}" for n in range(5)]
+        assert "value" not in out["items"][0]
+
+        # The op over HTTP keeps its own limit: the five are the assistant connection's.
+        r = await c.post(
+            "/v1/namespace.worklist",
+            json={"org": org, "namespace": ns, "limit": 100},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r.status_code == 200, r.text[:400]
+        assert len(r.json()["items"]) == 10

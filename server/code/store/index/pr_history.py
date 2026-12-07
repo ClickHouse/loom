@@ -253,7 +253,7 @@ class PrHistoryMixin(CodeRepoBase):
         return await self._ch.query_all(
             f"""
             SELECT pr_number, title, author, labels, merged_at, files, assignees,
-                   body_excerpt, linked_issues, additions, deletions,
+                   body_excerpt, linked_issues, additions, deletions, merge_commit_sha,
                    -- mirrors code/domain/index/pr_signals.is_revert_pr
                    (match(title, '(?i)^\\s*revert\\b')
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0

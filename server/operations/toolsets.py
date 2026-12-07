@@ -65,11 +65,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # Learnings / curation triage queue.
         "learnings.list",
         "learnings.review",
-        # Conflict review queue (conversational conflict already surfaces in
-        # search results).
-        "conflicts.list",
+        # The Review queue's own views: the suggestions it renders and the allowlist.
+        # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
+        # at a dashboard settles the namespace it administers or owns.
         "conflicts.propose_revision",
-        "conflicts.resolve",
         "conflicts.allowlist_list",
         "conflicts.allowlist_remove",
         # Privacy filter config. blacklist.add stays visible (the in-band
@@ -120,6 +119,27 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A copy rule feeds a namespace from another one under a person's name: a
+        # person saves and deletes it. memory.copy_rule.list stays callable.
+        "memory.copy_rule.set",
+        "memory.copy_rule.delete",
+        # A session must not remove a team's reviewed text: an administrator deletes a
+        # skill or a revision outside the chat.
+        "skill.delete",
+        # A session that read a draft must not publish it: a decision on a skill is an
+        # administrator's, made outside the chat.
+        "skill.decide",
+        # A regression suite holds the answers an agent is graded against: an agent on
+        # its developer's admin token must not pull them into its context.
+        "knowledge.suites.publish",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
+        # Nor does it record how it did on them, or read which cases it failed.
+        "knowledge.suites.submit_results",
+        "knowledge.suites.results",
+        # It files a draft case (knowledge.suites.add_draft, called by name); whether
+        # a draft joins the suite is a maintainer's call, made outside the chat.
+        "knowledge.suites.dismiss_drafts",
     }
 )
 
@@ -348,6 +368,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "namespace.get",
         "namespace.summary",
         "namespace.inventory",
+        # What waits for a person's decision, by kind.
+        "namespace.worklist",
         "memory.inspect",
         "knowledge.inspect",
         "namespace.tune",
@@ -392,6 +414,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
+    # Five rows of each kind with the kind's `total` stay under the built-in chat's default
+    # bound on one tool result (`assistant_max_tool_result_chars`, 20,000) and still say
+    # how many wait.
+    "namespace.worklist": {"limit": 5},
 }
 
 
@@ -470,6 +496,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.list_categories": ("categories",),
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
+    # The kinds are listed with a total of 0 when nothing waits; the rows are the find.
+    "namespace.worklist": ("items",),
 }
 
 

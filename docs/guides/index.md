@@ -13,6 +13,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
+- [Index an org's repositories for its members](code-index-for-an-org.md), so each
+  member's coding agent reads them with the token it already holds.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
 
@@ -30,6 +32,10 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).
   Retry a committed item and check that its result is stored once.
+- [Run a document worker beside an account host](document-worker-beside-a-host.md).
+  Sync an agent's documents through the host's tool channel, with no credential in the worker.
+- [Run a document worker as a service](document-worker-as-a-service.md).
+  Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 
 ## Evaluate a workflow
 

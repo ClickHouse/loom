@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installApi } from "./fixtures";
 
-// The sidebar, the phone tabs and the account menu: the toggle keeps the focus, the
-// collapsed rail reads its counts, the current tab is marked, and Settings titles the
-// document after its tab.
+// The sidebar, the phone tabs, the More sheet and the account menu: the toggle keeps the
+// focus, the collapsed rail reads its counts, the current tab is marked, the More sheet's
+// current tile is lighter than the tiles around it, and Settings titles the document after
+// its tab.
 
 async function open(page: Page, path: string) {
   await installApi(page, { memoryRows: 8, knowledgeRows: 4, runRows: 6, profileRows: 3 });
@@ -62,5 +63,28 @@ test.describe("375 px", () => {
       return { tab: tab ? getComputedStyle(tab).backgroundColor : "", want };
     });
     expect(fills.tab).toBe(fills.want);
+  });
+
+  test("the More sheet's current tile is lighter than the tiles around it", async ({ page }) => {
+    await open(page, "/skills");
+    await page.locator(".workspace-mobile-nav").getByRole("button", { name: "More" }).click();
+    const ratio = await page.getByRole("dialog").evaluate((sheet) => {
+      // Each tile's fill as the sheet shows it: a canvas draws it over the sheet's background.
+      const ctx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      const luminance = (tile: Element) => {
+        for (const fill of [getComputedStyle(sheet).backgroundColor, getComputedStyle(tile).backgroundColor]) {
+          ctx.fillStyle = fill;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const lin = [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((c) =>
+          c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+      };
+      const current = luminance(sheet.querySelector("a[aria-current='page']") as Element);
+      const rest = luminance(sheet.querySelector("nav a:not([aria-current])") as Element);
+      return (current + 0.05) / (rest + 0.05);
+    });
+    expect(ratio).toBeGreaterThanOrEqual(1.1);
   });
 });

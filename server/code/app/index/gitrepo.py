@@ -19,7 +19,7 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -33,7 +33,11 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    pass
+    """A git call that failed; `returncode` is git's exit status when git exited."""
+
+    def __init__(self, message: str, returncode: int | None = None) -> None:
+        super().__init__(message)
+        self.returncode = returncode
 
 
 class ArgumentsTooLong(GitError):
@@ -292,7 +296,8 @@ async def _git(
     if returncode != 0:
         raise GitError(
             f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}"
+            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
+            returncode,
         )
     return out.decode("utf-8", "replace")
 
@@ -338,17 +343,16 @@ async def run(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
     return await _git(git_dir, *args, timeout_s=timeout_s)
 
 
-async def run_bounded(
+async def _read_until(
     git_dir: str,
-    *args: str,
-    max_bytes: int,
+    args: tuple[str, ...],
+    take: Callable[[bytes], bool],
+    *,
     timeout_s: float | None = None,
-    check: bool = False,
-) -> tuple[str, bool]:
-    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
-    (text, truncated). A diff of a huge merge must not hold the request or the process's
-    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
-    one after output (what was read may be partial). A cut stream is not."""
+) -> tuple[bool, int | None, bytes]:
+    """Run a read-only git command and hand each piece of its stdout to `take`, which
+    says whether to stop: (stopped, the exit code, stderr). A stopped command is killed;
+    either way it is reaped. A timeout is a GitError."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -360,38 +364,56 @@ async def run_bounded(
         env=auth_env(),
     )
     assert proc.stdout is not None
-    chunks: list[bytes] = []
-    got = 0
-    truncated = False
+    stopped = False
     try:
         async with asyncio.timeout(settings.code_git_timeout_s if timeout_s is None else timeout_s):
-            while True:
-                piece = await proc.stdout.read(65536)
-                if not piece:
-                    break
-                chunks.append(piece)
-                got += len(piece)
-                if got > max_bytes:
-                    truncated = True
-                    break
+            while not stopped and (piece := await proc.stdout.read(65536)):
+                stopped = take(piece)
     except TimeoutError:
         await _kill(proc)
         raise GitError(f"git {args[0] if args else ''} timed out") from None
     except BaseException:
         await _kill(proc)
         raise
-    if truncated:
-        proc.kill()
+    if stopped:
+        proc.kill()  # the reap below drains what git still wrote
     err = b""
     try:
         _out, err = await communicate_or_kill(proc, timeout_s=10.0)
     except TimeoutError:
         pass  # killed and reaped; what was read stands
-    if not truncated and proc.returncode not in (0, None) and (got == 0 or check):
-        msg = err.decode("utf-8", "replace").strip()[:500]
-        raise GitError(msg or f"git exited {proc.returncode}")
-    text = b"".join(chunks)[:max_bytes].decode("utf-8", "replace")
-    return text, truncated
+    return stopped, proc.returncode, err
+
+
+def _git_error(returncode: int | None, err: bytes) -> GitError:
+    msg = err.decode("utf-8", "replace").strip()[:500]
+    return GitError(msg or f"git exited {returncode}")
+
+
+async def run_bounded(
+    git_dir: str,
+    *args: str,
+    max_bytes: int,
+    timeout_s: float | None = None,
+    check: bool = False,
+) -> tuple[str, bool]:
+    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
+    (text, truncated). A diff of a huge merge must not hold the request or the process's
+    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
+    one after output (what was read may be partial). A cut stream is not."""
+    chunks: list[bytes] = []
+    got = 0
+
+    def take(piece: bytes) -> bool:
+        nonlocal got
+        chunks.append(piece)
+        got += len(piece)
+        return got > max_bytes
+
+    truncated, returncode, err = await _read_until(git_dir, args, take, timeout_s=timeout_s)
+    if not truncated and returncode not in (0, None) and (got == 0 or check):
+        raise _git_error(returncode, err)
+    return b"".join(chunks)[:max_bytes].decode("utf-8", "replace"), truncated
 
 
 async def grep_paths(
@@ -916,6 +938,26 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
     return int(out.strip() or "0")
 
 
+async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
+    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
+    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
+    `sha` is no object id."""
+    try:
+        await _git(
+            git_dir,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{_object_id(sha)}^{{commit}}",
+            timeout_s=timeout_s,
+        )
+    except GitError as e:
+        if e.returncode == 1:
+            return False
+        raise
+    return True
+
+
 @dataclass(frozen=True)
 class DiffEntry:
     status: str  # A | M | D | T (a rename or copy arrives as D+A or A)
@@ -970,9 +1012,17 @@ _RENAME_LIMIT = 2000
 
 async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict[str, str]:
     """old path -> path at `head_sha` for every path the range changed: itself when
-    added or modified, the new path when renamed (`-M`), '' when deleted. Past
-    `_RENAME_LIMIT` files on a side git looks for exact renames only, so a range that
-    moves a whole tree stays bounded."""
+    added or modified, the new path when renamed (`-M`), '' when deleted."""
+    records = await name_status_renamed(git_dir, base_sha, head_sha)
+    return {old: "" if status == "D" else new for status, old, new in records}
+
+
+async def name_status_renamed(
+    git_dir: str, base_sha: str, head_sha: str
+) -> list[tuple[str, str, str]]:
+    """(status letter, old path, new path) of every path the range changed, renames
+    found (`-M`). Past `_RENAME_LIMIT` files on a side git looks for exact renames only,
+    so a range that moves a whole tree stays bounded."""
     out = await _git(
         git_dir,
         "diff",
@@ -984,7 +1034,63 @@ async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict
         _rev(base_sha),
         _rev(head_sha),
     )
-    return {old: "" if status == "D" else new for status, old, new in name_status_z(out)}
+    return name_status_z(out)
+
+
+# A line kept while it may be a hunk header: `@@ -start,len +start,len @@` fits.
+_HUNK_HEADER_BYTES = 96
+
+
+def hunk_header_lines(line_start: bytes, piece: bytes) -> tuple[list[str], bytes]:
+    """(the `@@ ... @@` headers of the lines `piece` ends, the start of the line it leaves
+    open): `line_start` is the open line of the piece before. A line is kept only up to
+    `_HUNK_HEADER_BYTES` and a header only up to its closing `@@`, so a long line or
+    git's function context after the header costs nothing."""
+    headers: list[str] = []
+    *ended, rest = piece.split(b"\n")
+    for part in ended:
+        line = (line_start + part)[:_HUNK_HEADER_BYTES]
+        line_start = b""
+        close = line.find(b" @@", 2)
+        if line.startswith(b"@@ ") and close > 0:
+            headers.append(line[: close + 3].decode("ascii", "replace"))
+    return headers, (line_start + rest)[:_HUNK_HEADER_BYTES]
+
+
+async def file_hunk_headers(
+    git_dir: str, base_sha: str, path: str, head_sha: str, head_path: str, *, max_headers: int
+) -> tuple[list[str], bool]:
+    """(the `@@ ... @@` hunk headers of the `-U0` diff of `path` at `base_sha` against
+    `head_path` at `head_sha`, whether they were cut at `max_headers`): one file's change
+    between two commits, renamed or not, as text (`--text`: a file git would call binary
+    still gets its hunks), without a diff driver or text conversion. Only the headers are
+    kept, so a large rewrite holds no more than its headers."""
+    headers: list[str] = []
+    line_start = b""
+
+    def take(piece: bytes) -> bool:
+        nonlocal line_start
+        found, line_start = hunk_header_lines(line_start, piece)
+        headers.extend(found)
+        return len(headers) > max_headers
+
+    args = (
+        "diff",
+        "-U0",
+        "--text",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--end-of-options",
+        f"{_rev(base_sha)}:{path}",
+        f"{_rev(head_sha)}:{head_path}",
+    )
+    cut, returncode, err = await _read_until(git_dir, args, take)
+    if cut:
+        return headers[:max_headers], True
+    if returncode != 0:
+        raise _git_error(returncode, err)
+    return headers, False
 
 
 async def edits_of(

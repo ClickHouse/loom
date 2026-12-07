@@ -112,8 +112,40 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     if not live:
         from server.knowledge.app.connected_restore import offline_refusal
 
-        return await offline_refusal(ch)
+        if why := await offline_refusal(ch):
+            return why
+    from server.knowledge.store import sources as source_store
+
+    # Checked before anything is held.
+    try:
+        held = await source_store.worker_history_exists(ch=ch)
+    except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
+        return "source worker history could not be verified"
+    if held:
+        # No rerun clears it: an owner erasure since the restore point is not in the
+        # ledger, and restore cleanup does not remove worker rows.
+        return (
+            "the deployment holds source worker history, which restore cleanup does not "
+            "cover: an owner erasure since the restore point would not be run again"
+        )
     return ""
+
+
+async def _private_sources(ch: Any, *, apply: bool) -> int:
+    """The connected-account and crawl cleanup, or its dry run: 0, or 1 with its failure
+    on one line."""
+    try:
+        await _restore_private_sources(ch, apply=apply)
+    except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+        from server.knowledge.app.connected_restore import failure_text
+
+        step, after = ("cleanup", "; publication remains held") if apply else ("check", "")
+        print(
+            f"loom reconcile: connected-account or crawl {step} failed: {failure_text(e)}{after}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
@@ -161,8 +193,7 @@ async def reconcile(
                 f"namespace {s['namespace']}, source_uri {s['source_uri']}"
             )
     if not apply:
-        await _restore_private_sources(ch, apply=False)
-        return 0
+        return await _private_sources(ch, apply=False)
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -187,13 +218,7 @@ async def reconcile(
             print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
-    try:
-        await _restore_private_sources(ch, apply=True)
-    except Exception:  # noqa: BLE001 — local cleanup must finish before any publication
-        print(
-            "loom reconcile: connected-account or crawl cleanup failed; publication remains held",
-            file=sys.stderr,
-        )
+    if await _private_sources(ch, apply=True):
         return 1
     # A step that raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.
@@ -246,9 +271,9 @@ async def _step(run: Any) -> Any:
     try:
         out = await run
     except Exception as e:  # noqa: BLE001 — one step's failure must not strand the held rest
-        from server.core.error_summary import error_summary
+        from server.core.error_summary import error_with_code
 
-        print(f"  failed: {error_summary(e)}", file=sys.stderr)
+        print(f"  failed: {error_with_code(e)}", file=sys.stderr)
         return "failed"
     return out
 

@@ -117,10 +117,13 @@ async def test_missing_toolchain_skips_with_the_reason(monkeypatch, tmp_path: Pa
 @pytest.mark.asyncio
 async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkeypatch, tmp_path):
     checkout, bare = _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str, list[str]]] = []
 
@@ -167,6 +170,9 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert harness_calls == [("--full", "b" * 40, [])]  # no watermark: every module
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    # the fetch and the forced checkout get the configured budget, not the helper default
+    assert git_kwargs[0]["timeout_s"] == 7777.0
+    assert git_kwargs[1]["timeout_s"] == 7777.0
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
     repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
@@ -347,7 +353,9 @@ def test_registry_gives_the_go_worker_its_own_deadline(monkeypatch):
     monkeypatch.setattr(settings, "code_scip_delta_enabled", False, raising=False)
     monkeypatch.setattr(settings, "code_scip_ts_delta_enabled", False, raising=False)
     spec = next(w for w in registry.enabled_workers() if w.name == "code_scip_go_delta")
-    assert spec.deadline_seconds() == 7200.0 + registry._TIER_HEADROOM_S
+    # the fetch and the forced checkout each run under `code_git_fetch_timeout_s`
+    fetch_s = float(settings.code_git_fetch_timeout_s)
+    assert spec.deadline_seconds() == 7200.0 + registry._TIER_HEADROOM_S + 2 * fetch_s
     assert spec.interval_seconds == settings.code_scip_go_delta_interval_seconds
 
 

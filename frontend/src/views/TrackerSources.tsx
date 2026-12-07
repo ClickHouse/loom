@@ -25,8 +25,8 @@ import { humanizeError } from "../lib/errorWords";
 import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, listMine, setSavedNamespace } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { isOpAbsent } from "../lib/opAbsent";
 import {
-  isOpAbsent,
   namespaceLabel,
   operatorOwned,
   sortSources,

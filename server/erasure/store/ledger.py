@@ -149,9 +149,9 @@ async def list_completed_requests(
     ch: _CHClient | None = None,
 ) -> list[LedgerRow]:
     """Sagas the ledger holds as `completed` whose census ran at or after `since`
-    (naive UTC). After a rollout, `loom erasure-re-verify --completed-since` looks
-    for the orphan row links they left: a build before N's tables completed without
-    erasing them."""
+    (naive UTC). `loom erasure-re-verify --completed-since` looks in their scope for the
+    orphan row links a build before N's tables left, and for the read receipts that landed
+    after their census."""
     ch = ch or _default_client()
     where = "status = 'completed' AND verified_at >= {since:DateTime} AND " + LIVE_LEDGER
     params: dict[str, Any] = {"since": since}

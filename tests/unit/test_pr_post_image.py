@@ -15,6 +15,7 @@ import pytest
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
 from server.code.app.index import commit_coverage, gitrepo
 from server.code.app.index import pr_overlay as po
+from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.settings import settings
 
@@ -162,6 +163,150 @@ def test_diff_paths_names_both_sides() -> None:
 def test_the_post_image_input_is_checked(kw: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         CodeImpactInput(**kw)
+
+
+# A file the ingest does not parse for its size (`code_ingest_max_file_bytes`), in a
+# language other than the PR's other file.
+BIG = "tools/settings_table.py"
+BIG_TEXT = "def first():\n    return 1\n" + "".join(f"S{i} = {i}\n" for i in range(200))
+BIG_DIFF = f"""\
+diff --git a/{BIG} b/{BIG}
+--- a/{BIG}
++++ b/{BIG}
+@@ -3,0 +4 @@
++S1 = 1
+"""
+OVER_CAP = "1 changed file(s) over code_ingest_max_file_bytes, not parsed"
+
+
+def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The input takes a file of any size; the overlay parses the others, counts it in the
+    note, and leaves it out of `parsed`, so the lines it adds are not placed."""
+    CodeImpactInput(pr_number=7, pr_files={BIG: "x" * 1_000_001})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.ok and ov.parsed == [PATH] and [s.name for s in ov.added] == ["checkPartsLimit"]
+    assert ov.disclosure()["overlay_note"] == OVER_CAP
+    assert not po.note_may_change(ov.note)  # the same file is over the cap again
+    assert "overlay:partial" in rb.brief_verdict({}, overlay_note=ov.note)[1]
+    # the cap counts bytes, as the ingest does: a text within it in characters is over it
+    wide = BIG_TEXT.replace("S1 ", "Σ1 ")
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(wide))
+    img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+    # nothing else parsed: the note is written on the early return
+    alone = po.PostImage(pr_number=7, files={BIG: wide}, diff=BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", alone))
+    assert ov.ok and ov.parsed == [] and ov.note == OVER_CAP
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
+
+
+def test_impact_reads_an_over_cap_files_new_side_as_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lines an over-cap file adds are placed nowhere: `impact._new_side` names it
+    unread, which keeps a brief `new_side_unread`."""
+    from server.code.app.symbol import impact
+    from server.code.app.symbol.diff import _parse_unified_diff_full
+
+    class _Rows:
+        async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    changes = _parse_unified_diff_full(DIFF + BIG_DIFF)[2]
+    side, unread, failed = asyncio.run(
+        impact._new_side(_Rows(), "acme", "code-ch", changes, [], ov, "")  # type: ignore[arg-type]
+    )
+    assert unread == [BIG] and not failed and side is not None and PATH in side
+
+
+def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file over the cap beside a small source change whose new side no brief places: a
+    lockfile, a test, a file in a language the call graph is not built for, a source file
+    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty and
+    the brief free to settle."""
+    text = "".join(f'name = "pkg{i}"\n' for i in range(200))
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
+    for big, hunk in (
+        ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
+        ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
+        ("web/src/app.ts", "@@ -1,0 +2 @@\n+export function f() {}\n"),
+        (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
+        (BIG, "@@ -2,4 +2,3 @@\n a\n-x\n b\n c\n"),  # deletion only, with context
+        (BIG, ""),
+    ):
+        po.reset_cache_for_tests()
+        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n{hunk}" if hunk else ""
+        img = po.PostImage(pr_number=7, files={PATH: POST, big: text}, diff=DIFF + big_diff)
+        ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+        assert ov.ok and ov.parsed == [PATH] and ov.note == "", (big, hunk)
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -5 +5 @@\n-\f\n+x\n",  # a form feed is no line end
+        "@@ -5 +5 @@\n-old\n\\ No newline at end of file\n+new\n",
+        "@@ -1,2 +1,3 @@\n a\n+++ c\n b\n",  # an added line that starts with `++`
+    ],
+)
+def test_an_over_cap_source_file_the_diff_adds_lines_to_is_counted(
+    monkeypatch: pytest.MonkeyPatch, hunk: str
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    big_diff = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n{hunk}"
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + big_diff)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+
+
+def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import history_bound
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF + BIG_DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH, BIG]
+
+    caps: list[int] = []
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        caps.append(max_bytes)
+        if path == BIG:
+            raise gitrepo.BlobTooLarge(path, max_bytes + 1, "d" * 40, max_bytes, b"def")
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 4096)
+    ov = asyncio.run(
+        po.load_pr_overlay(_Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master")
+    )
+    assert ov.ok and ov.parsed == [PATH] and ov.note == OVER_CAP
+    assert caps == [4096, 4096]
 
 
 # ---- code.review_brief, open PR ------------------------------------------------
@@ -368,13 +513,13 @@ def test_a_push_that_changes_one_file_parses_that_file_alone(
     from server.code.app.index import ingest_parse
 
     parsed: list[str] = []
-    real = ingest_parse.parse_for_ingest
+    real = ingest_parse.parse_with_outcome
 
     def counting(path: str, source: bytes) -> Any:
         parsed.append(path)
         return real(path, source)
 
-    monkeypatch.setattr(ingest_parse, "parse_for_ingest", counting)
+    monkeypatch.setattr(ingest_parse, "parse_with_outcome", counting)
     repo = _CountingRepo()
     first = po.PostImage(pr_number=7, files={PATH: POST, OTHER: OTHER_POST}, diff="")
     ov1 = asyncio.run(po.load_posted_overlay(repo, "acme", "code-ch", first))
@@ -451,12 +596,264 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     assert ov.note == "1 changed file(s) whose parse ran past its limits" and ov.unreached == 0
 
 
-def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
+def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An overlay whose build noted a fallback (a failed name read) is served and not
+    kept, so the next load parses the PR again; a whole one is kept. A head the store
+    cannot place is noted and answers as a head the mirror lacks."""
+    from server.code.app.index import history_bound
+    from server.observability import degradations
+
+    head = "a" * 40
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return head, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH]
+
+    async def show(*a: Any, **kw: Any) -> bytes:
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+
+    class _Flaky(_Repo):
+        reads = 0
+
+        async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
+            type(self).reads += 1
+            if type(self).reads == 1:
+                raise ConnectionError("names unread")
+            return await super().name_candidates(org, ns, names)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        with degradations.unit():
+            ov = await po.load_pr_overlay(
+                _Flaky(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+            )
+            return ov, degradations.current()
+
+    first, notes = asyncio.run(load())
+    assert first.ok and notes == ["code_index: overlay_names_unread (ConnectionError)"]
+    second, notes = asyncio.run(load())
+    assert second is not first and notes == [] and _Flaky.reads == 2
+    third, notes = asyncio.run(load())
+    assert third is second and notes == [] and _Flaky.reads == 2
+
+    async def unplaced(*a: Any) -> Any:
+        raise RuntimeError("ledger unread")
+
+    monkeypatch.setattr(history_bound, "pull_tips", unplaced)
+    ov, notes = asyncio.run(load())
+    assert ov.reason == po.HEAD_NOT_IN_MIRROR
+    assert notes == ["code_index: pr_head_unread (RuntimeError)"]
+
+
+@pytest.mark.parametrize("step", ["collect_call_names", "extract_edges_and_misses"])
+def test_a_file_whose_calls_could_not_be_extracted_is_counted_in_the_note(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Calls the extractor cannot list leave the file's edges out, and the note counts
+    the file, also when its facts and edges come from the cache. The same content fails
+    the same way: its symbols are whole (`parsed`), the note is one a later read does not
+    change, and `degraded` does not list it."""
+    from server.code.domain.extract import edges_treesitter
+    from server.observability import degradations
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("extractor bug")
+
+    monkeypatch.setattr(edges_treesitter, step, boom)
+
+    async def read(path: str) -> bytes:
+        return POST.encode()
+
+    async def parse() -> tuple[po.PrOverlay, list[str]]:
+        ov = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 20)]})
+        with degradations.unit():
+            await po._parse_post_image(
+                _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+            )
+            return ov, degradations.current()
+
+    for _ in range(2):  # the second read is served from the per-file caches
+        ov, notes = asyncio.run(parse())
+        assert ov.parsed == [PATH] and ov.symbols and notes == []
+        assert ov.note == "1 changed file(s) whose calls could not be extracted"
+        assert not po.note_may_change(ov.note)
+        assert ov.edges == [] or step == "collect_call_names"
+
+
+def test_a_script_whose_language_parse_could_not_run_is_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An extensionless file in a script directory is shell when bash parses it. A parse
+    that could not run there leaves the file not reached, with nothing kept, where it read
+    as a file in no language with no symbols; a later read finds its function."""
+    from server.code.domain.extract import bounded_parse
+
+    script = "bin/tool"
+    sources = {script: b"greet() {\n  echo hi\n}\ngreet\n"}
+
+    async def read(path: str) -> bytes:
+        return sources[path]
+
+    def overlay() -> po.PrOverlay:
+        out = po.PrOverlay(pr_number=7, changed_paths=[script], hunks={script: [(1, 4)]})
+        asyncio.run(
+            po._parse_post_image(
+                _Repo(), "acme", "code-ch", out, read=read, path_prefixes=(), table_at=None
+            )
+        )
+        return out
+
+    def silent(*args: Any) -> None:
+        raise bounded_parse.ParseTimeout("the parse process did not answer", ran=False)
+
+    with monkeypatch.context() as m:
+        m.setattr(bounded_parse, "_check_in_child", silent)
+        stuck = overlay()
+    assert (stuck.parsed, stuck.unreached) == ([], 1) and po.NOT_REACHED in stuck.note
+    assert po._FILE_FACTS.get((script, po._digest(sources[script]))) is None
+    later = overlay()
+    assert later.parsed == [script] and [s.qualified_name for s in later.symbols] == [
+        "bin.tool::greet"
+    ]
+
+
+def test_files_whose_parse_failed_are_kept_so_a_later_read_reaches_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four files whose parse runs past its limits spend the parse window ahead of a fifth,
+    which the first read does not reach. They fail the same way on every read, so the
+    per-file cache keeps them, and the next read parses the fifth."""
+    monkeypatch.setattr(settings, "code_pr_overlay_parse_window_s", 0.7)
+    monkeypatch.setattr(settings, "code_parse_timeout_s", 1.0)
+    real = po._parsed_facts
+    slow = [f"src/A{i}.sh" for i in range(4)]
+    parsed: list[str] = []
+
+    def parse(path: str, source: bytes) -> Any:
+        parsed.append(path)
+        if path in slow:
+            time.sleep(0.2)  # each spends 0.2 s of the window
+            return None, po._Facts((), frozenset(), True, True)
+        return real(path, source)
+
+    monkeypatch.setattr(po, "_parsed_facts", parse)
+    sources = {**{p: b"a=1\n" for p in slow}, PATH: POST.encode()}
+
+    def overlay() -> po.PrOverlay:
+        ov = po.PrOverlay(
+            pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
+        )
+
+        async def read(path: str) -> bytes:
+            return sources[path]
+
+        asyncio.run(
+            po._parse_post_image(
+                _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+            )
+        )
+        return ov
+
+    first = overlay()
+    assert PATH not in parsed and first.unreached >= 1 and po.note_may_change(first.note)
+    second = overlay()
+    assert second.parsed == [PATH] and second.unreached == 0
+    assert second.note == "4 changed file(s) whose parse ran past its limits"
+    assert not po.note_may_change(second.note)
+
+
+def test_a_file_whose_parse_could_not_run_is_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parse process that did not answer is the machine's, not the file's: the file is
+    counted as not reached, a note a later read may change, and nothing of it is kept."""
+    from server.code.domain.extract import bounded_parse
+
+    sources = {PATH: POST.encode(), "src/stuck.sh": b"echo 1\n"}
+    real = bounded_parse._check_in_child
+
+    def check(grammar: str, source: bytes, *limits: Any) -> None:
+        if source == sources["src/stuck.sh"]:
+            raise bounded_parse.ParseTimeout("the parse process did not answer", ran=False)
+        real(grammar, source, *limits)
+
+    monkeypatch.setattr(bounded_parse, "_check_in_child", check)
+    ov = po.PrOverlay(
+        pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
+    )
+
+    async def read(path: str) -> bytes:
+        return sources[path]
+
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
+    assert ov.parsed == [PATH] and ov.unreached == 1
+    assert po.NOT_REACHED in ov.note and po.note_may_change(ov.note)
+    assert po._FILE_FACTS.get(("src/stuck.sh", po._digest(sources["src/stuck.sh"]))) is None
+
+
+def test_a_file_whose_parse_raised_is_named_in_the_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parse that raised leaves the file out of `parsed`, as one past its limits does,
+    and the note says so: the answer names the file it did not parse, and the note is
+    one a later read does not change."""
+    from server.code.app.index import ingest_parse
+    from server.code.app.index.ingest_stats import error_text
+
+    sources = {PATH: POST.encode(), "src/bad.sh": b"echo 1\n"}
+    real = ingest_parse.parse_with_outcome
+
+    def parse(path: str, src: bytes) -> Any:
+        if path == "src/bad.sh":
+            return None, error_text("parse", ValueError("grammar error")), True
+        return real(path, src)
+
+    monkeypatch.setattr(ingest_parse, "parse_with_outcome", parse)
+    ov = po.PrOverlay(
+        pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
+    )
+
+    async def read(path: str) -> bytes:
+        return sources[path]
+
+    asyncio.run(
+        po._parse_post_image(
+            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+        )
+    )
+    assert ov.parsed == [PATH] and ov.unreached == 0
+    assert ov.note == "1 changed file(s) whose parse failed"
+    assert not po.note_may_change(ov.note)
+
+
+def test_an_open_brief_is_unstored_only_while_its_overlay_may_read_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file the parse window did not reach is read by a later request, so that brief is
+    not stored; a file whose parse ran past its limits parses the same way again, so that
+    brief is stored as it is, with the note that says so."""
     from server.code.app.index import review_brief_build as rbb
 
-    note = f"1 changed file(s) {po.NOT_REACHED}: the request's parse time was spent"
+    note = (
+        f"1 changed file(s) {po.NOT_REACHED}: the request's parse time was spent"
+        " or a parse could not run"
+    )
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
         return {"pr_number": inp.pr_number, "overlay_note": note}
@@ -488,22 +885,27 @@ def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
         )
     )
     assert repo.inserted == [] and payload["overlay_note"] == note and payload["stored"] is False
-    note = "1 changed file(s) whose parse ran past its limits"  # stable: stored with the note
-    payload = asyncio.run(
-        rbb.build_for_open(
-            repo,
-            "acme",
-            "code-ch",
-            git_dir="",
-            pr_number=7,
-            title="",
-            head_sha="cd" * 20,
-            base_sha="ef" * 20,
-            call=None,
-            diff=DIFF,  # type: ignore[arg-type]
+
+    def again() -> dict[str, Any]:
+        return asyncio.run(
+            rbb.build_for_open(
+                repo,
+                "acme",
+                "code-ch",
+                git_dir="",
+                pr_number=7,
+                title="",
+                head_sha="cd" * 20,
+                base_sha="ef" * 20,
+                call=None,
+                diff=DIFF,  # type: ignore[arg-type]
+            )
         )
-    )
+
+    note = "1 changed file(s) whose parse ran past its limits"
+    payload = again()
     assert repo.inserted == ["code_review_briefs"] and "stored" not in payload
+    assert payload["overlay_note"] == note
 
 
 def test_the_event_loop_runs_while_an_overlay_parses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -667,34 +1069,43 @@ def test_edges_not_reached_past_the_window_are_counted(monkeypatch: pytest.Monke
     assert again.symbols and again.edges == [] and again.unreached == 1
 
 
-def test_an_edge_parse_that_times_out_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("err", "ran"),
+    [("parse: ParseTimeout", True), ("parse: ValueError", True), ("parse: OSError", False)],
+)
+def test_an_edge_parse_that_fails_is_not_reached_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, err: str, ran: bool
+) -> None:
+    """A file whose facts are cached needs its parse again for its edges. The same content
+    parsed within its limits, so a parse that fails now, past its limits, raised or could
+    not run, is the machine's: the file is not reached, no edges are kept, and a later
+    read parses it."""
     from server.code.app.index import ingest_parse
 
     source = POST.encode()
-    ov = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
 
     async def read(path: str) -> bytes:
         return source
 
-    asyncio.run(
-        po._parse_post_image(
-            _Repo(), "acme", "code-ch", ov, read=read, path_prefixes=(), table_at=None
+    def overlay() -> po.PrOverlay:
+        out = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
+        asyncio.run(
+            po._parse_post_image(
+                _Repo(), "acme", "code-ch", out, read=read, path_prefixes=(), table_at=None
+            )
         )
-    )
-    po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
-    from server.code.app.index.ingest_stats import error_text
-    from server.code.domain.extract.bounded_parse import ParseTimeout
+        return out
 
-    err = error_text("parse", ParseTimeout("stopped"))
-    monkeypatch.setattr(ingest_parse, "parse_for_ingest", lambda path, src: (None, err))
-    again = po.PrOverlay(pr_number=7, changed_paths=[PATH], hunks={PATH: [(1, 1)]})
-    asyncio.run(
-        po._parse_post_image(
-            _Repo(), "acme", "code-ch", again, read=read, path_prefixes=(), table_at=None
-        )
-    )
-    assert again.symbols and again.edges == [] and again.unreached == 0
-    assert again.note == "1 changed file(s) whose parse ran past its limits"
+    ov = overlay()
+    assert ov.edges and ov.note == ""
+    po._FILE_EDGES.clear()  # the facts stay cached: the edges need a parse again
+    with monkeypatch.context() as m:
+        m.setattr(ingest_parse, "parse_with_outcome", lambda path, src: (None, err, ran))
+        again = overlay()
+    assert again.symbols and again.edges == [] and again.unreached == 1
+    assert po.NOT_REACHED in again.note and po.note_may_change(again.note)
+    assert len(po._FILE_EDGES) == 0
+    assert overlay().edges == ov.edges
 
 
 def test_a_started_parse_that_ends_within_one_deadline_is_returned(
@@ -932,6 +1343,28 @@ def test_a_branch_that_moved_is_not_served_the_overlay_of_its_old_tip(
     after = _load(repo)
     assert _shape(after) == ("f6" * 20, ON_RELEASE[1])
     assert after.diff == FIRST_HUNK_ONLY
+
+
+def test_an_overlay_whose_diff_git_could_not_read_is_off_and_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `git diff` that failed is no PR without changes: the overlay is off with
+    `error`, which a later read may change, and it is not cached, so the next read reads
+    the diff."""
+    mirror = _Mirror(monkeypatch)
+
+    async def fail(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("fatal: bad object")
+
+    monkeypatch.setattr(gitrepo, "run", fail)
+    repo = _Repo()
+    failed = _load(repo)
+    note = failed.disclosure()["overlay_note"]
+    assert (failed.ok, note, failed.symbols) == (False, po.LOAD_FAILED, [])
+    assert po.note_may_change(note)
+    monkeypatch.setattr(gitrepo, "run", mirror.run)
+    read = _load(repo)
+    assert read is not failed and read.ok and _shape(read) == ON_MASTER
 
 
 class _MovingIndex(_Repo):

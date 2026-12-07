@@ -1,0 +1,406 @@
+"""`loom curator status`: what in a namespace needs a person, from `curator.status`.
+
+  loom curator status --namespace support
+  loom curator status --namespace support --json
+
+Prints whether the curator's scheduled pass runs in the namespace, what it still needs
+there with who can change each, and how its newest pass ended, then one line per section
+and one per finding: why the fact is listed, its key and the operation that fixes it.
+The primer line gives the tokens the guide and the pinned facts spend of their startup
+budgets. For a namespace in `assist` mode it also prints what the model work of the
+newest pass did, how many of the questions people keep asking it drafted an answer to,
+how many a shared document could answer and why not the others, what the curator spent
+of its share of the namespace's daily cost cap, and one line per opinion: whether the
+model read the pending proposal as fitting the namespace's guide, why, and the
+proposal's key. No fact's value and no question is printed. `--json` prints the
+operation's answer, which holds each write's arguments. The caller is a namespace admin.
+
+`loom curator mode`: whether the curator's scheduled pass reads a namespace.
+
+  loom curator mode --namespace support findings
+  loom curator mode --namespace support findings --apply
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
+
+from loom.cli_apply import APPLY_HINT, add_apply_flags
+
+# The sections in the order they are printed; `proposals` and `primer` are counts,
+# `opinions` lists the model's answers, the others list findings.
+_SECTIONS = ("proposals", "opinions", "flagged", "stale", "primer", "pin", "unpin")
+# The modes `namespace.register` takes in `curator_mode`.
+MODES = ("off", "findings", "assist")
+
+_MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
+
+  loom curator mode --namespace support findings
+  loom curator mode --namespace support findings --apply
+
+`findings` lets the pass report what `loom curator status` reports; it calls no model.
+`assist` does the same, then asks a model whether each pending proposal fits the
+namespace's guide, and to draft an answer to a question people keep asking from a
+shared document that answers it. In this mode the curator sends content of this
+namespace to the deployment's model provider:
+
+  - the namespace's guide;
+  - the text of each pending proposal of its shared scope that is not marked `high`,
+    cut to 2,000 characters;
+  - the questions people keep asking that no search answered;
+  - the passages of its shared documents that answer them.
+
+The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An
+answer it drafts waits in the review queue until a namespace admin accepts it.
+`off` stops the pass. The mode records the namespace's choice: a pass also needs the
+deployment's own switch. A person's own namespace takes only `off`.
+
+Reads the namespace with `namespace.get` and prints the row it would send. With
+`--apply` it sends that row with `namespace.register`: the stored owner and tags and
+the new mode, so every other setting keeps its stored value. The caller is a namespace
+admin.
+"""
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "curator",
+        help="report what in a namespace needs a person, and set its curator mode",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    actions = p.add_subparsers(dest="action", required=True)
+    status = actions.add_parser(
+        "status",
+        help="the proposal queue, the facts that need a second look and the startup budget",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    status.add_argument("--namespace", required=True, help="the namespace to report on")
+    status.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(status)
+    # The command as it was run (`loom curator status`, `python -m loom curator status`),
+    # for the hints the report prints.
+    status.set_defaults(command=status.prog)
+    mode = actions.add_parser(
+        "mode",
+        help="set whether the curator's scheduled pass reads the namespace",
+        description=_MODE_DOC,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    mode.add_argument("mode", choices=MODES, help="the mode to set")
+    mode.add_argument("--namespace", required=True, help="the namespace to set it on")
+    add_apply_flags(mode, sends="send the row with namespace.register")
+    _session_options(mode)
+
+
+def _session_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
+    p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
+
+
+@contextlib.asynccontextmanager
+async def _session(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Any]:
+    """An agent on `--namespace` with the stored session, closed on the way out."""
+    from loom.agent import Agent
+
+    agent = Agent(
+        args.org or "", args.namespace, "loom-cli", base_url=base_url, profile=args.profile
+    )
+    try:
+        if not args.org:
+            # The org, from the token unless given, as `loom call` reads it.
+            claims = agent.transport.token_claims()
+            agent.org = (claims.org if claims else None) or "dev"
+        yield agent
+    finally:
+        await agent.close()
+
+
+async def status(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The `curator.status` answer for `--namespace`, with the stored session."""
+    async with _session(args, base_url) as agent:
+        answer: dict[str, Any] = await agent.call("curator.status", {})
+        return answer
+
+
+async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The `namespace.register` row that sets the mode on `--namespace`: the stored owner
+    and tags, which a register replaces, and the mode. Sent unless the run is a dry run."""
+    async with _session(args, base_url) as agent:
+        stored = await agent.call("namespace.get", {})
+        if not stored.get("found"):
+            raise ValueError(f"namespace {args.namespace!r} is not registered")
+        row = {
+            "org": agent.org,
+            "namespace": args.namespace,
+            "owner_email": stored["owner_email"],
+            "tags": list(stored.get("tags") or []),
+            "curator_mode": args.mode,
+        }
+        if not args.dry_run:
+            await agent.call("namespace.register", row)
+        return row
+
+
+def _line(text: object) -> str:
+    """`text` on one terminal line: a key is its writer's text, so a line break or a
+    control character in it is shown escaped."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+# What the state line says after each `state` of the answer. `{due}` is the answer's
+# `next_due_at`; a state this build has no words for is printed as its code alone.
+_STATES = {
+    "off": "no scheduled pass reads this namespace, and the findings are computed on every call",
+    "deployment_off": "an operator has not turned the curator on for this deployment",
+    "waiting": "the first pass is due {due}",
+    "overdue": "a pass was due {due} (the worker is behind or stopped)",
+    "failed": "the last pass failed, and the next is due {due}",
+    "ok": "the next pass is due {due}",
+}
+
+
+# What a prerequisite is needed for and who can change it, by the answer's codes; a code
+# this build has no words for is printed as it is.
+_NEEDED_FOR = {
+    "pass": "a pass",
+    "opinions": "model opinions",
+    "drafts": "a draftable question",
+}
+_CHANGED_BY = {
+    "operator": "an operator",
+    "org_admin": "an org admin",
+    "namespace_admin": "a namespace admin",
+}
+
+
+def _unmet(answer: Mapping[str, Any]) -> list[str]:
+    """One line for each thing the namespace's mode needs that is not met, with who can
+    change it: what a pass needs in a mode that is on, what the model's opinions and a
+    draftable question need as well while the mode is `assist`. No line for a namespace
+    whose mode is `off`,
+    which asks for no pass, none when each is met, and none from a server that lists
+    none."""
+    setup, mode = answer.get("setup"), answer.get("mode")
+    out: list[str] = []
+    if not mode or mode == "off":
+        return out
+    for entry in setup if isinstance(setup, list) else ():
+        if not isinstance(entry, Mapping) or entry.get("met") is not False:
+            continue
+        needed_for = str(entry.get("needed_for") or "")
+        if needed_for != "pass" and mode != "assist":
+            continue
+        who = str(entry.get("changed_by") or "")
+        out.append(
+            f"not met: {_line(entry.get('title') or entry.get('code'))} "
+            f"(needed for {_line(_NEEDED_FOR.get(needed_for, needed_for))}; "
+            f"{_line(_CHANGED_BY.get(who, who))} can change it)"
+        )
+    return out
+
+
+def _budget(answer: Mapping[str, Any]) -> list[str]:
+    """The budget line of a namespace in `assist` mode: what the curator spent in 24
+    hours of its share of the namespace's daily cost cap, and what the namespace spent
+    of the cap. No line in another mode, which spends nothing on a model."""
+    budget = answer.get("budget")
+    if answer.get("mode") != "assist" or not isinstance(budget, Mapping):
+        return []
+    if budget.get("unavailable"):
+        return [f"budget: not computed ({_line(budget['unavailable'])})"]
+    cap = float(budget.get("cap_usd") or 0.0)
+    spent = float(budget.get("spent_24h_usd") or 0.0)
+    own = float(budget.get("curator_spent_24h_usd") or 0.0)
+    if cap <= 0:
+        return [
+            f"budget: the curator spent ${own:.4f} of the namespace's ${spent:.4f} in 24 "
+            "hours; the namespace has no daily cost cap"
+        ]
+    share = float(budget.get("curator_cap_usd") or 0.0)
+    return [
+        f"budget: the curator spent ${own:.4f} of its ${share:.4f} share in 24 hours; "
+        f"the namespace ${spent:.4f} of its ${cap:.4f} daily cost cap"
+    ]
+
+
+def _state(answer: Mapping[str, Any]) -> list[str]:
+    """The state line and what the curator still needs, then the newest pass's line when
+    the namespace has one, then the budget's. A server on a build without the state
+    sends none, and no line is printed."""
+    state = answer.get("state")
+    if not state:
+        return []
+    mode = "" if state == "off" else f", mode {_line(answer.get('mode') or 'unknown')}"
+    words = _STATES.get(str(state), "").format(due=_line(answer.get("next_due_at")))
+    out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
+    out += _unmet(answer)
+    last = answer.get("last_pass")
+    if isinstance(last, Mapping):
+        outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
+        took = f", {_line(last['duration_ms'])} ms" if last.get("duration_ms") else ""
+        counts = last.get("counts")
+        counted = (
+            "; counted " + ", ".join(f"{_line(k)} {_line(v)}" for k, v in counts.items())
+            if isinstance(counts, Mapping) and counts
+            else ""
+        )
+        out.append(
+            f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"{_line(last.get('status'))}{outcome}{took}{counted}"
+        )
+        out += _model(last) + _questions(last)
+    return out + _budget(answer)
+
+
+# What the model line says after each `model` code of the newest pass; a code this build
+# has no words for is printed alone.
+_MODEL = {
+    "ok": "the model answered",
+    "not_called": "no call was made",
+    "no_provider": "the deployment has no model provider",
+    "off": "the org's model calls are switched off, or the switch could not be read",
+    "over_cap": "the curator's share of the namespace's daily cost cap is spent",
+    "unavailable": "three calls in a row failed",
+}
+
+
+def _model(last: Mapping[str, Any]) -> list[str]:
+    """The model line of a pass that ran in `assist` mode: how its model work ended,
+    the calls it made and what they cost. No line for a pass in another mode, which
+    calls no model."""
+    code = last.get("model")
+    if last.get("mode") != "assist" or not code:
+        return []
+    words = _MODEL.get(str(code), "")
+    calls = int(last.get("llm_calls") or 0)
+    spend = float(last.get("spend_usd") or 0.0)
+    return [
+        f"model: {_line(code)}" + (f"; {words}" if words else "") + f"; {calls} calls, ${spend:.4f}"
+    ]
+
+
+def _questions(last: Mapping[str, Any]) -> list[str]:
+    """The questions line of a pass that decided the namespace's repeated questions:
+    how many it gave each code, with the title the server sends for the code. No line
+    for a pass that decided none, and none from a server that sends no such counts."""
+    counted = last.get("questions")
+    entries = [e for e in counted if isinstance(e, Mapping)] if isinstance(counted, list) else []
+    if not entries:
+        return []
+    return [
+        "questions: "
+        + ", ".join(
+            f"{int(e.get('count') or 0)} {_line(e.get('code'))}"
+            + (f" ({_line(e['title'])})" if e.get("title") else "")
+            for e in entries
+        )
+    ]
+
+
+def _titled(code: object) -> str:
+    """A code the answer sends with its title: the title, else the code."""
+    if isinstance(code, Mapping):
+        return _line(code.get("title") or code.get("code") or "")
+    return _line(code or "")
+
+
+def _opinion(item: Mapping[str, Any]) -> str:
+    """One opinion: the verdict, the reason and the proposal's key."""
+    earlier = "  (on an earlier revision of the guide)" if item.get("earlier_guide") else ""
+    return (
+        f"  {_titled(item.get('verdict'))} ({_titled(item.get('reason'))}): "
+        f"{_line(item.get('memory_key'))}{earlier}"
+    )
+
+
+def _proposals(section: Mapping[str, Any]) -> list[str]:
+    out = [
+        f"proposals: {section.get('pending', 0)} pending, oldest "
+        f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
+        f"{section.get('decided_7d', 0)} decided in the last 7 days"
+    ]
+    if section.get("over_scan_cap"):
+        out.append("  more are pending than memory.proposals lists at once")
+    return out
+
+
+def _finding(item: Mapping[str, Any]) -> str:
+    count = f" ({item['count']})" if item.get("count") else ""
+    ref = f" ({_line(item['ref'])})" if item.get("ref") else ""
+    apply = item.get("apply") or {}
+    fix = f"fix with {_line(apply['op'])}" if apply.get("op") else "no guarded write"
+    return f"  {_line(item.get('title') or item.get('code'))}{count}: " + (
+        f"{_line(item.get('memory_key'))}{ref}  {fix}"
+    )
+
+
+def _primer(section: Mapping[str, Any]) -> list[str]:
+    """The guide's tokens, which the answer always holds, then the pinned facts' or why
+    they were not computed."""
+    pinned = (
+        f"pinned facts not computed ({_line(section['unavailable'])})"
+        if section.get("unavailable")
+        else f"{section.get('pinned', 0)} pinned, {section.get('pinned_tokens', 0)} of "
+        f"{section.get('pinned_budget_tokens', 0)} tokens"
+    )
+    over = "; over budget" if section.get("over") else ""
+    return [
+        f"primer: guide {section.get('guide_tokens', 0)} of "
+        f"{section.get('guide_budget_tokens', 0)} tokens; {pinned}{over}"
+    ]
+
+
+def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
+    """The report as lines: the state and the newest pass, then each section the
+    answer holds with its findings."""
+    out = _state(answer)
+    listed = 0
+    for name in _SECTIONS:
+        section = answer.get(name)
+        if not isinstance(section, Mapping):
+            continue
+        if name == "primer":
+            out += _primer(section)
+            continue
+        if section.get("unavailable"):
+            out.append(f"{name}: not computed ({_line(section['unavailable'])})")
+            continue
+        if name == "proposals":
+            out += _proposals(section)
+            continue
+        items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+        if name == "opinions":
+            # A model's reading of the pending proposals: no write applies one, and a
+            # namespace with none prints no line.
+            out += [f"opinions: {len(items)}", *map(_opinion, items)] if items else []
+            continue
+        out.append(f"{name}: {len(items)}")
+        out += [_finding(i) for i in items]
+        listed += len(items)
+    if listed:
+        out.append(f"`{command} --namespace {namespace} --json` prints each write's arguments.")
+    return "\n".join(out)
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> str:
+    """What `loom curator status` and `loom curator mode` print."""
+    import asyncio
+
+    if args.action == "mode":
+        row = asyncio.run(set_mode(args, base_url))
+        said = APPLY_HINT if args.dry_run else f"sent: the curator mode is {args.mode}"
+        return f"{json.dumps(row, indent=2)}\n{said}"
+    answer = asyncio.run(status(args, base_url))
+    if args.json:
+        return json.dumps(answer, indent=2, default=str)
+    return render(answer, args.command, args.namespace)

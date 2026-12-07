@@ -1,4 +1,4 @@
-import { Component, useEffect, useId, type ReactNode } from "react";
+import { Component, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -10,6 +10,7 @@ import type {
   NamespaceAuditResult,
   NamespaceInventory,
   NamespaceTune,
+  NamespaceWorklist,
 } from "../../../api";
 import { Loading, SectionHeading, Unavailable } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
@@ -33,6 +34,7 @@ import { askNow, asks, useStarterPrefs } from "./prefs";
 import { AUDIT_WINDOWS, MENTOR_WINDOWS, DEFAULT_WINDOW, starterOf } from "./starterCatalog";
 import { TuneBody } from "./TuneBody";
 import type { CardArgs, CardOp, TurnCard } from "./types";
+import { WorklistBody } from "./WorklistBody";
 
 // A card's sections sit one level under its level-3 heading.
 const SECTION_LEVEL = 4;
@@ -135,6 +137,28 @@ function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) =
   return null;
 }
 
+/** The frame's "Read again". A read that finds the op not served removes it: leaving with
+ *  the focus on it, it hands the focus to the card's heading (`heading` is the heading's id). */
+function ReadAgain({ reason, heading, onRead }: { reason: string | null; heading: string; onRead: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  // Cleaned up before the button leaves the page, while it still holds the focus.
+  useLayoutEffect(
+    () => () => {
+      if (button.current === document.activeElement) document.getElementById(heading)?.focus();
+    },
+    [heading],
+  );
+  return (
+    <Unavailable reason={reason}>
+      {/* Never disabled while it reads: a read again replaces the one in flight, and the
+          focus stays on the button. */}
+      <Button ref={button} type="secondary" htmlType="button" onClick={onRead}>
+        Read again
+      </Button>
+    </Unavailable>
+  );
+}
+
 function Body({
   turn,
   card,
@@ -205,6 +229,8 @@ function Body({
       return <DocumentInspection result={card.data as KnowledgeInspection} />;
     case "namespace.tune":
       return <TuneBody tune={card.data as NamespaceTune} fresh={isFresh(turn.id)} readAt={card.readAt} />;
+    case "namespace.worklist":
+      return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
     case "graph":
       return null;
   }
@@ -214,7 +240,8 @@ function Body({
  * One card in the conversation: Loom's own read for a starter, with the person's token. It
  * says what it is ("Loom's own read · <time>", or "Read <time>" once restored from History),
  * reads again on request, and links to the page that owns it. Its heading (level 3) sits one
- * level under the panel's title. Landing, it never moves the focus.
+ * level under the panel's title. Landing, it never moves the focus; its heading takes the
+ * focus only from a "Read again" that leaves while focused.
  */
 export function Card({ turn }: { turn: Turn }) {
   const card = turn.card as TurnCard;
@@ -244,7 +271,7 @@ export function Card({ turn }: { turn: Turn }) {
       data-testid="assistant-card"
       data-card={card.op}
     >
-      <SectionHeading id={head} level={3} label={starter.title} />
+      <SectionHeading id={head} level={3} label={starter.title} focusable />
       <Controls card={card} reread={reread} />
       {card.unanswered && (
         <p className="text-xs text-text-muted">{`Ask AI can't answer: ${card.unanswered}. This is Loom's own read.`}</p>
@@ -293,13 +320,9 @@ export function Card({ turn }: { turn: Turn }) {
               <ListTime time={new Date(card.readAt).toISOString()} />
             </span>
           )}
-          <Unavailable reason={gate(card.op)}>
-            {/* Never disabled while it reads: a read again replaces the one in flight, and the
-                focus stays on the button. */}
-            <Button type="secondary" htmlType="button" onClick={() => reread()}>
-              Read again
-            </Button>
-          </Unavailable>
+          {/* No second read in this visit; the stored copy drops the flag, so opening the
+              conversation again offers it. */}
+          {!card.absent && <ReadAgain reason={gate(card.op)} heading={head} onRead={() => reread()} />}
           {linked && footer(card)}
         </div>
       )}

@@ -18,7 +18,6 @@ crates.io installation. The SDK source supports Rust 1.85+, but resolved
 dependencies can require a newer toolchain. The library leaves dependency locking
 to the application; commit your application's `Cargo.lock`.
 
-The `0.1.2` crate provides `request` and `request_json` in both clients.
 HTTPS connections negotiate HTTP/2 over ALPN, with a fallback to HTTP/1.1.
 Plain HTTP uses HTTP/1.1.
 The SDK has its own version in the
@@ -27,9 +26,10 @@ See the [operation reference](operations.md) for the server's current contracts.
 
 ## Save and read memory
 
-For the local single-user server, org `dev`, namespace `local` and an empty token
-match the quickstart. This async example uses the application's existing Tokio
-runtime with `macros` and `rt-multi-thread` enabled:
+For the local single-user server, org `dev` and namespace `local` match the
+quickstart. For unauthenticated requests, no environment token, matching stored
+login or legacy token may be present. This async example uses the application's
+existing Tokio runtime with `macros` and `rt-multi-thread` enabled:
 
 ```rust
 use clickhouse_loom::{Client, SearchRequest, SetRequest};
@@ -38,7 +38,6 @@ use clickhouse_loom::{Client, SearchRequest, SetRequest};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::builder("dev", "local", "rust-agent")
         .base_url("http://localhost:7777")
-        .api_key("")
         .build()?;
     let saved = client.set(
         SetRequest::new("deploy_window", "Deploy Tue/Thu")
@@ -70,7 +69,8 @@ before using results as evidence.
 ## Configure a team connection
 
 Obtain a writer token for your org and namespace through **Settings → Tokens**
-or your operator. The builder reads `LOOM_BASE_URL` and `LOOM_API_KEY`:
+or your operator. The builder reads `LOOM_BASE_URL` and `LOOM_API_KEY` when no
+explicit server or credential source takes precedence:
 
 ```rust
 use clickhouse_loom::Client;
@@ -82,11 +82,46 @@ let client = Client::builder("my-org", "my-namespace", "rust-agent")
 ```
 
 Set those environment variables in the process that runs your application.
-Explicit `.base_url(...)` and `.api_key(...)` override them; `.api_key("")`
-disables authorization. Empty environment values are unset. Without a server
-address the default is `http://localhost:7777`; without a token the SDK sends
-no Authorization header. `LOOM_ORG` and `LOOM_NAMESPACE` are example conventions,
-not variables read by the client builder.
+A nonempty `.api_key(...)` overrides `LOOM_API_KEY`. You can also use a stored
+login:
+
+```bash
+loom login --profile team
+```
+
+```rust
+use clickhouse_loom::Client;
+
+let client = Client::builder("my-org", "my-namespace", "rust-agent")
+    .profile("team")
+    .build()?;
+let memory = client.get("preference").await?;
+println!("found={}", memory.found);
+```
+
+The profile supplies its server and rotating tokens. `.credential_provider(...)`
+accepts application-owned credentials. Configure only one explicit credential
+source.
+
+Without an explicit source or a nonempty `LOOM_API_KEY`, the SDK looks for the
+`LOOM_PROFILE` profile (default `default`) matching the selected server, then
+the legacy token file. `.api_key("")` and empty environment values do not turn
+off this discovery. No resolved credential means no Authorization header.
+An explicit `.base_url(...)` wins over a profile or provider's server, but must
+match its binding. Otherwise that server takes precedence over `LOOM_BASE_URL`;
+the default remains `http://localhost:7777`.
+
+Stored login renews an access token when it has at most 60 seconds left. If
+renewal is temporarily unavailable, an unexpired token that has not been rejected
+can still be used; otherwise, the call returns retryable `Error::Credentials`.
+A revoked refresh token requires `loom login` again. On HTTP 401, the SDK asks
+the provider to replace the rejected token and resends once only if it changed.
+Fixed API keys are not refreshed. These rules apply to both clients and to routes
+outside the op registry. See the
+[authentication contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#authentication)
+for credential precedence and renewal failures.
+`LOOM_ORG` and `LOOM_NAMESPACE` are example conventions, not variables read by
+the client builder.
 
 Org and the addressed namespace remain bound to the client. Bound identity
 fills declared caller and authorship fields. Reads with explicit row selectors
@@ -128,15 +163,15 @@ preserve omitted fields as `None`.
 
 The SDK also provides `Client::call<T>` for dotted operation names and JSON
 objects. Known operations retain generated identity and retry policies.
-Unknown operations receive bound org and namespace, and retry only connection
-failures before dispatch. The server authorizes every call.
+Unknown operations receive bound org and namespace. The retry policy can resend
+them after connection failures before dispatch or responses proving the handler
+never ran, such as HTTP 408 or `AUTH_UNAVAILABLE`. The server authorizes every call.
 
 ## Routes outside the op registry
 
-The SDK from this repository provides `request` and `request_json` for routes
+Both clients provide `request` and `request_json` for routes
 outside the operation registry, such as `/v1/whoami` and `/v1/knowledge.upload`.
-For a crates.io install, check the `Client` API for your version on
-[docs.rs](https://docs.rs/clickhouse-loom). A `RouteRequest` carries the method,
+A `RouteRequest` carries the method,
 a path on the server the client is bound to, query parameters and a JSON or raw
 body, all sent as given:
 
@@ -227,7 +262,6 @@ use clickhouse_loom::blocking::Client;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::builder("dev", "local", "rust-agent")
         .base_url("http://localhost:7777")
-        .api_key("")
         .build()?;
     println!("found={}", client.get("deploy_window")?.found);
     Ok(())
@@ -235,8 +269,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The blocking client owns a runtime thread and offers the same generated
-operations and call options. When built from this repository, it also offers
-routes outside the operation registry. Call it from an ordinary OS thread.
+operations, call options and routes outside the operation registry.
+Call it from an ordinary OS thread.
 Calling from a thread entered into Tokio returns `Error::Configuration`.
 
 ## Capabilities and examples

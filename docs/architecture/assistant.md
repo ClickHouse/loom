@@ -96,11 +96,28 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
-bounded initial context before the first model request. Named code questions use a
-symbol lookup; conceptual code questions use code search; Loom usage questions use
-help search; counts use the analysis catalog; other questions use memory and document
-search. Additional calls are adaptive, with a shared total bound and normalized
-query deduplication. The model need not select its initial context.
+bounded initial context before the first model request. Questions about what waits
+for a decision read `namespace.worklist`, and that rule is checked before the count
+rule; one that also asks for a count or a trend reads the analysis catalog after the
+worklist, because the SQL tools are offered only with the catalog and the worklist
+counts conflicts, proposals and stale verifications alone. Named code questions use a
+symbol lookup;
+conceptual code questions use code search; Loom usage questions use help search;
+counts use the analysis catalog; other questions use memory and document search.
+Additional calls are adaptive, with a shared total bound and normalized query
+deduplication. The model need not select its initial context.
+
+Every assistant call of `namespace.worklist` lists five rows of each kind with the
+kind's total, so a full answer stays under the default bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) and still says how many wait. The
+worklist tool is offered on every question, so one the rule misses can still read it.
+The op has no citation form: a row carries a key and a version and no value, so the
+instructions have the model name it by key and version in plain words, and a memory
+citation written from a row refuses completion. What an answer says from the op counts
+as uncited support, and an answer with no listed row is a miss. The worklist holds
+decisions that wait, not the curator's findings, so for an admin the instructions end the
+answer with one fixed sentence: "Facts reported as harmful or out of date are on the
+Review queue's Curator tab." The answer reads nothing for it.
 
 ## Loom's documentation
 
@@ -474,7 +491,12 @@ timestamps, counts, statuses, op names and latencies, from the memory, conflict,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
 search queries and ledger arguments are left out; a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
-sensitivity rules. The allowlist admits a table only when what the
+sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
+a statement counts a namespace's documents per tag, per source link or per month; its
+`metadata` and `content_preview` are left out with the text. The rows are ClickHouse's
+copy: under the Postgres memory authority a statement can miss a commit ClickHouse does
+not hold yet ([knowledge documents](storage-authority.md#knowledge-documents)). The
+allowlist admits a table only when what the
 [erasure saga](memory-architecture.md#erasure-saga) removes from it is gone for the
 analyst too: its policy carries the census live predicate of a table the saga tombstones
 (`server/erasure/store/census.py`), the saga deletes or scrubs its rows in place (as

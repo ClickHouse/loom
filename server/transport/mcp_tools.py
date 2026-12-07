@@ -16,10 +16,14 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.core.datetimes import utc_now as _now
+from server.knowledge.domain.synced_from import imported_line
 from server.memory.api.models_loom_search import SearchInput
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
+from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -139,6 +143,10 @@ def _synthetic_tool_descriptors(
     return out
 
 
+# search.query names no body budget: its memory leg spends memory.search's default.
+_UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
+
+
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
@@ -235,10 +243,10 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (stored "
-                            "1,200-char clip), unit (whole values ranked within "
-                            "body_budget_tokens), or none (keys and scores). More via "
-                            "memory.get."
+                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "summary its head), unit (whole values within "
+                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
+                            "or none (keys, scores). More via memory.get."
                         ),
                     },
                 },
@@ -318,20 +326,20 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
       the VIEWER floor, not audited, not marked ``writes``. An audited or
       ``writes`` op a viewer may call (namespace.join, namespace.leave,
       code.outcome) changes state and is never advertised as read-only.
-    - ``destructiveHint``: the op name carries a delete/erase/clear-shaped
-      token and the verb isn't itself a read. Per spec it's only
-      meaningful when readOnlyHint is false, so read-only ops always
-      report False.
+    - ``destructiveHint``: the op is marked ``destructive``, or its name
+      carries a delete/erase/clear-shaped token and the verb isn't itself a
+      read. Per spec it's only meaningful when readOnlyHint is false, so
+      read-only ops always report False.
     - ``idempotentHint``: straight from ``op.idempotent``.
     """
     read_only = op.read_only
     group, _, verb = op.name.partition(".")
     name_tokens = set(group.split("_")) | set(verb.replace(".", "_").split("_"))
-    destructive = (
-        not read_only
-        and bool(name_tokens & _DESTRUCTIVE_NAME_TOKENS)
+    named = (
+        bool(name_tokens & _DESTRUCTIVE_NAME_TOKENS)
         and verb.replace(".", "_").split("_")[0] not in _READ_SHAPED_VERBS
     )
+    destructive = not read_only and (op.destructive or named)
     return {
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
@@ -339,27 +347,46 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
     }
 
 
-# The identity arguments an assistant read lists: the other toolsets hide them, since the
-# caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it.
+# The identity arguments an assistant read lists: the other toolsets list them only on
+# `memory.get`, to follow a hit's `next`, and fill them elsewhere with the caller's own
+# identity. The assistant writes nothing and reads other writers' rows, so it names the
+# row a search hit showed it. Its results are not lean, so a hit on
+# a row of loom.memory carries its writer's `agent` and its `session_id`, also when it is
+# served whole. Its `user_id` is empty unless the pool's point read fills it, and a hit
+# served short names it in `next`. A shared hit's `agent` is `_shared`: memory.get reads
+# no shared copy, so a read named by it misses, then falls back to the key's row under any
+# agent of the caller's user.
 _ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
     "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
     "user_id": "The user the row belongs to: a search hit's `user_id`.",
     "session_id": "The session the row belongs to: a search hit's `session_id`.",
 }
 
+# The identity arguments `memory.get` lists on every other toolset, for the call a search
+# hit's `next` names. Each names only what `next` carries: a lean result drops a hit's
+# `session_id`, a hit's `user_id` is empty unless the pool's point read fills it, and a
+# shared hit's `agent` is `_shared`, which memory.get does not read.
+_NEXT_IDENTITY_ARGS: dict[str, str] = {
+    "agent": "The agent the read is about, as a search hit's `next` names it.",
+    "user_id": "The row's user, as a search hit's `next` names it.",
+    "session_id": "The row's session, as a search hit's `next` names it.",
+}
 
-def _with_identity(schema: dict[str, Any], op: Operation) -> dict[str, Any]:
-    """`schema` with the op's identity arguments listed again, for a memory or mentor read.
-    A code read's identity is the code plane's, and a namespace read's user narrows only
-    under its own `read_scope`, so neither lists them."""
+
+def _with_identity(
+    schema: dict[str, Any], op: Operation, descriptions: dict[str, str]
+) -> dict[str, Any]:
+    """`schema` with the op's identity arguments listed again, each with its text in
+    `descriptions`, for a memory or mentor read. A code read's identity is the code plane's,
+    and a namespace read's user narrows only under its own `read_scope`, so neither lists
+    them."""
     props = schema.get("properties")
     if not isinstance(props, dict) or not op.name.startswith(("memory.", "mentor.")):
         return schema
     fields = op.input_model.model_fields
     named = {
         arg: {"type": "string", "description": text}
-        for arg, text in _ASSISTANT_IDENTITY_ARGS.items()
+        for arg, text in descriptions.items()
         if arg in fields
     }
     if not named:
@@ -718,7 +745,13 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
             )
-            input_schema = _with_identity(input_schema, op)
+            input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
+        elif op.name == "memory.get":
+            # A search hit's `next` names the row's agent, user and session: one key holds a
+            # row per writer and session, and the key alone reads the newest. The field
+            # descriptions say to pass them: a compact profile keeps one sentence of each
+            # and drops the tool description's ARGS line.
+            input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,
@@ -932,8 +965,9 @@ def _memory_section_lines(
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        rest = rest_mark(h)
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
     return out
@@ -994,6 +1028,10 @@ def search_answer(
             uri = h.get("source_uri") or "-"
             excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
             lines.append(f"  - [{uri}] {excerpt}".rstrip())
+            if synced := h.get("synced_from"):
+                # An imported copy (an assigned source's upload or an MCP worker copy):
+                # how old its text may be, and where the current document is read.
+                lines.append(f"    {imported_line(synced, _now())}")
     if conv_hits:
         lines.append("\nConversation hits:")
         for h in conv_hits[:top_k]:

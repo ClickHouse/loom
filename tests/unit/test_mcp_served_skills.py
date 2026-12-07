@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 
 import server.transport.mcp as mcp
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.core import served_skills
 from server.settings import settings
 from server.transport import mcp_skills
 from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND
@@ -188,7 +189,7 @@ def test_a_read_of_a_file_no_skill_has_is_an_unknown_resource() -> None:
 
 
 def test_no_served_file_is_a_script_or_tenant_data() -> None:
-    entries, texts = mcp_skills._shipped()
+    entries, texts = served_skills.shipped()
     assert {uri.rsplit(".", 1)[1] for uri in texts} == {"md"}
     assert set(texts) == {r["uri"] for e in entries for r in e["resources"]}
 
@@ -205,7 +206,7 @@ def test_a_skill_is_served_where_the_connection_lists_the_tool_it_routes_to() ->
 
 
 def test_every_shipped_skill_names_the_tool_it_routes_to() -> None:
-    shipped = {e["frontmatter"]["name"] for e in mcp_skills._shipped()[0]}
+    shipped = {e["frontmatter"]["name"] for e in served_skills.shipped()[0]}
     assert shipped == set(mcp_skills._ROUTES_TO)
 
 
@@ -279,9 +280,14 @@ def _post(client: TestClient, query: str, method: str, params: dict[str, Any]) -
 def test_the_url_the_claude_code_plugin_ships_is_served_no_skill(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    entry = json.loads((ROOT / "integrations/claude-code-plugin/.mcp.json").read_text())
-    query = urlsplit(entry["mcpServers"]["loom"]["url"]).query.replace("${user_config.mode}", mode)
-    assert parse_qs(query)["schema_profile"] == ["plugin"]
+    plugin = ROOT / "integrations/claude-code-plugin"
+    entry = json.loads((plugin / ".mcp.json").read_text())
+    manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text())
+    assert entry["mcpServers"]["loom"]["url"] == "${user_config.server_url}"
+    query = urlsplit(manifest["userConfig"]["server_url"]["default"]).query
+    assert parse_qs(query) == {"toolset": ["coding"], "schema_profile": ["plugin"]}
+    if mode != "both":
+        query = f"{query}&mode={mode}"
     client = _client(monkeypatch)
     declared = _post(client, query, "initialize", DECLARES).json()["result"]
     # The entry lists no resource, and in code mode no prompt, and declares neither.

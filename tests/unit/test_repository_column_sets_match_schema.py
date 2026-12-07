@@ -21,6 +21,8 @@ from tests.unit.schema_ddl import column_names, columns
 # (repository module, constant, table, columns the DDL fills and no writer sends)
 CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
+    ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
+    ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
     (
         "server.tracker.store.daily",
         "TRACKER_TEST_DAILY_COLS",

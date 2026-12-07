@@ -20,10 +20,10 @@ from pydantic import (
 from server.core.naming import present
 from server.operations.base import MCP_HIDDEN
 
-# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed,
-# bytes per file, bytes of diff.
+# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, characters
+# of diff. A file over `code_ingest_max_file_bytes` is accepted and not parsed
+# (`pr_overlay._capped_read`).
 PR_FILES_MAX = 50
-PR_FILE_MAX_CHARS = 1_000_000
 PR_DIFF_MAX_CHARS = 1_500_000
 
 
@@ -101,14 +101,15 @@ class _PrPostImage(BaseModel):
     the service answers, one with no mirror (yet) included. Read for this
     request only: nothing sent here is written to the index or stored."""
 
-    # Repo-relative path -> the file's full text at the PR's head, for the files
-    # the PR adds or modifies (at most 50, 1,000,000 characters each). Needs `pr_number`.
+    # Repo-relative path -> the file's full text at the PR's head, for the files the PR adds
+    # or modifies (at most 50, within the request body cap; one over
+    # `code_ingest_max_file_bytes` is not parsed). Needs `pr_number`.
     pr_files: dict[str, str] = Field(
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )
     # The PR's unified diff against its merge-base (at most 1,500,000 characters):
-    # its hunks say which functions the PR modifies, and its paths name the files
-    # it deletes.
+    # its hunks say which functions the PR modifies, its paths name the files it
+    # deletes, and its `index` lines name each file's old blob.
     pr_diff: str = Field(default="", max_length=PR_DIFF_MAX_CHARS, json_schema_extra=MCP_HIDDEN)
     # The PR's head and base commits as the caller knows them; they label the
     # answer (`overlay_head_sha`) and never reach git. '' = derived from the text.
@@ -121,11 +122,9 @@ class _PrPostImage(BaseModel):
             return self
         if not int(getattr(self, "pr_number", 0) or 0):
             raise ValueError("pr_files and pr_diff need the pr_number they belong to")
-        for path, text in self.pr_files.items():
+        for path in self.pr_files:
             if not _safe_path(path):
                 raise ValueError(f"pr_files path {path!r} is not a repo-relative path")
-            if len(text) > PR_FILE_MAX_CHARS:
-                raise ValueError(f"pr_files[{path!r}] is over {PR_FILE_MAX_CHARS} characters")
         return self
 
 
@@ -179,6 +178,13 @@ def _drop_empty_presence_keys(data: dict[str, Any]) -> dict[str, Any]:
     if not data.get("summary"):
         data.pop("summary", None)
     return data
+
+
+def _lead_first(data: dict[str, Any]) -> dict[str, Any]:
+    """The `lead` block first on the wire when it holds an entry, off it otherwise: an
+    agent reads the answers a text search cannot give before the source."""
+    lead = data.pop("lead", None)
+    return {"lead": lead, **data} if lead else data
 
 
 def _drop_unfired_symbol_blocks(data: dict[str, Any]) -> dict[str, Any]:

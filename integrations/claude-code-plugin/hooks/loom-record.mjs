@@ -55,8 +55,11 @@
 // Each script checks the install's mode and its own switch itself
 // (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
 // launcher reads the planes and switches of the scripts the host waits for
-// (WAITED) only to leave one unloaded. What the launcher does itself, keeping
-// the run's begin, is the ledger's.
+// (WAITED) only to leave one unloaded. What the launcher does itself is the
+// ledger's, keeping the run's begin, and memory's, reading the test report
+// at SessionEnd for the cost of a run that outlived its command. With memory
+// and code together it notes the runs of a shell command for the
+// repository's command conventions.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -72,13 +75,15 @@ import {
   promptRecallMode,
   readStdinText,
   resolveScope,
+  resolveServerUrl,
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
-import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
+import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -88,8 +93,8 @@ export const RECORDERS = {
   UserPromptSubmit: ["loom-run", "loom-namespace-health"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
-  PreCompact: ["loom-capture", "loom-working-memory", "loom-session-brief", "loom-file-context"],
-  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory"],
+  PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
+  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory"],
   SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
 };
 
@@ -224,9 +229,18 @@ function keepBegin(payload) {
 }
 
 async function hook(script, event, client) {
+  // An invalid endpoint throws here, before a job file is written or a copy started.
+  resolveServerUrl();
   const raw = await readStdinText();
-  // The session's test report goes with the session, whatever else is recorded.
-  if (event === "SessionEnd") endReport(parsePayload(raw).session_id);
+  // The session's test report goes with the session, whatever else is recorded. A
+  // run that had not ended when its command returned wrote the report since: what
+  // it cost is read first, for the session's hand-off to memory. The library
+  // that reads it is loaded for this event only.
+  if (event === "SessionEnd") {
+    const sessionId = parsePayload(raw).session_id;
+    if (planeEnabled("memory") && testReportOn()) (await import("../lib/test-cost.mjs")).settleRun(sessionId);
+    endReport(sessionId);
+  }
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
@@ -241,11 +255,29 @@ async function hook(script, event, client) {
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
+  // The runs of a shell command, failed or not, where the session's commands
+  // are counted for the command conventions (`countsRuns`), asked here to
+  // leave the library unloaded where they are not. The two planes it asks
+  // for are named here too, as each script names the planes of what it does.
+  if (
+    event.startsWith("PostToolUse") &&
+    payload.tool_name === "Bash" &&
+    planeEnabled("memory") &&
+    planeEnabled("code") &&
+    countsRuns()
+  ) {
+    const { noteRuns } = await import("../lib/command-flags.mjs");
+    noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
+  }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
   if (records(event, payload) && (agentMode() || resolveToken())) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
+  } else if (event === "SessionEnd") {
+    // No copy runs with no credential, so loom-session-memory does not remove
+    // the command conventions state of a session that lost its own.
+    (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.
@@ -254,6 +286,8 @@ async function hook(script, event, client) {
 }
 
 async function replay(event, jobPath) {
+  // A replay from the agent's shell goes to the hooks' server.
+  useHooksServer();
   let raw = null;
   try {
     raw = readPrivateFile(jobPath);

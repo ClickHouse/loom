@@ -223,7 +223,7 @@ async def test_activity_leaves_out_inspectors_and_names_the_retention_gap(
     ]
     assert "kept for 3 days" in out.activity.gap
     s = ch.statements("FROM loom.agent_events")[0]
-    assert s.params["skip"] == ["loom-ui", "loom-assistant"]
+    assert s.params["skip"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
     monkeypatch.setattr(settings, "retention_agent_events_days", 0)
     assert (await mi.handle_memory_inspect(_inp())).activity.gap == ""
@@ -257,6 +257,26 @@ async def test_an_unread_retention_claims_no_gap(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(settings, "retention_agent_events_days", 3)
     out = await mi.handle_memory_inspect(_inp(window_seconds=7 * 86400))
     assert out.activity.gap == "" and "activity.retention: RuntimeError" in out.skipped
+
+
+@pytest.mark.asyncio
+async def test_a_section_skipped_is_in_degraded_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`degraded` is the one field a client checks: the section `skipped` already names
+    is listed there as well."""
+    from server.observability import degradations
+    from server.settings import settings
+
+    fake = _ch(retention=_boom)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    monkeypatch.setattr(settings, "retention_agent_events_days", 3)
+    degradations.begin()
+    out = await mi.handle_memory_inspect(_inp(window_seconds=7 * 86400))
+    assert "activity.retention: RuntimeError" in out.skipped
+    assert (
+        "memory.inspect: section_skipped (activity.retention: RuntimeError)"
+        in degradations.current()
+    )
 
 
 @pytest.mark.asyncio

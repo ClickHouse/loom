@@ -304,7 +304,9 @@ export function LibraryCollections({
       // The titles and places other pages show come from one shared read.
       invalidateSharedCollections();
       if (r.erasure_status && r.erasure_status !== "completed") {
-        toast(`Deleted ${collectionTitle(c)}; erasing what it held is being retried`, "info", {
+        // `in_progress`: another run of the erasure is still at work, and nothing failed.
+        const erasing = r.erasure_status === "in_progress" ? "is still running" : "is being retried";
+        toast(`Deleted ${collectionTitle(c)}; erasing what it held ${erasing}`, "info", {
           detail: `erasure ${r.erasure_id}`,
         });
       } else {
@@ -508,7 +510,8 @@ export function LibraryCollections({
           headerNamespace={namespace}
           initialParent={current && parents.includes(current) ? current.namespace : ""}
           claimCreateVersion={claimCreateVersion}
-          onCreated={onCreated}
+          // The page's handler takes the arrival's focus third, not the create answer.
+          onCreated={(name, version) => onCreated(name, version)}
         />
       )}
     </div>
