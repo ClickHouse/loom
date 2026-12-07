@@ -502,8 +502,8 @@ lists the checks that prove a call reached the intended provider.
   names the awaited call; a chain that ends in a context manager's `__aenter__` or
   `__aexit__` names the line that enters or leaves it in the frame before, and one stepping
   an async generator ends at the `async for` line. When no `pass exceeded its deadline`
-  follows the wait lines, the next `<name>:` line says how the pass ended, and none means
-  it returned.
+  follows the wait lines, the pass ended in that last second; its status in
+  `GET /v1/admin/workers.status` says how.
 - **Fix:** the same call at each deadline is a hung call: check the statement, provider or
   subprocess it names. Different calls at each deadline mean the pass is too large for its
   deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged

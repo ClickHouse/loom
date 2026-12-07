@@ -21,8 +21,8 @@ from typing import Any
 
 from server.workers import pass_context
 
-_MAX_DEPTH = 64  # not a setting: the innermost frames name what the task waits on
-_MAX_LINES = 32  # not a setting: distinct await chains logged; the rest are counted
+_MAX_DEPTH = 64  # not a setting: deeper chains are recursion, whose inner frames repeat
+_MAX_LINES = 32  # not a setting: the troubleshooting page names the cap
 
 
 def await_chain(task: asyncio.Task[Any]) -> list[str]:
