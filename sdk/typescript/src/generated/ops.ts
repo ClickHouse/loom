@@ -3793,6 +3793,7 @@ export interface KnowledgeBulkAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  replace?: boolean;
 }
 
 export interface KnowledgeBulkEntryResult {
@@ -3803,6 +3804,7 @@ export interface KnowledgeBulkEntryResult {
 
 export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
+  unchanged?: string[];
   embedding_model: string;
   embedding_dim: number;
 }

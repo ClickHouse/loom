@@ -347,7 +347,9 @@ class KnowledgeBulkAddInput(BaseModel):
 
     Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
     supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    Chunking still applies per-doc per the configured policy.
+    With `replace` each entry replaces the document at its `source_uri` under both
+    authorities, as `knowledge.upsert` does, and an entry its live document already
+    matches is not written. Chunking still applies per-doc per the configured policy.
     """
 
     org: str
@@ -365,6 +367,11 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # True replaces the document at each entry's `source_uri`: its earlier versions stop
+    # being searched, and an entry whose live document has the same title, description,
+    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
+    # adds each entry as `knowledge.add` does.
+    replace: bool = False
 
 
 class _KnowledgeBulkEntryResult(BaseModel):
@@ -374,8 +381,12 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 
 class KnowledgeBulkAddOutput(BaseModel):
-    # One result per entry, in input order: its `source_uri`, new `doc_id` and chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
+    # chunk count.
     written: list[_KnowledgeBulkEntryResult]
+    # With `replace`: the `source_uri` of each entry skipped because its live document
+    # already matches it, in input order. Empty without `replace`.
+    unchanged: list[str] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
