@@ -30,6 +30,7 @@ describe("NamespaceNoAccess", () => {
       myNamespaces: [],
       view: "memories",
       namespacePickerOpen: false,
+      whoami: null,
     });
   });
   afterEach(() => cleanup());
@@ -42,6 +43,20 @@ describe("NamespaceNoAccess", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Until then you can keep working in team\.$/)).toBeInTheDocument();
     expect(document.title).toBe("No access to group-b-shared · Loom");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("tells a platform admin to check the name, as its role reaches all but a restricted namespace, and passes axe", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] } });
+    const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Loom finds no namespace by this name that your role reaches" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Check the name: your platform admin role reaches every namespace except a restricted one that is not a repository, which needs a grant and a token that names it. Until then you can keep working in team.",
+      ),
+    ).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 

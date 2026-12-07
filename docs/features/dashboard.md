@@ -889,13 +889,14 @@ shows the same namespace.
   namespace.
 - **A namespace the account cannot read**, a pending request included, opens a page that
   says so, with the namespace picker in the header and a way to continue in the default
-  namespace. Nothing of the link's namespace is read.
+  namespace. Without the platform admin role, nothing of the link's namespace is read.
 - **A platform admin's link** to a namespace no claim or active grant opens, a pending
   request included, first reads `namespace.get` for it. Found live, the namespace opens,
-  and its pages and the picker follow its kind. Not found, deleted or refused (a
-  restricted namespace, and a repository before its first index pass, which has no
-  namespace row yet), the page above opens, in words for the platform admin role. When
-  `namespace.get` cannot answer, the link opens and the server answers each read.
+  and its pages and the picker follow its kind. Not found (a repository before its first
+  index pass has no namespace row yet), deleted, or refused (a restricted namespace other
+  than a repository), the page above opens: it says a request is waiting where there is
+  one, and otherwise speaks to the platform admin role. When `namespace.get` cannot
+  answer, the link opens and the server answers each read.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the

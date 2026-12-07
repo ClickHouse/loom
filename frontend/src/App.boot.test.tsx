@@ -390,14 +390,18 @@ describe("a link's namespace", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("opens a namespace the account can read for this tab, and saves nothing", async () => {
+  it.each([
+    ["an account", ["ADMIN"]],
+    ["a platform admin, asking namespace.get nothing", ["PLATFORM_ADMIN"]],
+  ])("opens a namespace %s can read for this tab, and saves nothing", async (_who, roles) => {
     window.history.replaceState(null, "", "/memories?namespace=joined");
-    serve([...MINE, JOINED]);
+    serve([...MINE, JOINED], roles);
     render(<App />);
     await until(() => calls.some((c) => c.path === "memory.list"));
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "joined" }, deniedNamespace: null });
     expect(address()).toBe("/memories?namespace=joined");
     expect(calls.filter((c) => c.path === "memory.list").every((c) => c.body?.namespace === "joined")).toBe(true);
+    expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
     expect(localStorage.getItem("loom_namespace_v1")).toBe(NS);
     expect(savedDefault()).toBe(false);
   });

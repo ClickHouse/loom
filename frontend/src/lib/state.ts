@@ -430,7 +430,8 @@ export interface AppState {
    * treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
   /** Namespaces a platform admin opened by link though no claim or grant names them, as
-   *  token rows with the kind `namespace.get` gave: kept in `myNamespaces` by every set. */
+   *  token rows with the kind `namespace.get` gave: merged into `myNamespaces` where its rows
+   *  do not name them, while whoami holds platform_admin. */
   reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */

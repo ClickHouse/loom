@@ -5,6 +5,8 @@ import { installApi, NAMESPACE } from "./fixtures";
 // A link names its namespace (`?namespace=`). One the account can read opens for the tab,
 // and the saved pick stays; one it cannot read opens a page that says so, axe-clean, with
 // the picker in the header; Continue opens the page on the namespace the picker shows.
+// The denied account holds no platform admin role (`viewer`): that role's links read
+// namespace.get first (App.boot.test.tsx).
 
 const JOINED = {
   namespace: "group-a-shared",
@@ -30,7 +32,6 @@ test("a link to a namespace the account can read opens it, and the address keeps
 for (const width of [1400, 375]) {
   test(`a link to a namespace the account cannot read says so, axe-clean at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    // An account without the platform admin role, whose link reads nothing there.
     await installApi(page, { viewer: true });
     await page.goto("/memories?namespace=group-b-shared");
     await expect(page.getByRole("heading", { level: 1, name: "No access to group-b-shared" })).toBeVisible();
@@ -43,7 +44,7 @@ for (const width of [1400, 375]) {
 }
 
 test("Continue opens the page on the namespace the picker shows, with the focus on its heading", async ({ page }) => {
-  await installApi(page);
+  await installApi(page, { viewer: true });
   await page.goto("/memories?namespace=group-b-shared");
   await page.getByRole("button", { name: `Continue in ${NAMESPACE}` }).click();
   await expect(page.locator("main h1").first()).toHaveText("Memories");
@@ -52,7 +53,7 @@ test("Continue opens the page on the namespace the picker shows, with the focus 
 });
 
 test("sidebar navigation drops the denied namespace's task reference", async ({ page }) => {
-  await installApi(page);
+  await installApi(page, { viewer: true });
   await page.goto("/tasks?namespace=group-b-shared&task=foreign");
   await expect(page.getByRole("heading", { name: "No access to group-b-shared" })).toBeVisible();
   await page.getByRole("link", { name: "Tasks", exact: true }).click();

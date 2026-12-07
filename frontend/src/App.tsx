@@ -496,7 +496,8 @@ export default function App() {
         // saved pick still opens (the server answers every read), and any other link's page
         // says its access could not be checked. A platform admin's link to a namespace no
         // claim or active grant opens, a pending request's included, opens when namespace.get
-        // finds it live and serves it (never a restricted one), with its kind as a token row.
+        // finds it live and serves it (never a restricted one other than a repository), with its
+        // kind as a token row.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
         if (linked !== null && !readable && known && hasPlatformAdminClaim(w)) {

@@ -17,7 +17,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const current = identity?.namespace ?? "";
   // A platform admin is denied only a namespace namespace.get does not find live or
-  // refuses, such as a restricted one (App's boot).
+  // refuses, such as a restricted one that is not a repository (App's boot).
   const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
 
   const why = unchecked
@@ -25,7 +25,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
     : pending
       ? "It opens once one of its admins approves your request."
       : platform
-        ? "Check the name: your platform admin role reaches every namespace but a restricted one, which needs a grant and a token that names it."
+        ? "Check the name: your platform admin role reaches every namespace except a restricted one that is not a repository, which needs a grant and a token that names it."
         : "Ask one of its admins for a grant, or join a public namespace from the namespace picker.";
   return (
     <PageContainer>
