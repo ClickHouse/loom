@@ -637,7 +637,8 @@ def _namespaces_search(
     recent = input.order == "recent"
     if recent:
         # One row per document version comes back and one hit per document is served:
-        # three times the page leaves room for the versions the head check drops.
+        # three times the page leaves room for the versions the head check drops and
+        # for a document's other live versions.
         page_k = input.top_k * 3
     dated = date_range(input.since, input.until)
 
@@ -804,8 +805,11 @@ def _newest_first(pages: list[list[_SearchHit]]) -> list[_SearchHit]:
     """One hit per document, newest first, of a search ordered by date. Each of `pages`
     is one namespace's hits in the order their statement gave them, so they are merged
     on the statement's key, not sorted again. A document's first hit is kept: the first
-    matching chunk of its newest version that the head check left in. Each is marked
-    as unscored (`UNSCORED_SOURCE`)."""
+    matching chunk of the version dated latest among those the head check left in, which
+    is not always the one written last where a document holds several live versions.
+    Each live version took a row of the statement's page, so fewer than `top_k`
+    documents can come out of a full page. Each is marked as unscored
+    (`UNSCORED_SOURCE`)."""
     seen: set[tuple[str, str]] = set()
     out: list[_SearchHit] = []
     for hit in heapq.merge(

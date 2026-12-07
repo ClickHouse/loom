@@ -398,16 +398,6 @@ async def lexical_search(
     ]
 
 
-def _chunk_key(row: dict[str, Any]) -> source_candidates.ChunkKey:
-    return (
-        row["namespace"],
-        row["source_uri"],
-        int(row["chunk_idx"]),
-        int(row["doc_version"]),
-        int(row["revision"]),
-    )
-
-
 async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
     """The lexical leg of a search ordered by date: the chunks that hold a query word,
     newest document first, one per document version, `q.top_k` of them. ClickHouse
@@ -424,14 +414,14 @@ async def _recent_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -
         where, {**params, "toks": q.tokens}, page_k=q.top_k
     )
     page = await ch.query_all(sql, params=params)
-    keys = [_chunk_key(r) for r in page]
+    keys = [source_candidates.chunk_key(r) for r in page]
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
         batch = keys[start : start + 64]
         for read in await source_candidates.chunks(
             q.org, q.embedding_model, batch, ch=ch, mirrored=False
         ):
-            columns.setdefault(_chunk_key(read), read)
+            columns.setdefault(source_candidates.chunk_key(read), read)
     return [
         ChunkHit(
             namespace=key[0],

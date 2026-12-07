@@ -16,6 +16,17 @@ Leg = Literal["semantic", "lexical", "keys", "recent"]
 ChunkKey = tuple[str, str, int, int, int]
 
 
+def chunk_key(row: dict[str, Any]) -> ChunkKey:
+    """The exact key a chunk row is read at: its address, version and revision."""
+    return (
+        row["namespace"],
+        row["source_uri"],
+        int(row["chunk_idx"]),
+        int(row["doc_version"]),
+        int(row["revision"]),
+    )
+
+
 class _Reader(Protocol):
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = ...
@@ -54,16 +65,7 @@ async def chunk_keys(
     if keys:
         set_query_tag("knowledge.mirror.search_proof")
     rows = await _read_chunks(org, model, keys, "", embedded_only=embedded_only)
-    return [
-        (
-            row["namespace"],
-            row["source_uri"],
-            int(row["chunk_idx"]),
-            int(row["doc_version"]),
-            int(row["revision"]),
-        )
-        for row in rows
-    ]
+    return [chunk_key(row) for row in rows]
 
 
 async def _read_chunks(

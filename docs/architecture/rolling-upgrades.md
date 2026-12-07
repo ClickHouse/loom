@@ -2007,8 +2007,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      hits. N's statement reads the `dated_at` column of rule 106, which N's schema holds
      before N serves. The change adds no column and no stored shape, no gate holds the
      rollout, and after a rollback N-1 ignores the field again.
-     `tests/unit/test_search_order_recent.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_search_order_recent.py` checks N's side, and the mixed-version
+     gate sends the request to each build: neither refuses it, and a build that answers
+     no unscored hit names `order` in `ignored_args`.
 
 ## What checks them
 
@@ -2023,6 +2024,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   through the other build's version write read back whole across builds;
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
+- a lexical `knowledge.search` with `order: "recent"` over one document is answered with
+  that document as one unscored hit by a build that knows `order` and named in
+  `ignored_args` by one that does not, and neither refuses it (rule 116);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

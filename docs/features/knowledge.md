@@ -1552,12 +1552,14 @@ loom call knowledge.search query="deploy window" search_mode=lexical order=recen
 The date is the one [`since` and `until`](#filtering-by-date) compare, the document's
 `dated_at`, and every filter of a search applies. Documents with the same date come in
 descending order of namespace, then of `source_uri`. A document's hit is the first
-matching chunk of its newest version. The hits are not scored: `score`, `lexical_score`
-and `similarity` are 0, `distance` is 1, and `source` is `knowledge_recent` in place of
-`knowledge`, so the retrieval-quality metrics record no similarity for the page. A query
-that matches no document answers an empty page. `order` applies to the stored documents:
-the `live` section of a request that names
-[`live_sources`](#searching-named-live-sources) keeps its sources' order.
+matching chunk of its live version. A document that holds several live versions, as
+after an `add` again at its source [under the ClickHouse authority](#limits), answers
+with the live version dated latest, which is not always the one written last. The hits
+are not scored: `score`, `lexical_score` and `similarity` are 0, `distance` is 1, and
+`source` is `knowledge_recent` in place of `knowledge`, so the retrieval-quality metrics
+record no similarity for the page. A query that matches no document answers an empty
+page. `order` applies to the stored documents: the `live` section of a request that
+names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
 A hit's `source_modified_at` is read from its live document after the page is ordered,
 so a document rewritten with another date while the search runs can show a date its
@@ -1565,7 +1567,10 @@ place in the page does not match; its `revision` names the version the page orde
 
 The order is one statement over the lexical leg's two lower-case text columns, the chunk
 keys and `dated_at`: ClickHouse orders the matching chunks, keeps one row per document
-version and cuts the page at three times `top_k`. The statement reads no vector and not
+version and cuts the page at three times `top_k`. Each live version of a document
+takes a row of that page, so where documents hold several live versions an answer can
+hold fewer than `top_k` documents while more match; write with `replace: true` or
+`upsert` to keep one live version per document. The statement reads no vector and not
 the `content` column, and the search embeds nothing and reads no BM25 statistics. Like
 the BM25 leg it reads the two text columns of every live chunk of the namespaces it
 searches, so its cost grows with their size. The page's text, tags and provenance are
