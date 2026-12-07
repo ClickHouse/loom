@@ -258,7 +258,7 @@ server/memory/app/code_link_lag.py::refresh::1                                  
 server/memory/app/code_link_policy.py::_revise::1                                      logged_only_nonanswer
 server/memory/app/code_link_policy.py::apply_policies::2                               logged_only_nonanswer
 server/memory/app/code_link_recheck.py::recheck_all::1                                 logged_only_nonanswer
-server/memory/app/code_links.py::_link_org::1                                          logged_only_nonanswer
+server/memory/app/code_links.py::_link_repository::1                                   logged_only_nonanswer
 server/memory/app/code_links.py::sweep_unlinkable::1                                   logged_only_nonanswer
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer

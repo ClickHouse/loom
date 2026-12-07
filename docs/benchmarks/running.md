@@ -296,13 +296,13 @@ make bench-revision              # 100 episodes at depths 1, 2, 5 and 10, three 
 | `ORG`      | `dev`                          | the org the bench namespaces are minted in                 |
 | `OUT`      | `/tmp/loom_revision_<unix ts>` | the directory the artifacts land in                        |
 
-| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                                                          |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                                                 |
-| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate, the `entity_followed` shares), then one line per namespace and question with every repeat's answer and label |
-| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                                                       |
-| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                                                           |
-| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`                                                                                                                                       |
+| Leg                                                                                                     | Needs                                                                                                                | Writes                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m bench.models_used`                                                                           | the server's `.env` at the repository root                                                                           | `models.json`: every model the server runs with                                                                                                                                                       |
+| `pi_llm.py` with the four `--kinds`, `--gate` and `--gate-min-delta -4`                                 | `LOOM_BASE_URL`, an org-admin `LOOM_API_KEY` (the erasure), and the server's embedder, extraction LLM and ask models | `pi_llm.jsonl`: a header (flags, instrument, gate, the `entity_followed` shares, `treatment`), then one line per namespace and question with every repeat's answer and label and the episode's writes |
+| `supersession_audit.audit`, which `pi_llm.py --audit-out` calls on its namespaces before it erases them | the server's `.env` (it reads ClickHouse) and `OPENAI_API_KEY` for its judge                                         | `supersession_audit.json`                                                                                                                                                                             |
+| `fama_forgetting.py --episodes`                                                                         | `LOOM_BASE_URL` and `LOOM_API_KEY`; no LLM                                                                           | `fama_forgetting.csv`                                                                                                                                                                                 |
+| `forget_switch_eval.py --corpus-episodes`                                                               | the server's `.env`: the extraction LLM and a ClickHouse connection                                                  | `forget_switch_eval.json`: one result per case and run, with the extraction's `tokens_in` and `tokens_out`                                                                                            |
 
 At the defaults `pi_llm.py` writes 400 namespaces with 2,200 `memory.set_from_messages`
 calls and sends 4,200 `memory.ask` calls; `forget_switch_eval.py` makes 435 extraction
@@ -387,9 +387,48 @@ self-check fails, and by the table otherwise. In `make bench-revision` a gate th
 pass is a leg that did not pass: the last line reads `pi_llm=1` or `pi_llm=3` and the
 target exits non-zero.
 
-Each repeat keeps the reply's `entity_followed`, `superseded_dropped` and
-`stale_sentences_masked`, which show whether the second hop and the supersession filter
-ran.
+Each repeat keeps fields of the reply as the server gives them. A 0 in either
+supersession count is no evidence that the filter ran, or that it did not:
+
+| Field                                                           | Shows                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entity_followed`                                               | non-empty: the ask followed a bridge entity into one more retrieval                                                                                                                                                                                            |
+| `superseded_dropped`                                            | the rows taken out of the pool the synthesis reads: superseded rows the retrieval returned, and the earlier row of two active rows that state one attribute twice. A default search returns no superseded row, so 0 does not show whether a row was superseded |
+| `stale_sentences_masked`                                        | above 0: a chunk or summary restated a superseded row and the sentence was masked. 0 does not show that nothing was superseded                                                                                                                                 |
+| `decomposed_parts`                                              | the sub-questions retrieved on their own: 0 unless the request asks for decomposition, and the harness does not                                                                                                                                                |
+| `depth`, `deep_fired`, `deep_reason`, `deep_keys`, `deep_chars` | whether the raw source turns behind the selected facts were read (`depth` is `raw`), why, of which keys and how many characters of them                                                                                                                        |
+| `pool_facts`, `pool_chunks`, `prompt_blocks`                    | the rows the synthesis saw, and the estimated tokens of each block of its prompt                                                                                                                                                                               |
+| `when_evidence_turns`                                           | above 0: a second synthesis read that many dated raw turns                                                                                                                                                                                                     |
+
+A question's line also carries `writes`, the answered writes of its episode, the same on
+each of the episode's lines: the `memory_key`, `version` and `memory_id` of each fact a
+write stored, and the reply's `llm_cache_hits`, `llm_cache_misses`, `tokens_in` and
+`tokens_out`. A hit is an extraction completion the server replayed from its exact-prompt
+cache, and a miss one the model made. An as-of question needs a middle update, so depth 1
+has none, and an episode with no question at its depth writes nothing.
+
+The header's `treatment` records what the run measured, from the replies and the health
+endpoint alone:
+
+| Key                | Holds                                                                                                                                                                                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt                                                                                                                                                                                                           |
+| `asks`             | per kind, the answered `asks` and the share, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0. A share is over the asks whose reply carried its field, and null when none did                                                     |
+| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits. A count is over the writes whose reply carried it, and null when none did; `replayed_pct` is null when a count is, or when the server reported no completion |
+| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart                                                                |
+
+The counters are the totals of the process that answered, since it started. On a server
+with one process they bound the run's drops from above; with several web workers or
+replicas they are the answering process's alone and bound nothing. A server that does not
+answer that read leaves `server_drops` null and a warning on stderr; the verdict and the
+exit code do not change.
+
+The run's namespaces are registered as bench, and the server caches extraction completions
+for that traffic class. An episode's first sessions hold the same text at every depth, so
+the server can replay their extraction at a deeper depth. A replay stays inside one
+episode, the unit the gate resamples, so the default leaves the cache to that policy.
+`--no-llm-cache` sends `llm_cache: false` on every write: each extraction is then a model
+call, the server counts neither a hit nor a miss, and `replayed_pct` is null.
 
 A non-empty `entity_followed` means the ask followed a bridge entity into one more
 retrieval. `memory.ask` does that only for a question it reads as a chain: a wh-word
@@ -402,8 +441,14 @@ so the wording decides, as for any caller. The ask path does not read every two-
 phrasing as a chain: "What module is the project owned by team X currently assigned to?"
 has one link word and gets no second hop.
 
-The table `pi_llm.py` prints per depth and kind reports the second hop in three columns,
-counted over answered asks, so a question's repeats count apart:
+The table `pi_llm.py` prints per depth and kind has two denominators. `answered` reads
+`17/20` when 17 of a kind's 20 planned questions got an answer. `accuracy` and the other
+rates are over the answered questions, so they do not fall when requests fail;
+`acc_planned` is the accuracy over the planned ones, where a question with no answer is
+wrong. Compare runs on `acc_planned` when their `answered` counts differ.
+
+The table reports the second hop in three columns, counted over answered asks, so a
+question's repeats count apart:
 
 | Column       | Reads                                                        |
 | ------------ | ------------------------------------------------------------ |

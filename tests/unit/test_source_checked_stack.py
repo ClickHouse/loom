@@ -310,3 +310,26 @@ async def test_fresh_serving_uses_physical_rows_and_the_actual_refill_query(worl
     # The live new raw row still shadows the source family, while the old physical
     # fallback is gone. Logical-key membership must not retain the old object.
     assert [entry.value for entry in checked.output.entries] == ["prefix"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", ["_stack_pinned", "_stack_recent"])
+async def test_pinned_and_recent_queries_drop_an_ended_validity_interval(
+    section: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose `valid_to` has passed is not current, so it never rides the stack with
+    follow_if_applicable guidance before retention handles it."""
+    seen: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: object = None) -> list[dict]:
+            seen.append(sql)
+            return []
+
+    monkeypatch.setattr(stack, "request_scope", lambda: None)
+    monkeypatch.setattr(stack, "scope_and", lambda scope, params: "")
+    fill = stack._StackFill(budget=1000)
+    await getattr(stack, section)(
+        _CH(), MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="q"), fill
+    )
+    assert "valid_to IS NULL OR valid_to > now()" in seen[0]

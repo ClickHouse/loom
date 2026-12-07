@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -157,6 +158,168 @@ async def test_fast_budget_spends_no_llm_call(search_env) -> None:
     out = await _run(search_env, retrieval_budget="fast", top_k=1)
     assert search_env.judge_calls == []
     assert out.retrieval_work["llm_calls_total"] == 0
+
+
+@pytest.mark.parametrize(
+    "unavailable_head", [{"tombstoned_at": "now"}, {"expires_at": "2000-01-01"}]
+)
+async def test_verdict_abstains_when_guidance_drops_the_last_hit(
+    search_env, monkeypatch: pytest.MonkeyPatch, unavailable_head: dict[str, str]
+) -> None:
+    from server.memory.app.search import guidance
+
+    hit = replace(_svc_hit("blue", sim=0.95), identity=("a", "-", "-"), version=42)
+    search_env.hits = [hit]
+    head: dict[str, Any] = {"version": hit.version, "status": "active"}
+
+    async def heads(keys):
+        assert keys == [("o", "ns", "a", "-", "-", "blue")]
+        return {keys[0]: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "naive_utc_now", lambda: datetime(2000, 1, 2))
+    live = await _run(search_env)
+    assert [row.memory_key for row in live.results] == ["blue"]
+    assert not live.abstain and live.retrieval_confidence > 0
+
+    head.update(unavailable_head)
+    unavailable = await _run(search_env)
+    assert unavailable.results == []
+    assert unavailable.abstain and unavailable.abstain_code == "no_match"
+    assert unavailable.retrieval_confidence == 0.0 and unavailable.retrieval_risk == "abstain"
+
+
+async def test_verdict_keeps_belief_support_for_a_retained_hit(search_env, monkeypatch) -> None:
+    from server.memory.app.search import evidence_support, guidance
+
+    retained = _svc_hit("retained", sim=0.75)
+    removed = replace(_svc_hit("removed", sim=0.95), identity=("a", "-", "-"), version=42)
+
+    async def heads(keys):
+        return {keys[0]: {"version": 42, "tombstoned_at": "now"}}
+
+    async def support(sql, params):
+        return [{"n": int(("ns", "retained") in params["keys"])}]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+    search_env.hits = [retained]
+    baseline = await _run(search_env)
+    search_env.hits = [removed, retained]
+    result = await _run(search_env)
+
+    assert [row.memory_key for row in result.results] == ["retained"]
+    assert result.retrieval_confidence == baseline.retrieval_confidence
+    assert "evidence_support=1" in baseline.calibration_explanation
+    assert result.calibration_explanation == baseline.calibration_explanation
+
+
+async def test_verdict_uses_the_retained_excerpt_when_bodies_are_omitted(search_env, monkeypatch):
+    from server.memory.app.search import guidance
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_identifier_grounding", True)
+    retained = replace(_svc_hit("retained", sim=0.85), content_excerpt="PR 123 needs review")
+    removed = replace(_svc_hit("removed", sim=0.95), identity=("a", "-", "-"), version=42)
+
+    async def heads(keys):
+        return {keys[0]: {"version": 42, "tombstoned_at": "now"}}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    search_env.hits = [removed, retained]
+    result = await _run(search_env, query="PR 123", bodies="none")
+
+    assert [(hit.memory_key, hit.content_excerpt) for hit in result.results] == [("retained", "")]
+    assert not result.abstain
+
+
+async def test_belief_support_binds_exact_namespace_and_key_pairs(monkeypatch) -> None:
+    from server.memory.app.search import evidence_support
+
+    queries = []
+
+    async def support(sql, params):
+        queries.append((" ".join(sql.split()), params))
+        return [{"n": 0}]
+
+    monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+    hits = [
+        SimpleNamespace(namespace="a", memory_key="x"),
+        SimpleNamespace(namespace="b", memory_key="y"),
+    ]
+    assert await evidence_support._evidence_support_count(_input(), hits) == 0
+    [(sql, params)] = queries
+    assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in sql
+    assert "GROUP BY namespace, memory_key, evidence_id" in sql
+    assert params == {"org": "o", "keys": [("a", "x"), ("b", "y")]}
+
+
+@pytest.mark.parametrize("governed", [False, True])
+async def test_verdict_describes_survivors_outside_the_original_verdict_pool(governed):
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.verdict import _verdict_after_guidance
+
+    dropped = _MemorySearchHit(
+        memory_key="dropped",
+        memory_type="semantic",
+        content_excerpt="old",
+        distance=0.1,
+        similarity=0.9,
+    )
+    survivor = _MemorySearchHit(
+        memory_key="survivor",
+        memory_type="definition" if governed else "semantic",
+        content_excerpt="current",
+        distance=1.0 if governed else 0.25,
+        similarity=0.0 if governed else 0.75,
+        governed=governed,
+    )
+    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[])
+    run = SimpleNamespace(ns_calibration=None, graph_seeds=0, graph_neighbors=0, triples_matched=0)
+    calibration, verdict = await _verdict_after_guidance(ctx, run, [dropped], [survivor], 0)
+
+    assert verdict == (False, "", "")
+    if governed:
+        assert calibration.confidence == 0.0
+        assert calibration.explanation == "only governed definitions survived"
+    else:
+        assert calibration.confidence > 0.0
+        assert "top_similarity=0.75" in calibration.explanation
+
+
+async def test_a_support_recount_that_fails_after_guidance_dropped_a_hit_is_named(monkeypatch):
+    """Guidance dropped a hit, so the support of the rest is counted again; a count that
+    cannot be read calibrates on none and the answer names it."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search import verdict
+    from server.observability import degradations
+
+    async def down(input, hits):
+        raise TimeoutError("support read timed out")
+
+    counted = []
+
+    def calibrate(ctx, run, retained, support):
+        counted.append(support)
+        return "calibration", (False, "", "")
+
+    monkeypatch.setattr(verdict, "_evidence_support_count", down)
+    monkeypatch.setattr(verdict, "_calibrate_final_hits", calibrate)
+    dropped, kept = (
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=key,
+            distance=0.1,
+            similarity=0.9,
+        )
+        for key in ("dropped", "kept")
+    )
+    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[])
+    degradations.begin()
+    await verdict._verdict_after_guidance(ctx, SimpleNamespace(), [dropped, kept], [kept], 3)
+    assert counted == [0]
+    assert degradations.current() == ["memory.search: evidence_support_unread (TimeoutError)"]
 
 
 async def test_weak_top_hit_makes_no_hyde_call(search_env) -> None:
@@ -1240,6 +1403,71 @@ async def test_a_parked_page_keeps_the_rankings_notes_not_the_served_blocks(
     assert out.next_page and parked["hits"]
     assert parked["degraded"] == ["memory.search: lexical_leg_dropped (DatabaseError)"]
     assert "memory.search: tags_unread (TimeoutError)" in degradations.current()
+
+
+def _park_with_head_reads(
+    search_env: Any, monkeypatch: pytest.MonkeyPatch, failing_read: int
+) -> dict[str, Any]:
+    """Three versioned hits of one writer, a page store that keeps what was parked, and
+    head reads of which the `failing_read`-th fails: the first is the served page's, the
+    second the parked tail's."""
+    import json
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    parked: dict[str, Any] = {}
+    reads: list[int] = []
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        reads.append(len(keys))
+        if len(reads) == failing_read:
+            raise ConnectionError("x")
+        return {key: {"version": 42, "status": "active"} for key in keys}
+
+    async def store_page(ch: Any, **kw: Any) -> str:
+        parked.update(json.loads(kw["content"]))
+        return "page/abc"
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(search_pages, "store_page", store_page)
+    search_env.hits = [
+        replace(_svc_hit(k, sim=s), identity=("a", "-", "-"), version=42)
+        for k, s in (("a", 0.9), ("b", 0.8), ("c", 0.7))
+    ]
+    return parked
+
+
+async def test_a_parked_page_leaves_out_the_served_pages_guidance_notes(
+    search_env, monkeypatch
+) -> None:
+    """Guidance is read for each page when it is served: a head read that failed for the
+    first page is named there and not parked, so a later page names only its own."""
+    from server.observability import degradations
+
+    parked = _park_with_head_reads(search_env, monkeypatch, failing_read=1)
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    assert "degraded" not in parked
+    assert "memory.search: guidance_heads_unread (ConnectionError)" in degradations.current()
+
+
+async def test_a_failed_head_read_for_the_parked_tail_is_named_by_its_pages(
+    search_env, monkeypatch
+) -> None:
+    """The tail is parked without the head each hit was served on, so a later page may
+    drop a hit or serve it with less guidance: the note is parked with the tail, and
+    the first page, which the read does not change, does not name it."""
+    from server.observability import degradations
+
+    parked = _park_with_head_reads(search_env, monkeypatch, failing_read=2)
+    degradations.begin()
+    out = await _run(search_env, top_k=1, paging=True)
+    assert out.next_page and parked["hits"]
+    note = "memory.search: guidance_heads_unread (ConnectionError)"
+    assert parked["degraded"] == [note]
+    assert note not in degradations.current() and note not in out.degraded
 
 
 async def test_a_parked_page_keeps_the_term_legs_note(search_env, monkeypatch) -> None:

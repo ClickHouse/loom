@@ -4044,7 +4044,8 @@
                 "item_json",
                 "include",
                 "credential_file",
-                "dry_run"
+                "dry_run",
+                "no_mining"
                ]
               }
              ],
@@ -4230,6 +4231,21 @@
                "required": false,
                "help": "Probe and store nothing",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "no_mining",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
               }
              ]
             },
@@ -4264,11 +4280,21 @@
                 "item_json",
                 "include",
                 "remove_link",
-                "remove_item_json"
+                "remove_item_json",
+                "mining",
+                "mining"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "mining",
+                "mining"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -4434,6 +4460,36 @@
                "type": null,
                "required": false,
                "help": "An item to remove as JSON, such as {\"type\": \"folder\", \"id\": \"...\"}; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
                "metavar": null
               }
              ]
@@ -6494,7 +6550,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
              "metavar": "update"
             },
             {

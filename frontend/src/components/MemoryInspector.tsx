@@ -54,7 +54,7 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, useStore } from "../lib/state";
-import { openerUsable } from "../lib/place";
+import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
@@ -155,6 +155,7 @@ function SectionEmpty({ children }: { children: React.ReactNode }) {
 
 interface InspectorProps {
   identity: Identity;
+  verifyWriter?: boolean;
   memoryKey: string;
   onClose: () => void;
   onChanged: () => void;
@@ -196,6 +197,7 @@ function parsesAsJson(text: string) {
 
 export function MemoryInspector({
   identity,
+  verifyWriter,
   memoryKey,
   onClose,
   onChanged,
@@ -272,23 +274,51 @@ export function MemoryInspector({
   // first render — before Radix moves focus in — and refocused on close. A
   // Radix modal Dialog otherwise restores to its Trigger, which this
   // drawer has none of, so focus would fall to <body>.
-  const [opener] = useState<HTMLElement | null>(() => {
-    if (typeof document === "undefined") return null;
-    const el = document.activeElement;
-    return el instanceof HTMLElement ? el : null;
+  const [{ opener, focusKey }] = useState(() => {
+    const el = typeof document === "undefined" ? null : document.activeElement;
+    return {
+      opener: el instanceof HTMLElement ? el : null,
+      focusKey: el?.closest("[data-focus-key]")?.getAttribute("data-focus-key"),
+    };
   });
   const [openedAt] = useState(() => useStore.getState().navSeq);
   // Set by "Ask about this", which closes the drawer for the assistant panel's field.
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
-  const openMemory = onInspectMemory ?? inspect;
+  const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
   // A rename's destination is this row moved: it opens under the writer identity this one
   // was read as. A redirect's target may be another writer's (a deduplicated row's
   // canonical), as may related rows, mentions and provenance links: those open as before.
   const followMoved =
     onInspectMemory ??
     ((key: string) =>
-      inspect(key, { agent: identity.agent, userId: identity.user_id, sessionId: identity.session_id }));
+      inspect(key, {
+        agent: identity.agent,
+        userId: identity.user_id,
+        sessionId: identity.session_id,
+        namespace: identity.namespace,
+        exact: verifyWriter,
+      }));
+  const readMemory = useCallback(async (): Promise<MemoryDetail> => {
+    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+    // A key lookup can fall back to a namesake if the selected writer's row disappeared.
+    if (
+      verifyWriter &&
+      row.found &&
+      (row.agent !== identity.agent || row.user_id !== identity.user_id || row.session_id !== identity.session_id)
+    ) {
+      return {
+        found: false,
+        value: null,
+        memory_type: null,
+        confidence: null,
+        version: null,
+        pinned: false,
+        created_at: null,
+      };
+    }
+    return row;
+  }, [identity, memoryKey, verifyWriter]);
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
@@ -383,7 +413,7 @@ export function MemoryInspector({
     // A read for a key the drawer has moved off must not land: its value under the new
     // key would be what Edit, Pin and Verify then write back.
     let live = true;
-    getMemory(identity, memoryKey, { include_recall_breakdown: true })
+    readMemory()
       .then((res) => {
         if (!live) return;
         detailOf.current = inspection.current;
@@ -404,7 +434,7 @@ export function MemoryInspector({
       inspection.current += 1;
       shown.current = null;
     };
-  }, [identity, memoryKey]);
+  }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
   useEffect(() => {
@@ -490,6 +520,10 @@ export function MemoryInspector({
   // known to allow conflicts.list: an unknown role sends nothing and the badge is simply
   // absent.
   const whoami = useStore((s) => s.whoami);
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  // A memory read in another namespace than the page's (a search hit's): every page shows
+  // the page's, so what would leave the drawer for one says where the memory was read.
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -741,7 +775,7 @@ export function MemoryInspector({
     onChanged();
     if (!showing()) return null;
     try {
-      const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+      const row = await readMemory();
       if (!showing()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
@@ -978,7 +1012,7 @@ export function MemoryInspector({
         // restore, so read it again.
         if (r.restored && showing()) {
           const now = inspection.current;
-          getMemory(identity, memoryKey, { include_recall_breakdown: true })
+          readMemory()
             .then((fresh) => {
               if (inspection.current === now) setDetail(fresh);
             })
@@ -991,7 +1025,7 @@ export function MemoryInspector({
       // Nothing to restore means the row changed since it was read: show it as it is now.
       toast(r.restored ? "Restored" : "Nothing to restore", r.restored ? "ok" : "info");
       try {
-        const fresh = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+        const fresh = await readMemory();
         if (!stale()) setDetail(fresh);
       } catch (e) {
         if (!stale()) toastError("Reload failed", e, { read: true });
@@ -1122,7 +1156,10 @@ export function MemoryInspector({
             e.preventDefault();
             // A navigation since the drawer opened (a tag, a graph link) moved the focus to
             // its page; an opener in an assistant panel that closed is hidden.
-            if (!leaving.current && useStore.getState().navSeq === openedAt && openerUsable(opener)) opener?.focus();
+            if (leaving.current || useStore.getState().navSeq !== openedAt) return;
+            // Refreshed lists can replace the opener while the drawer is open.
+            const target = opener?.isConnected ? opener : focusKey ? keyedTarget(focusKey) : null;
+            if (openerUsable(target)) target?.focus();
           }}
           onEscapeKeyDown={onEscapeKeyDown}
           onPointerDownOutside={onPointerDownOutside}
@@ -1306,12 +1343,18 @@ export function MemoryInspector({
                     Tags
                   </Title>
                   <div className="flex flex-wrap gap-1.5 items-center">
+                    {/* The Memories list shows the page's namespace: a tag of a memory read in
+                        another is named, and filters nothing. */}
                     {(detail.tags || []).map((t) => (
                       <Chip
                         key={t}
                         label={t}
-                        tip={`Show all memories tagged ${t}`}
-                        onClick={() => searchByTag(t)}
+                        tip={
+                          elsewhere
+                            ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${t}`
+                            : `Show all memories tagged ${t}`
+                        }
+                        onClick={elsewhere ? undefined : () => searchByTag(t)}
                         onRemove={setReason ? undefined : () => onRemoveTag(t)}
                       />
                     ))}
@@ -1666,7 +1709,13 @@ export function MemoryInspector({
                   chip: `key ${memoryKey}`,
                   line: memoryLine(memoryKey, detail.agent, identity),
                 }}
-                reason={formOpen ? "Save or cancel the edit first." : null}
+                reason={
+                  formOpen
+                    ? "Save or cancel the edit first."
+                    : elsewhere
+                      ? "Ask AI reads the page's namespace, not this memory's."
+                      : null
+                }
                 leave={() => {
                   leaving.current = true;
                   onClose();
@@ -1784,14 +1833,14 @@ export function MemoryInspector({
             actions={
               sourceThread && (
                 <Link
-                  href={navigationHref("sessions", { thread: sourceThread.thread_id })}
+                  href={navigationHref("sessions", { thread: sourceThread.thread_id }, sourceThread.namespace)}
                   size="sm"
                   onClick={(e: React.MouseEvent) => {
                     if (isModifiedClick(e)) return;
                     e.preventDefault();
-                    const { thread_id } = sourceThread;
+                    const { thread_id, namespace } = sourceThread;
                     setSourceThread(null);
-                    openConversationThread(thread_id);
+                    openConversationThread(thread_id, namespace);
                   }}
                 >
                   Open in Conversations
@@ -2568,6 +2617,11 @@ function EntityChip({
     setOpen(false);
     go();
   };
+  // An entity of a memory read in another namespace than the page's: the anchor names that
+  // namespace, so a new tab walks its graph, and the popover offers no walk in this tab,
+  // whose Graph shows the page's.
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   return (
     <AnchoredPopover
       open={open}
@@ -2575,7 +2629,7 @@ function EntityChip({
       anchor={
         <a
           ref={chipRef}
-          href={graphSeedHref(entity)}
+          href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
           aria-label={`Entity ${entity}`}
           aria-haspopup="dialog"
@@ -2611,7 +2665,7 @@ function EntityChip({
           identity={identity}
           readMentions={readMentions}
           onInspect={(key) => leave(() => onInspect(key))}
-          onWalk={() => leave(() => onWalk(entity))}
+          onWalk={elsewhere ? undefined : () => leave(() => onWalk(entity))}
         />
       )}
     </AnchoredPopover>
@@ -2632,7 +2686,8 @@ function EntitySummary({
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
-  onWalk: () => void;
+  /** Absent for an entity read in another namespace than the page's: no walk is offered. */
+  onWalk?: () => void;
 }) {
   const [mentions, setMentions] = useState<{ keys: string[]; capped: boolean } | null | { failed: string }>(null);
   const [neighbours, setNeighbours] = useState<string[] | null | { failed: string }>(null);
@@ -2737,18 +2792,22 @@ function EntitySummary({
         )}
       </section>
       <div className="border-t border-border pt-2">
-        <Link
-          href={graphSeedHref(entity)}
-          size="sm"
-          onClick={(e: React.MouseEvent) => {
-            if (isModifiedClick(e)) return;
-            e.preventDefault();
-            onWalk();
-          }}
-        >
-          Open in Graph
-          <Icon name="arrow-right" size="sm" aria-hidden="true" />
-        </Link>
+        {onWalk ? (
+          <Link
+            href={graphSeedHref(entity)}
+            size="sm"
+            onClick={(e: React.MouseEvent) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              onWalk();
+            }}
+          >
+            Open in Graph
+            <Icon name="arrow-right" size="sm" aria-hidden="true" />
+          </Link>
+        ) : (
+          <p className="text-xs text-text-muted">{`Read in ${identity.namespace}: switch to it to walk its graph.`}</p>
+        )}
       </div>
     </div>
   );
