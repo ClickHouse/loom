@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -187,7 +188,8 @@ func TestCustomTransportTimeoutCancelsSentRequest(t *testing.T) {
 	p.MaxAttempts, p.RateLimitMaxWait = 1, 0
 	client := New(Config{HTTPClient: &http.Client{Transport: base, Timeout: 5 * time.Millisecond}, Retry: p})
 	_, err := client.Get(context.Background(), "k")
-	if err == nil || base.cancels.Load() != 1 {
+	var timeout net.Error
+	if !errors.As(err, &timeout) || !timeout.Timeout() || base.cancels.Load() != 1 {
 		t.Fatalf("timeout failed to cancel actual request: %v cancels=%d", err, base.cancels.Load())
 	}
 }

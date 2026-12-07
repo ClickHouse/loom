@@ -232,8 +232,8 @@ func (c *zeroWriteConn) Write(p []byte) (int, error) {
 }
 
 func TestAppendRecoversZeroWriteReusedConnection(t *testing.T) {
-	for _, sdk := range []bool{false, true} {
-		t.Run(map[bool]string{false: "standard", true: "sdk"}[sdk], func(t *testing.T) {
+	for _, mode := range []string{"standard", "sdk", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
 			var dials, received atomic.Int32
 			var first *zeroWriteConn
 			var peers sync.WaitGroup
@@ -267,12 +267,15 @@ func TestAppendRecoversZeroWriteReusedConnection(t *testing.T) {
 			}}
 			defer func() { tr.CloseIdleConnections(); peers.Wait() }()
 			h := &http.Client{Transport: tr}
+			if mode == "legacy" {
+				h.Transport = &legacyStandardTransport{tr}
+			}
 			p := fastRetry()
 			p.MaxAttempts = 1
 			p.RetryTimeouts = RetryTimeoutNever
 			c := New(Config{BaseURL: "http://fixture", HTTPClient: h, Retry: p})
 			send := func() error {
-				if sdk {
+				if mode != "standard" {
 					_, err := c.WorkingMemory.Append(context.Background(), "once")
 					return err
 				}

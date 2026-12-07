@@ -102,15 +102,7 @@ func New(cfg Config) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	// Legacy custom cancellation can depend on the exact request pointer.
-	// The standard transport instead cancels through the cloned context.
-	_, standard := transport.(*http.Transport)
-	_, legacy := transport.(interface{ CancelRequest(*http.Request) })
-	if legacy && !standard {
-		client.Transport = transport
-	} else {
-		client.Transport = singleAttemptTransport{transport}
-	}
+	client.Transport = singleAttemptTransport{transport}
 	retry := DefaultRetryPolicy()
 	if cfg.Retry != nil {
 		retry = cfg.Retry.clone()
@@ -349,6 +341,12 @@ func (b attemptBody) Read(p []byte) (int, error) {
 func (b attemptBody) Close() error { return b.body.Close() }
 
 func (t singleAttemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 	// Keep net/http's recovery before body reads, but let the SDK decide any
 	// resend after consumption. The original factory still serves redirects.
 	attempt := req.Clone(req.Context())
@@ -370,5 +368,51 @@ func (t singleAttemptTransport) RoundTrip(req *http.Request) (*http.Response, er
 			}
 		}
 	}
-	return t.base.RoundTrip(attempt)
+	var stop func()
+	if legacy, ok := t.base.(interface{ CancelRequest(*http.Request) }); ok {
+		if _, standard := t.base.(*http.Transport); !standard {
+			// Legacy cancellation identifies the request sent to the base.
+			detach := context.AfterFunc(attempt.Context(), func() {
+				legacy.CancelRequest(attempt)
+			})
+			// Cancellation may itself close the body, so cleanup cannot join it.
+			stop = func() { detach() }
+		}
+	}
+	resp, err := t.base.RoundTrip(attempt)
+	if stop == nil {
+		return resp, err
+	}
+	if err != nil || resp == nil || resp.Body == nil || resp.Body == http.NoBody {
+		stop()
+		if err != nil && attempt.Context().Err() != nil {
+			err = attempt.Context().Err()
+		}
+		return resp, err
+	}
+	response := *resp
+	response.Body = cancelForwardingBody{ReadCloser: resp.Body, ctx: attempt.Context(), stop: stop}
+	return &response, nil
+}
+
+type cancelForwardingBody struct {
+	io.ReadCloser
+	ctx  context.Context
+	stop func()
+}
+
+func (b cancelForwardingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.stop()
+		if err != io.EOF && b.ctx.Err() != nil {
+			err = b.ctx.Err()
+		}
+	}
+	return n, err
+}
+
+func (b cancelForwardingBody) Close() error {
+	b.stop()
+	return b.ReadCloser.Close()
 }
