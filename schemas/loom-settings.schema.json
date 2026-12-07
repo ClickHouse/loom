@@ -1173,7 +1173,7 @@
         "code_extractor_rechunk_concurrency": {
           "default": 4,
           "type": "integer",
-          "description": "Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse reads and writes, so raising this shortens a heal roughly in proportion, at that much more concurrent load on the cluster."
+          "description": "Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster."
         },
         "code_extractor_rechunk_enabled": {
           "default": true,

@@ -196,6 +196,9 @@ class _State:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.head if key == "git_head" else ""
 
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}  # no file held: each reads by its path
+
 
 def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, monkeypatch) -> None:
     asked: list[list[str]] = []
@@ -222,6 +225,31 @@ def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, mon
     }
     # without `at_commit` the block is off the wire
     assert "at_commit" not in CodeSymbolOutput(definitions=[]).model_dump()
+
+
+def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
+    """A merged pull request's diff, with its merge base as `at_commit`: the old-side names
+    are read at the head and answered under the diff's own names."""
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    diff = (
+        "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
+        "--- a/steady.cc\n+++ b/steady.cc\n@@ -1 +1 @@\n-s\n+S\n"
+    )
+    query = CodeEditContextInput(org="o", namespace="n", diff=diff, at_commit=mirror["old"])
+    out = asyncio.run(handler.handle_code_edit_context(query))
+    assert asked == [["app/jobs.cc:5", "steady.cc:1"]]
+    assert [t.name for t in out.edit_targets] == ["app/jobs.cc:3", "steady.cc:1"]
+    assert out.at_commit["names"] == [
+        {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
+    ]
 
 
 def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:

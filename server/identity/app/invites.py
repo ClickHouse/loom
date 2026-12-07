@@ -73,7 +73,7 @@ from server.identity.app import invite_mail
 from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
-from server.identity.domain.join_policy import code_role_ceiling_violation, role_word
+from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_violation, role_word
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -261,7 +261,7 @@ def _opens(namespace: str, kind: str | None) -> str:
     name = quote(namespace, safe="")
     if is_collection(namespace):
         return f"/library?collection={name}"
-    if kind == "code":
+    if kind == CODE_KIND:
         return f"/repositories?repo={name}"
     if kind in ("tracker", "qa"):  # a tracker row can carry either, as the dashboard reads
         return f"/graph?mode=patterns&namespace={name}"

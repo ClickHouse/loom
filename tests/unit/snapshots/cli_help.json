@@ -576,8 +576,8 @@
   "options: -h, --help show this help message and exit --namespace NAMESPACE the tracker namespace --org ORG the org of the tracker namespace (default: LOOM_TRACKER_ORG) --kind KIND issue or pr (default: both) --apply clear the cursors (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom tracker-feed": [
-  "usage: loom tracker-feed [-h] {init,configure,sync} ...",
-  "positional arguments: {init,configure,sync} init Initialize the team's tracker record database configure Enable one allowlisted repository for a source, with a sealed provider token or an application key sync Import issues, pull requests and comments from an allowlisted repository into the tracker record",
+  "usage: loom tracker-feed [-h] {init,configure,sync,documents} ...",
+  "positional arguments: {init,configure,sync,documents} init Initialize the team's tracker record database configure Enable one allowlisted repository for a source, with a sealed provider token or an application key sync Import issues, pull requests and comments from an allowlisted repository into the tracker record documents Show the issue documents of the feed; --rebuild composes them again from the stored rows.",
   "options: -h, --help show this help message and exit"
  ],
  "loom tracker-feed init": [
@@ -595,6 +595,10 @@
   "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM",
   "application key: Mint a short-lived installation token from an application key file at each run. Nothing about the application is stored.",
   "--app-id APP_ID The application's id or client id (or LOOM_TRACKER_FEED_APP_ID) --installation-id INSTALLATION_ID The id of the application's installation that holds the repository (or LOOM_TRACKER_FEED_INSTALLATION_ID) --app-key-file APP_KEY_FILE File that holds the application's private key, read at each run (or LOOM_TRACKER_FEED_APP_KEY_FILE)"
+ ],
+ "loom tracker-feed documents": [
+  "usage: loom tracker-feed documents [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE [--repo REPO] [--rebuild]",
+  "options: -h, --help show this help message and exit --org ORG Loom organization of the tracker record; must match LOOM_TRACKER_ORG --writer-user WRITER_USER ClickHouse user that writes the record --writer-password-env WRITER_PASSWORD_ENV Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD) --source SOURCE Name of the tracker source --repo REPO One repository in the source's allowlist; without it, every configured repository of the source --rebuild Compose every document again from the stored rows, 500 issues at a time; a cut run resumes from its cursor"
  ],
  "loom namespaces-adopt": [
   "usage: loom namespaces-adopt [-h] --org ORG --owner OWNER [--prefix PREFIX] [--namespace NAMESPACE] [--kind {bench,memory}] [--apply | --dry-run] [--show SHOW]",

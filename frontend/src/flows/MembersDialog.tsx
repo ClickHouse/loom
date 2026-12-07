@@ -557,7 +557,7 @@ export function MembersDialog({
                     tabIndex={-1}
                     className="flex items-center gap-3 rounded-lg border border-info/40 bg-info/10 p-2.5"
                   >
-                    <RoleIcon role={r.requested_role} />
+                    <RoleIcon role={r.requested_role} word={roleWord(r.requested_role)} />
                     <div className="min-w-0 flex-1">
                       <SubjectName r={r} me={me} org={org} />
                       <div className="text-xs text-text-muted">
@@ -659,7 +659,7 @@ export function MembersDialog({
                   tabIndex={-1}
                   className="flex items-center gap-3 rounded-lg p-2.5 hover:bg-surface-2"
                 >
-                  <RoleIcon role={r.role} />
+                  <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
                     <div className="text-xs text-text-muted">
@@ -692,7 +692,7 @@ export function MembersDialog({
                     </>
                   ) : (
                     <>
-                      <span className="px-2 text-xs capitalize text-text-muted">{r.role}</span>
+                      <span className="px-2 text-xs capitalize text-text-muted">{roleWord(r.role)}</span>
                       {manageReason && !namesMe(r, me) && (
                         <Unavailable reason={manageReason}>
                           <ClickIconButton
@@ -847,7 +847,8 @@ function InheritedSection({ access, me, org }: { access: InheritedAccess; me: re
                 tabIndex={-1}
                 className="flex items-center gap-3 rounded-lg p-2.5"
               >
-                <RoleIcon role={r.role} />
+                {/* A parent is a collection, whose roles are named as they are. */}
+                <RoleIcon role={r.role} word={r.role} />
                 <div className="min-w-0 flex-1">
                   <SubjectName r={r} me={me} org={org} />
                 </div>
@@ -865,8 +866,10 @@ function InheritedSection({ access, me, org }: { access: InheritedAccess; me: re
   );
 }
 
-function RoleIcon({ role }: { role: GrantRole }) {
-  if (role === "admin") return <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-label="Admin" />;
-  if (role === "writer") return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label="Writer" />;
-  return <Icon name="eye" size="xs" color="var(--color-text-muted)" aria-label="Viewer" />;
+/** `role`'s icon, labelled `word`: the role as the namespace names it. */
+function RoleIcon({ role, word }: { role: GrantRole; word: string }) {
+  const label = word.charAt(0).toUpperCase() + word.slice(1);
+  if (role === "admin") return <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-label={label} />;
+  if (role === "writer") return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={label} />;
+  return <Icon name="eye" size="xs" color="var(--color-text-muted)" aria-label={label} />;
 }
