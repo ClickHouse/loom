@@ -47,14 +47,14 @@ async def test_go_retries_against_loom(control_plane_url, mint_test_token, ch_cl
             "LOOM_GO_RATE_LIMIT_TOKEN": rate_token,
         }
         log = tmp_path / "go-retries.log"
-        # Compile the scenario as a consumer importing only the public SDK.
-        (tmp_path / "go.mod").write_text(
-            "module example.test/loom-retry-consumer\n\ngo 1.22\n\n"
-            "require github.com/ClickHouse/loom/sdk/go v0.0.0\n\n"
-            f"replace github.com/ClickHouse/loom/sdk/go => {json.dumps(str(ROOT / 'sdk/go'))}\n"
-        )
-        shutil.copyfile(ROOT / "sdk/go/live_retry_test.go", tmp_path / "retry_test.go")
         try:
+            # Compile the scenario as a consumer importing only the public SDK.
+            (tmp_path / "go.mod").write_text(
+                "module example.test/loom-retry-consumer\n\ngo 1.22\n\n"
+                "require github.com/ClickHouse/loom/sdk/go v0.0.0\n\n"
+                f"replace github.com/ClickHouse/loom/sdk/go => {json.dumps(str(ROOT / 'sdk/go'))}\n"
+            )
+            shutil.copyfile(ROOT / "sdk/go/live_retry_test.go", tmp_path / "retry_test.go")
             with log.open("wb") as output:
                 process = await asyncio.create_subprocess_exec(
                     go,

@@ -15,6 +15,37 @@ import pytest
 from tests.integration import test_sdk_go_retries as runner
 
 
+@pytest.mark.parametrize("setup_step", ["module", "tests"])
+@pytest.mark.asyncio
+async def test_go_runner_clears_override_after_setup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setup_step: str
+) -> None:
+    client = AsyncMock()
+    client.post.return_value.raise_for_status = Mock()
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    monkeypatch.setattr(runner.httpx, "AsyncClient", lambda **_: context)
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "fake-go")
+    failure = Mock(side_effect=OSError("consumer setup failed"))
+    if setup_step == "module":
+        monkeypatch.setattr(Path, "write_text", failure)
+    else:
+        monkeypatch.setattr(runner.shutil, "copyfile", failure)
+    spawn = AsyncMock()
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(OSError, match="consumer setup failed"):
+        await runner.test_go_retries_against_loom(
+            "http://unused", lambda **_: "token", SimpleNamespace(), tmp_path
+        )
+    spawn.assert_not_awaited()
+    assert client.post.await_count == 2
+    installed, cleared = client.post.await_args_list
+    limit = {key: installed.kwargs["json"][key] for key in ("org", "op_class")}
+    assert installed.kwargs["json"] == {**limit, "capacity": 1, "rate": 0}
+    assert cleared.args == ("/v1/admin/ratelimit.set",)
+    assert cleared.kwargs["json"] == {**limit, "clear": True}
+
+
 @pytest.mark.parametrize("outcome", ["timeout", "cancel", "exited-parent", "failure", "complete"])
 @pytest.mark.asyncio
 async def test_go_runner_reaps_descendants(
