@@ -2,8 +2,9 @@
 
 In the code flow a provider may serve `email_verified` and `groups` only at UserInfo
 (OpenID Connect Core 5.4). Loom reads it only when the verified ID token lacks one of
-them, takes the reply only for the ID token's `sub`, and fills only what the ID token
-lacks. Sign-in and the platform-admin refresh check both read it, with the access token
+them and names a subject, and takes the reply only for that `sub`: UserInfo's `email`
+and `email_verified` together where the ID token has no `email_verified`, and `groups`
+where it has none. Sign-in and the platform-admin refresh check both read it, with the access token
 issued beside the ID token.
 """
 
@@ -128,6 +129,7 @@ async def test_a_userinfo_outage_raises_provider_away(monkeypatch, respond) -> N
     [
         ({**_THIN, "email_verified": True, "groups": ["admins"]}, "admins"),
         ({**_THIN, "email_verified": True}, ""),  # groups are not asked for
+        ({"email": "ada@example.com"}, "admins"),  # no subject to bind a reply to
     ],
 )
 async def test_nothing_is_read_when_nothing_is_missing(
@@ -175,6 +177,12 @@ async def test_userinfo_verifies_only_the_address_it_names(monkeypatch) -> None:
     _userinfo(monkeypatch, _answer(sub="u1", email="ada@new.example.com", email_verified=True))
     claims = await oidc.with_userinfo(dict(_THIN), "at-1")
     assert oidc.verified_email(claims) == "ada@new.example.com"
+
+
+async def test_an_address_without_a_flag_verifies_nothing(monkeypatch) -> None:
+    _userinfo(monkeypatch, _answer(sub="u1", email="ada@example.com"))
+    claims = await oidc.with_userinfo(dict(_THIN), "at-1")
+    assert oidc.verified_email(claims) == ""
 
 
 async def test_a_flag_without_an_address_verifies_nothing(monkeypatch) -> None:

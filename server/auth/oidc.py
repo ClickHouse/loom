@@ -321,15 +321,20 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
     lack `email_verified`, or `groups` while `LOOM_OIDC_PLATFORM_ADMIN_GROUP` is set: in the
     code flow a provider may serve the scope claims only there (OpenID Connect Core 5.4), as
     Okta does with `email_verified`. The reply counts only for the ID token's `sub`
-    (5.3.2) and fills only what the ID token lacks. It gives `email` and `email_verified`
-    together, so its verification applies only to the address it names, and never
-    overrides an ID token's own `email_verified` or `groups`. No endpoint, a refused read
-    or a reply that is not the subject's claims leaves `claims` as they are, logged; an
-    unreachable endpoint, a 5xx or a 429 raises one of PROVIDER_AWAY."""
+    (5.3.2). Where the ID token has no `email_verified`, UserInfo's `email` and
+    `email_verified` replace the ID token's address together, so its verification applies
+    only to the address it names; `groups` is filled only where the ID token has none. An
+    ID token's own `email_verified` or `groups` is never overridden. No subject, no
+    endpoint, a refused read or a reply that is not the subject's claims leaves `claims`
+    as they are, logged; an unreachable endpoint, a 5xx or a 429 raises one of
+    PROVIDER_AWAY."""
     wanted = "email_verified" not in claims or (
         bool(settings.oidc_platform_admin_group) and "groups" not in claims
     )
     if not wanted:
+        return claims
+    if not claims.get("sub"):  # nothing to bind a reply to: the token is not sent
+        log.warning("oidc: the ID token names no subject; its claims stand")
         return claims
     endpoint = (await _discover()).get("userinfo_endpoint")
     if not endpoint:
@@ -348,7 +353,7 @@ async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, 
     except ValueError:  # a signed (JWT) reply or a proxy's page
         log.warning("oidc: UserInfo's reply is not JSON; the ID token's claims stand")
         return claims
-    if not isinstance(info, dict) or not claims.get("sub") or info.get("sub") != claims["sub"]:
+    if not isinstance(info, dict) or info.get("sub") != claims["sub"]:
         log.warning("oidc: UserInfo's reply is not the ID token subject's; its claims stand")
         return claims
     merged = dict(claims)
