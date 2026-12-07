@@ -527,9 +527,9 @@ test("the stored claim and the prompt's line, byte for byte", () => {
     `${lead}8000 cases and takes about 140 s. A run filtered with -k takes about 2 s.${check}${byDefault}`,
   );
   assert.equal(renderCost(whole), line(140, byDefault));
-  // The timeout is one and a half times the run, up to a multiple of ten seconds. It
-  // is named where it is over the default, against the longest a call can ask for
-  // where it is over that too.
+  // The timeout is one and a half times the run, rounded up to a multiple of ten
+  // seconds. It is named where it is over the default, against the longest a call
+  // can ask for where it is over that too.
   const longest = needs(610000, "the longest a call can ask for, 600000 ms");
   assert.equal(renderCost({ ...whole, seconds: 80 }), line(80, ""));
   assert.equal(renderCost({ ...whole, seconds: 81 }), line(81, needs(130000, "the default 120000 ms")));
