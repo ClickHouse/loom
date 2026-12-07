@@ -2726,7 +2726,7 @@ async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstor
 
 
 def test_a_line_no_later_hunk_changed_moves_as_lines_since_places_it() -> None:
-    """The index `placed_old_side` places lines with (`_Since`) moves each line no hunk
+    """`_Since`, the index `placed_old_side` places lines with, moves each line no hunk
     changed by the same lines as `lines_since.placed`, around insertions, removals and
     rewrites."""
     from server.code.app.index.review_brief import _Since

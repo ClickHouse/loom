@@ -789,7 +789,7 @@ NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
 # differ between the commit the diff's old side is and the one the index rows are at, and
-# whose lines are not placed there (`placed_old_side`) (`drifted:<n>`), changed source
+# whose lines `placed_old_side` does not place there (`drifted:<n>`), changed source
 # files the index holds no row of (`ungraphed:<n>`), and changed files whose row records
 # an index error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
@@ -1288,9 +1288,9 @@ class BriefInputs:
     open: bool = False
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
-    # commit the diff's old side is and the one the index rows are at, those `build_brief`
-    # places (`hunks_since_merge`) aside, and the read of them that raised
-    # (`failure_cause`)
+    # commit the diff's old side is and the one the index rows are at, including those
+    # `build_brief` may place (`hunks_since_merge`), and the read that raised (`git_diff`
+    # or `git_diff_since`, `failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
     # The files of `drifted` whose `-U0` hunks between those two commits were read:
