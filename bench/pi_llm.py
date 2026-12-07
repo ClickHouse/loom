@@ -450,9 +450,13 @@ async def run_episode(
     """Write one episode and ask its questions of `kinds`, each `repeats` times
     on the one ingest: one row per question, each with the episode's answered
     writes. `llm_cache=False` sends `llm_cache: false` on the writes; an ask
-    keeps its own rule."""
+    keeps its own rule. An episode with no question at its depth sends
+    nothing: its writes would be on no row, and their completions would fill
+    the server's cache uncounted."""
     entity = entity_of(ep)
     asked = questions(ep, depth, kinds, base_day)
+    if not asked:
+        return []
     # n updates to the same entity attribute, oldest -> newest.
     writes = [
         (f"ep{ep}-s{k}", *update_text(entity, k, _val(ep, k), base_day)) for k in range(depth)
@@ -650,6 +654,21 @@ def _share(part: int, whole: int) -> float | None:
     return 100 * part / whole if whole else None
 
 
+def _carried(replies: Iterable[dict[str, Any]], field: str) -> list[Any]:
+    """`field` of each reply that carried it. A reply without the field measured
+    nothing of it, so it is no 0 in a share or a count."""
+    return [r[field] for r in replies if r[field] is not None]
+
+
+def _share_where(
+    asks: Iterable[dict[str, Any]], field: str, holds: Callable[[Any], bool]
+) -> float | None:
+    """The share, in percent, of the asks whose reply carried `field` where
+    `holds` of its value; None when no reply carried it."""
+    values = _carried(asks, field)
+    return _share(sum(holds(v) for v in values), len(values))
+
+
 def treatment(
     episodes: int,
     depths: Iterable[int],
@@ -662,7 +681,8 @@ def treatment(
     bridge entity, read the raw source turns, or made a second synthesis read;
     the extraction completions replayed from the exact-prompt cache; and
     `drops`, what `server_drops` read. Every figure comes from a reply or the
-    health endpoint: the harness reads no table of the server."""
+    health endpoint: the harness reads no table of the server. A share or a
+    count is over the replies that carried its field, and None when none did."""
     asked_kinds = list(kinds)
     planned = sum(
         len(questions(ep, depth, asked_kinds)) for depth in depths for ep in range(episodes)
@@ -670,22 +690,21 @@ def treatment(
     asks = []
     for kind in (k for k in KINDS if k in asked_kinds):
         answered = [a for r in items if r["kind"] == kind for a in r["repeats"] if "error" not in a]
-        n = len(answered)
         asks.append(
             {
                 "kind": kind,
-                "asks": n,
-                "entity_followed_pct": _share(sum(bool(a["entity_followed"]) for a in answered), n),
-                "raw_depth_pct": _share(sum(a["depth"] == "raw" for a in answered), n),
-                "second_synthesis_pct": _share(
-                    sum((a["when_evidence_turns"] or 0) > 0 for a in answered), n
+                "asks": len(answered),
+                "entity_followed_pct": _share_where(answered, "entity_followed", bool),
+                "raw_depth_pct": _share_where(answered, "depth", lambda d: d == "raw"),
+                "second_synthesis_pct": _share_where(
+                    answered, "when_evidence_turns", lambda n: n > 0
                 ),
             }
         )
     # An episode's writes are on each of its rows: one list per namespace.
     writes = [w for ws in {r["namespace"]: r["writes"] for r in items}.values() for w in ws]
-    hits = sum(w["llm_cache_hits"] or 0 for w in writes)
-    misses = sum(w["llm_cache_misses"] or 0 for w in writes)
+    counted = [_carried(writes, f) for f in ("llm_cache_hits", "llm_cache_misses")]
+    hits, misses = (sum(counts) if counts else None for counts in counted)
     return {
         "rows": {
             "planned": planned,
@@ -697,7 +716,9 @@ def treatment(
             "writes": len(writes),
             "hits": hits,
             "misses": misses,
-            "replayed_pct": _share(hits, hits + misses),
+            "replayed_pct": (
+                None if hits is None or misses is None else _share(hits, hits + misses)
+            ),
         },
         "server_drops": drops,
     }

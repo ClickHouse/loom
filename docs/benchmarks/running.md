@@ -404,22 +404,24 @@ A question's line also carries `writes`, the answered writes of its episode, the
 each of the episode's lines: the `memory_key`, `version` and `memory_id` of each fact a
 write stored, and the reply's `llm_cache_hits`, `llm_cache_misses`, `tokens_in` and
 `tokens_out`. A hit is an extraction completion the server replayed from its exact-prompt
-cache, and a miss one the model made.
+cache, and a miss one the model made. An as-of question needs a middle update, so depth 1
+has none, and an episode with no question at its depth writes nothing.
 
 The header's `treatment` records what the run measured, from the replies and the health
 endpoint alone:
 
-| Key                | Holds                                                                                                                                                                                                                       |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt                                                                                                                                            |
-| `asks`             | per kind, the answered `asks` and the share of them, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0; a share is null for a kind with no answered ask             |
-| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits; null when the server reported no completion                                                   |
-| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart |
+| Key                | Holds                                                                                                                                                                                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rows`             | the questions `planned` and `answered`, and the `broken` ones counted by receipt                                                                                                                                                                                                           |
+| `asks`             | per kind, the answered `asks` and the share, in percent, with a non-empty `entity_followed`, with `depth` `raw` and with `when_evidence_turns` above 0. A share is over the asks whose reply carried its field, and null when none did                                                     |
+| `extraction_cache` | the answered `writes`, the `hits` and `misses` of their extraction completions, and `replayed_pct`, the share that were hits. A count is over the writes whose reply carried it, and null when none did; `replayed_pct` is null when a count is, or when the server reported no completion |
+| `server_drops`     | the `events` block of `GET /v1/health?include=events`, read when the run ends: the telemetry rows the answering process dropped. A request whose ledger row was dropped was served, and no other record tells the two apart                                                                |
 
-The counters are the totals of the process that answered, since it started: they bound the
-run's drops from above, and behind a load balancer they are one replica's. A server that
-does not answer that read leaves `server_drops` null and a warning on stderr; the verdict
-and the exit code do not change.
+The counters are the totals of the process that answered, since it started. On a server
+with one process they bound the run's drops from above; with several web workers or
+replicas they are the answering process's alone and bound nothing. A server that does not
+answer that read leaves `server_drops` null and a warning on stderr; the verdict and the
+exit code do not change.
 
 The run's namespaces are registered as bench, and the server caches extraction completions
 for that traffic class. An episode's first sessions hold the same text at every depth, so

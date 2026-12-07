@@ -1245,7 +1245,8 @@ def _deep_on_two_fact(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]
     # A server that follows the bridge on every two-fact ask, reads the raw turns
     # on three of them in four and makes a second synthesis read on the fourth.
     if not q.kind.endswith("_2hop"):
-        return {**_gold(q, ep, depth), "depth": "excerpt", "when_evidence_turns": 0}
+        read = {"entity_followed": [], "depth": "excerpt", "when_evidence_turns": 0}
+        return {**_gold(q, ep, depth), **read}
     return {
         **_gold(q, ep, depth),
         "entity_followed": [pi_llm.entity_of(ep)],
@@ -1289,6 +1290,29 @@ async def test_the_header_reports_the_treatment_shares_per_kind(tmp_path: Path) 
     ]
 
 
+def _depth_on_even_episodes(q: pi_llm.Question, ep: int, depth: int) -> dict[str, Any]:
+    # Half the replies carry `depth`, and no reply carries the other two fields.
+    return {**_gold(q, ep, depth), **({} if ep % 2 else {"depth": "raw"})}
+
+
+async def test_a_share_is_over_the_asks_whose_reply_carried_the_field(tmp_path: Path) -> None:
+    # A reply without a field measured nothing of it: counted as a 0, the header
+    # would read "no raw read" for a server that never said.
+    out = tmp_path / "pi_llm.jsonl"
+    flags = ["--kinds", "current", "--depths", "1,2", "--episodes", "20", "--out", str(out)]
+    await _finished(flags, _depth_on_even_episodes)
+    assert _header_of(out)["treatment"]["asks"] == [
+        {
+            "kind": "current",
+            "asks": 40,
+            "entity_followed_pct": None,
+            # Every one of the 20 asks that carried `depth` read the raw turns.
+            "raw_depth_pct": 100.0,
+            "second_synthesis_pct": None,
+        }
+    ]
+
+
 def _written(key: str, version: int) -> dict[str, Any]:
     """One entry of a write reply's `written`, with fields a row does not keep."""
     return {
@@ -1303,12 +1327,17 @@ def _written(key: str, version: int) -> dict[str, Any]:
 async def test_the_header_counts_cache_replays_from_the_write_replies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The extraction of a session a shallower depth already wrote is replayed
-    # from the exact-prompt cache: the bridge and update 0 at depth 2.
+    # The extraction of a session text the server has read before is replayed
+    # from the exact-prompt cache: the bridge and update 0 at depth 2, once
+    # depth 1 wrote them.
+    seen: set[str] = set()
+
     def reply(op: str, body: dict[str, Any]) -> httpx.Response | None:
         if op != "memory.set_from_messages":
             return None
-        replayed = "-d2-" in body["namespace"] and not body["session_id"].endswith("-s1")
+        text = body["messages"][0]["content"]
+        replayed = text in seen
+        seen.add(text)
         return httpx.Response(
             200,
             json={
@@ -1350,6 +1379,20 @@ async def test_the_header_counts_cache_replays_from_the_write_replies(
                 "tokens_in": 0 if replayed else 900,
                 "tokens_out": 0 if replayed else 40,
             }
+    # An as-of question starts at depth 2, so this run's depth 1 asks nothing:
+    # its episodes write nothing, and no completion enters the cache unrecorded.
+    seen.clear()
+    server = _serve(monkeypatch, reply)
+    assert await pi_llm.main([*flags, "--kinds", "asof"]) == 0
+    writes = [body for op, body in server.sent if op == "memory.set_from_messages"]
+    assert len(writes) == 4 and all("-d2-" in body["namespace"] for body in writes)
+    # Every write the run sent is one the header counts.
+    assert _header_of(out)["treatment"]["extraction_cache"] == {
+        "writes": 4,
+        "hits": 0,
+        "misses": 4,
+        "replayed_pct": 0.0,
+    }
 
 
 async def test_a_broken_episode_keeps_the_writes_that_were_answered(
@@ -1372,11 +1415,23 @@ async def test_a_broken_episode_keeps_the_writes_that_were_answered(
     assert [write["session_id"] for write in row["writes"]] == ["ep0-s0"]
     cache = _header_of(out)["treatment"]["extraction_cache"]
     assert cache == {"writes": 1, "hits": 0, "misses": 1, "replayed_pct": 0.0}
-    # A server that reports no count has no share to give.
+    # A server that reports no count has none to add up: null, not the 0 and 0
+    # of a run whose writes went around the cache.
     _serve(monkeypatch)
     assert await pi_llm.main(flags) == 0
     cache = _header_of(out)["treatment"]["extraction_cache"]
-    assert cache == {"writes": 2, "hits": 0, "misses": 0, "replayed_pct": None}
+    assert cache == {"writes": 2, "hits": None, "misses": None, "replayed_pct": None}
+
+    # The counts are over the writes whose reply carried them: here the second.
+    def counted_on_the_second(op: str, body: dict[str, Any]) -> httpx.Response | None:
+        if op != "memory.set_from_messages" or not body["session_id"].endswith("-s1"):
+            return None
+        return httpx.Response(200, json={"llm_cache_hits": 1, "llm_cache_misses": 0})
+
+    _serve(monkeypatch, counted_on_the_second)
+    assert await pi_llm.main(flags) == 0
+    cache = _header_of(out)["treatment"]["extraction_cache"]
+    assert cache == {"writes": 2, "hits": 1, "misses": 0, "replayed_pct": 100.0}
 
 
 _EVENTS = {
