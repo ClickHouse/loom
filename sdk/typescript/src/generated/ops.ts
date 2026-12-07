@@ -5426,8 +5426,10 @@ export interface KnowledgeSourceWorkerPutInput {
   source_link?: string;
   /** What the text is: text/plain or text/markdown. */
   mime_type: string;
-  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. */
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown. Not stored when before 1970 or from 2100 on. */
   modified_at?: string;
+  /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
+  tags?: string[];
   /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
   payload: string;
   /** How `payload` carries the text. */

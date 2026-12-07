@@ -5,12 +5,17 @@ input: a claim is a bearer secret for one turn, and a payload is a document's te
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
-from server.knowledge.domain.source_worker_observations import MAX_PAYLOAD_CHARS, MAX_TITLE_CHARS
+from server.knowledge.domain.source_worker_observations import (
+    MAX_PAYLOAD_CHARS,
+    MAX_TAG_CHARS,
+    MAX_TAGS,
+    MAX_TITLE_CHARS,
+)
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -257,7 +262,9 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     4,000,000 bytes); `over_cap` (a new document, and the source is at its
     `max_documents`); `over_budget` (the model gateway refused the embedding call for
     the namespace's identity). Only `stored` writes. 409 SOURCE_ADDRESS_TAKEN when a
-    document another writer made is at the copy's address."""
+    document another writer made is at the copy's address. The copy carries the three
+    tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
+    `source-id:<id>`) and after them the upload's `tags`."""
 
     model_config = _PRIVATE
 
@@ -301,7 +308,14 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         "",
         max_length=40,
         description="When the host last changed the document, ISO 8601 with an offset; "
-        "'' for unknown.",
+        "'' for unknown. Not stored when before 1970 or from 2100 on.",
+    )
+    tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
+        default_factory=list,
+        max_length=MAX_TAGS,
+        description=f"The reader's tags, at most {MAX_TAGS} of 1-{MAX_TAG_CHARS} characters "
+        "each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as "
+        "invalid input.",
     )
     payload: str = Field(
         ...,

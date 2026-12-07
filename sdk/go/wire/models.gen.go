@@ -6675,19 +6675,20 @@ type KnowledgeSourceWorkerProfilesOutput = WorkerProfilesOutput
 
 // KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Name            string  `json:"name"`
-	Claim           string  `json:"claim"`
-	DocumentID      string  `json:"document_id"`
-	Revision        string  `json:"revision"`
-	TextSHA256      string  `json:"text_sha256"`
-	Title           string  `json:"title"`
-	SourceLink      *string `json:"source_link,omitempty"`
-	MimeType        string  `json:"mime_type"`
-	ModifiedAt      *string `json:"modified_at,omitempty"`
-	Payload         string  `json:"payload"`
-	PayloadEncoding *string `json:"payload_encoding,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Name            string    `json:"name"`
+	Claim           string    `json:"claim"`
+	DocumentID      string    `json:"document_id"`
+	Revision        string    `json:"revision"`
+	TextSHA256      string    `json:"text_sha256"`
+	Title           string    `json:"title"`
+	SourceLink      *string   `json:"source_link,omitempty"`
+	MimeType        string    `json:"mime_type"`
+	ModifiedAt      *string   `json:"modified_at,omitempty"`
+	Tags            *[]string `json:"tags,omitempty"`
+	Payload         string    `json:"payload"`
+	PayloadEncoding *string   `json:"payload_encoding,omitempty"`
 }
 
 // KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
