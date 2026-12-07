@@ -567,7 +567,9 @@ async def _check_delegated(
     if restricted:
         raise PermissionError(denied)
     if grant is None:
-        raise _refused(denied, org, namespace)
+        # The token is admitted through its creator's grant, so the creator is who joins.
+        hint = _CREATOR_JOIN_HINT if _is_code_namespace(org, namespace) else ""
+        raise PermissionError(denied + hint)
     # Raising the creator's grant is the remedy, not a join.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -938,6 +940,10 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
 _JOIN_HINT = (
     " This is a repository namespace: join it from the dashboard's Repositories page, "
     "or call code.repos to see what you can join."
+)
+_CREATOR_JOIN_HINT = (
+    " This is a repository namespace: the account that created this token can join it from "
+    "the dashboard's Repositories page."
 )
 
 

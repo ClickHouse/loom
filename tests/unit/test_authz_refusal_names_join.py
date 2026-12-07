@@ -358,3 +358,67 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
     assert str(ei.value) == f"principal 'sa:bot' cannot access {ORG}/{namespace}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "said"),
+    [
+        pytest.param(
+            _flat_viewer(CODE_NS),
+            f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held "
+            "there, which does not allow WRITER. An admin of the namespace can raise the "
+            f"grant.{authz._JOIN_HINT}",
+            id="capped",
+        ),
+        pytest.param(
+            AuthInfo(
+                subject="someone@x",
+                org=ORG,
+                namespaces=("*",),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            ),
+            "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
+            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
+            f"WRITER on it.{authz._JOIN_HINT}",
+            id="covered",
+        ),
+        pytest.param(
+            AuthInfo(
+                subject="sa:bot",
+                org=ORG,
+                namespaces=(CODE_NS,),
+                roles=(Role.WRITER,),
+                is_service_account=True,
+                creator="ann",
+            ),
+            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS} This is a repository namespace: "
+            "the account that created this token can join it from the dashboard's "
+            "Repositories page.",
+            id="delegated",
+        ),
+    ],
+)
+async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, said: str
+) -> None:
+    """With no grant on the repository (a capped claim's grant gone, a `*` claim, a
+    delegated token's creator), a join admits the call, so the refusal says how; a
+    delegated token is admitted through its creator, so the hint names the creator."""
+
+    async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
+        return 0 if auth.namespaces == (CODE_NS,) and not auth.creator else None
+
+    async def _none(*_a: object) -> None:
+        return None
+
+    async def _creator_stands(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_check_creator", _creator_stands)
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == said
