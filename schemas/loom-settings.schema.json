@@ -3342,6 +3342,13 @@
           "type": "string",
           "description": "Where a transfer writes its bundle, which it holds twice (the files and their tar); \"\" = the system temp dir."
         },
+        "invite_ttl_seconds": {
+          "default": 604800,
+          "maximum": 2592000,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever opens it."
+        },
         "jwt_audience": {
           "default": "loom-platform",
           "type": "string",
@@ -4151,6 +4158,11 @@
           ],
           "type": "string",
           "description": "Root log level. (Bind host/port are flags of `loom serve`, not settings.)"
+        },
+        "mail_from": {
+          "default": "",
+          "type": "string",
+          "description": "The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -6985,6 +6997,13 @@
           "minimum": 0,
           "type": "number",
           "description": "Seconds a process keeps serving after SIGTERM while /v1/health/ready answers 503, so the load balancer stops routing to it before its port closes. Size it to the LB's probe interval × failure threshold. 0 = stop at once."
+        },
+        "smtp_timeout_seconds": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 30,
+          "type": "number",
+          "description": "Seconds one email's whole send may take, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",

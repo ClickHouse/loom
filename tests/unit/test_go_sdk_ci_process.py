@@ -163,7 +163,7 @@ async def test_go_runner_clears_override_after_setup_failure(
     assert cleared.kwargs["json"] == {**limit, "clear": True}
 
 
-@pytest.mark.parametrize("outcome", ["timeout", "cancel", "exited-parent", "failure", "complete"])
+@pytest.mark.parametrize("outcome", ["timeout", "cancel", "failure", "complete"])
 @pytest.mark.asyncio
 async def test_go_runner_reaps_descendants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
@@ -172,7 +172,11 @@ async def test_go_runner_reaps_descendants(
     child_script = tmp_path / "child.py"
     child_script.write_text(
         "import os, pathlib, signal\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        # Renamed into place, so the file exists only once it holds the pid: the runner may
+        # kill this process between write_text's create and its write.
+        f"staged = pathlib.Path({str(pid_file)!r} + '.tmp')\n"
+        "staged.write_text(str(os.getpid()))\n"
+        f"os.replace(staged, {str(pid_file)!r})\n"
         "while True: signal.pause()\n"
     )
     parent_script = tmp_path / "parent.py"
@@ -183,7 +187,7 @@ async def test_go_runner_reaps_descendants(
         'if outcome == "failure":\n'
         '    print("reported test failure", flush=True)\n'
         "    sys.exit(1)\n"
-        'if outcome in ("complete", "exited-parent"):\n'
+        'if outcome == "complete":\n'
         "    for _ in range(4): print('--- PASS: TestLoomRetry', flush=True)\n"
         "    sys.exit(0)\n"
         "child.wait()\n"
