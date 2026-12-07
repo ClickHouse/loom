@@ -506,6 +506,20 @@ LEFT JOIN loom.memory_deliveries d
   ON d.org = c.org AND d.namespace = c.namespace AND d.seq = c.seq
 """
 
+# The exact keys whose head a publisher still owes its search document: the head's own
+# delivery, or that of a revision below it of the same memory and content, whose document
+# is built onto the head (`newer_copy`). A parked delivery is sent by nobody.
+_KEYS_OWED_DOCUMENT = f"""
+SELECT DISTINCT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
+{_EXACT_KEYS}
+JOIN loom.memory_revisions r
+  ON r.org = c.org AND r.memory_id = c.memory_id AND r.namespace = c.namespace
+ AND r.version <= c.version AND r.content_sha256 = c.content_sha256
+JOIN loom.memory_deliveries d
+  ON d.org = r.org AND d.namespace = r.namespace AND d.seq = r.seq
+WHERE d.targets & {SEARCH_DOC} <> 0 AND d.lease_until <> 'infinity'
+"""
+
 # Lock each exact head only after its six-column key has been sorted.
 # FOR UPDATE keeps the lateral probe separate from the batch's join planning.
 _LOCK_HEADS = f"""
@@ -1778,6 +1792,17 @@ async def heads_owing(
         return {}
     rows = await _read(_HEADS_OWING, *_key_arrays(keys), durable=durable)
     return {identity_key(r["row"]): (decode_row(r["row"]), int(r["owed"])) for r in rows}
+
+
+async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
+    """Which of these exact keys' heads a delivery still owes ClickHouse a search document
+    (`_KEYS_OWED_DOCUMENT`), in one read for the batch: the document is its publisher's
+    to store until that target is complete."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return set()
+    rows = await pg.fetch(_KEYS_OWED_DOCUMENT, *_key_arrays(keys))
+    return {identity_key(r) for r in rows}
 
 
 async def head_by_id(

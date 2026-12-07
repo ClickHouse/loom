@@ -133,6 +133,9 @@ _CALLERS = {
     "server/memory/store/shared.py": "qualifies a durable source before its fenced promotion",
     "server/memory/store/summary_sources.py": "reads durable source proofs before publication, "
     "then rechecks them under the same transaction's admission locks",
+    "server/memory/store/sweeps.py": "withholds the orphan scan's stub from a key whose "
+    "search document a delivery owes; a revision a failover loses is queued by a later "
+    "pass; sends nothing",
     "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
     "revisions delivered a horizon ago that ClickHouse holds",
 }
