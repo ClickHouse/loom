@@ -78,6 +78,17 @@ describe("MembersDialog on a repository", () => {
     });
   });
 
+  it("names the admin who changed a member's role while their request waits", async () => {
+    signIn("ann", ["ADMIN"]);
+    vi.mocked(api.listGrants).mockResolvedValue({
+      // ann set fay's role after fay asked to maintain: the row is ann's grant, and the request stands.
+      rows: [row("fay", "viewer", { pending_role: "admin", granted_by: "ann", pending_since: at })],
+    } as never);
+    render(dialog());
+    const [, member] = (await screen.findAllByText("fay")).map((e) => e.closest("li") as HTMLElement);
+    expect(member).toHaveTextContent(/Granted .* by ann · asked for maintainer/);
+  });
+
   it("words a reader's view of a maintainer, and the withdrawal of their own request", async () => {
     signIn("eve", []);
     vi.mocked(api.listGrants).mockResolvedValue({

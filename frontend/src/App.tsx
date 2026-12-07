@@ -28,7 +28,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
-  repoRoleWord,
+  roleWord,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -546,7 +546,7 @@ export default function App() {
                 () => "",
               );
               if (granter === me) continue;
-              const word = (role: string) => (row.kind === "code" ? repoRoleWord(role) : role);
+              const word = (role: string) => roleWord(row.kind, role);
               if (RANK[row.role] >= RANK[asked as MinRole])
                 toast(
                   granter
@@ -554,7 +554,9 @@ export default function App() {
                     : `Your ${word(asked)} request on ${ns} was approved`,
                   "ok",
                 );
-              else if (granter) toast(`${granter} gave you ${word(row.role)} on ${ns}`, "ok");
+              // At a lower role, which may be the one already held ("Reader instead").
+              else if (granter)
+                toast(`${granter} approved your ${word(asked)} request on ${ns} as ${word(row.role)}`, "ok");
             }
             localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
           } catch {

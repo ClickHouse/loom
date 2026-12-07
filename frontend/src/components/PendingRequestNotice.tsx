@@ -7,7 +7,7 @@ import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime } from "../lib/format";
-import { repoRoleWord } from "../lib/namespace";
+import { roleWord } from "../lib/namespace";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so a refused call isn't mysterious, with Withdraw and Dismiss. */
@@ -25,8 +25,7 @@ export function PendingRequestNotice({
 
   if (dismissed) return null;
 
-  // A repository names its roles reader and maintainer.
-  const word = (role: string) => (entry.kind === "code" ? repoRoleWord(role) : role);
+  const word = (role: string) => roleWord(entry.kind, role);
   const requested = word(entry.pending_role || entry.role);
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";

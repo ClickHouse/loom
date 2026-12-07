@@ -179,6 +179,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
       const user = userEvent.setup();
       render(<Browse />);
       await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
+      expect(screen.getByRole("dialog")).toHaveTextContent("Your token gives you access here.");
       const caps = "Your access here comes from your token, and a grant here caps it";
       // A claim is no grant: whatever role is picked, the row a join writes caps the claim.
       for (const [radio, button] of [
@@ -189,9 +190,23 @@ describe("Namespaces in your org: a join beside a request names the request on f
         expect(screen.getByRole("dialog")).toHaveTextContent(caps);
         expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
       }
+      // The notice says what a request does to the claim; the request's alert does not say it again.
       expect(screen.getByRole("dialog")).not.toHaveTextContent("You keep your current access meanwhile.");
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("The request itself gives no access");
     },
   );
+
+  it("tells a caller whose access to a typed name is the token's claim that a request caps it", async () => {
+    listMine.mockResolvedValue([
+      { ...entry("active"), namespace: "secret-ops", role: "jwt" } as unknown as MyNamespaceEntry,
+    ]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await screen.findByRole("button", { name: "Join" });
+    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
+    expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
+    expect(screen.getByText(/Your access here comes from your token, and a grant here caps it/)).toBeInTheDocument();
+  });
 
   it("names the request on file when a typed name's join changes nothing", async () => {
     listMine.mockResolvedValue([]);
@@ -200,7 +215,8 @@ describe("Namespaces in your org: a join beside a request names the request on f
       namespace: "secret-ops",
       role: "writer",
       status: "pending",
-      requested_role: "writer",
+      // The server's no-op on a request on file names no other request.
+      requested_role: null,
       pending_admins: [],
       joined_at: "",
     } as never);

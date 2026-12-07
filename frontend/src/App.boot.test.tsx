@@ -294,7 +294,7 @@ describe("boot order", () => {
       ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer"],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
-    expect(await screen.findByText("bob gave you viewer on docs")).toBeInTheDocument();
+    expect(await screen.findByText("bob approved your admin request on docs as viewer")).toBeInTheDocument();
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
     await until(() => localStorage.getItem("loom_pending_v1_alice") === "[]");
     expect(screen.queryByText(/ on (ops|gone)\b/)).toBeNull();
@@ -309,11 +309,11 @@ describe("boot order", () => {
         { ...member("code-app", "viewer"), kind: "code" },
       ],
       { "code-x": { role: "admin", by: "ann" }, "code-app": { role: "viewer", by: "bob" } },
-      // Approved, and approved at a lower role.
+      // Approved, and answered at a lower role, which may be the one held ("Reader instead").
       ["code-x::admin", "code-app::admin"],
     );
     expect(await screen.findByText("ann approved your maintainer request on code-x")).toBeInTheDocument();
-    expect(await screen.findByText("bob gave you reader on code-app")).toBeInTheDocument();
+    expect(await screen.findByText("bob approved your maintainer request on code-app as reader")).toBeInTheDocument();
   });
 
   it("keeps the waiting list when the membership read fails", async () => {

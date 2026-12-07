@@ -27,7 +27,7 @@ import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
-import { isCollectionName, repoRoleWord } from "../lib/namespace";
+import { isCollectionName, roleWord as kindRoleWord } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
@@ -253,7 +253,7 @@ export function MembersDialog({
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
   // A role as this namespace names it: a repository's are reader and maintainer.
-  const roleWord = (role: string) => (isCode ? repoRoleWord(role) : role);
+  const roleWord = (role: string) => kindRoleWord(kind, role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -664,14 +664,22 @@ export function MembersDialog({
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
                     <div className="text-xs text-text-muted">
-                      {/* A request for more rewrites the row as the requester's, from the time they asked. */}
-                      {r.pending_role ? (
+                      {/* A request for more rewrites the row as the requester's, from the time they asked;
+                          an admin who changes the role while it waits writes the row as theirs. */}
+                      {r.pending_role && r.granted_by === r.subject ? (
                         <>
                           Asked for {roleWord(r.pending_role)} <ListTime time={r.pending_since || r.granted_at} quiet />
                         </>
                       ) : (
                         <>
                           Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                          {r.pending_role && (
+                            <>
+                              {" "}
+                              · asked for {roleWord(r.pending_role)}{" "}
+                              {r.pending_since && <ListTime time={r.pending_since} quiet />}
+                            </>
+                          )}
                         </>
                       )}
                     </div>

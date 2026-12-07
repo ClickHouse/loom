@@ -834,7 +834,13 @@ const SpaceRow = memo(function SpaceRow({
         </Button>
       </Tip>
     ) : standing === "member" ? (
-      <Tip content={`You're a ${role} — request writer or admin`}>
+      <Tip
+        content={
+          role === "jwt"
+            ? "Your token gives you access here — join or request a role"
+            : `You're a ${role} — request writer or admin`
+        }
+      >
         <Button type="secondary" htmlType="button" onClick={join}>
           Request upgrade
         </Button>
@@ -1036,9 +1042,11 @@ function JoinDialog({
       }}
       title={`${isUpgrade ? "Request elevation on" : "Join"} ${target.ns}`}
       description={
-        isUpgrade && currentRole
-          ? `You are currently ${currentRole}. Pick the role you want.`
-          : "Pick the role you want."
+        currentRole === "jwt"
+          ? "Your token gives you access here. Pick the role you want."
+          : isUpgrade && currentRole
+            ? `You are currently ${currentRole}. Pick the role you want.`
+            : "Pick the role you want."
       }
       className="max-w-[520px] w-full"
     >
@@ -1060,10 +1068,12 @@ function JoinDialog({
           text={
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
-              approved.{" "}
-              {keepsAccess
-                ? "You keep your current access meanwhile."
-                : "The request itself gives no access until an admin approves it."}
+              approved.
+              {/* A token's claim is told below what a request does to it. */}
+              {currentRole !== "jwt" &&
+                (keepsAccess
+                  ? " You keep your current access meanwhile."
+                  : " The request itself gives no access until an admin approves it.")}
             </>
           }
         />
@@ -1076,14 +1086,7 @@ function JoinDialog({
           text="This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed."
         />
       )}
-      {currentRole === "jwt" && (
-        <Alert
-          className="mt-3"
-          state="warning"
-          size="small"
-          text="Your access here comes from your token, and a grant here caps it: joining caps it at the role you join, and a request leaves you no access until an admin approves it, or at all if they reject it."
-        />
-      )}
+      {currentRole === "jwt" && <ClaimCapNotice />}
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={onCancel}>
           Cancel
@@ -1093,6 +1096,19 @@ function JoinDialog({
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** For a caller whose access is their token's claim on the namespace: any grant row there,
+ *  a join's or a request's, caps that claim. */
+function ClaimCapNotice() {
+  return (
+    <Alert
+      className="mt-3"
+      state="warning"
+      size="small"
+      text="Your access here comes from your token, and a grant here caps it: joining caps it at the role you join, and a request leaves you no access until an admin approves it, or at all if they reject it."
+    />
   );
 }
 
@@ -1203,6 +1219,7 @@ function RequestAccessCard({
               }
             />
           )}
+          {existingRole === "jwt" && <ClaimCapNotice />}
           {error && <div className="text-xs text-danger mt-3">{error}</div>}
         </div>
       </div>
