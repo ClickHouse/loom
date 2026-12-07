@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -207,12 +208,9 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     extract.verify, one row per reason. The reason is the class of the drop alone: the
     model's own words for a non-durable fact reach no column, and neither does the key
     of a removed fact."""
-    import json
-    from types import SimpleNamespace
-
-    from server.llm.client import LLMResult
     from server.memory.app import pipeline as mp
     from server.memory.app.pipeline_state import WorkflowState
+    from tests.unit.test_durability_verifier import _Scripted
 
     why = "a status snapshot: stale by tomorrow"
     answer = {
@@ -225,12 +223,6 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
         "stored": [{"i": 3, "s": 0}],
     }
 
-    class _Verifier:
-        async def complete(self, system, user, max_tokens=1024, response_format=None):
-            return LLMResult(
-                text=json.dumps(answer), tokens_in=1, tokens_out=1, provider="p", model="m"
-            )
-
     async def _near(state, facts):
         stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
         return [[], [], [], [stored], []]
@@ -240,7 +232,7 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     async def _reinforce(state, memory_ids):
         reinforced.extend(memory_ids)
 
-    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Verifier()])
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
     monkeypatch.setattr(mp, "_stored_neighbours", _near)
     monkeypatch.setattr(mp, "_reinforce_restated", _reinforce)
     state = await mp._step_verify_durable(
@@ -270,7 +262,7 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
         ("o", "n", "extract.verify", "already_stored", "", 1),
     ]
     # Recording changes nothing else: one fact goes on to the write, and the stored
-    # memory the last fact restated is reinforced.
+    # memory that `k3` restated is reinforced.
     assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 4
     assert reinforced == ["m1"]
 
