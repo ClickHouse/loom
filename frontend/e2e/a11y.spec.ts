@@ -583,6 +583,21 @@ test("the profile section dialog opens on itself and closes on one Escape", asyn
   await expect(dialog).toBeHidden();
 });
 
+// Click UI's skeleton shimmer is a fixed layer two viewports wide; a dialog's loading
+// shapes keep it out of the dialog's scroll area.
+test("a dialog loading its content does not scroll past it", async ({ page }) => {
+  await installApi(page, { profileRows: 3 });
+  await page.goto("/profile");
+  const section = page.getByRole("button", { name: "role", exact: true });
+  await expect(section).toBeVisible();
+  await page.route("**/v1/memory.list", () => {});
+  await section.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".loading-shapes[data-shown]")).toBeVisible();
+  const box = await dialog.evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+  expect(box).toEqual([0, 0]);
+});
+
 // A date field keeps Click UI's active border while focus is anywhere in it, its calendar
 // button included (the browser draws that button's own ring; author styles cannot).
 test("a date field keeps its focus border on its calendar button", async ({ page }) => {

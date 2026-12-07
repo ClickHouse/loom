@@ -1841,6 +1841,15 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
+/* ui/LoadingSkeleton's shapes. Click UI's Skeleton draws its shimmer as a fixed layer two
+   viewports wide, clipped to each bar; inside a transformed scroll box (Click UI's Dialog) that
+   layer is laid out in the box and widens its scroll area. Paint containment holds it here. */
+@layer components {
+  .loading-shapes {
+    contain: paint;
+  }
+}
+
 /* The drop zones (the document dialogs, the Library's empty state): most touch screens have
    no file drag, so there the hint goes and the picker stays, without the gap that followed it. */
 @layer components {
