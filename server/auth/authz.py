@@ -962,7 +962,7 @@ def _refused(
     directory read, no CH, so the scoped-resolve path stays CH-free. The error class, and
     so the AUTH_INSUFFICIENT code the transport maps it to, is unchanged."""
     if offer_join and _is_code_namespace(org, namespace):
-        message += ("" if message.endswith((".", "?", "!")) else ".") + hint
+        message += ("" if message.endswith(".") else ".") + hint
     return PermissionError(message)
 
 

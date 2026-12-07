@@ -487,11 +487,11 @@ async def test_a_refusal_below_the_role_reads_no_grant(
         is_service_account=True,
     )
     assert not await authz.CachedGate(auth, ORG).admits(MEMORY_NS, Role.WRITER)
-    assert reads == []
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(
             auth, Role.WRITER, org=ORG, namespace=MEMORY_NS, known_grant=Role.VIEWER
         )
+    assert reads == []
     assert str(ei.value) == (
         f"principal {subject!r} has VIEWER on {ORG}/{MEMORY_NS} through a grant, which does "
         "not allow WRITER. An admin of the namespace can raise the grant."
