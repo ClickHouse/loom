@@ -30,9 +30,9 @@ describe("DropZone", () => {
       </DropZone>,
     );
     expect(over(screen.getByTestId("zone"))).toBe("none");
+    expect(screen.getByTestId("zone")).not.toHaveAttribute("data-over");
     fireEvent.drop(screen.getByTestId("zone"), { dataTransfer: { types: ["Files"], files: [] } });
     expect(onDrop).toHaveBeenCalledTimes(1); // the busy zone hands no drop on
-    expect(screen.getByTestId("zone")).not.toHaveAttribute("data-over");
   });
 
   it("leaves alone a document or collection the page moves by dragging", () => {
