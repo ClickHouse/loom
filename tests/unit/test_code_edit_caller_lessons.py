@@ -257,7 +257,7 @@ async def test_caller_lessons_are_read_eight_at_a_time_within_the_bound(monkeypa
     for its turn gets only the time left of the enrichment bound, and none once it ran out."""
     import asyncio
 
-    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.3)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 1.0)
     reading = peak = 0
     given: list[float] = []
 
@@ -267,7 +267,7 @@ async def test_caller_lessons_are_read_eight_at_a_time_within_the_bound(monkeypa
         peak = max(peak, reading)
         given.append(seconds)
         try:
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.6)
             return []
         finally:
             reading -= 1
@@ -277,6 +277,6 @@ async def test_caller_lessons_are_read_eight_at_a_time_within_the_bound(monkeypa
     await edit_lessons.attach_verified_caller_lessons(
         CodeEditContextInput(), "org", "repo", definitions, started=time.monotonic()
     )
-    # two rounds of eight start within 0.3 s; the third round's four find no time left
+    # two rounds of eight start within 1 s; the third round's four find no time left
     assert peak == 8 and len(given) == 16
     assert all(later < earlier for earlier, later in zip(given[:8], given[8:], strict=True))

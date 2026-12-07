@@ -263,17 +263,19 @@ moves down past the decorators the hunk shows to the definition they decorate. T
 is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
 merged PR's merge base. The first `LOOM_CODE_EDIT_CONTEXT_DIFF_NAMES` names (64, live) are
 read in one call, as one batch of `names`, so names of one definition share a read; the
-batch reads at most eight names, files, git diffs and caller lessons at a time. A call that
-reads more than eight names is priced by its `diff_batch` budget (12,800 ms), one of eight
-or fewer by `named_batch`. The response's `names_not_read` lists any past the setting, up
-to 256, to send as `names`, eight per call, with the same `at_commit`; `names_not_listed`
-counts any past the 256 it lists. As in a batch of `names`, a name whose read fails (a git diff under
-`at_commit` that times out, a file it refuses) fails the whole call. A file the diff adds,
-copies or deletes names no line, and neither does a file the index reads no definitions
-from, such as docs or plain config (by the language the index recorded for the file, or by
-its path alone for a file it does not hold or whose last ingest failed), or a path that a
-`path:line` name cannot spell, such as `Makefile`, so the reads go to source files. `diff`
-with `name`, `names` or `clues` is refused, and so is a diff that names no line.
+batch reads at most eight names, files, git diffs and caller lessons at a time; the caller
+lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the call's start, so a batch that
+reads longer than that serves none. A call that reads more than eight names is priced by its
+`diff_batch` budget (12,800 ms), one of eight or fewer by `named_batch`. The response's
+`names_not_read` lists any past the setting, up to 256, to send as `names`, eight per call,
+with the same `at_commit`; `names_not_listed` counts any past the 256 it lists. As in a
+batch of `names`, a name whose read fails (a git diff under `at_commit` that times out, a
+file it refuses) fails the whole call. A file the diff adds, copies or deletes names no
+line, and neither does a file the index reads no definitions from, such as docs or plain
+config (by the language the index recorded for the file, or by its path alone for a file it
+does not hold or whose last ingest failed), or a path that a `path:line` name cannot spell,
+such as `Makefile`, so the reads go to source files. `diff` with `name`, `names` or `clues`
+is refused, and so is a diff that names no line.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path

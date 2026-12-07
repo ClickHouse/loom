@@ -1136,19 +1136,18 @@ async def _batched_edit_context(
 async def _read_edit_targets(
     input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
 ) -> dict[str, CodeSymbolOutput | BaseException]:
-    """Each name's read, run together; names that resolved to the same definitions read
-    them once (`_shared_read_key`)."""
+    """Each name's read, at most eight at a time; names that resolved to the same
+    definitions read them once (`_shared_read_key`). Once a read failed, the reads still
+    queued answer its error without starting, since the batch fails with it."""
     from server.code.app.enrich import share_edit_example_reads
 
-    # a diff's batch holds more names than a caller's: read at most eight at once, and
-    # start none once a read failed, since the batch fails with it
     reading = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
     failed: list[BaseException] = []
 
-    async def read_target(name: str) -> CodeSymbolOutput:
+    async def read_target(name: str) -> CodeSymbolOutput | BaseException:
         async with reading:
             if failed:
-                raise failed[0]
+                return failed[0]
             try:
                 with code_span("edit_context.target"):
                     return await _edit_context_for_target(input, lookups[name], in_batch=True)

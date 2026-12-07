@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextInput,
     CodeEditContextTarget,
     CodeSymbolOutput,
@@ -624,4 +625,4 @@ def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
     with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
         asyncio.run(lines_at.names_at_head(at, names))
     # the slot f0 frees may start one more before the cancel lands; the rest never start
-    assert len(started) < len(names) and reading == 0
+    assert len(started) <= EDIT_CONTEXT_MAX_NAMES + 1 and reading == 0

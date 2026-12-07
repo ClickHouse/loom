@@ -326,13 +326,7 @@ async def test_edit_read_sources_verify_a_shared_root_once(monkeypatch) -> None:
     monkeypatch.setattr(edit_reads, "symbol_body", body)
     repo: Any = SourceRecords()
     sources = await edit_reads._hydrate_read_sources(
-        repo,
-        "org",
-        "scope",
-        {(caller.path, caller.symbol): caller},
-        destinations,
-        groups,
-        asyncio.Semaphore(8),
+        repo, "org", "scope", {(caller.path, caller.symbol): caller}, destinations, groups
     )
     assert [source.qualified_name for source in sources] == names
     assert sorted(reads) == sorted([caller.symbol, *names])
@@ -780,49 +774,3 @@ def test_top_k_outside_one_to_ten_is_refused(top_k: int) -> None:
 
     with pytest.raises(ValidationError):
         CodeExamplesInput(name="f", top_k=top_k)
-
-
-async def test_edit_read_sources_read_at_most_eight_bodies_at_once(monkeypatch) -> None:
-    """A batch's anchors and read members, twenty each, are read eight bodies at a time."""
-    from server.code.api.models_symbol import CodeEditReadSite
-    from server.code.app.symbol import edit_reads
-
-    revision = "a" * 40
-    callers = [
-        CodeUnit(path=f"src/h{n}.py", symbol=f"src.h{n}::show", body=f"def show{n}(): pass")
-        for n in range(20)
-    ]
-    keys = [(f"m{n}", f"src.options::m{n}", revision) for n in range(20)]
-    destinations = {
-        key: {"path": "src/options.py", "qualified_name": key[1], "start_line": 1, "end_line": 2}
-        for key in keys
-    }
-    groups = {
-        key: [CodeEditReadSite(path=caller.path, symbol=caller.symbol, line=2)]
-        for key, caller in zip(keys, callers, strict=True)
-    }
-    by_symbol = {caller.symbol: caller.body for caller in callers}
-    reading = peak = 0
-
-    class SourceRecords:
-        async def file_rows_for_paths(self, org, ns, paths):
-            return {path: {"indexed_commit": revision} for path in paths}
-
-    async def body(repo, org, ns, row, *, expected_commit):
-        nonlocal reading, peak
-        reading += 1
-        peak = max(peak, reading)
-        try:
-            await asyncio.sleep(0.01)
-            name = row["qualified_name"]
-            return by_symbol.get(name, f"body of {name}")
-        finally:
-            reading -= 1
-
-    monkeypatch.setattr(edit_reads, "symbol_body", body)
-    repo: Any = SourceRecords()
-    anchors = {(caller.path, caller.symbol): caller for caller in callers}
-    sources = await edit_reads._hydrate_read_sources(
-        repo, "org", "scope", anchors, destinations, groups, asyncio.Semaphore(8)
-    )
-    assert len(sources) == 20 and peak == 8

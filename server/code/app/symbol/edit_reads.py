@@ -9,7 +9,6 @@ from typing import Any
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_symbol import (
-    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextTarget,
     CodeEditReadSite,
     CodeEditReadSource,
@@ -89,15 +88,9 @@ async def edit_read_sources(
     if not ids or len(ids) > 500:
         return []
     remaining = max(0.0, until - time.monotonic())
-    # the bodies both reads fetch: at most eight at once, as a batch's own reads
-    gate = asyncio.Semaphore(EDIT_CONTEXT_MAX_NAMES)
     reads, forwarding = await asyncio.gather(
-        bounded(
-            _member_read_sources(repo, org, ns, definitions, anchors, ids, gate), [], remaining
-        ),
-        bounded(
-            _forward_source(repo, org, ns, definitions, anchors, ids_by_name, gate), [], remaining
-        ),
+        bounded(_member_read_sources(repo, org, ns, definitions, anchors, ids), [], remaining),
+        bounded(_forward_source(repo, org, ns, definitions, anchors, ids_by_name), [], remaining),
     )
     return _append_forward_source(reads, forwarding)
 
@@ -109,7 +102,6 @@ async def _member_read_sources(
     definitions: list[CodeUnit],
     anchors: dict[_AnchorKey, CodeUnit],
     ids: list[str],
-    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     edges = await repo.edges_for_symbols(
         org,
@@ -139,7 +131,7 @@ async def _member_read_sources(
     }
     if not any(groups.values()):
         return []
-    return await _hydrate_read_sources(repo, org, ns, anchors, destinations, groups, gate)
+    return await _hydrate_read_sources(repo, org, ns, anchors, destinations, groups)
 
 
 def _one_forwarder(
@@ -167,7 +159,6 @@ async def _forward_source(
     definitions: list[CodeUnit],
     anchors: dict[_AnchorKey, CodeUnit],
     ids_by_name: dict[str, list[str]],
-    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     from server.code.app.grep_dependencies import _helper_edges, _one_target
 
@@ -200,7 +191,7 @@ async def _forward_source(
         return []
     key = edge["to_symbol_id"], name, revision
     site = CodeEditReadSite(path=unit.path, symbol=unit.symbol, line=line)
-    return await _hydrate_read_sources(repo, org, ns, anchors, {key: row}, {key: [site]}, gate)
+    return await _hydrate_read_sources(repo, org, ns, anchors, {key: row}, {key: [site]})
 
 
 def _safe_forward_destination(
@@ -246,7 +237,6 @@ async def _hydrate_read_sources(
     anchors: dict[_AnchorKey, CodeUnit],
     destinations: dict[_TargetKey, dict[str, Any]],
     groups: dict[_TargetKey, list[CodeEditReadSite]],
-    gate: asyncio.Semaphore,
 ) -> list[CodeEditReadSource]:
     files = await repo.file_rows_for_paths(
         org, ns, [*(path for path, _ in anchors), *(destinations[key]["path"] for key in groups)]
@@ -268,17 +258,12 @@ async def _hydrate_read_sources(
                 required_anchors[identity] = anchors[identity], revision
 
     async def read_member(key: _TargetKey) -> str:
-        async with gate:
-            return await symbol_body(
-                repo,
-                org,
-                ns,
-                {**destinations[key], "_extent_commit": key[2]},
-                expected_commit=key[2],
-            )
+        return await symbol_body(
+            repo, org, ns, {**destinations[key], "_extent_commit": key[2]}, expected_commit=key[2]
+        )
 
     checked, bodies = await asyncio.gather(
-        _verified_anchors(repo, org, ns, required_anchors, gate),
+        _verified_anchors(repo, org, ns, required_anchors),
         asyncio.gather(*(read_member(key) for key in live_groups)),
     )
     remaining = settings.code_chunk_max_chars
@@ -354,11 +339,7 @@ def _read_candidates(
 
 
 async def _verified_anchors(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    anchors: dict[_AnchorKey, tuple[CodeUnit, str]],
-    gate: asyncio.Semaphore,
+    repo: CodeRepo, org: str, ns: str, anchors: dict[_AnchorKey, tuple[CodeUnit, str]]
 ) -> set[_AnchorKey]:
     async def current(unit: CodeUnit, revision: str) -> bool:
         metadata = {
@@ -369,8 +350,7 @@ async def _verified_anchors(
             "symbol_id": unit.unit_id,
             "_extent_commit": revision,
         }
-        async with gate:
-            body = await symbol_body(repo, org, ns, metadata, expected_commit=revision)
+        body = await symbol_body(repo, org, ns, metadata, expected_commit=revision)
         return body == unit.body
 
     verified = await asyncio.gather(
