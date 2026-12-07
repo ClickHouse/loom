@@ -539,6 +539,40 @@ describe("AssistantChat", () => {
     expect(useStore.getState().pendingDocSourceUri).toBe("spec.pdf");
   });
 
+  // The header moved on while the conversation stayed: its sources are the conversation's
+  // namespace's, and the drawer would read the header's row of the same key.
+  it("opens no source of a conversation about another namespace than the header's", async () => {
+    const s = sse();
+    answers.push(() => s);
+    useStore.setState({ identity: { org: "dev", namespace: "team", agent: "loom-ui" }, inspectedMemoryKey: null });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("Cite it");
+    await act(async () => {
+      s.text("Fridays [memory:billing/invoices@v3].");
+      s.raw(
+        citationsEvent(
+          [
+            {
+              kind: "memory",
+              text: "[memory:billing/invoices@v3]",
+              verified: true,
+              reason: "",
+              ref: "billing/invoices",
+            },
+          ],
+          "supported",
+        ),
+      );
+      s.done();
+    });
+    const sources = await screen.findByRole("list", { name: "Sources" });
+    expect(within(sources).getByRole("button", { name: "billing/invoices" })).toBeInTheDocument();
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(sources).queryByRole("button")).toBeNull();
+    expect(within(sources).getByRole("listitem")).toHaveTextContent(/^1\. billing\/invoices$/);
+    act(() => useStore.setState({ identity: null }));
+  });
+
   it("links a verified help citation's row to its section on the docs site", async () => {
     const s = sse();
     answers.push(() => s);

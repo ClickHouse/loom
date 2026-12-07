@@ -1854,7 +1854,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      grants, and the mixed-version gate checks that the stored entities are at N's
      version while both builds answer `insights.query`.
 
-109. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
+109. **Memory links written during a recheck**: Migration
+     `144_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
+     of 0, and no setting is added. A build that takes the repository's recheck lease
+     inserts its links covered. The previous build omits the column, so its links are
+     not covered, and it inserts without the lease, so a link can arrive after a pass
+     read the table. Guidance on a link that is neither checked at the checked head nor
+     covered is unknown until the next pass covers it, whether or not a previous-build
+     replica is still running. A page parked by the previous build answers
+     `page_expired` on this one, and a page this build parks is served by the previous
+     build without use guidance. An erasure the previous build runs does not rewrite
+     the `seen/<org>/<code namespace>` cursor of the pass that covers its links, so the
+     cursor can name an erased memory's id until that pass writes its next page or
+     clears the cursor at its end.
+
+110. **A shared source's mining switch** (`mine_decisions` on `knowledge.source.add`
      and `knowledge.source.update`; no migration): N stores `"mine_decisions": false`
      in the `options_json` of a shared source's row in `loom.knowledge_sources`, and
      no key while mining is on, which is the `{}` N-1 writes for such a row. N-1 does

@@ -1074,6 +1074,55 @@ ranged `next` read. HTTP and MCP preserve that omission. Enclosing-body lookups 
 unavailable text, and verification cannot use an unread body as negative evidence.
 No source text is fetched from a network or fabricated to fill a gap.
 
+## Memory links written during a recheck
+
+A recheck pass follows a repository's links from its checked head to its indexed head
+under the repository's lease. A writer that links a memory inserts its links under the
+same lease, so a pass that starts after the insert reads the new links.
+
+A pass can run before the writer takes the lease and check a head the writer's links
+were not built at. The writer then finds the indexed head moved and inserts nothing. It
+parks that repository's memories behind the `*` marker, inserts the other repositories
+of the batch and moves the queue cursor on. The pending scan, which runs under the
+lease, links the parked memories at its own head. A writer that finds the lease held
+does the same. No link is stored in a state that waits for a pass, and the read side
+trusts a link only when the checked head is the indexed head.
+
+The indexed head and every read a pass makes of the links run under
+`sequential_reads()`, so the pass sees a head another replica indexed and a link another
+replica inserted under the lease. That holds when state writes are visible to a
+sequential read, which `loom doctor` checks through `select_sequential_consistency`.
+
+A build without the lease, such as the previous build during a rolling upgrade, can
+insert a link built at an older commit after a pass read the table, however long its
+insert takes. Each link row has a `covered` flag. A writer that holds the lease inserts
+its links covered, because the pass that follows sees them. A recheck writes every link
+it moves or finds unchanged covered. A row from the previous build is not covered.
+
+The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
+at the head, from its own checked commit, and writes it covered. It reads a page of
+`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
+cursor, which it clears after the last page. A lost link keeps its commit and is
+rechecked once. A link on a file that does not parse stays uncovered and is retried.
+
+The read side trusts a link only if it is checked at the checked head or covered at a
+commit in the checked head's history. Any other row, such as a late insert from the
+previous build or a covered row from a tip the branch was rewound past, reads as unknown
+until the next pass covers it. The checkpoint and the links are read together under
+`sequential_reads()`, so a lagging replica cannot show an old link against a newer
+checkpoint.
+
+A covered link at an older commit needs one `git merge-base --is-ancestor` to prove that
+commit is on the checkpoint's history. A read runs those checks only for a memory that
+could still serve positive guidance: a fresh or moved state, a checkpoint that is the
+indexed head, and no link owed a path recheck. If any link of a memory fails that, none of
+its links is checked. One request checks at most 8 distinct (repository, commit) pairs,
+four at a time, under one 0.1 second deadline, inside the 0.2 second budget search gives
+guidance. A pair over the cap is never started, and a running pair is cancelled at the
+deadline. Both read as unknown, so a slow mirror never turns a link positive and never
+costs the memories that were checked at the head. The indexed head is read again after the
+ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.
