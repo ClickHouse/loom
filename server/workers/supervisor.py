@@ -70,8 +70,9 @@ class _FailureStreaks:
         return self.ordinary
 
 
-# How long before its deadline a pass logs where it waits (`_bounded_pass`)
-_WAITS_LEAD_S = 1.0  # not a setting: a diagnostic lead, long enough for the log line
+# How long before its deadline a pass logs where it waits (`_bounded_pass`).
+# not a setting: close enough to the cut that the chains are the ones it is cancelled in
+_WAITS_LEAD_S = 1.0
 
 
 def _log_waits(name: str, ctx: pass_context.PassContext, first: asyncio.Task[Any] | None) -> None:

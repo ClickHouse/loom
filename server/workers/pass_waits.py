@@ -54,7 +54,7 @@ def pass_waits(
     by_chain: dict[tuple[str, ...], list[str]] = {}
     lead: tuple[str, ...] | None = None
     for t in asyncio.all_tasks():
-        if t.done() or pass_context.of(t.get_context()) is not ctx:
+        if pass_context.of(t.get_context()) is not ctx:
             continue
         chain = tuple(await_chain(t))
         by_chain.setdefault(chain, []).append(t.get_name())

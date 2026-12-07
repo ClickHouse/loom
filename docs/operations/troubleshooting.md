@@ -493,13 +493,14 @@ lists the checks that prove a call reached the intended provider.
 - **A pass that runs to its deadline:** a second before the deadline, the log names where
   the pass's still-running tasks wait, at WARNING, one line per distinct chain of awaits
   with how many tasks wait there; the grep above matches them:
-  `<name>: pass near its deadline waits in <n> task(s) (<names>): ...`. The innermost frame
-  names the awaited call, or the line that enters a context manager or steps an async
-  generator. Lines with no `pass exceeded its deadline` after them belong to a pass that
-  finished in that last second. The same call at each deadline, with no progress lines
-  before it, is a hung call: check the statement, provider or subprocess it names. Progress
-  lines up to the deadline mean the pass is too large for its interval (a big backlog, a
-  slow provider).
+  `<name>: pass near its deadline waits in <n> task(s) (<names>): ...`. The last frame
+  names the awaited call; a chain that ends in a context manager's `__aenter__` names the
+  line that enters it in the frame before, and one stepping an async generator ends at the
+  `async for` line. Lines with no `pass exceeded its deadline` after them belong to a pass
+  that finished in that last second. The same call at each deadline is a hung call: check
+  the statement, provider or subprocess it names. Different calls at each deadline mean the
+  pass is too large for its interval (a big backlog, a slow provider); `grep '<name>:'`
+  without the filter shows what the pass logged before it.
 
 ### No worker runs at all
 
