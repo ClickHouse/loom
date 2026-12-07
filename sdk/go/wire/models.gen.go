@@ -6270,6 +6270,7 @@ type KnowledgeSearchInput struct {
 	NamespaceScope   *string          `json:"namespace_scope,omitempty"`
 	Namespaces       *[]string        `json:"namespaces,omitempty"`
 	SearchMode       *string          `json:"search_mode,omitempty"`
+	Order            *string          `json:"order,omitempty"`
 	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
 	CollapseSections *bool            `json:"collapse_sections,omitempty"`

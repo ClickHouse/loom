@@ -16,6 +16,10 @@ Then it writes from each build and reads from the other, and checks:
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
+- a lexical `knowledge.search` with `order: "recent"` over one document is
+  answered with that document as one unscored hit by a build that knows the
+  field and named in `ignored_args` by one that does not, and neither refuses
+  the request;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -66,6 +70,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
 
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
+from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
@@ -379,6 +384,7 @@ class Scenario:
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
         self.live_selection_across()
+        self.search_by_date_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -455,6 +461,39 @@ class Scenario:
             self.check(
                 answered or ignored,
                 f"{label} answers a live selection or names it in ignored_args",
+            )
+
+    def search_by_date_across(self) -> None:
+        """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:
+        a build that knows the field answers the document as one unscored hit, a build
+        that does not names the field in `ignored_args`. Neither refuses, and neither
+        stays silent."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://order-recent"
+        text = "The harbour pilot boards the vessel at the outer buoy."
+        search = {
+            **scope,
+            "query": "harbour",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+        }
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", search)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            hits = [hit for hit in out.get("results") or [] if hit.get("source_uri") == uri]
+            ordered = len(hits) == 1 and hits[0].get("source") == UNSCORED_SOURCE
+            ignored = "order" in (out.get("ignored_args") or [])
+            self.check(
+                ordered or ignored,
+                f"{label} orders a search by date or names order in ignored_args",
             )
 
     def absence_precondition_across(self) -> None:

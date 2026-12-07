@@ -155,3 +155,58 @@ def test_each_build_answers_a_live_selection_or_names_it_in_ignored_args(
     assert all(
         body["live_sources"] == [{"namespace": "mixed", "name": "absent"}] for _, body in bodies
     )
+
+
+_SCORED = {"source_uri": "gate://order-recent", "source": "knowledge", "score": 0.4}
+_UNSCORED = {"source_uri": "gate://order-recent", "source": "knowledge_recent", "score": 0}
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param(
+            {"N-1": {"results": [_SCORED], "ignored_args": ["order"]}, "N": "recent"},
+            0,
+            id="older",
+        ),
+        pytest.param({"N-1": "recent", "N": "recent"}, 0, id="both-know-the-field"),
+        pytest.param({"N-1": {"results": [_SCORED]}, "N": "recent"}, 1, id="silent"),
+        pytest.param({"N-1": None, "N": "recent"}, 1, id="refused"),
+        pytest.param({"N-1": "recent", "N": {"results": []}}, 1, id="no-hit"),
+        pytest.param(
+            {"N-1": "recent", "N": {"results": [_UNSCORED, _UNSCORED]}}, 1, id="one-document-twice"
+        ),
+    ],
+)
+def test_each_build_orders_a_search_by_date_or_names_order_in_ignored_args(
+    answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that drops `order` silently, refuses the request, answers no
+    unscored hit for the written document or answers it twice passes the gate."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op, body))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        answer = answers[build]
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        return {"results": [_UNSCORED]} if answer == "recent" else dict(answer)  # type: ignore[call-overload]
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_by_date_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N", "knowledge.add"),
+        ("N-1", "knowledge.search"),
+        ("N", "knowledge.search"),
+    ]
+    assert calls[0][2]["source_uri"] == "gate://order-recent"
+    assert all(
+        (body["search_mode"], body["order"]) == ("lexical", "recent") for _, _, body in calls[1:]
+    )

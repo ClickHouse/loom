@@ -2010,7 +2010,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the links N writes and that N closes no facet edge a row is linked to; the
      mixed-version gate does not check this rule.
 
-117. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
+117. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
+     answers `order: "recent"` with the documents that hold a word of the query, newest
+     first, one hit per document, unscored, and refuses it with 422 in a mode with a
+     vector leg, with a reranker or `narrow_spans`, or without a word to match. N-1 does
+     not know the field: it ranks by relevance, as it does without it, names `order` in
+     `ignored_args`, and refuses none of the three. A client that orders by date during
+     a rollout reads `ignored_args` on each answer and sends the call again until no
+     answer names the field; a page that names it is in relevance order with scored
+     hits. N's statement reads the `dated_at` column of rule 106, which N's schema holds
+     before N serves. The change adds no column and no stored shape, no gate holds the
+     rollout, and after a rollback N-1 ignores the field again.
+     `tests/unit/test_search_order_recent.py` checks N's side, and the mixed-version
+     gate sends the request to each build: neither refuses it, and a build that answers
+     no unscored hit names `order` in `ignored_args`.
+
+118. **Reads of memory at another time** (`known_as_of`, `as_of`, `version` and
      `stated_dates_only` on `memory.get`, `memory.get_by_id` and `memory.bulk_get`; no
      migration, and one setting only N reads, `past_time_retained_from`): N answers such a request from `loom.memory_versions`,
      which both builds fill, and stores nothing, so nothing a replica keeps differs
@@ -2045,6 +2060,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   through the other build's version write read back whole across builds;
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
+- a lexical `knowledge.search` with `order: "recent"` over one document is answered with
+  that document as one unscored hit by a build that knows `order` and named in
+  `ignored_args` by one that does not, and neither refuses it (rule 117);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

@@ -4914,6 +4914,7 @@ export interface KnowledgeSearchInput {
   namespace_scope?: "this" | "all_mine";
   namespaces?: string[];
   search_mode?: "hybrid" | "semantic" | "lexical";
+  order?: "relevance" | "recent";
   lexical_weight?: number;
   narrow_spans?: boolean;
   collapse_sections?: boolean;

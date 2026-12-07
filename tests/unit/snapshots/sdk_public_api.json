@@ -3008,6 +3008,7 @@
           "tags_every",
           "since",
           "until",
+          "order",
           "extra"
         ],
         "synthesize": [
