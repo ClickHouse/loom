@@ -98,8 +98,11 @@ A computed count or sum (`derived_aggregate`) covers live memories only. The amo
 dates a memory was written with stop counting, and leave the listed items, once the
 memory is deleted, retired, expired, past its `valid_to` or marked `high`, and they count
 again after `memory.restore`. When no live memory is left behind the answer, the search
-returns no computed answer and serves its other results. A revised memory is live: the
-amounts written with the value it replaced still count beside those of its current value.
+answers as if those memories had never been written: it returns no computed answer and
+serves its other results. A question that names a category is the exception. When the
+predicate has live memories in other categories, the search computes over those and marks
+the answer `[category filter broadened]`. A revised memory is live: the amounts written
+with the value it replaced still count beside those of its current value.
 
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
 to every other read: a search also skips the spelling-fix and set-expansion embeddings and runs no
