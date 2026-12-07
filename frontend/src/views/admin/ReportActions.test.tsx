@@ -124,6 +124,18 @@ function pending() {
   return { promise, settle, refuse };
 }
 type Pending = ReturnType<typeof pending>;
+type ReportRead = Awaited<ReturnType<typeof getReport>>;
+/** A read of a report the test settles, or refuses, when it chooses. */
+function pendingRead() {
+  let settle: (value: ReportRead) => void = () => {};
+  let refuse: (error: unknown) => void = () => {};
+  const promise = new Promise<ReportRead>((resolve, reject) => {
+    settle = resolve;
+    refuse = reject;
+  });
+  return { promise, settle, refuse };
+}
+type PendingRead = ReturnType<typeof pendingRead>;
 const NOT_ALLOWED = () => refused(403, "AUTH_INSUFFICIENT", "knowledge.reports.update needs admin on team");
 /** The Reports tab with rep-1 open from the address, its list and its dialog read. */
 async function openInTab(): Promise<HTMLElement> {
@@ -796,6 +808,33 @@ describe("acting on an opened report", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(query("report")).toBeNull();
+  });
+
+  // Fails when a read that started before an act and answers after it puts the report back
+  // as it was before the act, or shows its failure over the newer read.
+  it.each<[string, (read: PendingRead) => void]>([
+    ["answers", (read) => read.settle({ found: true, report: report("rep-1", { version: 7 }) })],
+    ["fails", (read) => read.refuse(refused(503, "OVERLOADED", "busy; retry"))],
+  ])("keeps the newest read when an older one %s late", async (_outcome, late) => {
+    const dialog = await open({ version: 7 });
+    const older = pendingRead();
+    vi.mocked(getReport).mockImplementationOnce(() => older.promise);
+    // A write from the memory drawer starts a read of the open report.
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(2));
+
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "taken", version: 8, assignee: "o@example.com" };
+      return { report_id: "rep-1", state: "taken", version: 8 };
+    });
+    await userEvent.click(button(dialog, "Take"));
+    await waitFor(() => expect(offered(dialog)).toContain("Release"));
+    expect(getReport).toHaveBeenCalledTimes(3);
+
+    await act(async () => late(older));
+    expect(offered(dialog)).toContain("Release");
+    expect(offered(dialog)).not.toContain("Take");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   // Fails when a form typed for one report shows, with its text, on the report opened in its place.

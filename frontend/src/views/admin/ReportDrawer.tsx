@@ -72,13 +72,18 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
   const load = (id: string, signal?: AbortSignal) =>
     getReport({ org, namespace }, id, { signal }).then((r) => ({ id, report: r.found ? (r.report ?? null) : null }));
 
+  // Two reads of the open report can be in flight at once (one after a memory write or a
+  // Retry, one after an act). Each takes a number, and only the newest one's answer is drawn:
+  // an older read that answers late would put the report back as it was before the act.
+  const newest = useRef(0);
   useAbortableEffect(
     (signal, live) => {
+      const mine = ++newest.current;
       setError(null);
       if (!reportId) return void setRead(null);
       load(reportId, signal)
-        .then((answer) => live() && setRead(answer))
-        .catch((e: unknown) => live() && setError(e));
+        .then((answer) => live() && newest.current === mine && setRead(answer))
+        .catch((e: unknown) => live() && newest.current === mine && setError(e));
     },
     [org, namespace, reportId, retry, memoriesVersion],
   );
@@ -88,14 +93,16 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
   const current = useRef(place);
   current.current = place;
   /** Read the open report again after an act on it or a refusal that may mean it changed,
-   *  with the report on screen meanwhile. */
+   *  with the report on screen meanwhile. An act on a report the dialog has left reads nothing. */
   const reread = async () => {
-    if (!reportId) return;
+    if (!reportId || current.current !== place) return;
+    const mine = ++newest.current;
+    const drawn = () => current.current === place && newest.current === mine;
     try {
       const answer = await load(reportId);
-      if (current.current === place) setRead(answer);
+      if (drawn()) setRead(answer);
     } catch (e) {
-      if (current.current === place) setError(e);
+      if (drawn()) setError(e);
     }
   };
 
