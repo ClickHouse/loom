@@ -430,7 +430,8 @@ async def _publish(
         if version >= _DOCUMENTS_VERSION:
             if proof.private:
                 # Every private turn, so one cut after the repository row is finished by
-                # the next; with no public document left it writes nothing.
+                # the next; with no public document left it reads their keys, no body, and
+                # writes nothing.
                 await store.mark_documents_private(
                     ch, row["org"], row["repository"], proof.observed
                 )
@@ -567,7 +568,10 @@ async def _rebuild(
 ) -> None:
     """Compose every document of the repository again from its stored rows, one batch
     under each lease. The cursor follows each batch, so a cut run resumes after the last
-    batch it wrote; it leaves the row with the last batch."""
+    batch it wrote; it leaves the row with the last batch. The row keeps its revision:
+    a rebuild changes no credential, visibility or stream cursor, so a turn that fetched
+    before a batch still publishes after it, and that publication keeps the cursor
+    because it writes the row it reads under the lease."""
     last = False
     while not last:
         async with fenced(_key(target)) as uncertain:
@@ -595,7 +599,9 @@ async def _rebuild(
                 cursors.pop("documents", None)
             else:
                 cursors["documents"] = numbers[-1]
-            await _put(ch, current | {"cursors": json.dumps(cursors, sort_keys=True)}, spec.purpose)
+            await store.put_repository(
+                ch, current | {"cursors": json.dumps(cursors, sort_keys=True)}
+            )
             uncertain(False)
 
 

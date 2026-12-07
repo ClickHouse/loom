@@ -27,6 +27,7 @@ def _aware(row):
 async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record, monkeypatch):
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    from server.core.lease_writes import FenceUnavailableError, fenced
     from server.tracker.app import github_feed as feed
     from server.tracker.domain import github_feed as domain
     from server.tracker.store import github_feed as store
@@ -98,10 +99,10 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
     )
     assert await feed.sync(f.record, **options) == dict(items=2, comments=71, review_comments=1)
 
-    # The stored row, field by field: one issue, no pull request.
+    # The stored row, field by field: one issue, no pull request and no comment of one.
     issues, comments = await store.document_sources(f.record, f.org, REPO, [1, 2])
-    comments = [comment for comment in comments if comment["item_number"] == 1]
     assert [row["number"] for row in issues] == [1] and len(comments) == 70
+    assert {comment["item_number"] for comment in comments} == {1}
     expected = (
         feed.identity(f.org)
         | {"repository": REPO}
@@ -151,6 +152,19 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
     rebuilt = [_aware(row) for row in await f.readonly.query_all(view)]
     assert rebuilt[0]["changed_at"] > served[0]["changed_at"]
     assert rebuilt == [served[0] | {"changed_at": rebuilt[0]["changed_at"]}]
+    # The rebuild kept the row's revision: a turn fetched before it still publishes.
+    assert (await store.repository(f.record, f.org, REPO))["revision"] == repository["revision"]
+
+    # While another writer holds the record's lease, as a rebuild batch does, a turn is
+    # refused before it writes and the next one succeeds.
+    async with fenced(feed._key(await store.database_uuid(f.record))):
+        with pytest.raises(FenceUnavailableError):
+            await feed.sync(f.record, **options)
+        with pytest.raises(FenceUnavailableError):
+            await feed.documents(f.record, **options, rebuild=True)
+    unmoved = [_aware(row) for row in await f.readonly.query_all(view)]
+    assert unmoved == rebuilt
+    assert await feed.sync(f.record, **options) == dict(items=2, comments=71, review_comments=1)
 
     # A private observation marks the row, whichever issue the turn wrote.
     later = now + timedelta(minutes=1)

@@ -16,6 +16,7 @@ from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
 from server.tracker.domain import linear_feed as linear_domain
 from server.tracker.store import github_feed as store
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 
 OWNER = "00000000-0000-0000-0000-000000000001"
@@ -343,6 +344,50 @@ async def test_the_documents_command_refuses_what_it_cannot_serve(record):
     assert record.batches == []
 
 
+@pytest.mark.asyncio
+async def test_a_sync_that_fetched_before_a_rebuild_batch_publishes_after_it(record, monkeypatch):
+    record.issues = {n: _issue(n) for n in range(1, 751)}
+    # What a turn reads before it fetches from the provider.
+    fetched = await app.store.repository(object(), "team", "widgets/repo")
+    between = []
+
+    @asynccontextmanager
+    async def fence(name, **kwargs):
+        yield lambda uncertain: None
+        if not between:
+            # The first batch released the lease: the turn publishes before the second.
+            between.append(json.loads(record.row["cursors"]))
+            await _publish("items", {"feed_issues": [_issue(900)]}, row=fetched)
+            between.append(json.loads(record.row["cursors"]))
+
+    monkeypatch.setattr(app, "fenced", fence)
+    assert await _documents(rebuild=True) == {
+        "repositories": {"widgets/repo": {"documents": 751, "rebuild_cursor": None}},
+        "schema_version": 4,
+    }
+    # The publication kept the rebuild's cursor, and the rebuild resumed after it.
+    assert between == [
+        {"documents": 500, "items": NOW.isoformat()},
+        {"documents": 500, "items": NOW.isoformat()},
+    ]
+    assert record.batches == [list(range(1, 501)), [900], [*range(501, 751), 900]]
+    assert json.loads(record.row["cursors"]) == {"items": NOW.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_keeps_the_repository_rows_revision(record):
+    record.issues = {n: _issue(n) for n in range(1, 751)}
+    revision = record.row["revision"]
+    record.fail_at = 2
+    with pytest.raises(OSError):
+        await _documents(rebuild=True)
+    assert json.loads(record.row["cursors"])["documents"] == 500
+    assert record.row["revision"] == revision
+    await _documents(rebuild=True)
+    assert "documents" not in json.loads(record.row["cursors"])
+    assert record.row["revision"] == revision
+
+
 def test_the_documents_command_takes_a_source_and_an_optional_repository():
     parser = argparse.ArgumentParser()
     cli.register_tracker_feed(parser.add_subparsers())
@@ -355,8 +400,9 @@ def test_the_documents_command_takes_a_source_and_an_optional_repository():
         parser.parse_args(common)
 
 
-async def _publish(stream, records, *, private=False, observed=NOW):
-    row = await app.store.repository(object(), "team", "widgets/repo")
+async def _publish(stream, records, *, private=False, observed=NOW, row=None):
+    """Publish one stream's scan; `row` is the repository row the turn read before it."""
+    row = row or await app.store.repository(object(), "team", "widgets/repo")
     assert await app._publish(
         object(),
         app._PROVIDERS["github"],
@@ -389,6 +435,47 @@ async def test_a_record_without_the_document_table_syncs_without_documents(recor
     record.version = 3
     await _publish("items", {"feed_issues": [_issue(1)]}, private=True)
     assert record.batches == [] and record.marked == [] and 1 in record.issues
+
+
+@pytest.mark.asyncio
+async def test_the_comments_read_names_the_issues_found_and_no_pull_request():
+    ch = RecordingCH()
+    ch.on("FROM feed_issues FINAL", [_issue(1), _issue(4)])
+    ch.on("FROM feed_comments FINAL", [_comment(8, NOW, "reply", number=4)])
+    # 2 and 3 are pull requests: they name no issue row.
+    issues, comments = await store.document_sources(ch, "team", "widgets/repo", [1, 2, 3, 4])
+    assert [row["number"] for row in issues] == [1, 4] and len(comments) == 1
+    (read,) = ch.statements("FROM feed_comments FINAL")
+    assert read.params["numbers"] == [1, 4]
+    # With no issue among the numbers, no comment is read.
+    pulls = RecordingCH().on("FROM feed_issues FINAL", [])
+    assert await store.document_sources(pulls, "team", "widgets/repo", [2, 3]) == ([], [])
+    assert not pulls.statements("FROM feed_comments")
+
+
+@pytest.mark.asyncio
+async def test_a_private_mark_reads_the_public_keys_and_writes_only_those_documents():
+    ch = RecordingCH()
+    ch.on("SELECT number FROM feed_documents FINAL", [{"number": 4}, {"number": 9}], times=1)
+    ch.on("AS now_ms", [{"now_ms": 1_000, "prior_ms": 2_000}])
+    await store.mark_documents_private(ch, "team", "widgets/repo", NOW)
+    (found,) = ch.statements("SELECT number FROM feed_documents FINAL")
+    # The read that finds them names no column but the key and the classification.
+    assert "body" not in found.sql and "*" not in found.sql
+    assert (found.params["after"], found.params["limit"]) == (0, store.MARK_BATCH)
+    (written,) = ch.statements("INSERT INTO feed_documents", kind="execute")
+    assert "number IN {numbers:Array(UInt64)}" in written.sql
+    assert written.params == dict(
+        org="team",
+        repo="widgets/repo",
+        numbers=[4, 9],
+        observed=int(NOW.timestamp()),
+        version=2_001,
+    )
+    # With no document stored public the turn reads the keys and nothing else.
+    none = RecordingCH().on("SELECT number FROM feed_documents FINAL", [])
+    await store.mark_documents_private(none, "team", "widgets/repo", NOW)
+    assert len(none.calls) == 1
 
 
 # --- the statements, run on clickhouse-local ---------------------------------------------
@@ -548,3 +635,41 @@ async def test_a_private_repository_marks_its_rows_private(local):
     current = await store.repository(local, "team", "widgets/repo")
     await store.put_repository(local, current | {"is_private": 1})
     assert [row["is_private"] for row in await local.query_all(VIEW)] == [1, 1, 1]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_private_mark_writes_the_public_documents_in_batches_of_keys(local, monkeypatch):
+    numbers = [1, 2, 3, 4, 5]
+    await local.insert("feed_issues", [_issue(n) | IDENTITY for n in numbers])
+    await _compose(local, numbers)
+    # 2 and 4 are stored private already.
+    await _compose(local, [2, 4], private=True)
+    before = await local.query_all(VIEW)
+    marked = []
+    execute = local.execute
+
+    async def recorded(sql, params=None, **kwargs):
+        if sql.startswith("INSERT INTO feed_documents") and params:
+            marked.append(params["numbers"])
+        await execute(sql, params, **kwargs)
+
+    monkeypatch.setattr(local, "execute", recorded)
+    monkeypatch.setattr(store, "MARK_BATCH", 2)
+    observed = NOW + timedelta(hours=1)
+    await store.mark_documents_private(local, "team", "widgets/repo", observed)
+    assert marked == [[1, 3], [5]]
+    after = await local.query_all(VIEW)
+    assert [row["is_private"] for row in after] == [1] * 5
+    assert [row["body"] for row in after] == [row["body"] for row in before]
+    moved = [new["changed_at"] > old["changed_at"] for old, new in zip(before, after, strict=True)]
+    assert moved == [True, False, True, False, True]
+    checked = await local.query_all(
+        "SELECT number, visibility_checked_at FROM feed_documents FINAL ORDER BY number"
+    )
+    assert [row["visibility_checked_at"] for row in checked] == [
+        (observed if n in (1, 3, 5) else NOW).replace(tzinfo=None) for n in numbers
+    ]
+    # Nothing is left to mark: the next turn writes no row.
+    await store.mark_documents_private(local, "team", "widgets/repo", observed)
+    assert marked == [[1, 3], [5]]

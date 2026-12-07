@@ -78,11 +78,11 @@ the application values is refused before any request.
 The team owns the copied record, its backup retention and erasure. To erase copied
 content, the team stops its scheduled writer and removes the affected feed rows,
 comments, issue documents (`feed_documents`), checkpoints and provider marker
-(`feed_providers`) before restarting with an exclusion or removing the source repository. Deleting a Loom namespace retires Loom's
-derived data and grants; it does not delete the team's record. This is the same boundary
-as any registered tracker database. The record-writer credential cannot address Loom's
-own database; copied content is never written there. Only the existing deployment-store
-lease is local.
+(`feed_providers`) before restarting with an exclusion or removing the source
+repository. Deleting a Loom namespace retires Loom's derived data and grants; it does
+not delete the team's record. This is the same boundary as any registered tracker
+database. The record-writer credential cannot address Loom's own database; copied
+content is never written there. Only the existing deployment-store lease is local.
 
 ## Record and progress
 
@@ -251,10 +251,15 @@ organization's documents only rise.
 A row's `is_private` is the most restrictive of the turn's observation, the issue row
 and its comments, and `visibility_checked_at` is the time of that observation. A turn
 that observes the repository private also writes every document of the repository that
-is still stored public again as private, in one statement inside the record, so each
-gets a later version. With none left the statement writes nothing. After a repository
-becomes public, the replay of its streams composes each issue again; a document stays
-private until its issue row and its comments carry the public observation.
+is still stored public again as private, inside the record, so each gets a later
+version. `is_private` is outside the table's sort key, so a filter on it does not
+narrow what a `FINAL` read takes from disk. The turn therefore first reads the keys of
+the public documents, a read that names no body, and then writes those keys again, 500
+in one statement that reads the bodies of the granules holding them. With no public
+document left, which is every turn of a Linear team, the key read is the whole cost
+and nothing is written. After a repository becomes public, the replay of its streams
+composes each issue again; a document stays private until its issue row and its
+comments carry the public observation.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
 `tags` (the labels and `state:<state>`), `created_at`, `updated_at`, `changed_at` (the
@@ -267,11 +272,24 @@ stale table. The tracker views are unchanged.
 `loom tracker-feed documents --rebuild` composes every row again, one batch of 500
 issues under each lease. The last issue number written is kept under the `documents`
 key of the repository's `cursors`, beside the stream cursors, and leaves the row with
-the last batch. A cut rebuild resumes after that number. A rebuild makes no request:
-it takes the repository's stored privacy and the time of its last observation. Each
-batch replaces the repository row, so a publication fetched before it is refused and
-repeated at the next turn. A private-to-public reset clears the rebuild cursor with
-the stream cursors.
+the last batch. A cut rebuild resumes after that number and repeats at most the batch
+whose cursor was not written; a repeated document replaces itself. A rebuild makes no
+request: it takes the repository's stored privacy and the time of its last
+observation. A private-to-public reset clears the rebuild cursor with the stream
+cursors.
+
+A batch writes its cursor into the repository row it read under the lease and keeps
+that row's revision. The revision guards the credential, the visibility and the stream
+cursors, none of which a rebuild changes, so a publication fetched before a batch is
+not refused after it; the publication writes the row it reads under the lease and so
+keeps the rebuild cursor. The lease itself is taken without waiting: a publication
+that arrives while a batch holds it, for any repository of the record, fails with
+`FenceUnavailableError` before it writes, keeps its stream cursor and repeats its scan
+at the next turn, and a batch that arrives during a publication cuts the rebuild the
+same way. A refused turn does not renew `visible_until`. A rebuild holds the lease for
+most of its run, so a repository whose turns are all refused for the visibility
+interval of 15 minutes is hidden until its next turn succeeds. The operator bounds
+this by rebuilding one repository at a time (`--repo`).
 
 The record is the team's. `feed_documents` is outside Loom's stores, erasure and
 census, and the team erases it with the rest of the record.
@@ -352,10 +370,12 @@ registered trackers are unchanged until an operator initializes and schedules a 
   repository's configuration, and a version-1 record holds only GitHub repositories.
 - An application key, its assertion and the token it mints are never stored or logged.
   A token that can write reads nothing, and a repository with no sealed token exists
-  only in a version-3 record, which a build one version behind refuses.
+  only in a record of version 3 or later, which a build that reads only version 2
+  refuses.
 - Whole-millisecond content versions increase across every repository in the record,
   so combined item/comment bodies remain visible to existing tracker cursors.
 - An issue is one document at one address, composed only from stored rows. Its privacy
   is the most restrictive of the repository, the issue and its comments, and a private
-  observation gives every document of the repository a later version.
+  observation gives every document of the repository still stored public a later
+  version.
 - The marker of a record version follows the tables and views that version needs.

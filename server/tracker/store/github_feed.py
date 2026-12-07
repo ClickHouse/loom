@@ -166,7 +166,7 @@ def document_view() -> str:
     return """CREATE VIEW IF NOT EXISTS documents DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT d.item_id AS item_id, d.repository AS repository, d.title AS title, d.body AS body,
        d.link AS link,
-       arrayConcat(d.labels, if(d.state = '', [], [concat('state:', d.state)])) AS tags,
+       arrayConcat(d.labels, [concat('state:', d.state)]) AS tags,
        d.created_at AS created_at, d.updated_at AS updated_at, d.version AS changed_at,
        d.content_sha256 AS content_sha256,
        greatest(r.is_private, d.is_private) AS is_private, d.deleted AS deleted,
@@ -343,7 +343,8 @@ async def document_sources(
     ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The stored issues among `numbers` and every comment on them: what their documents
-    are composed from. A pull request's number names no issue row."""
+    are composed from. A pull request's number names no issue row, and its comments are
+    not read."""
     if not numbers:
         return [], []
     params = {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)}
@@ -355,14 +356,17 @@ async def document_sources(
         "ORDER BY number LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
         params,
     )
-    # No row limit: a document holds every comment, and its composer bounds the text.
+    if not issues:
+        return [], []
+    # No row limit: a document holds every comment. The read of one issue's comments is
+    # not bounded; the composer bounds the text it keeps of them.
     comments = await ch.query_all(
         "SELECT comment_id, item_number, body, author, created_at, updated_at, is_private "
         "FROM feed_comments FINAL "
         "WHERE org = {org:String} AND repository = {repo:String} AND review = 0 "
         "AND item_number IN {numbers:Array(UInt64)} "
         "SETTINGS select_sequential_consistency = 1",
-        params,
+        params | {"numbers": [int(issue["number"]) for issue in issues]},
     )
     return issues, comments
 
@@ -396,30 +400,57 @@ async def put_documents(
     )
 
 
+# not a setting: the documents one statement writes again as private.
+MARK_BATCH = 500
+
+
 async def mark_documents_private(ch: _CHClient, org: str, repo: str, observed: datetime) -> None:
     """Write the repository's public documents again as private, observed at `observed`,
     under the record writer's lease. The new version moves `changed_at`, so a reader that
-    lists by it reads the change."""
+    lists by it reads the change. With no public document it reads their keys and writes
+    nothing."""
     values = {
         "is_private": "1",
         "visibility_checked_at": "toDateTime({observed:UInt32}, 'UTC')",
     }
     columns = ", ".join(f"`{column}`" for column in DOCUMENT_COLUMNS)
     selected = ", ".join(values.get(column, f"`{column}`") for column in DOCUMENT_COLUMNS)
-    # The filter sits in the inner query: an outer one would read the written value.
-    await ch.execute(
-        f"INSERT INTO feed_documents ({columns}, version) "
-        f"SELECT {selected}, fromUnixTimestamp64Milli({{version:Int64}}, 'UTC') FROM ("
-        "SELECT * FROM feed_documents FINAL "
-        "WHERE org = {org:String} AND repository = {repo:String} AND is_private = 0 "
-        "SETTINGS select_sequential_consistency = 1)",
-        {
-            "org": org,
-            "repo": repo,
-            "observed": int(observed.timestamp()),
-            "version": await _document_version(ch, org),
-        },
-    )
+    after = 0
+    while True:
+        # `is_private` is outside the sort key, so a filter on it does not narrow what a
+        # FINAL read takes from disk: this read names no body, and the write below reads
+        # bodies only in the granules of the keys it found.
+        found = await ch.query_all(
+            "SELECT number FROM feed_documents FINAL "
+            "WHERE org = {org:String} AND repository = {repo:String} "
+            "AND number > {after:UInt64} AND is_private = 0 "
+            "ORDER BY number LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+            {"org": org, "repo": repo, "after": after, "limit": MARK_BATCH},
+        )
+        numbers = [int(row["number"]) for row in found]
+        if not numbers:
+            return
+        # The filter sits in the inner query: an outer one would read the written value.
+        # PREWHERE names sort key columns only, which every version of a row shares, so
+        # it is exact before the merge.
+        await ch.execute(
+            f"INSERT INTO feed_documents ({columns}, version) "
+            f"SELECT {selected}, fromUnixTimestamp64Milli({{version:Int64}}, 'UTC') FROM ("
+            "SELECT * FROM feed_documents FINAL "
+            "PREWHERE org = {org:String} AND repository = {repo:String} "
+            "AND number IN {numbers:Array(UInt64)} WHERE is_private = 0 "
+            "SETTINGS select_sequential_consistency = 1)",
+            {
+                "org": org,
+                "repo": repo,
+                "numbers": numbers,
+                "observed": int(observed.timestamp()),
+                "version": await _document_version(ch, org),
+            },
+        )
+        if len(numbers) < MARK_BATCH:
+            return
+        after = numbers[-1]
 
 
 async def document_count(ch: _CHClient, org: str, repo: str) -> int:

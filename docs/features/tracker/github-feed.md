@@ -101,9 +101,10 @@ sealed token.
   sealed token. `configure` given a token as well, by `--read-only-token`, `--token-env`
   or a set token variable, seals none and names the variable it did not read in one
   line on standard error.
-- A repository with no sealed token needs a record of schema version 3. Run the same
-  `init` command again to upgrade an older record, after every scheduled feed job runs
-  a build that reads version 3: an older job refuses the upgraded record.
+- A repository with no sealed token needs a record of schema version 3 or later. Run
+  the same `init` command again to upgrade an older record, after every scheduled feed
+  job runs a build that reads the current version, 4: an older job refuses the upgraded
+  record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
 
@@ -168,18 +169,18 @@ The tracker views serve a cut of each issue: enough to answer which issue is lik
 another. The record also holds every issue whole. `feed_documents` has one row per
 issue, and the `documents` view serves it:
 
-| Column | Holds |
-| --- | --- |
-| `item_id` | `<repository>#<number>`, the issue's one address |
-| `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page |
-| `body` | the title, one line of state and labels, the whole body, then every comment under its author and time, oldest first |
-| `tags` | the labels, then `state:open` or `state:closed` |
-| `created_at`, `updated_at` | the issue's creation, and the latest change to it or to a comment |
-| `changed_at` | when the row was last written in the record; a reader lists by it |
-| `content_sha256` | the SHA-256 of `body`; it changes when the text does and not otherwise |
-| `is_private` | 1 when the repository, the issue or one of its comments was observed private |
-| `deleted` | 1 for an issue retracted upstream, whose `body` is empty |
-| `fresh_until` | the repository's visibility expiry; after it, the rows are stale |
+| Column                        | Holds                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `item_id`                     | `<repository>#<number>`, the issue's one address                                                                    |
+| `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page                                              |
+| `body`                        | the title, one line of state and labels, the whole body, then every comment under its author and time, oldest first |
+| `tags`                        | the labels, then `state:open` or `state:closed`                                                                     |
+| `created_at`, `updated_at`    | the issue's creation, and the latest change to it or to a comment                                                   |
+| `changed_at`                  | when the row was last written in the record; a reader lists by it                                                   |
+| `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                                              |
+| `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                                        |
+| `deleted`                     | 1 for an issue retracted upstream, whose `body` is empty                                                            |
+| `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                                    |
 
 `sync` composes the documents of the issues it changed in the same run: the issues it
 wrote and the issues whose comments it wrote. It makes no further request, because the
@@ -192,8 +193,9 @@ the comments says how many, and the row's `comments_omitted` holds that count. A
 is never split over several documents.
 
 A run that observes the repository private writes every document of that repository
-again as private, with the time of the observation, so `changed_at` moves for each. A
-hidden repository keeps its rows; their `fresh_until` is in the past.
+that is still stored public again as private, with the time of the observation, so
+`changed_at` moves for each. With none left it reads the documents' keys, no body, and
+writes nothing. A hidden repository keeps its rows; their `fresh_until` is in the past.
 
 `documents` reports on the rows and composes them again:
 
@@ -208,9 +210,19 @@ that are not deleted and the rebuild cursor, with the record's schema version. W
 `--repo` it covers every configured repository in the source's allowlist. `--rebuild`
 composes every document again from the stored rows, 500 issues at a time, and keeps
 the last issue number it wrote as a cursor in the repository's row. A rebuild that is
-cut resumes after that number on the next `--rebuild` and writes no issue twice; a
-finished one removes the cursor. A `sync` that publishes while a rebuild writes fails
-with "feed changed while fetching" and succeeds at its next turn.
+cut resumes after that number on the next `--rebuild`. It repeats at most the last
+batch, and a repeated document replaces itself. A finished rebuild removes the cursor.
+
+A rebuild and `sync` share the record's one writer lease, which a job takes without
+waiting. A `sync` that fetched before a rebuild batch publishes after it. A `sync`
+that publishes while a batch holds the lease is refused with `FenceUnavailableError`,
+for any repository of the record: it writes nothing, keeps its cursor and repeats the
+scan at its next turn. A rebuild that meets a publication is refused the same way and
+resumes from its cursor on the next `--rebuild`. A refused `sync` does not renew the
+repository's visibility, so a repository whose every turn is refused for 15 minutes is
+hidden until its next turn succeeds. A rebuild holds the lease for most of its run. On
+a large record, rebuild one repository at a time with `--repo`, and check between
+rebuilds that `sync` succeeds.
 
 The documents need a record of schema version 4. Run the same `init` command again to
 upgrade an older record, after every scheduled feed job runs a build that reads
