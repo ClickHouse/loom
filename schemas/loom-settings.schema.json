@@ -7526,7 +7526,7 @@
         "tracker_live_budget_ms": {
           "default": 300,
           "type": "integer",
-          "description": "Caller-side budget per read, ms: past it the read is `tracker_unavailable` and counts against the breaker."
+          "description": "Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
         },
         "tracker_live_cache_ttl_s": {
           "default": 300.0,
@@ -7551,7 +7551,7 @@
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "Per-statement `max_execution_time` on the remote, seconds; the client's receive timeout is this plus 5 s."
+          "description": "`max_execution_time` on the remote of a point read, seconds (a text-index or edge read sends its own budget); the client's receive timeout is this plus 5 s."
         },
         "tracker_org": {
           "default": "",

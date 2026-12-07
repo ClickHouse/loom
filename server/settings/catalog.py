@@ -6180,11 +6180,11 @@ class TrackerSettings(BaseModel):
     """The tracker plane: records, duplicate checks, bisect."""
 
     # --- tracker record, read live -------------------------
-    # Per-statement `max_execution_time` on the remote, seconds; the client's receive
-    # timeout is this plus 5 s.
+    # `max_execution_time` on the remote of a point read, seconds (a text-index or edge
+    # read sends its own budget); the client's receive timeout is this plus 5 s.
     tracker_live_timeout_s: float = 1.5
-    # Caller-side budget per read, ms: past it the read is `tracker_unavailable` and
-    # counts against the breaker.
+    # Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a
+    # cut does not count against the breaker.
     tracker_live_budget_ms: int = 300
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.

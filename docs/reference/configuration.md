@@ -2069,8 +2069,8 @@ The tracker plane: records, duplicate checks, bisect.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_LIVE_TIMEOUT_S` | `float` | `1.5` |  | Per-statement `max_execution_time` on the remote, seconds; the client's receive timeout is this plus 5 s. |
-| `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget per read, ms: past it the read is `tracker_unavailable` and counts against the breaker. |
+| `LOOM_TRACKER_LIVE_TIMEOUT_S` | `float` | `1.5` |  | `max_execution_time` on the remote of a point read, seconds (a text-index or edge read sends its own budget); the client's receive timeout is this plus 5 s. |
+| `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker. |
 | `LOOM_TRACKER_LIVE_CACHE_TTL_S` | `float` | `300.0` |  | Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an empty result is kept at most 60 s. |
 | `LOOM_TRACKER_LIVE_SERVE` | `bool` | `True` |  | Kill switch: off = every tracker read answers `tracker_unavailable`. |
 | `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one. |

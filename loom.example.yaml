@@ -5986,12 +5986,12 @@ settings:
 
   # --- tracker record, read live ---
 
-  # Per-statement `max_execution_time` on the remote, seconds; the client's receive
-  # timeout is this plus 5 s. [restart]
+  # `max_execution_time` on the remote of a point read, seconds (a text-index or edge
+  # read sends its own budget); the client's receive timeout is this plus 5 s. [restart]
   # tracker_live_timeout_s: 1.5
 
-  # Caller-side budget per read, ms: past it the read is `tracker_unavailable` and
-  # counts against the breaker. [restart]
+  # Caller-side budget per point read, ms: past it the read is `tracker_unavailable`; a
+  # cut does not count against the breaker. [restart]
   # tracker_live_budget_ms: 300
 
   # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
