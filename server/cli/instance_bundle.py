@@ -22,7 +22,7 @@ import shutil
 import tarfile
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -31,6 +31,7 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from server.cli._paths import write_private
+from server.core.shielded import to_its_end
 
 FORMAT = "loom-instance-bundle"
 VERSION = 1
@@ -85,9 +86,9 @@ class _Section:
 
 @dataclass
 class BundleWriter:
-    """Writes one bundle into `out`, an absent or empty directory. As a context manager
-    it removes what it wrote when the export fails: a part bundle holds password hashes
-    and `high` memories, and no manifest a reader would accept."""
+    """Writes one bundle into `out`, an absent or empty directory. As an async context
+    manager it removes what it wrote when the export fails: a part bundle holds password
+    hashes and `high` memories, and no manifest a reader would accept."""
 
     out: Path
     _sections: dict[str, _Section] = field(default_factory=dict)
@@ -102,12 +103,14 @@ class BundleWriter:
         self.out.chmod(0o700)
         (self.out / ORIGINALS).mkdir(mode=0o700)
 
-    def __enter__(self) -> BundleWriter:
+    async def __aenter__(self) -> BundleWriter:
         return self
 
-    def __exit__(self, failed: type[BaseException] | None, *_: Any) -> None:
-        if failed is None:
-            return
+    async def __aexit__(self, failed: type[BaseException] | None, *_: Any) -> None:
+        if failed is not None:  # a file per document original: off the event loop
+            await in_thread(self._discard)
+
+    def _discard(self) -> None:
         for p in self.out.iterdir():  # `out` was empty: everything in it is the writer's
             if p.is_dir():
                 shutil.rmtree(p)
@@ -203,16 +206,11 @@ def pack(src: Path, out: BinaryIO) -> None:
 _ORIGINAL = re.compile(ORIGINALS + r"/[0-9a-f]{64}")
 
 
-async def in_thread[T](fn: Callable[..., T], *args: Any) -> T:
-    """`fn(*args)` off the event loop. A cancelled caller still waits for it to end, as a
-    thread cannot be stopped: no cleanup then removes files the thread is writing."""
-    task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        with suppress(Exception):  # its outcome is moot: the caller was cancelled
-            await task
-        raise
+async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """`fn(*args, **kwargs)` off the event loop, waited for to its end however often the
+    caller is cancelled, as a thread cannot be stopped: no cleanup then removes files the
+    thread is still writing."""
+    return await to_its_end(asyncio.to_thread(fn, *args, **kwargs), name="instance bundle step")
 
 
 _SLICE_S = 0.05  # not a setting: the longest a scan keeps the event loop

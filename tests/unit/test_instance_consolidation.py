@@ -8,6 +8,7 @@ import gzip
 import json
 import re
 import stat
+import threading
 import time
 import uuid
 from collections import Counter
@@ -237,15 +238,29 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="^the bundle has no manifest.json: the export did not"):
         Bundle.open(out)
-    # A failed export leaves nothing it wrote: a part bundle holds password hashes.
+    # A failed export leaves nothing it wrote: a part bundle holds password hashes. The
+    # writer removes it off the event loop, a file per original.
     failed = tmp_path / "failed"
-    with pytest.raises(RuntimeError, match="cut off"), BundleWriter(failed) as w:
-        with w.section("namespaces") as sink:
-            sink.write({"password_hash": "$argon2id$x"})
-        w.original(b"bytes")
-        with w.section("memories"):
-            raise RuntimeError("cut off")
+    discarded_in: list[threading.Thread] = []
+    discard = BundleWriter._discard
+
+    def recorded(self: BundleWriter) -> None:
+        discarded_in.append(threading.current_thread())
+        discard(self)
+
+    async def cut_off() -> None:
+        async with BundleWriter(failed) as w:
+            with w.section("namespaces") as sink:
+                sink.write({"password_hash": "$argon2id$x"})
+            w.original(b"bytes")
+            with w.section("memories"):
+                raise RuntimeError("cut off")
+
+    with pytest.MonkeyPatch.context() as m, pytest.raises(RuntimeError, match="cut off"):
+        m.setattr(BundleWriter, "_discard", recorded)
+        asyncio.run(cut_off())
     assert list(failed.iterdir()) == []
+    assert discarded_in and discarded_in[0] is not threading.main_thread()
 
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
@@ -514,6 +529,33 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
         unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
     with pytest.raises(BundleError, match="not a readable tar"):
         unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
+
+
+async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan scans every section of the bundle and holds no await."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    planned_in: list[threading.Thread] = []
+
+    def build_plan(*_: Any) -> Any:
+        planned_in.append(threading.current_thread())
+        return SimpleNamespace()
+
+    async def load_target(ch: Any, orgs: list[str]) -> Any:
+        return {}, {}
+
+    async def check(*_: Any) -> None:
+        pass
+
+    monkeypatch.setattr(imp, "build_plan", build_plan)
+    monkeypatch.setattr(imp, "load_target", load_target)
+    monkeypatch.setattr(imp, "check", check)
+    monkeypatch.setattr(imp, "plan_lines", lambda *_: [])
+    bundle: Any = SimpleNamespace(manifest={"namespaces": {}})
+    await imp.plan_import(None, bundle, parse_map(None))
+    assert planned_in and planned_in[0] is not threading.main_thread()
 
 
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:

@@ -971,11 +971,12 @@ async def test_a_run_keeps_its_lease_through_a_step_longer_than_half_of_it(
     assert max(b - a for a, b in pairwise(during)) < 0.3
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
 async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_step_ends(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cancels: int
 ) -> None:
-    """A thread cannot be stopped: a cancelled run (its lease lost, its pass's deadline)
-    waits for the step before it removes the scratch the step writes."""
+    """A thread cannot be stopped: a cancelled run (its lease lost, then its pass's deadline,
+    then a shutdown) waits for the step before it removes the scratch the step writes."""
     started, ended = threading.Event(), threading.Event()
     real = instance_jobs.unpack
 
@@ -989,7 +990,9 @@ async def test_a_run_cancelled_in_a_thread_step_removes_its_scratch_once_the_ste
     await _upload(_tar(tmp_path, ["a"]), 4096)
     run = asyncio.create_task(_pass())
     await asyncio.to_thread(started.wait)
-    run.cancel()
+    for _ in range(cancels):
+        run.cancel()
+        await asyncio.sleep(0.05)
     with pytest.raises(asyncio.CancelledError):
         await run
     assert ended.is_set()

@@ -124,7 +124,7 @@ async def _run(transfer_id: str) -> bool:
             with pipeline_actor(row["requested_by"]):
                 changes = await _KINDS[row["kind"]](row, tmp)
         finally:  # a file per document original: off the event loop
-            await in_thread(shutil.rmtree, tmp, True)
+            await in_thread(shutil.rmtree, tmp, ignore_errors=True)
     except _Held:
         log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
         # A rollback since this run began undoes its attempt; one cut off before it, which

@@ -486,7 +486,7 @@ async def _documents(
     for org, ns, sha, uri in originals:
         stored = await blobs.locate(org, ns, sha, ch=ch)
         data = await blobs.read(org, ns, sha, stored=stored, ch=ch) if stored else None
-        if data is None or w.original(data) != sha:
+        if data is None or await in_thread(w.original, data) != sha:  # a hash and a write
             raise TransferRefused(
                 f"{org}/{ns} document {uri!r}: its original {sha} cannot be read back as "
                 "stored; repair it or erase the document"
@@ -656,7 +656,7 @@ async def _export(
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
-    with BundleWriter(out) as w:
+    async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
         _write(w, "namespaces", rows)
