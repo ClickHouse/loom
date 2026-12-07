@@ -32,6 +32,11 @@ class SearchHit:
     section: str = ""
     # The section is noise: unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # The document's title ('' for none), the https link to it at its source and when
+    # that source last changed, ISO 8601 in UTC; None when the document has none.
+    title: str = ""
+    source_link: str | None = None
+    source_modified_at: str | None = None
 
 
 def _hit(payload: dict[str, Any]) -> SearchHit:
@@ -46,6 +51,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         section_path=tuple(str(x) for x in (payload.get("section_path") or ())),
         section=str(payload.get("section") or ""),
         noise=bool(payload.get("noise")),
+        title=str(payload.get("title") or ""),
+        source_link=payload.get("source_link") or None,
+        source_modified_at=payload.get("source_modified_at") or None,
     )
 
 
