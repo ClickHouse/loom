@@ -2,6 +2,7 @@ package loom
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -221,11 +222,13 @@ func TestRedirectCertificateFailureIsPermanent(t *testing.T) {
 
 type zeroWriteConn struct {
 	net.Conn
-	fail atomic.Bool
+	fail        atomic.Bool
+	failedWrite chan []byte
 }
 
 func (c *zeroWriteConn) Write(p []byte) (int, error) {
 	if c.fail.Load() {
+		c.failedWrite <- bytes.Clone(p)
 		return 0, &net.OpError{Op: "write", Err: errors.New("no request bytes sent")}
 	}
 	return c.Conn.Write(p)
@@ -236,12 +239,13 @@ func TestAppendRecoversZeroWriteReusedConnection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			var dials, received atomic.Int32
 			var first *zeroWriteConn
+			failedWrite := make(chan []byte, 1)
 			var peers sync.WaitGroup
 			tr := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 				client, server := net.Pipe()
 				_ = client.SetDeadline(time.Now().Add(3 * time.Second))
 				_ = server.SetDeadline(time.Now().Add(3 * time.Second))
-				conn := &zeroWriteConn{Conn: client}
+				conn := &zeroWriteConn{Conn: client, failedWrite: failedWrite}
 				if dials.Add(1) == 1 {
 					first = conn
 				}
@@ -293,6 +297,21 @@ func TestAppendRecoversZeroWriteReusedConnection(t *testing.T) {
 			first.fail.Store(true)
 			if err := send(); err != nil || dials.Load() != 2 || received.Load() != 2 {
 				t.Fatalf("zero-write recovery: %v dials=%d writes=%d", err, dials.Load(), received.Load())
+			}
+			var failed []byte
+			select {
+			case failed = <-failedWrite:
+			default:
+				t.Fatal("reused connection did not reach the injected zero-byte write")
+			}
+			if mode == "standard" {
+				// The known memory reader buffers its body with the headers.
+				if !strings.HasSuffix(string(failed), "\r\n\r\nonce") {
+					t.Fatalf("control did not buffer the body: %q", failed)
+				}
+			} else if !strings.HasSuffix(string(failed), "\r\n\r\n") {
+				// The SDK body wrapper makes net/http flush headers first.
+				t.Fatalf("SDK buffered the body with the headers: %q", failed)
 			}
 		})
 	}
