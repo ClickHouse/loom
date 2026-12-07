@@ -391,6 +391,8 @@ async def test_a_page_with_an_unchanged_lastmod_is_not_fetched() -> None:
     await _turn(loom, undated)
     text = "# Page 1\n\nThe whole text of page 1."
     assert loom.sent("put")[0]["payload"] == text
+    # A page's text is Markdown, and its put says so.
+    assert {put["mime_type"] for put in loom.sent("put")} == {"text/markdown"}
     assert loom.copies["/guide/page-1"] == hashlib.sha256(text.encode()).hexdigest()
     assert [put["modified_at"] for put in loom.sent("put")] == ["", ""]
     del undated.requests[:]
