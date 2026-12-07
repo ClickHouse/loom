@@ -37,7 +37,8 @@
 // ignores (`measured`).
 
 import path from "node:path";
-import { git, gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
+import { git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
+import { heldRow, rowPost } from "./repo-row.mjs";
 import { fileRun, isFile } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
@@ -67,7 +68,7 @@ const MAX_SAMPLES = 15;
 const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
-// the identity the read named (`identity`), which the session's end writes
+// the identity the read named (`heldRow`), which the session's end writes
 // to. It is one row: a read in another checkout takes its place. It is
 // written at that read alone, and the sweep of day-old state files
 // (`sweepStaleStateFiles`) removes it like any other: a session with no
@@ -309,15 +310,6 @@ export function renderCost({ path: file, tests, seconds, filtered }) {
  *  checkout with no remote: `<scope>/<kind>/<id>`, the runner as the id. */
 export const costKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/test-cost/pytest` : "");
 
-/** The identity a read of the row of `scope` names. The read finds another
- *  agent's row too, and a write to a row names the agent that wrote it. */
-const identity = (scope) => ({
-  org: scope.org,
-  namespace: scope.namespace,
-  agent: scope.agent,
-  memory_key: costKey(scope),
-});
-
 /**
  * The line for a prompt of a session that has the test report and has not
  * switched it off, in the checkout at `root`, or "": the repository's row,
@@ -337,20 +329,8 @@ const identity = (scope) => ({
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
     if (!testReportOn() || !seenReport(sessionId)) return "";
-    let held = readSessionState(ROW, sessionId);
-    if (!held.read || held.root !== root) {
-      const scope = scopeOf();
-      if (!costKey(scope)) return "";
-      const fields = ["value", "content_sha256", "agent"];
-      const asked = identity(scope);
-      const res = await postBounded("memory.get", { ...asked, fields }, options);
-      if (!res) return "";
-      const repo = scope.repo.id;
-      const found = { sha: String(res.content_sha256 || ""), agent: String(res.agent || "") };
-      held = { read: true, root, repo, asked, row: res.found ? { ...parseClaim(repo, res.value), ...found } : null };
-      writeSessionState(ROW, sessionId, held);
-    }
-    const row = held.row;
+    const held = await heldRow(ROW, sessionId, root, scopeOf, costKey, parseClaim, options);
+    const row = held?.row;
     const printed = row?.path && row.seconds >= MIN_WHOLE_SECONDS && isFile(path.join(root, row.path));
     return printed ? renderCost(row) : "";
   } catch {
@@ -456,16 +436,7 @@ export function costPost(sessionId, cwd) {
     const row = held.row?.path ? { ...held.row, gone: !isFile(path.join(root, held.row.path)) } : held.row;
     const next = revised(runs, row);
     if (!next) return null;
-    const body = {
-      ...held.asked,
-      agent: row?.agent || held.asked.agent,
-      value: claim(held.repo, next),
-      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "pytest-cost"],
-      files: [],
-      source_class: "external",
-      if_match_sha256: row?.sha || "absent",
-    };
-    return { op: "memory.set", body };
+    return rowPost(held, claim(held.repo, next), "pytest-cost");
   } catch {
     return null;
   }
