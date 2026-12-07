@@ -277,33 +277,104 @@ async def test_a_waiting_request_does_not_hold_back_an_open_viewer_join(
     from server.identity.store import grants as grants_repo
 
     ch = _wire(monkeypatch, _row(kind="memory", join_policy="open"))
+    ch.admins = ["ann"]
+    asked_at = datetime(2026, 1, 2, 3, 4, 5)
+
+    async def _pending_writer(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row(
+            {
+                "role": "writer",
+                "status": "pending",
+                "granted_by": "alice",
+                "pending_since": asked_at,
+            }
+        )
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_writer)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    # viewer is in effect; the writer request still waits on the admins.
+    assert (out.joined, out.role, out.status, out.requested_role, out.pending_admins) == (
+        True,
+        "viewer",
+        "active",
+        "writer",
+        ["ann"],
+    )
+    (row,) = ch.inserted
+    assert (row["status"], row["role"], row["pending_role"], row["pending_since"]) == (
+        "active",
+        "viewer",
+        "writer",
+        asked_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_viewer_request_on_an_open_namespace_is_granted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A viewer request left waiting, on a namespace since made open, is granted by a
+    viewer join and leaves no request behind."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="open"))
+
+    async def _pending_viewer(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({"role": "viewer", "status": "pending", "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_viewer)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.requested_role, out.pending_admins) == (
+        True,
+        "active",
+        None,
+        [],
+    )
+    (row,) = ch.inserted
+    assert (row["status"], row["role"], row["pending_role"], row["pending_since"]) == (
+        "active",
+        "viewer",
+        None,
+        None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_namespace_grants_nothing_by_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever its rule says, a viewer join on a restricted namespace waits for an admin,
+    for a caller whose earlier request waits too."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="open", classification="restricted"))
 
     async def _pending_writer(*_: Any, **__: Any) -> GrantState:
         return GrantState.from_row({"role": "writer", "status": "pending", "granted_by": "alice"})
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _pending_writer)
     out = await ns.handle_namespace_join(_join("viewer"))
-    assert (out.joined, out.role, out.status, out.requested_role) == (
-        True,
-        "viewer",
-        "pending",
-        "writer",
-    )
+    assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
     (row,) = ch.inserted
-    assert (row["status"], row["role"], row["pending_role"]) == ("active", "viewer", "writer")
+    assert (row["status"], row["role"]) == ("pending", "viewer")
 
 
 @pytest.mark.asyncio
-async def test_a_member_whose_request_waits_is_answered_pending(
+async def test_a_member_whose_request_waits_is_told_it_still_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Asking for less than a held role changes nothing, and the answer says the
-    request for more still waits."""
+    """Asking for less than a held role changes nothing: the role asked for is in effect,
+    and the answer names the request for more, which still waits."""
     import server.identity.app.namespace_membership as ns
     from server.identity.domain.grants import GrantState
     from server.identity.store import grants as grants_repo
 
     ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+    ch.admins = ["ann"]
 
     async def _writer_asking_admin(*_: Any, **__: Any) -> GrantState:
         return GrantState.from_row(
@@ -312,11 +383,12 @@ async def test_a_member_whose_request_waits_is_answered_pending(
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _writer_asking_admin)
     out = await ns.handle_namespace_join(_join("viewer"))
-    assert (out.joined, out.role, out.status, out.requested_role) == (
+    assert (out.joined, out.role, out.status, out.requested_role, out.pending_admins) == (
         False,
         "writer",
-        "pending",
+        "active",
         "admin",
+        ["ann"],
     )
     assert ch.inserted == []
 

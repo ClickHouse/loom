@@ -240,7 +240,7 @@ Self-join a namespace or ask its admins for a role: viewer on an open namespace 
 | `joined` | `bool` | True when this call granted access or recorded an elevation on an existing grant; false for a no-op or a request that left the caller with no access yet. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call; while the request of a caller holding no grant waits, the role it asks for, which gives no access until an admin approves it. |
-| `status` | `str` | `active` when the role took effect, `pending` while a request waits for an admin. |
+| `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
 | `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending. |
 | `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |

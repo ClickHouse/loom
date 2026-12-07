@@ -40,7 +40,8 @@ async def handle_namespace_join(
     """Self-grant a role on a namespace, or ask its admins for it.
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
-    namespace is active at once and any other join waits for an admin: a caller holding
+    namespace that is not restricted is active at once and any other join waits for an
+    admin: a caller holding
     no grant has no access meanwhile, and a member keeps the role they hold. A request
     for more stays on file when `viewer` is granted at once beside it. A closed
     namespace refuses the join; to a caller holding no grant it answers as an absent name
@@ -121,7 +122,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
             join_policy=policy,
         )
-    gated = decision == "pending"
+    # A restricted namespace grants nothing by itself, whatever its rule says.
+    gated = decision == "pending" or hidden
     now = datetime.now(UTC).replace(tzinfo=None)
 
     if existing is not None:
@@ -134,7 +136,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                 joined=False,
                 namespace=input.namespace,
                 role=existing.role,
-                status="pending" if asked else "active",
+                status="active",
                 requested_role=asked,
                 pending_admins=(
                     await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
@@ -216,8 +218,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             joined_at=now,
         ), kind
 
-    # Ungated path — single row, exact role requested. Only a pending row gets here (any
-    # held role is at least viewer), and its request for more stays on file.
+    # Ungated path — single row, exact role requested. Of existing rows only a pending one
+    # gets here (any held role is at least viewer); its request for more stays on file.
     waiting = existing if existing is not None and existing.role != input.role else None
     await grants_repo.insert_row(
         {
@@ -238,7 +240,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
         joined=True,
         namespace=input.namespace,
         role=input.role,
-        status="pending" if waiting else "active",
+        status="active",
         requested_role=waiting.role if waiting else None,
         pending_admins=(
             await _list_namespace_admins(ch, input.org, input.namespace) if waiting else []

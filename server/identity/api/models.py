@@ -435,7 +435,8 @@ class NamespaceJoinOutput(BaseModel):
     # The caller's role after the call; while the request of a caller holding no grant
     # waits, the role it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
-    # `active` when the role took effect, `pending` while a request waits for an admin.
+    # `active` when the role this call asked for is in effect, `pending` while it waits for
+    # an admin.
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None

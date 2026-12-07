@@ -356,9 +356,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Discover the namespaces in the org a person can join or ask for: "
         "public ones and repositories, each with the caller's standing. "
         "Call on 'what's shared in my org' / 'any team spaces I can join', "
-        "then namespace.join a row. A private memory namespace is not "
-        "listed: ask for it by name with namespace.join, or have an admin "
-        "add the user via grants.create."
+        "then namespace.join a row. A private namespace other than a "
+        "repository is not listed: ask for it by name with namespace.join, "
+        "or have an admin add the user via grants.create."
     ),
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role: viewer on an "
