@@ -265,7 +265,7 @@ merged PR's merge base. The first `LOOM_CODE_EDIT_CONTEXT_DIFF_NAMES` names (64,
 read in one call, as one batch of `names`, so names of one definition share a read; the
 batch reads at most eight names, files, git diffs and caller lessons at a time; the caller
 lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's reads, so a
-batch that reads longer than that serves none. Its read sources are read for each eight
+batch that reads longer than that serves none. Its read sources are read for each round of eight
 targets, each with the caps and bound one call of eight names has. A call that reads more
 than eight names is priced by its `diff_batch` budget (12,800 ms), one of eight or fewer by
 `named_batch`. The response's `names_not_read` lists any past the setting, up to 256, to

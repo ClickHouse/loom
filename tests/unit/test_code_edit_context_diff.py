@@ -206,15 +206,9 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
     assert shapes == ["diff_batch"]  # more than one round of eight reads
 
 
-def test_a_diff_of_eight_runs_or_fewer_is_priced_as_a_batch() -> None:
-    shapes: list[str] = []
-    run_edit_context(
-        EditRepo([GET_IN_X]), after=lambda: shapes.append(current_budget_shape()), diff=DIFF
-    )
-    assert shapes == ["named_batch"]
-
-
-@pytest.mark.parametrize(("runs", "shape"), [(8, "named_batch"), (9, "diff_batch")])
+@pytest.mark.parametrize(
+    ("runs", "shape"), [(1, "named_batch"), (8, "named_batch"), (9, "diff_batch")]
+)
 def test_a_diff_past_eight_runs_is_priced_as_a_diff_batch(runs: int, shape: str) -> None:
     rows = [
         {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
@@ -411,3 +405,51 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
         list(range(16, 20)),
     ]
     assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
+
+
+def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:
+    """Twenty runs in one function resolve to one definition: one round reads its
+    sources, not one per eight targets."""
+    from server.code.api.models_symbol import CodeEditContextTarget
+    from server.code.app.symbol import edit_reads
+
+    rounds: list[set[int]] = []
+
+    async def read(org, ns, definitions, resolved):
+        rounds.append(resolved)
+        return []
+
+    monkeypatch.setattr(edit_reads, "read_sources_for_definitions", read)
+    targets = [
+        CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[0])
+        for n in range(20)
+    ]
+    asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
+    assert rounds == [{0}]
+
+
+def test_a_failed_file_read_starts_none_of_the_queued_files() -> None:
+    """A diff over 20 files whose first file's read fails fails the call with that error,
+    and no more than the first round of files starts."""
+
+    class FirstFails(EditRepo):
+        started: list[str] = []
+
+        async def functions_for_paths(self, org, ns, paths, **kw):
+            FirstFails.started += paths
+            if paths == ["pkg/m0.py"]:
+                await asyncio.sleep(0.01)
+                raise BackendUnavailableError("the index did not answer")
+            await asyncio.sleep(1)
+            return await super().functions_for_paths(org, ns, paths, **kw)
+
+    rows = [
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
+    ]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
+    )
+    with pytest.raises(BackendUnavailableError):
+        run_edit_context(FirstFails(rows), diff=diff)
+    assert len(FirstFails.started) <= 9  # the first round, and one a freed slot may start
