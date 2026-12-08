@@ -272,7 +272,8 @@ async def _bound_trackers() -> Any:
 def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
     """Why the gate refused this row, in the vocabulary the
     row's own Join / Request buttons already speak — never more. `role` is
-    the caller's ACTIVE grant on the entry (empty = none). A restricted entry
+    the caller's role on the entry as the listing read it: its own ACTIVE grant, or
+    an inheriting account's creator's (empty = none). A restricted entry
     (rule 2) is refused to its own grant holder when the
     sign-in token does not name it: that is `token_scope`, the one case the
     caller can fix alone (re-sign-in with a token naming the namespace)."""
@@ -360,10 +361,10 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:
-    """The `known_grant` argument for the gate — the
-    principal's granted role on `key` from the listing's one grants read, or
-    None when that read found none; nothing (the gate reads for itself) when
-    the grants read failed."""
+    """The `known_grant` argument for the gate: the principal's role on `key` as the
+    listing read it (its own active grant, or an inheriting account's creator's), or
+    None where it found none; nothing (the gate reads for itself) when the grants or
+    grant-map read failed."""
     from server.auth.authz import grant_role
 
     if not grants_read:
