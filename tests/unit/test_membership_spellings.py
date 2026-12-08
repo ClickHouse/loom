@@ -316,7 +316,8 @@ async def test_a_join_replaces_the_request_held_under_another_spelling(
     under `alice@x.com`. Asking for writer replaces that request, as a second request
     replaces the first, rather than file one beside it on the viewer grant: one request is
     left for the admins to decide, and they are told of it. The answer names viewer, the
-    role she keeps meanwhile."""
+    role she keeps meanwhile, and `joined`, which a no-op and a request that leaves her no
+    access do not."""
     import server.identity.app.namespace_membership as ns
     from server.identity.api.models import NamespaceJoinInput
 
@@ -343,13 +344,50 @@ async def test_a_join_replaces_the_request_held_under_another_spelling(
         joined.status,
         joined.requested_role,
         joined.pending_admins,
-    ) == (False, "viewer", "pending", "writer", ["ann"])
+    ) == (True, "viewer", "pending", "writer", ["ann"])
     assert await _rows(ch, since) == {
         "alice": _row("writer", "alice", status="pending", pending_since="now", written=True),
         "alice@x.com": _row("viewer", "ops"),
         "ann": _row("admin", "ann"),
     }
     assert [(m["requester"], m["role"]) for m in mailed] == [("alice", "writer")]
+    assert claims == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_join_answers_the_request_still_waiting_under_another_spelling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `alice` on the open namespace: a viewer request of hers waits under
+    `alice` and a writer request under `alice@x.com`. A viewer join makes `alice` an
+    active viewer grant, and the answer names the writer request, which still waits."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch, claims = _wired(
+        monkeypatch,
+        tmp_path,
+        "open",
+        f"{_ANN}, {_seed('alice', 'viewer', 'pending')},"
+        f" {_seed('alice@x.com', 'writer', 'pending')}",
+        "alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="viewer")
+    )
+    assert (
+        joined.joined,
+        joined.role,
+        joined.status,
+        joined.requested_role,
+        joined.pending_admins,
+    ) == (True, "viewer", "active", "writer", ["ann"])
+    assert await _rows(ch, since) == {
+        "alice": _row("viewer", "alice", written=True),
+        "alice@x.com": _row("writer", "ops", status="pending", pending_since=_ASKED),
+        "ann": _row("admin", "ann"),
+    }
     assert claims == ["alice"]
 
 
@@ -565,6 +603,39 @@ async def test_a_leave_that_would_take_every_admin_row_is_refused_before_any(
         "alice@x.com": _row("admin", "ops"),
     }
     assert claims == []
+
+
+@pytest.mark.asyncio
+async def test_a_leave_refused_under_the_admins_claim_names_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `alice`, she holds admin under `alice@x.com` beside `ann`, who leaves
+    while her leave waits on the admins' claim. Counted again under it, her grant is the
+    last admin one, and the refusal names her as she signed in, as the one before the
+    claims does."""
+    from contextlib import asynccontextmanager
+
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import PreconditionFailedError
+    from server.identity.api.models import NamespaceLeaveInput
+
+    ch, claims = _wired(
+        monkeypatch, tmp_path, "approval", f"{_ANN}, {_seed('alice@x.com', 'admin')}", "alice"
+    )
+
+    @asynccontextmanager
+    async def _ann_leaves(*_a: Any) -> Any:
+        await ch.execute(
+            "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+            f" granted_by, revoked_at, version) VALUES ('{ORG}', '{NS}', 'ann', 'admin',"
+            " now(), 'ann', now(), 2)"
+        )
+        yield
+
+    monkeypatch.setattr(ns, "admins_change", _ann_leaves)
+    with pytest.raises(PreconditionFailedError, match="^'alice' is the only admin"):
+        await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))
+    assert claims == ["alice@x.com"]
 
 
 @pytest.mark.asyncio
