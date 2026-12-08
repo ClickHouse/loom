@@ -153,9 +153,8 @@ export function Spending() {
   useAbortableEffect(
     (signal, live) => {
       setError(null);
-      // With none picked, a namespace's breakdown would read with no namespace, which the
-      // server answers across the org for an org admin and across the caller's own namespaces
-      // for anyone else, under this namespace's labels. Only an org admin reads: the org-wide one.
+      // With no namespace only the org-wide breakdown reads; the server scopes it to the
+      // namespaces the caller reads (`resolve_org_scope`).
       if (!readsUsage) return;
       listCostRollup(
         { org: identity.org, namespace: identity.namespace },

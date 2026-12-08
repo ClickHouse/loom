@@ -292,7 +292,7 @@ describe("with no namespace picked", () => {
     answers = { "cost.summary": { rows: [] } };
     render(<Spending />);
     expect(await screen.findByText(/^No API calls against the org in the last 7 days\./)).toBeInTheDocument();
-    expect(screen.getByText("organization")).toBeInTheDocument();
+    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
     expect(screen.queryByText(NO_NAMESPACE_PICKED)).toBeNull();
   });
 

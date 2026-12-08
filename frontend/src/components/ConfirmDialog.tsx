@@ -34,6 +34,9 @@ export interface ConfirmOptions {
   /** Renders the confirm button as Click UI's danger button. Use for destructive actions
    *  (delete, revoke, etc). */
   danger?: boolean;
+  /** Aborting it dismisses the confirm, answered "cancelled": the caller's dialog went away,
+   *  so nothing is sent from a confirm left open over another page. */
+  signal?: AbortSignal;
 }
 
 interface _PendingConfirm extends ConfirmOptions {
@@ -44,6 +47,7 @@ let _listener: ((p: _PendingConfirm) => void) | null = null;
 
 export function confirmAction(opts: ConfirmOptions): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
+    if (opts.signal?.aborted) return resolve(false);
     if (!_listener) {
       // Viewport not mounted (e.g. SSR / test). Fall back to native
       // so the caller's flow still works rather than hanging forever.
@@ -63,6 +67,15 @@ export function ConfirmViewport() {
   const pendingRef = useRef<_PendingConfirm | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
 
+  const close = (ok: boolean) => {
+    const current = pendingRef.current;
+    if (current) {
+      pendingRef.current = null;
+      setPending(null);
+      current.resolve(ok);
+    }
+  };
+
   useEffect(() => {
     _listener = (p) => {
       const superseded = pendingRef.current;
@@ -72,20 +85,15 @@ export function ConfirmViewport() {
       superseded?.resolve(false);
       pendingRef.current = p;
       setPending(p);
+      const dismiss = () => {
+        if (pendingRef.current === p) close(false);
+      };
+      p.signal?.addEventListener("abort", dismiss, { once: true });
     };
     return () => {
       _listener = null;
     };
   }, []);
-
-  const close = (ok: boolean) => {
-    const current = pendingRef.current;
-    if (current) {
-      pendingRef.current = null;
-      setPending(null);
-      current.resolve(ok);
-    }
-  };
 
   const open = pending !== null;
   const danger = pending?.danger;
