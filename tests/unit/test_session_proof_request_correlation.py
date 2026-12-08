@@ -10,7 +10,7 @@ from server.knowledge.store import mirror_latch
 
 
 def _record_unavailable() -> None:
-    progress = mirror_latch._ProofProgress("enabled.latch")
+    progress = mirror_latch._ProofProgress("enabled.head")
     mirror_latch._log_unavailable(progress, TimeoutError("private exception body"), None)
 
 
@@ -45,7 +45,7 @@ async def test_concurrent_proof_diagnostics_keep_request_context(
     assert len(messages) == 2
     for request_id in ("proof-request-a", "proof-request-b"):
         assert sum(f"request_id={request_id} " in message for message in messages) == 1
-    assert all("stage=enabled.latch" in message for message in messages)
+    assert all("stage=enabled.head" in message for message in messages)
     assert all("exception=TimeoutError" in message for message in messages)
     assert all("parent-request" not in message for message in messages)
     assert all("private exception body" not in message for message in messages)
