@@ -836,6 +836,9 @@ class ClickHouseSettings(BaseModel):
     # Caps and pacing for insights.query. The statement caps are pinned as a MAX in
     # the loom_analyst user's caps profile so no statement can raise them; a boot
     # whose ClickHouse user has access management writes that profile when one changed.
+    # Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's
+    # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
+    # management: no finding says the profile differs.
     # --- analysis statements (insights.query) ---
     # Seconds one insights.query statement may run.
     ch_analysis_max_execution_s: float = Field(default=10.0, ge=0.1, le=300.0)
@@ -1656,7 +1659,8 @@ class CodeSettings(BaseModel):
     # next resumes. Must stay under `code_graph_stats_max_pass_seconds`.
     code_graph_stats_unit_risk_budget_s: int = 2400
     # Fan-in at or above which the `uses` block says `skipped: hub` instead of
-    # listing sites. 0 = never.
+    # listing sites, and a review brief marks a touched function `hub` and reads its
+    # history after the others'. 0 = never.
     code_symbol_uses_hub_fan_in: int = 200
     # --- summary cards --------------------------------------------------------
     # Weekly LLM file/module summary cards (inputs_hash-gated).
@@ -7327,6 +7331,17 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "plan": an answer that serves a change plan, which adds one quote check of at most
+    # 50 citations under the caller's token and a read of each item's target row: a get,
+    # a cancel that rejects a plan, an open that resumes a correction holding one and a
+    # repeated checkpoint of one. A close that submits a plan makes that one check too,
+    # and adds a read of each supporting and conflicting reference (at most 200) and a
+    # dry run of each item's write (at most 10). Not measured.
+    "knowledge.corrections.cancel": {"plan": 800},
+    "knowledge.corrections.checkpoint": {"plan": 800},
+    "knowledge.corrections.close": {"plan": 800},
+    "knowledge.corrections.get": {"plan": 800},
+    "knowledge.corrections.open": {"plan": 800},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.

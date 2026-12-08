@@ -88,7 +88,7 @@ are on `agent.account` and `agent.deployment`.
 | Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                       |
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel` ([corrections](../architecture/corrections.md))            | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`           |
-| Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
+| Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
@@ -257,6 +257,39 @@ The row is the namespace's stored owner and tags with the new mode, so every oth
 setting keeps its stored value. A person's own namespace takes only `off`, and a pass
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
+## What waits for a decision
+
+`loom worklist` prints what waits for a person's decision in a namespace, by kind, as
+[`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
+each kind's total, the role and the operation that settle it, and why its rows wait. It
+lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
+`--limit` up to 100). A row prints its key, its writer and how often its key was served
+to agents, never its value.
+
+```console
+$ loom worklist --namespace support
+conflict: 12 waiting, settled by admin (conflicts.resolve)
+  The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
+stale_verification: 0 waiting, settled by writer (memory.verify)
+  The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
+proposal: 3 waiting, settled by admin (memory.proposal_decide)
+  The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+$ loom worklist --namespace support --kind conflict --limit 2
+...
+conflict: 2 of 12 listed
+  deploy/window  by sre-agent  served 9 times to 2 agents  written 3d ago
+  oncall/rota  by sre-agent, user ada  served 0 times to 0 agents  written 3d ago
+```
+
+A kind that was not read for you is printed under `not listed` with its cause, `not
+shown to your role` or `could not be read`, and never with a number. `--json` prints the
+operation's answer, and so do the two calls the command makes:
+
+```bash
+loom call namespace.worklist namespace=<ns> kinds:='[]'                      # the totals by kind
+loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # one kind's rows
+```
 
 ## Remind a team of reviews that are due
 

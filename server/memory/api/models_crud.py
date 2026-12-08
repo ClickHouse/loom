@@ -31,6 +31,7 @@ from server.memory.api.models_common import (
     MemoryType,
     PastTimeItem,
     _Identity,
+    version_number,
     without_past_time_fields,
 )
 from server.memory.domain.code_change import CodeState
@@ -77,7 +78,7 @@ class MemoryGetInput(_Identity):
     @field_validator("version")
     @classmethod
     def _decimal_version(cls, v: int | str | None) -> int | None:
-        return None if v is None else _version_number(v)
+        return None if v is None else version_number(v)
 
     # With a time field: withhold a version whose world start was not stated by its
     # writer (the answer is `no_recorded_assertion` and the coverage counts it). Refused
@@ -557,16 +558,6 @@ class MemoryDeleteInput(_Identity):
     memory_key: str
 
 
-def _version_number(v: int | str) -> int:
-    if isinstance(v, str):
-        if not (v.isascii() and v.isdigit()):
-            raise ValueError("`version` is a version number")
-        v = int(v)
-    if not 0 <= v < 2**64:
-        raise ValueError("`version` is a version number")
-    return v
-
-
 class MemoryDeleteVersionInput(_Identity):
     # The key to delete, under this exact identity: another agent's row of it is never read.
     # `agent` must be concrete, not "*".
@@ -579,7 +570,7 @@ class MemoryDeleteVersionInput(_Identity):
     @field_validator("version")
     @classmethod
     def _decimal(cls, v: int | str) -> int:
-        return _version_number(v)
+        return version_number(v)
 
 
 class MemoryUnpinInput(_Identity):
@@ -1339,7 +1330,7 @@ class MemoryRedactInput(BaseModel):
     @field_validator("version")
     @classmethod
     def _decimal(cls, v: int | str) -> int:
-        return _version_number(v)
+        return version_number(v)
 
 
 class MemoryRedactOutput(BaseModel):

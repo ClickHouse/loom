@@ -9,11 +9,15 @@ closed correction, a stranger, a screened reason and the canceller's erasure. Th
 and the results go through the server too: every stored and served field, the three
 states of an inspected reference, `changed_since` after an edit, the stripped external
 address, the spend limit, a repeat, the bounds, who records and closes, and the reads a
-get issues at the reference bound."""
+get issues at the reference bound. A change plan goes through the server as well: what
+the row stores and each reader is served, every refusal at submission, a rejection, a
+repeat, and the document reads a get of the largest plan issues; a cancel that lands
+during the checks, a lost reply and the erasure of a person a plan names run in process."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import sys
@@ -48,12 +52,17 @@ from server.knowledge.api.models_corrections import (  # noqa: E402
     KnowledgeCorrectionsOpenInput,
 )
 from server.knowledge.api.models_reports import KnowledgeReportsSubmitInput  # noqa: E402
+from server.knowledge.app import correction_plan as plans  # noqa: E402
 from server.knowledge.app import corrections as corrections_app  # noqa: E402
 from server.knowledge.app import report_refs  # noqa: E402
 from server.knowledge.app import reports as reports_app  # noqa: E402
 from server.knowledge.domain import corrections as rules  # noqa: E402
+from server.knowledge.domain.citations import compared_text, text_sha256  # noqa: E402
 from server.knowledge.store import corrections as corrections_store  # noqa: E402
+from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
+from server.memory.app.handlers import handle_memory_get  # noqa: E402
 from server.memory.app.provenance import writer_actor  # noqa: E402
+from server.memory.app.write import handle_memory_set  # noqa: E402
 from server.operations.base import Role  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
@@ -174,6 +183,11 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "interrupted": False,
         "actions": ["cancel"],
         "action_reasons": {},
+        "plan": [],
+        "plan_sha256": "",
+        "plan_state": "",
+        "plan_items": 0,
+        "applied_items": 0,
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }
@@ -1660,3 +1674,917 @@ async def test_erasing_the_filer_of_an_inspected_report_removes_the_correction(
     assert {r["correction_id"] for r in left} == {untouched}
     kept = json.dumps(left, default=str)
     assert "bob" not in kept and report.partition(":")[2] not in kept
+
+
+# ---- change plans
+
+_BEFORE = " ".join(f"clause{n:03d}" for n in range(60))
+_AFTER = " ".join(f"annex{n:03d}" for n in range(60))
+HANDBOOK = (
+    f"{_BEFORE} The standard plan costs twelve dollars a month for every seat. "
+    f"Refunds are issued within thirty days of purchase. {_AFTER}"
+)
+QUOTE = "plan costs twelve dollars a month"
+ALTERED = "plan costs thirteen dollars a month"
+NO_COUNTS = {"found": 0, "not_in_cited_revision": 0, "unchecked": 0}
+
+
+async def _fact(
+    team: _Team, token: str, key: str = "pricing/plan", value: str = "", **scope: Any
+) -> dict[str, Any]:
+    """A fact `token` wrote, as `memory.get` serves it."""
+    at = {"agent": "cli", "memory_key": key, **scope}
+    await team.call(token, "memory.set", **at, value=value or "The plan is $10 a month.")
+    return await team.call(token, "memory.get", **at)
+
+
+async def _handbook(
+    team: _Team, token: str, uri: str = "docs/handbook.md", text: str = HANDBOOK, **scope: Any
+) -> dict[str, Any]:
+    """A document `token` wrote, with what `knowledge.get` serves of it."""
+    await team.call(token, "knowledge.add", source_uri=uri, title="Handbook", content=text, **scope)
+    got = await team.call(token, "knowledge.get", source_uri=uri, **scope)
+    return {**got, "uri": uri}
+
+
+def _cite(document: dict[str, Any], quote: str = QUOTE, **ref: Any) -> dict[str, Any]:
+    return {"ref": {"key": document["uri"], "version": document["revision"], **ref}, "quote": quote}
+
+
+def _revise(memory: dict[str, Any], name: str = "price", **more: Any) -> dict[str, Any]:
+    target = {
+        "memory_id": memory["memory_id"],
+        "version": memory["version_text"],
+        "content_sha256": memory["content_sha256"],
+    }
+    item = {"item": name, "action": "revise", "target": target}
+    return {**item, "value": "The plan is $12 a month.", **more}
+
+
+async def _submit(team: _Team, token: str, cid: str, plan: list[dict[str, Any]]) -> Any:
+    sent = {"correction_id": cid, "result": "awaiting_review", "reason": WORDS, "plan": plan}
+    return await _again(team, token, "knowledge.corrections.close", **sent)
+
+
+async def _on_a_fact(team: _Team, token: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """An open correction on a fact of `token`, the fact and a handbook."""
+    fact = await _fact(team, token)
+    document = await _handbook(team, token)
+    cid = await _opened(team, token, [f"memory:{fact['memory_id']}"])
+    return cid, fact, document
+
+
+async def _plan_of(team: _Team, token: str, cid: str) -> list[dict[str, Any]]:
+    read = await team.call(token, "knowledge.corrections.get", correction_id=cid)
+    return list(read["correction"]["plan"])
+
+
+async def _still_open(team: _Team, cid: str) -> None:
+    """The correction holds no plan and no second version: a refusal stored nothing."""
+    row = (await _heads(team.org, team.ns))[cid]
+    assert (row["version"], row["state"], row["plan"], row["plan_state"]) == (1, "open", "", "")
+
+
+async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_the_cited_revision(
+    team: _Team,
+) -> None:
+    """Fails when the counts are not one `found` and one `not_in_cited_revision`, when
+    the row stores a quote, or when any stored or served field of the plan is wrong."""
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    got = await _submit(
+        team, ann, cid, [_revise(fact, citations=[_cite(document), _cite(document, ALTERED)])]
+    )
+    assert got.status_code == 200, got.text
+    served = got.json()["correction"]
+    state = ("state", "result", "plan_state", "plan_items", "applied_items", "version")
+    closed = ("closed", "awaiting_review", "awaiting_review", 1, 0, 2)
+    assert tuple(served[f] for f in state) == closed
+    assert served["actions"] == ["cancel"] and served["reason"] == WORDS
+
+    row = (await _heads(team.org, team.ns))[cid]
+    assert tuple(row[f] for f in state) == closed
+    assert row["plan_sha256"] == hashlib.sha256(row["plan"].encode()).hexdigest()
+    assert served["plan_sha256"] == row["plan_sha256"]
+    assert row["actor"] == f"human:{team.name('ann')}" and row["source_class"] == "asserted"
+    target = {
+        "memory_id": fact["memory_id"],
+        "version": int(fact["version_text"]),
+        "content_sha256": fact["content_sha256"],
+        "memory_key": "pricing/plan",
+        "memory_type": "semantic",
+        "agent": "cli",
+        "user_id": "-",
+        "session_id": "-",
+    }
+    (kept,) = json.loads(row["plan"])
+    (reference,) = kept.pop("citations")
+    (token,) = reference.pop("recheck")
+    assert re.fullmatch(r"[0-9]+:[0-9]+:[0-9a-f]{64}", token)
+    assert reference == {
+        "kind": "document",
+        "namespace": team.ns,
+        "key": document["uri"],
+        "version": document["revision"],
+        "sha256": text_sha256(compared_text(HANDBOOK)),
+        "doc_sha256": document["content_sha256"],
+        "missed": 1,
+    }
+    assert kept == {
+        "item": "price",
+        "action": "revise",
+        "target": target,
+        "value": "The plan is $12 a month.",
+        "conflicting": [],
+        "supports": [],
+        "resolves": [],
+    }
+    stored = json.dumps(row, default=str)
+    assert QUOTE not in stored and ALTERED not in stored
+
+    (item,) = served["plan"]
+    assert item["verdict_counts"] == {**NO_COUNTS, "found": 1, "not_in_cited_revision": 1}
+    assert item["reason_counts"] == {} and "not that they" in item["note"]
+    named = {"namespace": team.ns, "key": document["uri"], "version": document["revision"]}
+    found, missed = item["citations"]
+    assert {k: found[k] for k in (*named, "verdict", "reason")} == {
+        **named,
+        "verdict": "found",
+        "reason": "",
+    }
+    assert missed == {
+        **named,
+        "verdict": "not_in_cited_revision",
+        "reason": "",
+        "passage": "",
+        "quote_spans": [],
+    }
+    assert (item["item"], item["action"], item["proposed"]) == ("price", "revise", kept["value"])
+    assert item["target"] == {**target, "version_text": fact["version_text"]}
+    assert item["existing"] == {
+        "value": "The plan is $10 a month.",
+        "version": int(fact["version_text"]),
+        "version_text": fact["version_text"],
+        "content_sha256": fact["content_sha256"],
+    }
+    assert (item["target_changed"], item["readers"], item["resolves"]) == (False, "namespace", [])
+    assert item["affects"] == [
+        {
+            "kind": "memory",
+            "memory_id": fact["memory_id"],
+            "memory_key": "pricing/plan",
+            "version_text": fact["version_text"],
+        }
+    ]
+    assert not any(part in json.dumps(served) for part in ("recheck", "doc_sha256", token))
+    # A plan changes no memory, and a get serves what the close answered.
+    now = await team.call(ann, "memory.get", agent="cli", memory_key="pricing/plan")
+    assert now["version_text"] == fact["version_text"]
+    assert await _plan_of(team, ann, cid) == served["plan"]
+
+
+async def test_a_found_citation_is_served_with_its_passage_and_spans(team: _Team) -> None:
+    """Fails when the passage is missing for `found`, present for another verdict, a span
+    does not select the quoted words, or the passage is in the stored row."""
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    plan = [_revise(fact, citations=[_cite(document), _cite(document, ALTERED)])]
+    assert (await _submit(team, ann, cid, plan)).status_code == 200
+    found, missed = (await _plan_of(team, ann, cid))[0]["citations"]
+    ((start, end),) = found["quote_spans"]
+    assert found["passage"][start:end] == QUOTE
+    assert found["passage"] in compared_text(HANDBOOK)
+    assert len(found["passage"]) - len(QUOTE) > 400
+    assert start <= 240 and len(found["passage"]) - end <= 240
+    assert found["passage"].startswith("clause") and found["passage"][-1].isdigit()
+    assert (missed["passage"], missed["quote_spans"]) == ("", [])
+    stored = json.dumps((await _heads(team.org, team.ns))[cid], default=str)
+    assert "clause0" not in stored and "annex0" not in stored and "twelve" not in stored
+
+
+async def test_a_source_edited_after_submission_reads_unchecked_superseded(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    assert (
+        await _submit(team, ann, cid, [_revise(fact, citations=[_cite(document)])])
+    ).status_code == 200
+    await _handbook(team, ann, text=HANDBOOK.replace("twelve", "fourteen"))
+    (item,) = await _plan_of(team, ann, cid)
+    assert item["verdict_counts"] == {**NO_COUNTS, "unchecked": 1}
+    assert item["reason_counts"] == {"superseded": 1}
+    assert item["citations"] == [
+        {
+            "namespace": team.ns,
+            "key": document["uri"],
+            "version": document["revision"],
+            "verdict": "unchecked",
+            "reason": "superseded",
+            "passage": "",
+            "quote_spans": [],
+        }
+    ]
+
+
+async def test_a_reviewer_without_access_sees_a_count_and_no_document_name(team: _Team) -> None:
+    """Fails when the answer of a reader who cannot read the cited document holds its
+    namespace, its key, its revision or a hash of it."""
+    other = f"elsewhere-{team.tag}"
+    wide = str(
+        team.mint(
+            org=team.org,
+            namespaces=[team.ns, other],
+            roles=["writer"],
+            subject=team.name("ann"),
+            is_service_account=False,
+        )
+    )
+    fact = await _fact(team, wide, user_id="u1")
+    document = await _handbook(team, wide, uri="docs/elsewhere-only.md", namespace=other)
+    cid = await _opened(team, wide, [f"memory:{fact['memory_id']}"])
+    cited = [_cite(document, namespace=other)]
+    got = await _submit(team, wide, cid, [_revise(fact, citations=cited)])
+    assert got.status_code == 200, got.text
+    (own,) = got.json()["correction"]["plan"]
+    assert (own["citations"][0]["key"], own["citations"][0]["verdict"]) == (
+        document["uri"],
+        "found",
+    )
+    assert own["readers"] == "user"
+    row = (await _heads(team.org, team.ns))[cid]
+    assert "u1" in row["people"]
+
+    bob = team.token("bob", "admin")
+    read = await team.call(bob, "knowledge.corrections.get", correction_id=cid)
+    (item,) = read["correction"]["plan"]
+    assert item["verdict_counts"] == {**NO_COUNTS, "unchecked": 1}
+    assert item["citations"] == [
+        {
+            "namespace": None,
+            "key": None,
+            "version": None,
+            "verdict": "unchecked",
+            "reason": "unreadable",
+            "passage": "",
+            "quote_spans": [],
+        }
+    ]
+    answer = json.dumps(read)
+    hashes = (document["content_sha256"], text_sha256(compared_text(HANDBOOK)))
+    assert not any(part in answer for part in (document["uri"], other, "clause0", *hashes))
+
+
+async def test_after_the_source_is_erased_the_plan_holds_none_of_its_text(team: _Team) -> None:
+    """Fails when any column of the row contains a sampled span of the document."""
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    plan = [_revise(fact, citations=[_cite(document), _cite(document, ALTERED)])]
+    assert (await _submit(team, ann, cid, plan)).status_code == 200
+    await team.call(ann, "knowledge.delete", source_uri=document["uri"])
+    versions = json.dumps(await _versions(team.org, team.ns), default=str)
+    spans = [HANDBOOK[n : n + 16] for n in range(0, len(HANDBOOK) - 16, 53)]
+    assert len(spans) > 20 and not any(span in versions for span in spans)
+    (item,) = await _plan_of(team, ann, cid)
+    assert item["verdict_counts"] == {**NO_COUNTS, "unchecked": 1, "not_in_cited_revision": 1}
+    assert {(c["key"], c["verdict"], c["passage"]) for c in item["citations"]} == {
+        (None, "unchecked", ""),
+        (None, "not_in_cited_revision", ""),
+    }
+
+
+async def test_an_unchecked_citation_refuses_the_plan_with_the_checks_reason(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    personal = await _fact(team, ann, user_id="u1")
+    await _handbook(team, ann, text=HANDBOOK.replace("twelve", "fourteen"))
+    hidden = {"uri": "docs/not-mine.md", "revision": 1}
+    for item, reason in (
+        (_revise(fact, citations=[_cite(document)]), "superseded"),
+        (
+            _revise(personal, citations=[_cite(hidden, namespace=f"hidden-{team.tag}")]),
+            "unreadable",
+        ),
+    ):
+        refused = await _submit(team, ann, cid, [item])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "citation_unchecked"), refused.text
+        detail = refused.json()["detail"]
+        assert (detail["check_reason"], detail["item"], detail["index"]) == (reason, "price", 0)
+    await _still_open(team, cid)
+
+
+async def test_a_namespace_wide_item_citing_a_personal_document_is_refused(team: _Team) -> None:
+    other = f"elsewhere-{team.tag}"
+    wide = str(
+        team.mint(
+            org=team.org,
+            namespaces=[team.ns, other],
+            roles=["writer"],
+            subject=team.name("ann"),
+            is_service_account=False,
+        )
+    )
+    cid, fact, shared = await _on_a_fact(team, wide)
+    alice = str(
+        team.mint(org=team.org, namespaces=[team.ns], roles=["writer"], read_user_id="alice")
+    )
+    personal = await _handbook(team, alice, uri="docs/alices-notes.md")
+    elsewhere = await _handbook(team, wide, uri="docs/elsewhere.md", namespace=other)
+    for cited, index in (
+        ([_cite(shared), _cite(personal)], 1),
+        ([_cite(elsewhere, namespace=other)], 0),
+    ):
+        refused = await _submit(team, wide, cid, [_revise(fact, citations=cited)])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "citation_not_shared"), refused.text
+        assert (refused.json()["detail"]["item"], refused.json()["detail"]["index"]) == (
+            "price",
+            index,
+        )
+    await _still_open(team, cid)
+
+
+async def test_a_plan_that_names_a_report_it_cannot_resolve_is_refused_at_submission(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    fact = await _fact(team, ann)
+    await _fact(team, ann, key="pricing/other", value="Seats are billed yearly.")
+    document = await _handbook(team, ann)
+
+    async def report(**target: Any) -> str:
+        filed = await team.call(
+            ann,
+            "knowledge.reports.submit",
+            agent="cli",
+            kind="incorrect",
+            problem="The price is wrong.",
+            **target,
+        )
+        return str(filed["report_id"])
+
+    on_document = await report(
+        target_kind="document", target_key=document["uri"], target_doc_id=document["doc_id"]
+    )
+    on_other = await report(target_kind="memory", target_key="pricing/other")
+    on_fact = await report(target_kind="memory", target_key="pricing/plan")
+    refs = [f"report:{on_document}", f"report:{on_other}", f"report:{on_fact}"]
+    cid = await _opened(team, ann, [f"memory:{fact['memory_id']}", *refs])
+    for unresolved in (on_document, on_other, "never-filed"):
+        refused = await _submit(
+            team, ann, cid, [_revise(fact, supports=refs, resolves=[unresolved])]
+        )
+        assert _refused(refused) == (
+            422,
+            "VALIDATION_FAILED",
+            "report_not_resolved_by_plan",
+        ), refused.text
+        assert refused.json()["detail"]["item"] == "price"
+    await _still_open(team, cid)
+    # The report on the row the item revises is resolved, and the plan rests on it alone.
+    got = await _submit(team, ann, cid, [_revise(fact, supports=refs[2:], resolves=[on_fact])])
+    assert got.status_code == 200, got.text
+    (item,) = got.json()["correction"]["plan"]
+    assert item["resolves"] == [on_fact] and item["verdict_counts"] == NO_COUNTS
+    assert item["supports"] == [{"ref": refs[2], "kind": "report", "readable": True}]
+    row = (await _heads(team.org, team.ns))[cid]
+    assert set(row["report_ids"]) == {on_document, on_other, on_fact}
+    assert team.name("ann") in row["people"]
+
+
+async def test_an_unsupported_item_and_an_unreadable_reference_are_refused(team: _Team) -> None:
+    """Fails when an item that rests on a run alone, or on a quote that is not in the
+    cited revision, is stored, or when a reference that does not exist is told apart
+    from one the author cannot read."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    run = await _run_ref(team, ann)
+    for item in (
+        _revise(fact, supports=[run]),
+        _revise(
+            fact, citations=[_cite(document, ALTERED)], supports=[f"document:{document['uri']}"]
+        ),
+    ):
+        refused = await _submit(team, ann, cid, [item])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "unsupported"), refused.text
+    filed = await team.call(
+        bob, "knowledge.reports.submit", agent="cli", kind="missing", problem="No refund policy."
+    )
+    details = []
+    for ref in (f"report:{filed['report_id']}", "report:never-filed"):
+        refused = await _submit(team, ann, cid, [_revise(fact, supports=[run, ref])])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "reference_not_found"), refused.text
+        details.append(refused.json()["detail"])
+    assert details[0] == details[1] and details[0]["index"] == 1
+    await _still_open(team, cid)
+
+
+async def test_a_plan_on_a_moved_target_is_refused_at_close(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    await _fact(team, ann, value="The plan is $11 a month.")
+    refused = await _submit(team, ann, cid, [_revise(fact, citations=[_cite(document)])])
+    assert _refused(refused) == (409, "PRECONDITION_FAILED", "target_changed"), refused.text
+    assert refused.json()["detail"]["item"] == "price"
+    add = {"item": "new", "action": "add", "target": {"agent": "cli", "memory_key": "pricing/plan"}}
+    held = await _submit(
+        team, ann, cid, [{**add, "value": "Seats are yearly.", "citations": [_cite(document)]}]
+    )
+    assert _refused(held) == (409, "PRECONDITION_FAILED", "key_holds_row"), held.text
+    await _still_open(team, cid)
+
+
+async def test_an_unreadable_target_is_answered_as_an_absent_one(team: _Team) -> None:
+    """Fails when a row in another namespace and an id that names no row are answered
+    differently. A token bound to one user is refused the op before any read."""
+    other = f"elsewhere-{team.tag}"
+    wide = str(
+        team.mint(
+            org=team.org,
+            namespaces=[team.ns, other],
+            roles=["writer"],
+            subject=team.name("ann"),
+            is_service_account=False,
+        )
+    )
+    cid, _, document = await _on_a_fact(team, wide)
+    elsewhere = await _fact(team, wide, namespace=other)
+    absent = {**elsewhere, "memory_id": str(uuid.uuid4())}
+    details = []
+    for memory in (elsewhere, absent):
+        refused = await _submit(team, wide, cid, [_revise(memory, citations=[_cite(document)])])
+        assert _refused(refused) == (409, "PRECONDITION_FAILED", "target_not_found"), refused.text
+        details.append(refused.json()["detail"])
+    assert details[0] == details[1]
+    await _still_open(team, cid)
+    bound = str(
+        team.mint(
+            org=team.org,
+            namespaces=[team.ns],
+            roles=["writer"],
+            subject=team.name("ann"),
+            is_service_account=False,
+            read_user_id="u1",
+        )
+    )
+    narrowed = await _submit(team, bound, cid, [_revise(elsewhere, citations=[_cite(document)])])
+    assert narrowed.status_code == 403, narrowed.text
+
+
+async def test_a_revise_that_changes_nothing_is_refused(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    same = _revise(fact, value="The plan is $10 a month.", citations=[_cite(document)])
+    refused = await _submit(team, ann, cid, [same])
+    assert _refused(refused) == (422, "VALIDATION_FAILED", "no_change"), refused.text
+    for body in (
+        {"result": "awaiting_review"},
+        {"result": "awaiting_review", "plan": []},
+        {"result": "no_correction_needed", "plan": [_revise(fact, citations=[_cite(document)])]},
+        {"result": "awaiting_review", "plan": [_revise(fact), _revise(fact, name="again")]},
+        {"result": "awaiting_review", "plan": [_revise(fact, citations=[{"ref": {"key": "k"}}])]},
+    ):
+        bad = await team.send(
+            ann, "knowledge.corrections.close", correction_id=cid, reason=WORDS, **body
+        )
+        assert bad.status_code == 422, bad.text
+    await _still_open(team, cid)
+
+
+async def test_a_blacklisted_value_refuses_the_plan_and_stores_nothing(team: _Team) -> None:
+    """Fails when a value the write refuses is stored as a plan, or is refused with
+    another status or code than the write's own."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    cid, fact, document = await _on_a_fact(team, ann)
+    await team.call(
+        bob,
+        "blacklist.add",
+        pattern="never-store-this-phrase",
+        pattern_type="substring",
+        scope="namespace",
+        reason="consent",
+        created_by="bob",
+    )
+    value = "The plan is never-store-this-phrase a month."
+    direct = await team.send(ann, "memory.set", agent="cli", memory_key="pricing/x", value=value)
+    assert direct.status_code >= 400, direct.text
+    plan = [_revise(fact, value=value, citations=[_cite(document)])]
+    refused = await _submit(team, ann, cid, plan)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (
+        direct.status_code,
+        direct.json()["detail"]["code"],
+    ), refused.text
+    assert refused.json()["detail"]["item"] == "price"
+    # A sentinel write lands after the refusal; the correction still holds no plan.
+    await _fact(team, ann, key="pricing/sentinel", value="Seats are billed yearly.")
+    await _still_open(team, cid)
+
+
+async def test_a_value_that_reads_as_a_credential_and_a_revise_of_a_high_row_are_refused(
+    team: _Team,
+) -> None:
+    """Fails when a plan stores a value that reads as a credential, or judges the write
+    over a row its writer declared `high` at the level of the proposed text."""
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    # The shape of a credential with a nonce body, never a real one.
+    key = "sk-" + "proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    add = {"item": "price", "action": "add", "target": {"agent": "cli", "memory_key": "ops/key"}}
+    private = {"agent": "cli", "memory_key": "pricing/staff"}
+    await team.call(ann, "memory.set", **private, value="Staff pay $9 a month.", sensitivity="high")
+    declared = await team.call(ann, "memory.get", **private)
+    assert declared["sensitivity"] == "high"
+    for item in (
+        _revise(fact, value=f"The plan key is {key}."),
+        {**add, "value": {"note": f"The plan key is {key}."}},
+        _revise(declared),
+    ):
+        refused = await _submit(team, ann, cid, [{**item, "citations": [_cite(document)]}])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "sensitive_text"), refused.text
+        assert refused.json()["detail"]["item"] == "price"
+    await _still_open(team, cid)
+
+
+async def test_a_value_over_the_rows_char_limit_refuses_the_plan(team: _Team) -> None:
+    """Fails when a revise of a capped row passes with a value over the cap: the write
+    an acceptance makes carries the row's `char_limit`."""
+    ann = team.token("ann", "writer")
+    document = await _handbook(team, ann)
+    key = {"agent": "cli", "memory_key": "pricing/capped"}
+    await team.call(ann, "memory.set", **key, value="The plan is $10 a month.", char_limit=40)
+    fact = await team.call(ann, "memory.get", **key)
+    cid = await _opened(team, ann, [f"memory:{fact['memory_id']}"])
+    long = "The plan is $12 a month for every seat, billed each year."
+    refused = await _submit(
+        team, ann, cid, [_revise(fact, value=long, citations=[_cite(document)])]
+    )
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"]) == (422, "CHAR_LIMIT_EXCEEDED"), refused.text
+    assert detail["item"] == "price"
+    await _still_open(team, cid)
+    within = await _submit(team, ann, cid, [_revise(fact, citations=[_cite(document)])])
+    assert within.status_code == 200, within.text
+
+
+async def test_an_add_of_a_definition_is_refused_with_the_items_name(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, _, document = await _on_a_fact(team, ann)
+    for target in (
+        {"memory_key": "terms/seat", "memory_type": "definition"},
+        {"memory_key": "definition/seat"},
+    ):
+        add = {"item": "term", "action": "add", "target": {"agent": "cli", **target}}
+        refused = await _submit(
+            team, ann, cid, [{**add, "value": "A seat is a user.", "citations": [_cite(document)]}]
+        )
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "type_not_supported"), refused.text
+        assert refused.json()["detail"]["item"] == "term"
+    await _still_open(team, cid)
+
+
+async def test_a_plan_over_a_pinned_row_passes_the_dry_run(team: _Team) -> None:
+    """Fails when the row's pin makes the dry run refuse: the write an acceptance makes
+    carries the pin."""
+    ann = team.token("ann", "writer")
+    document = await _handbook(team, ann)
+    key = {"agent": "cli", "memory_key": "pricing/pinned"}
+    await team.call(ann, "memory.pin", **key, value="The plan is $10 a month.", tags=["price"])
+    fact = await team.call(ann, "memory.get", **key)
+    assert fact["pinned"] is True
+    cid = await _opened(team, ann, [f"memory:{fact['memory_id']}"])
+    got = await _submit(team, ann, cid, [_revise(fact, citations=[_cite(document)])])
+    assert got.status_code == 200, got.text
+    assert got.json()["correction"]["plan"][0]["target"]["memory_key"] == "pricing/pinned"
+    # The row is as it was: the dry run wrote nothing.
+    assert (await team.call(ann, "memory.get", **key))["version_text"] == fact["version_text"]
+
+
+async def test_a_reference_the_reader_cannot_read_is_served_without_its_name(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    side = await _fact(team, ann, key="pricing/side", value="Seats are billed yearly.")
+    run = await _run_ref(team, ann)
+    item = _revise(
+        fact,
+        citations=[_cite(document)],
+        supports=[run],
+        conflicting=[f"memory:{side['memory_id']}", f"document:{document['uri']}@1"],
+    )
+    assert (await _submit(team, ann, cid, [item])).status_code == 200
+    await team.call(ann, "memory.delete", agent="cli", memory_key="pricing/side")
+    (served,) = await _plan_of(team, team.token("bob", "admin"), cid)
+    assert served["supports"] == [{"ref": run, "kind": "run", "readable": True}]
+    assert served["conflicting"] == [
+        {"ref": None, "kind": "memory", "readable": False},
+        {"ref": f"document:{document['uri']}@1", "kind": "document", "readable": True},
+    ]
+    assert side["memory_id"] not in json.dumps(served)
+
+
+async def test_cancel_rejects_a_plan_and_a_repeat_changes_nothing(team: _Team) -> None:
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    cid, fact, document = await _on_a_fact(team, ann)
+    plan = [_revise(fact, citations=[_cite(document)])]
+    submitted = (await _submit(team, ann, cid, plan)).json()["correction"]
+    stranger = await _cancel(team, team.token("cat", "writer"), cid)
+    assert stranger.status_code == 404, stranger.text
+    first = await _cancel(team, bob, cid, "  The handbook is out of date.\n")
+    assert first.status_code == 200, first.text
+    rejected = first.json()["correction"]
+    assert (rejected["state"], rejected["result"], rejected["plan_state"]) == (
+        "closed",
+        "awaiting_review",
+        "rejected",
+    )
+    assert (rejected["version"], rejected["decided_by"]) == (3, team.name("bob"))
+    assert rejected["plan_sha256"] == submitted["plan_sha256"] and rejected["actions"] == []
+    assert rejected["reason"] == WORDS
+    row = (await _heads(team.org, team.ns))[cid]
+    assert (row["plan_state"], row["decided_by"], row["decision_reason"], row["actor"]) == (
+        "rejected",
+        team.name("bob"),
+        "The handbook is out of date.",
+        f"human:{team.name('bob')}",
+    )
+    assert row["plan"] and row["state"] == "closed" and row["reason"] == WORDS
+    again = await _cancel(team, ann, cid, "Another reason.")
+    assert again.status_code == 200 and again.json()["correction"]["version"] == 3
+    assert (await _heads(team.org, team.ns))[cid]["decision_reason"] == row["decision_reason"]
+    # A rejected plan takes no further plan, and the next open is a new attempt.
+    late = await _submit(team, ann, cid, [_revise(fact, value="The plan is $13 a month.")])
+    assert _refused(late) == (409, "PRECONDITION_FAILED", "state"), late.text
+    assert await _opened(team, ann, [f"memory:{fact['memory_id']}"]) == cid[:-2] + "02"
+    # An applied plan is no longer anyone's to reject.
+    applied = _stored(team.org, team.ns, 9, opened_by=f"human:{team.name('ann')}")
+    applied |= {"state": "closed", "result": "awaiting_review", "plan_state": "applied"}
+    await _store([applied])
+    refused = await _cancel(team, bob, applied["correction_id"])
+    assert _refused(refused) == (409, "PRECONDITION_FAILED", "state"), refused.text
+    assert refused.json()["detail"]["plan_state"] == "applied"
+
+
+async def test_a_repeated_close_with_the_same_plan_answers_the_stored_hash(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    plan = [_revise(fact, citations=[_cite(document), _cite(document, ALTERED)])]
+    first = (await _submit(team, ann, cid, plan)).json()["correction"]
+    again = await _submit(team, ann, cid, plan)
+    assert again.status_code == 200, again.text
+    assert again.json()["correction"]["plan_sha256"] == first["plan_sha256"]
+    assert again.json()["correction"]["version"] == first["version"] == 2
+    for other in (
+        [_revise(fact, value="The plan is $13 a month.", citations=plan[0]["citations"])],
+        [_revise(fact, citations=[_cite(document)], supports=[await _run_ref(team, ann)])],
+    ):
+        refused = await _submit(team, ann, cid, other)
+        assert _refused(refused) == (409, "PRECONDITION_FAILED", "state"), refused.text
+        assert refused.json()["detail"]["result"] == "awaiting_review"
+    assert _refused(await _close(team, ann, cid, "no_correction_needed"))[2] == "state"
+    assert (await _heads(team.org, team.ns))[cid]["version"] == 2
+    # A host that stopped opens the same inputs and gets the same correction and hash.
+    resumed = await team.call(
+        ann, "knowledge.corrections.open", inputs=[f"memory:{fact['memory_id']}"]
+    )
+    assert resumed["resumed"] is True
+    assert (resumed["correction"]["correction_id"], resumed["correction"]["plan_sha256"]) == (
+        cid,
+        first["plan_sha256"],
+    )
+
+
+async def test_close_and_cancel_at_once_leave_one_final_state(team: _Team) -> None:
+    """Fails when the row ends with a plan and `cancelled`, or with two final states."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    cid, fact, document = await _on_a_fact(team, ann)
+    plan = [_revise(fact, citations=[_cite(document)])]
+    closed, cancelled = await asyncio.gather(_submit(team, ann, cid, plan), _cancel(team, bob, cid))
+    assert cancelled.status_code == 200, cancelled.text
+    versions = [v for v in await _versions(team.org, team.ns) if v["correction_id"] == cid]
+    assert len({v["version"] for v in versions}) == len(versions)
+    head = versions[-1]
+    if closed.status_code == 200:
+        # The plan landed first, and the cancel rejected it.
+        assert (head["state"], head["result"], head["plan_state"]) == (
+            "closed",
+            "awaiting_review",
+            "rejected",
+        )
+        assert head["plan"] and head["version"] == 3
+    else:
+        assert _refused(closed) == (409, "PRECONDITION_FAILED", "state"), closed.text
+        assert (head["state"], head["plan"], head["plan_state"], head["version"]) == (
+            "cancelled",
+            "",
+            "",
+            2,
+        )
+
+
+def _plan_body(org: str, cid: str, memory: Any, **item: Any) -> KnowledgeCorrectionsCloseInput:
+    target = {
+        "memory_id": memory.memory_id,
+        "version": memory.version,
+        "content_sha256": memory.content_sha256,
+    }
+    change = {"item": "price", "action": "revise", "target": target, **item}
+    return KnowledgeCorrectionsCloseInput(
+        org=org,
+        namespace=NS,
+        correction_id=cid,
+        result="awaiting_review",
+        reason=WORDS,
+        plan=[{"value": "The plan is $12 a month.", **change}],
+    )
+
+
+async def _fact_and_report(org: str) -> tuple[Any, str]:
+    """A fact and a report on it, in process, as the caller the auth seam names."""
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $10 a month."))
+    memory = await handle_memory_get(MemoryGetInput(**key))
+    filed = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="incorrect",
+            target_kind="memory",
+            target_key="pricing/plan",
+            problem="The price is wrong.",
+        )
+    )
+    return memory, str(filed.report_id)
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_cancel_between_the_checks_and_the_claim_stores_no_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan checked against an open correction is written onto the
+    correction a cancel ended while the checks ran: the claim re-reads the row."""
+    org = unique_org("corrq")
+    _as(monkeypatch, org, "alice", Role.WRITER)
+    memory, report = await _fact_and_report(org)
+    cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
+    checked = plans.checked
+
+    async def checked_then_cancelled(*args: Any, **kw: Any) -> Any:
+        submitted = await checked(*args, **kw)
+        await corrections_app.handle_knowledge_corrections_cancel(
+            KnowledgeCorrectionsCancelInput(
+                org=org, namespace=NS, correction_id=cid, reason="The host stopped."
+            )
+        )
+        return submitted
+
+    monkeypatch.setattr(plans, "checked", checked_then_cancelled)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await corrections_app.handle_knowledge_corrections_close(
+            _plan_body(org, cid, memory, supports=[f"report:{report}"])
+        )
+    assert (refused.value.extra["reason"], refused.value.extra["state"]) == ("state", "cancelled")
+    head = (await _heads(org, NS))[cid]
+    assert (head["version"], head["state"], head["plan"], head["plan_state"]) == (
+        2,
+        "cancelled",
+        "",
+        "",
+    )
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_close_whose_reply_is_lost_is_answered_by_its_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retry of a close whose insert landed is refused, writes a second
+    version or answers another hash."""
+    org = unique_org("corrz")
+    _as(monkeypatch, org, "alice", Role.WRITER)
+    memory, report = await _fact_and_report(org)
+    cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
+    body = _plan_body(org, cid, memory, supports=[f"report:{report}"], resolves=[report])
+    insert = corrections_store.insert_version
+
+    async def lands_then_fails(row: dict[str, Any]) -> None:
+        await insert(row)
+        raise ConnectionError("the reply was lost")
+
+    monkeypatch.setattr(corrections_store, "insert_version", lands_then_fails)
+    with pytest.raises(ConnectionError):
+        await corrections_app.handle_knowledge_corrections_close(body)
+    monkeypatch.setattr(corrections_store, "insert_version", insert)
+    head = (await _heads(org, NS))[cid]
+    retry = (await corrections_app.handle_knowledge_corrections_close(body)).correction
+    assert (retry.version, retry.plan_state, retry.plan_sha256) == (
+        2,
+        "awaiting_review",
+        head["plan_sha256"],
+    )
+    assert [v["version"] for v in await _versions(org, NS)][-1] == 2
+    assert retry.plan[0].resolves == [report] and head["report_ids"] == [report]
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_erasing_a_filer_or_a_target_user_a_plan_names_removes_the_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan adds a report's filer or a target's user without naming them
+    in `people`: the user's erasure would then leave the plan behind."""
+    org = unique_org("corre")
+    _as(monkeypatch, org, "bob", Role.WRITER)
+    memory, report = await _fact_and_report(org)
+    key = {"org": org, "namespace": NS, "agent": "cli", "user_id": "carol"}
+    await handle_memory_set(MemorySetInput(**key, memory_key="notes/price", value="Carol pays $9."))
+    private = await handle_memory_get(MemoryGetInput(**key, memory_key="notes/price"))
+    _as(monkeypatch, org, "alice", Role.ADMIN)
+    ids = []
+    for target, item in (
+        (memory, {"supports": [f"report:{report}"]}),
+        (private, {"supports": [f"report:{report}"], "value": "Carol pays $12."}),
+    ):
+        cid = (await _open(org, [await _run(org)])).correction.correction_id
+        await corrections_app.handle_knowledge_corrections_close(
+            _plan_body(org, cid, target, **item)
+        )
+        ids.append(cid)
+    untouched = (await _open(org, [await _run(org)])).correction.correction_id
+    heads = await _heads(org, NS)
+    assert heads[ids[0]]["people"] == ["alice", "bob"]
+    assert heads[ids[1]]["people"] == ["alice", "bob", "carol"]
+    await steps_ledgers.delete_corrections_by_user(org, ["carol"])
+    assert set(await _heads(org, NS)) == {ids[0], untouched}
+    await steps_ledgers.delete_corrections_by_user(org, ["bob"])
+    assert set(await _heads(org, NS)) == {untouched}
+
+
+async def _document_reads(request_id: str) -> list[str]:
+    """The statements one request ran on the documents table."""
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
+    logged = await get_client().query_all(
+        "SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND event_date >= yesterday() AND has(tables, 'loom.documents')"
+        " AND position(log_comment, {rid:String}) > 0",
+        params={"rid": request_id},
+    )
+    return [str(r["query"]) for r in logged]
+
+
+async def test_get_of_a_ten_item_plan_makes_one_check_call(team: _Team) -> None:
+    """Fails when a get of a plan of 10 items and 50 citations in 4 namespaces, or the
+    close that submits it, issues a second check call or reads the text of one document
+    twice."""
+    spaces = [team.ns, *(f"wide{n}-{team.tag}" for n in range(3))]
+    wide = str(
+        team.mint(
+            org=team.org,
+            namespaces=spaces,
+            roles=["writer"],
+            subject=team.name("ann"),
+            is_service_account=False,
+        )
+    )
+    documents = [
+        await _handbook(team, wide, uri=f"docs/handbook-{n}.md", namespace=space)
+        for n, space in enumerate(spaces)
+    ]
+    quotes = [f"clause{n:03d} clause{n + 1:03d}" for n in range(0, 10, 2)]
+    rules_held = (
+        "Invoices are sent on Mondays",
+        "Backups run every night",
+        "Tickets close after a week",
+        "Seats are billed yearly",
+        "Logs are kept ninety days",
+        "Passwords rotate each quarter",
+        "Deploys freeze on Fridays",
+        "Reviews need two approvals",
+        "Alerts page whoever is on call",
+        "Trials last fourteen days",
+    )
+    for n, text in enumerate(rules_held):
+        await team.call(
+            wide, "memory.set", agent="cli", user_id="u1", memory_key=f"wide/fact-{n}", value=text
+        )
+    plan, facts = [], []
+    for n, text in enumerate(rules_held):
+        # Read once every write has landed: a later write may touch a row it resembles.
+        fact = await team.call(
+            wide, "memory.get", agent="cli", user_id="u1", memory_key=f"wide/fact-{n}"
+        )
+        facts.append(fact)
+        document, space = documents[n % 4], spaces[n % 4]
+        cited = [_cite(document, quote, namespace=space) for quote in quotes]
+        plan.append(
+            _revise(fact, name=f"item-{n}", value=f"{text}, without exception.", citations=cited)
+        )
+    cid = await _opened(team, wide, [f"memory:{facts[0]['memory_id']}"])
+    submitted = await _submit(team, wide, cid, plan)
+    assert submitted.status_code == 200, submitted.text
+    got = await team.send(wide, "knowledge.corrections.get", correction_id=cid)
+    assert got.status_code == 200, got.text
+    served = got.json()["correction"]["plan"]
+    assert [item["verdict_counts"] for item in served] == [{**NO_COUNTS, "found": 5}] * 10
+    assert all(c["passage"] for item in served for c in item["citations"])
+    # The close answers from the check it made: what it serves is what a get serves.
+    assert submitted.json()["correction"]["plan"] == served
+    for answer in (submitted, got):
+        statements = await _document_reads(answer.headers["X-Request-Id"])
+        # One check: per namespace, one read of the documents' heads and one of their text.
+        assert len(statements) == 2 * len(spaces), statements
+        assert sum("content.size" in s for s in statements) == len(spaces)
