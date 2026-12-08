@@ -569,7 +569,7 @@ class Scenario:
             headers={"Authorization": f"Bearer {self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
-        with contextlib.suppress(ValueError, AttributeError):
+        with contextlib.suppress(ValueError, AttributeError, KeyError):
             return r.status_code, r.json()["detail"].get("retry_after_s")
         return r.status_code, None
 

@@ -540,3 +540,37 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
             assert body["query_log"] is False
         else:
             assert body["objects"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "read"),
+    [
+        pytest.param(503, {"detail": {"retry_after_s": 30}}, (503, 30), id="refused"),
+        pytest.param(200, {"changed": False, "item": None}, (200, None), id="written"),
+        pytest.param(404, {"detail": "unknown operation"}, (404, None), id="unknown-op"),
+    ],
+)
+def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    answer: dict[str, object],
+    read: tuple[int, int | None],
+) -> None:
+    """Fails when an answer that is no refusal, such as the output of a write N served,
+    raises out of the gate where the check would record its failure."""
+    from types import SimpleNamespace
+
+    sent: dict[str, object] = {}
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        sent.update(kwargs, url=url)
+        return SimpleNamespace(status_code=status, json=lambda: answer)
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N": SimpleNamespace(url="http://n")}  # type: ignore[dict-item]
+    scenario.token = "token"
+    assert scenario.refusal("N", "knowledge.schema_checks.set", {"objects": []}) == read
+    assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
+    assert sent["json"] == {"objects": []}
+    assert sent["headers"] == {"Authorization": "Bearer token"}
