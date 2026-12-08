@@ -1015,11 +1015,12 @@ read-only scope, lists any tenancy row the directory does not place.
   acting in the caller's own org (an org-wide token's sign-up org, checked with no
   principal as the middleware checks it), which a call naming no org acts in once its
   defaults fill it in, is checked before the caller's defaults are read, since they
-  live in that org. A code.* or tracker.* call naming no org gets no default org: it
-  acts in its plane's org, as over HTTP (a tracker.* call takes the default namespace
-  only where that org is the caller's). A `loom_search` naming another org and no namespace is checked before its
-  fan-out there, since that org's grants live in its cell. A token whose own org this
-  cell does not hold has no default namespace here. A platform admin's or org-wide
+  live in that org. A code.* call naming no org, or a tracker.* call whose org is
+  optional, gets no default org: it acts in its plane's org, as over HTTP (such a
+  tracker.* call takes the default namespace only where that org is the caller's). A
+  `loom_search` naming another org and no namespace is checked before its fan-out
+  there, since that org's grants live in its cell. A token whose own org this cell does
+  not hold has no default namespace here. A platform admin's or org-wide
   token's defaults read asks only whether this cell holds that org (`tenancy.is_held`,
   which knows an org placed elsewhere without a read), placing and recording nothing,
   and answers 503 when the row cannot be read; on a cell that records new orgs

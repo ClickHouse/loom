@@ -429,12 +429,23 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
 
 
+# What each tracker op's stand-in handler answers.
+_TRACKER_OUTPUTS: dict[str, dict[str, Any]] = {
+    "tracker.item": {"items": [], "unknown": []},
+    "tracker.source.list": {},
+    "tracker.contract": {"database": "d"},
+}
+
+
 def _tracker_call(
-    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict[str, Any],
+    op_name: str = "tracker.item",
+    tracker_org: str = "acme",
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
-    """A `tracker.item` call over MCP from `_platform_admin`, whose default is `o/alice`,
-    on a deployment whose tracker org is `acme`: its result, and the (org, namespace) its
-    handler ran in."""
+    """A call of the tracker op `op_name` over MCP from `_platform_admin`, whose default
+    is `o/alice`, on a deployment whose tracker org is `tracker_org`: its result, and the
+    (org, namespace) its handler ran in ("" for an op that takes no namespace)."""
     import dataclasses
 
     import server.transport.mcp_call as mcp_call
@@ -442,12 +453,12 @@ def _tracker_call(
     from server.settings import settings
     from tests.unit.ch_fake import RecordingCH
 
-    op = OPERATIONS_BY_NAME["tracker.item"]
+    op = OPERATIONS_BY_NAME[op_name]
     ran: list[tuple[str, str]] = []
 
     async def _handler(inp: Any) -> Any:
-        ran.append((inp.org, inp.namespace))
-        return op.output_model(items=[], unknown=[])
+        ran.append((inp.org, getattr(inp, "namespace", "")))
+        return op.output_model(**_TRACKER_OUTPUTS[op_name])
 
     async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
         return {"org": "o", "namespace": "alice", "agent": "a"}
@@ -456,7 +467,7 @@ def _tracker_call(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
     )
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
-    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(settings, "tracker_org", tracker_org)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     RecordingCH(strict=False).install(monkeypatch)
@@ -484,6 +495,32 @@ def test_a_tracker_call_acting_in_another_org_gets_no_default_namespace(
     body = result["structuredContent"]
     assert body["code"] == "VALIDATION_FAILED"
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
+def test_a_tracker_call_in_the_callers_org_takes_the_default_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where the tracker org is the caller's, a tracker call naming no org and no namespace
+    acts in the caller's org, so the default namespace fills in."""
+    result, ran = _tracker_call(monkeypatch, {"numbers": [1]}, tracker_org="o")
+    assert result["isError"] is False, result
+    assert ran == [("o", "alice")]
+
+
+@pytest.mark.parametrize("op_name", ["tracker.source.list", "tracker.contract"])
+def test_a_tracker_op_whose_org_is_required_runs_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """MCP hides `org` from the tool's schema and help, so a call cannot name the org a
+    required field asks for: the caller's fills it in, not the tracker org."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS
+
+    assert OPERATIONS_BY_NAME[op_name].input_model.model_fields["org"].is_required()
+    assert "org" in _HIDDEN_IDENTITY_PROPS
+    result, ran = _tracker_call(monkeypatch, {}, op_name)
+    assert result["isError"] is False, result
+    assert ran == [("o", "")]
 
 
 @pytest.mark.parametrize("org", ["acme", " acme "])

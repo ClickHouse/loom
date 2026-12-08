@@ -46,6 +46,7 @@ from server.operations.toolsets import (
     MCP_ASSISTANT_OPS,
     cap_assistant_lists,
 )
+from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
@@ -56,7 +57,6 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.access_refusal import is_plane_op
 from server.transport.arg_check import (
     IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
@@ -278,16 +278,17 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
 def _in_home_org(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
 ) -> bool:
-    """Whether the call acts in the caller's own org: the org it names, else a code or
-    tracker call's plane org (`_fills_caller_org`), is none or the defaults'. The default
-    namespace is one of that org's, so a call acting in another org gets none.
+    """Whether the call acts in the caller's own org: the org it names, else, where no
+    default fills it (`_fills_caller_org`), the op gate's (a plane's own org), is none or
+    the defaults'. The default namespace is one of that org's, so a call acting in
+    another org gets none.
     A call with no token (a single-user server) is always home: no platform authority
     reaches another org's namesake, and HTTP fills the install's namespace whatever org
     the call names (`gates.with_single_user_identity`)."""
     if auth is None:
         return True
     org = present(arguments.get("org"))
-    if org is None and is_plane_op(op.name):
+    if org is None and not _fills_caller_org(op):
         org = gates.resolve_org(op, None, auth)
     return org in (None, (defaults or {}).get("org"))
 
@@ -313,8 +314,6 @@ def _forbidden_result(
 ) -> dict[str, Any]:
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help."""
-    from server.transport import access_refusal as ar
-
     if ar.is_plane_op(op.name) and ns:
         # One answer whether or not the check ran, as the namespace screen gives.
         subject = str(getattr(auth, "subject", "") or "")
@@ -716,9 +715,14 @@ async def _resolve_tool(
 
 def _fills_caller_org(op: Operation) -> bool:
     """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
-    every op that takes an org but the code and tracker ones, which act in their plane's
-    org (`gates.org_for_op`), as over HTTP."""
-    return not is_plane_op(op.name) and "org" in op.input_model.model_fields
+    every op that takes an org but code.* and a tracker op whose org is optional, which
+    act in their plane's org (`gates.org_for_op`), as over HTTP. A tracker op whose org is
+    required (`tracker.source.*`, `tracker.contract`) gets the caller's: MCP hides `org`
+    from its schema (`mcp_schemas._HIDDEN_IDENTITY_PROPS`), so the call cannot name one."""
+    org = op.input_model.model_fields.get("org")
+    if org is None or op.name.startswith("code."):
+        return False
+    return org.is_required() or not ar.is_plane_op(op.name)
 
 
 def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
@@ -801,8 +805,8 @@ async def _bind_caller_identity(
     # org and namespace (`with_resolved_org` and `with_target` fill an absent
     # one, the handler a missing org), whereas the caller's MEMORY namespace
     # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain. A tracker.* call gets no
-    # org either: it acts in the tracker org (`_fills_caller_org`).
+    # empty index, so the tool would always abstain. A tracker.* call whose org
+    # is optional gets no org either: it acts in the tracker org (`_fills_caller_org`).
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
