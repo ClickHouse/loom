@@ -75,8 +75,8 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     oldest has waited by the store's clock (the read `curator.status` makes), the open
     problem reports of every kind, and the pending drafts that hold their text, which
     only the namespace's admins list: their number alone is returned. The three are
-    read side by side. A
-    count that cannot be read raises, and nothing is posted from a partial read."""
+    read side by side. A count that cannot be read raises, and nothing is posted from
+    a partial read."""
     queue, reports, drafts = await asyncio.gather(
         curator_store.proposal_queue(org, namespace),
         open_report_counts(org, namespace),

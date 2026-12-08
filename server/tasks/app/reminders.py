@@ -163,9 +163,8 @@ async def post_weekly(
         finally:
             # A post cut before its created event is taken back, so the next pass posts
             # the reminder whole: the week's key would otherwise stop it. A whole post
-            # asks the ledger again. The task step of an erasure takes the lease this
-            # post holds, so one that began since the first answer deletes the row once
-            # the post ends: the delete here removes early the row that step deletes next.
+            # asks the ledger again: an erasure that began since the first answer may
+            # have run its step before the row landed.
             cut = not (posted or lost)
             if cut or await gaps.erasure_since(org, namespace, read_at_s, accounts):
                 await store.remove_posted(org, inbox, task_id)
