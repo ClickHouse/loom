@@ -14630,7 +14630,7 @@ fn stewardship_list() {
     assert_eq!(
         encoded["counts"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"total\":0,\"by_state\":{},\"by_problem\":{}}"
+            "{\"total\":0,\"by_state\":{},\"by_problem\":{},\"nobody_to_act\":0}"
         )
         .unwrap(),
         "stewardship.list:counts"
