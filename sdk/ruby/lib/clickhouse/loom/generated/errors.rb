@@ -485,6 +485,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `INDEXED_ELSEWHERE`: Server code
+    class IndexedElsewhere < Error
+      CODE = "INDEXED_ELSEWHERE"
+    end
+
     # `INTEGRATION_NOT_CONFIGURED`: Server code
     class IntegrationNotConfigured < Error
       CODE = "INTEGRATION_NOT_CONFIGURED"
@@ -1100,7 +1105,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (219 codes); a code not
+    # The Error subclass for each server code (220 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1199,6 +1204,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,

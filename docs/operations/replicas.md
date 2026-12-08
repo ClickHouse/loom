@@ -100,6 +100,10 @@ A host that should serve no git history (an edge with no disk for mirrors) sets
 it. The `memory_code_links` worker on such a host follows no links, and its pass
 outcome says so under `skipped`: run it on a host that keeps the mirrors.
 
+An entry whose `indexer` is `external` has no mirror on any replica, and the warm-up
+clones none for it
+([an entry indexed by another Loom instance](code-index-operations.md#an-entry-indexed-by-another-loom-instance)).
+
 ## Stopping a replica
 
 Stop it gracefully (`docker stop`, SIGTERM). It first closes admission permanently,

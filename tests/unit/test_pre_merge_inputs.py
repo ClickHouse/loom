@@ -983,7 +983,9 @@ async def test_ingest_fetches_only_open_pr_heads_the_mirror_lacks(monkeypatch) -
     assert await ingest_fetch.fetch_pr_heads(_Cfg(git_fetch_pr_heads=False), "/g", _R(), res) == 0
 
 
-async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(monkeypatch) -> None:
+async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
+    monkeypatch, mirror_here
+) -> None:
     from server.code.workers import pr_history as w
 
     monkeypatch.setattr(settings, "code_gh_items_enabled", True)
@@ -1056,7 +1058,6 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(m
     monkeypatch.setattr(gitrepo, "local_pull_heads", local)
     monkeypatch.setattr(gitrepo, "merge_base", mb)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
-    monkeypatch.setattr(w, "_isdir", lambda p: True)
 
     @dataclass
     class _Cfg:

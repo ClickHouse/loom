@@ -190,8 +190,8 @@ def sandbox_available() -> bool:
 
 
 def job_owed() -> bool:
-    """A repository job can be owed: a repository is configured and the poller is on, or
-    the deployment requires the sandbox."""
+    """A repository job can be owed: this deployment indexes a repository itself and the
+    poller is on, or the deployment requires the sandbox."""
     from server.code.domain.index.repos import known_repo_count
 
     return settings.code_sandbox_required or (

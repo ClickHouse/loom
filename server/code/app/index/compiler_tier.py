@@ -30,7 +30,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for
+from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core.errors import caller_text
 from server.settings import settings
@@ -98,7 +98,8 @@ async def run_tier[R: TierResult](
     a later pass with nothing due could not clear it. Each entry's outcome is its
     `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
     success unless `run_repo` returned False (it attempted nothing: the entry was not
-    due) or added a skip. An entry the tier does not own drops its record
+    due) or added a skip. An entry the tier does not own, or one another Loom instance
+    indexes (no tier of this deployment runs it), drops its record
     (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
@@ -128,7 +129,7 @@ async def run_tier[R: TierResult](
     with record_pass(worker) as rec:
         repo = CodeRepo()
         for cfg in configured_repos():
-            if not await worker_owns(repo, cfg, producer):
+            if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)

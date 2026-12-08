@@ -91,6 +91,57 @@ def test_an_entry_names_its_git_proxy_identity_and_a_malformed_one_skips_the_ent
         assert "git_proxy_identity" in reason and "skipped" in reason
 
 
+def test_an_entry_names_its_indexer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`indexer` says who builds the entry's index. The scalar entry and an entry that
+    names none are this deployment's own. A value that is neither skips the entry:
+    indexing it here would clone a repository the operator meant another instance to
+    index."""
+    from server.code.domain.index import repos
+
+    assert [(r.namespace, r.indexer) for r in configured_repos()] == [("code-clickhouse", "local")]
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        '[{"namespace": "code-a", "indexer": "external"},'
+        ' {"namespace": "code-b"},'
+        ' {"namespace": "code-c", "indexer": " Local "},'
+        ' {"namespace": "code-d", "indexer": "elsewhere"}]',
+    )
+    listed = configured_repos()
+    assert [(r.namespace, r.indexer) for r in listed] == [
+        ("code-a", "external"),
+        ("code-b", "local"),
+        ("code-c", "local"),
+    ]
+    assert [repos.externally_indexed(r) for r in listed] == [True, False, False]
+    assert not repos.externally_indexed(None)
+    assert [r.namespace for r in repos.local_repos()] == ["code-b", "code-c"]
+    (reason,) = repos.config_errors_for("code-d")
+    assert reason == "code repo code-d skipped: indexer 'elsewhere' is not local|external"
+    assert repos.config_error_count() == 1
+
+
+def test_an_externally_indexed_entry_claims_no_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fork and its upstream derive one clone directory, and of two entries this
+    deployment indexes the second is skipped for it. An entry another instance indexes
+    holds no clone: in either order it neither claims the directory nor is refused."""
+    from server.code.domain.index import repos
+
+    upstream = '{"namespace": "code-up", "repo": "acme/widgets"%s}'
+    fork = '{"namespace": "code-fork", "repo": "other/widgets"%s}'
+    external = ', "indexer": "external"'
+    for first, second in ((upstream % "", fork % external), (upstream % external, fork % "")):
+        monkeypatch.setattr(settings, "code_repos_json", f"[{first}, {second}]")
+        up, forked = configured_repos()
+        assert (up.namespace, forked.namespace) == ("code-up", "code-fork")
+        assert up.git_dir == forked.git_dir and up.git_remote != forked.git_remote
+        assert repos.config_error_count() == 0
+    monkeypatch.setattr(settings, "code_repos_json", f"[{upstream % ''}, {fork % ''}]")
+    assert [r.namespace for r in configured_repos()] == ["code-up"]
+    (reason,) = repos.config_errors_for("code-fork")
+    assert "is held by code-up with another git_remote" in reason
+
+
 def test_an_entry_whose_namespace_could_name_a_tier_tree_is_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

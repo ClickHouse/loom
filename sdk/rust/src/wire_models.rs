@@ -12910,6 +12910,8 @@ pub struct CodeIndexStatusOutput {
     pub provider: String,
     #[serde(default = "default_code_index_status_output_profile")]
     pub profile: String,
+    #[serde(default = "default_code_index_status_output_indexer")]
+    pub indexer: String,
     #[serde(default = "default_code_index_status_output_compiler_candidates")]
     pub compiler_candidates: Vec<String>,
     #[serde(default = "default_code_index_status_output_quality_warnings")]
@@ -15151,6 +15153,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub stage_detail: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub indexer: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -76171,6 +76179,9 @@ fn default_code_index_status_output_provider() -> String {
 }
 fn default_code_index_status_output_profile() -> String {
     serde_json::from_str("\"generic\"").expect("schema default")
+}
+fn default_code_index_status_output_indexer() -> String {
+    serde_json::from_str("\"local\"").expect("schema default")
 }
 fn default_code_index_status_output_compiler_candidates() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

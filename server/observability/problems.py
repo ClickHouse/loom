@@ -119,8 +119,8 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
-    # Repository entries this process knows are configured (`repos.known_repo_count`);
-    # None = not counted here.
+    # Repository entries this process knows the deployment indexes itself
+    # (`repos.known_repo_count`); None = not counted here.
     code_repos: int | None = None
     # Configured repositories nothing indexes (`ingest_trigger.untriggered`). None =
     # not read here.
@@ -805,9 +805,10 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
     operator's proxy (LOOM_CODE_GIT_PROXY_URL) and no compiler-tier worker is
     switched on, git is the only repository job a background worker runs and
     nothing reaches a remote directly: the report is `info`, and it names the
-    build `loom code scip-full` still runs by hand. With no repository configured
-    no job is owed, and nothing is reported until this process probes (it refused
-    a `code.repo.add`), unless the deployment requires the sandbox."""
+    build `loom code scip-full` still runs by hand. With no repository this
+    deployment indexes no job is owed, and nothing is reported until this process
+    probes (it refused a `code.repo.add`), unless the deployment requires the
+    sandbox."""
     if not settings.code_ingest_enabled:
         return []
     unprobed = state.code_repos == 0 and state.repo_sandbox is None

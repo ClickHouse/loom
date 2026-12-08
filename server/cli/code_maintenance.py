@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -51,7 +51,7 @@ async def _init(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         from server.code.app.index.bootstrap import clone_mirror
@@ -106,7 +106,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     # Without --heal it only reads; with it, it writes the entry `_repo_cfg` resolved.
     if args.heal:
         await connect_declared(get_client(), orgs=(cfg.org,))
@@ -767,7 +767,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
 
     from server.code.app.index.instructions_lint import lint_repo, render_report
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     repo = None
     if args.symbols:
         from server.code.store.index import CodeRepo
@@ -836,7 +836,7 @@ async def _repack(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo, build_row
     from server.core.ch import get_client
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()

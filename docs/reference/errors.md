@@ -602,6 +602,10 @@ HTTP 503, raised as `server.memory.store.pg_memory.IdempotencyFenced`. 503 — t
 
 HTTP 400, raised as `server.core.errors.IdentityIncompleteError`. A scoped token was presented without org+namespace in the request body. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
+#### `INDEXED_ELSEWHERE`
+
+Raised in `server/code/app/admin.py`, `server/code/app/ingest.py`, `server/code/app/repo_admin.py`.
+
 #### `INTEGRATION_NOT_CONFIGURED`
 
 Raised in `server/insights/app/admin_routes.py`. Category `configuration`, retryable: no.
