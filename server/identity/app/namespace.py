@@ -360,11 +360,16 @@ async def require_admin_of_existing(
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
     if str(existing.get("classification") or "standard") == "restricted":
-        from server.auth.authz import restricted_allows
+        from server.auth.authz import UnwieldedRefusal, restricted_refusal, unwielded_note
         from server.core.errors import AuthInsufficientError
 
-        if auth is not None and not await restricted_allows(auth, Role.ADMIN, org, namespace):
-            raise AuthInsufficientError(f"{caller!r} cannot update {org}/{namespace}")
+        if auth is not None and (
+            refused := await restricted_refusal(auth, Role.ADMIN, org, namespace)
+        ):
+            # Where wielding a held platform_admin would pass, the gate says so.
+            noted = isinstance(refused, UnwieldedRefusal)
+            refusal = f"{caller!r} cannot update {org}/{namespace}"
+            raise AuthInsufficientError(unwielded_note(refusal, noted)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{org}/{namespace} is restricted and cannot be made public"
@@ -380,7 +385,7 @@ async def require_admin_of_existing(
         )
     )
     if not owner_completes and not await _is_admin(auth, org, namespace, caller):
-        raise registration.not_admin_error(org, namespace, caller)
+        raise await registration.not_admin_error(org, namespace, caller)
 
 
 def refuse_sso_name(namespace: str) -> None:
@@ -448,7 +453,7 @@ async def handle_namespace_register(
         else:
             refuse_sso_name(input.namespace)
             if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
-                raise registration.not_admin_error(input.org, input.namespace, caller)
+                raise await registration.not_admin_error(input.org, input.namespace, caller)
 
         await _refuse_foreign_inboxes(input)
         now = naive_utc_now_seconds()

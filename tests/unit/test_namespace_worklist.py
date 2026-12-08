@@ -1,6 +1,7 @@
 """namespace.worklist: kinds in the fixed order with each kind's whole count, a kind
 above the caller's role named and never counted, a kind whose lister fails named as
-unavailable, `kinds` choosing what is listed, the served probe only when no ranked row
+unavailable, `kinds` choosing what is listed, the reviews that need a person as entries
+in the stewardship list's order, the served probe only when no ranked row
 was served, the authority's head check after the limit, every read inside the published
 barrier, and no partial answer from the statements."""
 
@@ -10,14 +11,14 @@ import asyncio
 import inspect
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from server.auth import agents
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
@@ -25,9 +26,12 @@ from server.identity.api.models_worklist import (
     WorklistItem,
 )
 from server.identity.app import namespace_validate, namespace_worklist
+from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
+from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
+from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import trust
 from server.memory.domain.worklist import (
     KINDS,
@@ -156,9 +160,15 @@ class _Lister:
         return self.total, True, [_entry(self.kind, n) for n in range(min(limit, self.total))]
 
 
+# The kinds of memory rows, which the ranking statement reads.
+ROW_KINDS = tuple(k for k in KINDS if k.row)
+ROWS = [k.kind for k in ROW_KINDS]
+
+
 def _table(monkeypatch: pytest.MonkeyPatch, *kinds: Kind, **listers: _Lister) -> dict[str, _Lister]:
-    """The kind table with `kinds` appended, each read by its lister."""
-    monkeypatch.setattr(worklist_app, "KINDS", (*KINDS, *kinds))
+    """The kinds of memory rows with `kinds` appended, each read by its lister: a test
+    of the table's rules names its own kinds, whatever the table holds."""
+    monkeypatch.setattr(worklist_app, "KINDS", (*ROW_KINDS, *kinds))
     monkeypatch.setattr(worklist_app, "LISTERS", dict(listers))
     return listers
 
@@ -170,6 +180,235 @@ def _as(monkeypatch: pytest.MonkeyPatch, role: str, subject: str = "ann") -> Non
         return Caller(role, subject)
 
     monkeypatch.setattr(namespace_worklist, "_caller", caller)
+
+
+@pytest.fixture(autouse=True)
+def under_stewardship(monkeypatch: pytest.MonkeyPatch) -> list[StewardshipItem]:
+    """The namespace's items as the stewardship derivation answers them: none until a
+    test adds one."""
+    items: list[StewardshipItem] = []
+
+    async def attention(org: str, namespace: str, now: datetime) -> stewardship_app.Attention:
+        assert (org, namespace) == ("o", "n")
+        return stewardship_app.Attention(items=tuple(items))
+
+    monkeypatch.setattr(stewardship_app, "attention", attention)
+    return items
+
+
+ASSIGNED = datetime(2026, 1, 1, 9, tzinfo=UTC)
+REVIEWED = datetime(2026, 2, 1, 9, tzinfo=UTC)
+RAN_OUT = datetime(2026, 5, 2, 9, tzinfo=UTC)
+
+
+def _steward_item(key: str, state: str | None, **over: Any) -> StewardshipItem:
+    """An item as `stewardship.list` serves it, in `state`, whose steward can act."""
+    fields: dict[str, Any] = {
+        "target_kind": "memory",
+        "target_key": key,
+        "agent": "docs",
+        "steward": "ana@example.com",
+        "responsible": "ana@example.com",
+        "review_every_days": 90,
+        "assigned_by": "process:lead",
+        "assigned_at": ASSIGNED,
+        "state": state,
+    }
+    if state == "overdue":
+        # Only a confirmed review that ran out makes an item overdue.
+        fields |= {"last_review": _reviewed(), "next_review_at": RAN_OUT}
+    return StewardshipItem(**{**fields, **over})
+
+
+def _reviewed(result: str = "confirmed") -> StewardshipReview:
+    return StewardshipReview(
+        reviewed_by="human:ana@example.com",
+        reviewed_at=REVIEWED,
+        result=result,
+        target_version=7,
+        target_version_text="7",
+    )
+
+
+def _review_kind(out: NamespaceWorklistOutput) -> Any:
+    return next(k for k in out.kinds if k.kind == "review")
+
+
+def test_every_state_before_due_is_listed_and_due_and_current_are_not(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when a state before `due` is missing, or when `due`, `current` or an item
+    whose stewardship ended is listed or counted."""
+    under_stewardship.extend(_steward_item(f"k/{s}", s) for s in stewardship_rules.STATES)
+    under_stewardship.append(_steward_item("k/ended", None, review_every_days=0))
+    _ch([]).install(monkeypatch)
+    out = _run()
+    waiting = [
+        "missing",
+        "never_reviewed",
+        "out_of_date",
+        "correction_requested",
+        "needs_evidence",
+        "overdue",
+    ]
+    assert [e.state for e in out.entries] == waiting
+    review = _review_kind(out)
+    assert (review.total, review.truncated, review.capped) == (len(waiting), False, False)
+    assert out.not_listed == []
+    # An entry names the item and its state, and nothing of its steward or its content.
+    assert out.entries[1].model_dump() == {
+        "kind": "review",
+        "target_kind": "memory",
+        "target_key": "k/never_reviewed",
+        "agent": "docs",
+        "ref": "",
+        "revision": None,
+        "state": "never_reviewed",
+        "label": "k/never_reviewed",
+        "waiting_since": ASSIGNED.replace(tzinfo=None),
+    }
+    # Counted without being listed, the kind keeps its whole count.
+    out = _run(kinds=[])
+    assert (_review_kind(out).total, out.entries) == (len(waiting), [])
+
+
+def test_a_never_reviewed_target_waits_since_its_assignment(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when an entry waits since another time than the one its state names: the
+    assignment with no review or no live item, the last review while that review asks
+    for something or the content changed, and the end of a confirmed review."""
+    under_stewardship.extend(
+        [
+            _steward_item("never", "never_reviewed"),
+            # An unavailable item keeps its last review and waits since its assignment.
+            _steward_item("gone", "missing", last_review=_reviewed()),
+            _steward_item("edited", "out_of_date", last_review=_reviewed()),
+            _steward_item(
+                "wrong", "correction_requested", last_review=_reviewed("correction_requested")
+            ),
+            _steward_item("unproven", "needs_evidence", last_review=_reviewed("needs_evidence")),
+            _steward_item("late", "overdue", last_review=_reviewed(), next_review_at=RAN_OUT),
+        ]
+    )
+    _ch([]).install(monkeypatch)
+    since = {e.target_key: e.waiting_since for e in _run().entries}
+    assigned, reviewed, ran_out = (t.replace(tzinfo=None) for t in (ASSIGNED, REVIEWED, RAN_OUT))
+    assert since == {
+        "never": assigned,
+        "gone": assigned,
+        "edited": reviewed,
+        "wrong": reviewed,
+        "unproven": reviewed,
+        "late": ran_out,
+    }
+
+
+def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when an entry is served with the time of the read as the time it waits
+    since: an overdue item whose review names no end has no such time."""
+    under_stewardship.extend(
+        [
+            _steward_item("never", "never_reviewed"),
+            _steward_item("late", "overdue", next_review_at=None),
+        ]
+    )
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    out = _run()
+    assert out.entries == []
+    assert [k.kind for k in out.kinds] == ["conflict", "stale_verification", "proposal"]
+    assert [n.model_dump() for n in out.not_listed] == [
+        {
+            "kind": "review",
+            "cause": "unavailable",
+            "listing_role": "viewer",
+            "code": "INTERNAL_ERROR",
+        }
+    ]
+
+
+def test_review_entries_keep_the_stewardship_lists_order(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when the entries are ordered or cut by another rule than the list's: an
+    item whose steward has a problem first, then by state, then the earliest next
+    review, then the address."""
+    later = RAN_OUT + timedelta(days=3)
+    under_stewardship.extend(
+        [
+            _steward_item("b/late", "overdue", next_review_at=later, last_review=_reviewed()),
+            _steward_item("a/late", "overdue", next_review_at=RAN_OUT, last_review=_reviewed()),
+            _steward_item("z/never", "never_reviewed"),
+            # A memory and a document can share a key: the kind ends the order.
+            _steward_item("a/never", "never_reviewed"),
+            _steward_item("a/never", "never_reviewed", target_kind="document", agent="-"),
+            _steward_item("c/late", "overdue", problem="steward_no_grant", responsible=""),
+            _steward_item("d/soon", "due", problem="steward_revoked", responsible=""),
+        ]
+    )
+    _ch([]).install(monkeypatch)
+    out = _run(limit=100)
+    listed = [(e.target_key, e.target_kind, e.agent) for e in out.entries]
+    assert listed == [
+        ("c/late", "memory", "docs"),
+        ("a/never", "document", "-"),
+        ("a/never", "memory", "docs"),
+        ("z/never", "memory", "docs"),
+        ("a/late", "memory", "docs"),
+        ("b/late", "memory", "docs"),
+    ]
+    waits = [i for i in under_stewardship if i.state != "due"]
+    assert listed == [
+        (i.target_key, i.target_kind, i.agent)
+        for i in sorted(waits, key=stewardship_app.listing_key)
+    ]
+    # The cut keeps the head of that order, and the count stays whole.
+    cut = _run(limit=2)
+    assert [(e.target_key, e.target_kind) for e in cut.entries] == [
+        ("c/late", "memory"),
+        ("a/never", "document"),
+    ]
+    assert (_review_kind(cut).total, _review_kind(cut).truncated) == (6, True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (OverloadedError("a memory changed while its state was read; retry"), "OVERLOADED"),
+        (stewardship_app.Attention(too_large=True), "INTERNAL_ERROR"),
+    ],
+    ids=("a moved head", "a state read at its cap"),
+)
+def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
+    monkeypatch: pytest.MonkeyPatch, failure: Any, code: str
+) -> None:
+    """Fails when the call fails, when another kind is lost, or when the kind answers a
+    count for a namespace whose items were not all read."""
+
+    async def attention(org: str, namespace: str, now: datetime) -> stewardship_app.Attention:
+        if isinstance(failure, Exception):
+            raise failure
+        assert isinstance(failure, stewardship_app.Attention)
+        return failure
+
+    monkeypatch.setattr(stewardship_app, "attention", attention)
+    _ch([_row("conflict", 1, total=4), _row("proposal", 2)]).install(monkeypatch)
+    with degradations.scoped():
+        out = _run()
+        noted = degradations.current()
+    assert [(k.kind, k.total) for k in out.kinds] == [
+        ("conflict", 4),
+        ("stale_verification", 0),
+        ("proposal", 1),
+    ]
+    assert [i.kind for i in out.items] == ["conflict", "proposal"]
+    assert [n.model_dump() for n in out.not_listed] == [
+        {"kind": "review", "cause": "unavailable", "listing_role": "viewer", "code": code}
+    ]
+    assert out.entries == []
+    assert noted == ["namespace.worklist: kind_unavailable (review)"]
 
 
 def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,7 +426,16 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
     # The kinds of memory rows are listed to every reader of the namespace.
-    assert [(k.row, k.listing_role, k.rule_version) for k in KINDS] == [(True, "viewer", 1)] * 3
+    assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 3
+    # A kind that is not a memory row has its lister.
+    assert {k.kind for k in KINDS if not k.row} == set(worklist_app.LISTERS) == {"review"}
+    review = next(k for k in KINDS if k.kind == "review")
+    assert (review.listing_role, review.settle_op, review.settle_role, review.rule_version) == (
+        "viewer",
+        "stewardship.review",
+        "writer",
+        1,
+    )
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -226,7 +474,7 @@ def test_a_kind_above_the_callers_role_is_named_in_not_listed_with_no_total(
     # Named or not, the kind is withheld.
     for asked in (None, ["review"], []):
         out = _run(kinds=asked)
-        assert [k.kind for k in out.kinds] == [*(k.kind for k in KINDS), "report"]
+        assert [k.kind for k in out.kinds] == [*ROWS, "report"]
         assert [n.model_dump() for n in out.not_listed] == [
             {"kind": "review", "cause": "role", "listing_role": "admin", "code": ""}
         ]
@@ -296,7 +544,7 @@ def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -
     assert [(n.kind, n.cause, n.code) for n in out.not_listed] == [
         ("report", "unavailable", "INTERNAL_ERROR")
     ]
-    assert [k.kind for k in out.kinds] == [k.kind for k in KINDS]
+    assert [k.kind for k in out.kinds] == ROWS
 
 
 def test_kinds_lists_only_the_named_kinds_and_counts_every_kind(
@@ -374,6 +622,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 1),
         ("stale_verification", 0),
+        ("review", 0),
         ("proposal", 1),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -489,7 +738,8 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     _ch(ranked).install(monkeypatch)
     out = _run()
     table = [k.kind for k in KINDS]
-    assert [k.kind for k in out.kinds] == table == ["conflict", "stale_verification", "proposal"]
+    assert [k.kind for k in out.kinds] == table
+    assert table == ["conflict", "stale_verification", "review", "proposal"]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),
         ("conflict", _id(4)),
@@ -521,7 +771,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")
     # "stale" alone names a stale code link elsewhere: the reason says what went stale.
     assert "verification" in stale.reason
-    # Every kind of the table is a memory row here: none is an entry.
+    # No item is under stewardship here: none is an entry.
     assert (out.entries, out.not_listed, out.unknown_kinds) == ([], [], [])
 
 
@@ -588,7 +838,7 @@ def test_the_served_probe_runs_only_when_every_listed_count_is_zero(
     ch = _ch([]).install(monkeypatch)
     out = _run()
     assert (out.items, out.entries, out.served_recorded) == ([], [], False)
-    assert [k.total for k in out.kinds] == [0, 0, 0]
+    assert [k.total for k in out.kinds] == [0] * len(KINDS)
     assert len(ch.statements(PROBE)) == 1
 
 

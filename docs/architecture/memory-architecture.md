@@ -1719,13 +1719,17 @@ the step again.
 
 The step also resets the index it empties
 ([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
-user it writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
-drop, waits what is left of 120 s since the namespace's last fill statement started,
-drops the partitions and writes a second `reset`. The first row says the drop is
+user it first waits out every fill statement of the org's index builds, so a namespace
+whose build was copying the user's chunks holds their rows when the step reads which
+namespaces to drop. It then writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
+drop, drops the partitions and writes a second `reset`. It does not wait again: a fill
+statement that is still running began after the erasure reached the user's chunks and
+copies none of them. The first row says the drop is
 pending, so a saga that stopped between the two finds the namespace again on its resume,
 when no row of the user is left in the table to name it; no other writer's `reset`
-replaces a pending one. For a namespace it waits and
-drops the same way, then deletes the namespace's state rows, which the census lists
+replaces a pending one. For a namespace it waits what is left of 120 s since the
+namespace's last fill statement started, drops the partitions, then deletes the
+namespace's state rows, which the census lists
 under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
 move or a restore, withdraws its chunks and reads the state again, since index rows the
 write inserted first may remain: it writes a `reset` for the namespace when the
