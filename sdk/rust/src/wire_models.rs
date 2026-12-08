@@ -10483,6 +10483,10 @@ pub struct CodeUnit {
     pub tested: bool,
     #[serde(default = "default_code_unit_callees")]
     pub callees: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_unit_callees_truncated")]
+    pub callees_truncated: bool,
+    #[serde(default = "default_code_unit_callers")]
+    pub callers: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_unit_granularity")]
     pub granularity: String,
     #[serde(default = "default_code_unit_next")]
@@ -72435,6 +72439,12 @@ fn default_code_unit_tested() -> bool {
 }
 fn default_code_unit_callees() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_unit_callees_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_unit_callers() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_unit_granularity() -> String {
     serde_json::from_str("\"unit\"").expect("schema default")

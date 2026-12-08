@@ -7427,6 +7427,8 @@ class CodeUnit(TypedDict, total=False):
     amp: NotRequired[int]
     tested: NotRequired[bool]
     callees: NotRequired[list[dict[str, Any]]]
+    callees_truncated: NotRequired[bool]
+    callers: NotRequired[dict[str, Any]]
     granularity: NotRequired[str]
     next: NotRequired[str]
     outline: NotRequired[list[dict[str, Any]]]

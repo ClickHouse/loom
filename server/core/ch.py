@@ -754,9 +754,13 @@ def statement_settings(
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
     if session is not None:
+        # The first statement of a session creates it and every later one requires it:
+        # the flag turns here, as the statement is handed to the driver, so exactly one
+        # statement of a session is sent unchecked, whatever is sent at once.
+        checked, session.checked = session.checked, True
         out.update(
             session_id=session.identifier,
-            session_check=int(session.checked),
+            session_check=int(checked),
             session_timeout=30,
             use_query_cache=0,
             use_query_condition_cache=0,
@@ -1093,14 +1097,16 @@ class CHClient:
     ) -> AsyncIterator[None]:
         """Own one transport while keeping the checked session and original client pin.
 
-        Every step still attests the backend; a checked session is never recreated.
+        The session sends no statement of its own. The caller's first statement creates
+        the ClickHouse session (`session_check=0`) and every later one requires it
+        (`session_check=1`): a session is never recreated, and one that sends no
+        statement creates none. Every step still attests the backend.
         It holds one of the `PROOF_SLOTS` until the block exits, and its statements take
         no pool slot and no traffic-class settings.
-        `stage` is told `gate`, `channel` and `ready` as the wait for a slot, the channel
-        open and the ready check each begin: a session refused while it is entered never
-        reaches its caller, so the caller times the entry by these names. `channel` stays
-        ahead of the session's first statement: a shared proof closes its group and
-        starts its deadline there.
+        `stage` is told `gate` and `channel` as the wait for a slot and the channel open
+        each begin: a session refused while it is entered never reaches its caller, so
+        the caller times the entry by these names. `channel` stays ahead of the session's
+        first statement: a shared proof closes its group and starts its deadline there.
         """
         report = stage or _unreported
         if self.coordination_refused():
@@ -1130,9 +1136,6 @@ class CHClient:
 
             report("channel")
             await self._with_retry("coordination_session", open_channel, cls="read")
-            report("ready")
-            await self.query_one("SELECT 1 AS coordination_ready")
-            session.checked = True
             yield
             failed = False
         finally:

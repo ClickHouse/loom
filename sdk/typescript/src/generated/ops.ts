@@ -843,6 +843,8 @@ export interface CodeUnit {
   amp?: number;
   tested?: boolean;
   callees?: Array<Record<string, unknown>>;
+  callees_truncated?: boolean;
+  callers?: Record<string, unknown>;
   granularity?: string;
   next?: string;
   outline?: Array<Record<string, unknown>>;
