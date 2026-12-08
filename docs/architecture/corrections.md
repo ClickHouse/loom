@@ -789,8 +789,7 @@ table's migration, or no heartbeat has been read, `knowledge.corrections.open`,
 with `retry_after_s: 30`. Before a rollback, delete the table's rows, and delete again
 once every process of this build has exited and the send bound has passed since the last
 one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default): an erasure
-the older build completes
-leaves the erased user's or namespace's rows in the table
+the older build completes leaves the erased user's or namespace's rows in the table
 ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know change plans refuses `result: "awaiting_review"` with 422 and

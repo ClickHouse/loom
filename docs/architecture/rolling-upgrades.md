@@ -744,13 +744,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mixed-version gate does not check this rule.
 48. **Knowledge gaps** (`loom.search_misses` and `loom.knowledge_gaps`, migration 95):
     N-1's erasure saga has no step for either table. So while any live replica's schema
-    version is below 95, or no heartbeat has been read, no miss is recorded, the
-    `knowledge_gaps` worker writes nothing and `knowledge.gaps.list` answers 503, as
+    version is below 95, or no heartbeat has been read, no miss is recorded, no
+    `knowledge_gaps` pass starts a build and `knowledge.gaps.list` answers 503, as
     `namespace.guide_set` does under rule 24. The operator turns
     `LOOM_KNOWLEDGE_GAPS_ENABLED` on only once every replica runs N. Before a rollback,
     turn it off and delete both tables' rows, then delete again once every N process
-    has exited and the send bound (`rmt_carry.send_bound_s`) has passed since the last
-    one exited ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
+    has exited, the send bound (`rmt_carry.send_bound_s`) has passed since the last one
+    exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
+    insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
     not.
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
@@ -1184,11 +1185,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 75. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
     erasure saga has no step for the table. So while any live replica's schema version is
-    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
+    below 122, or no heartbeat has been read, N queues no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
     `read_receipts_enabled` off with `loom settings set` and truncate the table, then
-    truncate it again once every N process has exited and the send bound
-    (`rmt_carry.send_bound_s`) has passed since the last one exited
+    truncate it again once every N process has exited, the send bound
+    (`rmt_carry.send_bound_s`) has passed since the last one exited and neither
+    `system.processes` nor `system.asynchronous_inserts` shows an insert into the table
     ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
