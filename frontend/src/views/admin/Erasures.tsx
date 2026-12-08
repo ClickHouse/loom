@@ -90,8 +90,9 @@ export function ErasuresPanel() {
     const writerClaim = "Erasing data needs a token with a writer claim or above.";
     if (eraseScopes.length > 0) return null;
     if (!whoami) return ACCESS_LOADING;
-    if (!ns) return NO_NAMESPACE_PICKED;
     if (rolesUnseen(whoami)) return writerClaim;
+    // Picking a namespace helps only a token that may erase: admin there is what is left.
+    if (!ns) return hasWriterClaim(whoami) ? NO_NAMESPACE_PICKED : writerClaim;
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;
     if (role === "admin") return writerClaim;
@@ -265,7 +266,7 @@ function ScopeDialog({
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   const scope: ErasureScope = { scope_type: kind, scope_value: kind === "namespace" ? namespace : user };
   const ready = scope.scope_value !== "" && !userError && !busy;
-  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user}`;
+  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user} across the org`;
   const erase = mode === "request";
   // Only a user's erasure purges; a namespace's tombstones whatever is asked.
   const purges = erase && kind === "user_id" && purge;
@@ -333,13 +334,18 @@ function ScopeDialog({
               ? "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left."
               : `Downloads the memories, documents, conversations and events Loom holds for the scope as one JSON file, up to ${SECTION_LIMIT.toLocaleString()} rows a section; conversations also stop at a size limit.`}
           </p>
-          {scopes.length > 1 && (
+          {/* A single scope is still said: one user's spans the org. */}
+          {scopes.length > 1 ? (
             <ChoiceGroup
               label="Scope"
               value={kind}
               onChange={setKind}
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
             />
+          ) : (
+            <MetaList>
+              <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>
+            </MetaList>
           )}
           {kind === "namespace" ? (
             <MetaList>

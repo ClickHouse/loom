@@ -19,7 +19,7 @@ import {
 import { useStore, useIdentity } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { canUpdateNamespace, restrictedReason } from "../../lib/namespaceUpdate";
-import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { holdsDirectRow, roleGap, scopedUnseen, serverDecides, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
 import { useGrantRows } from "../../lib/useGrantRows";
@@ -148,6 +148,9 @@ export function Spending() {
   useAbortableEffect(
     (signal, live) => {
       setError(null);
+      // With no namespace picked the server would answer across the org, under this
+      // namespace's labels: the usage and the coding agents' spend say why they are empty.
+      if (!identity.namespace) return;
       listCostRollup(
         { org: identity.org, namespace: identity.namespace },
         { days: 7, ...BREAKDOWN_QUERY[breakdown], signal },
@@ -319,8 +322,9 @@ export function Spending() {
         </div>
       )}
 
+      {!identity.namespace && <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>}
       {!!error && <ListState kind="error" things="usage" error={error} onRetry={() => setReload((n) => n + 1)} />}
-      {!error && rows === null && (
+      {!error && rows === null && identity.namespace && (
         <LoadingSkeleton label="Loading usage">
           <Skeleton className="h-40 w-full" />
         </LoadingSkeleton>
@@ -490,7 +494,7 @@ export function Spending() {
         </>
       )}
       {/* Keyed so one namespace's spend never paints under another's badge. */}
-      <AgentSpend key={rowsKey} />
+      {identity.namespace && <AgentSpend key={rowsKey} />}
     </PageContainer>
   );
 }

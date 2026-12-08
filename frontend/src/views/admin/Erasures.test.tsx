@@ -25,7 +25,9 @@ vi.mock("../../api", async (importOriginal) => {
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 import { toast } from "../../components/Toast";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
+import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 
 function exportOf(...cut: string[]) {
   const section = (name: string) => ({ rows: [], count: 0, truncated: cut.includes(name) });
@@ -195,6 +197,44 @@ describe("ErasuresPanel", () => {
         { scope_type: "user_id", scope_value: "bob" },
         "alice",
         true,
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("with no namespace picked tells only a token that may erase to pick one", async () => {
+    for (const [roles, reason] of [
+      [["viewer"], "Erasing data needs a token with a writer claim or above."],
+      [["writer"], NO_NAMESPACE_PICKED],
+    ] as const) {
+      signIn([...roles]);
+      useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+      render(<ErasuresPanel />);
+      expect(await screen.findByRole("button", { name: "Erase data" })).toHaveAccessibleDescription(reason);
+      cleanup();
+    }
+  });
+
+  it("with no namespace picked says an org admin's erasure spans the org, and erases that user", async () => {
+    signIn(["org_admin"]);
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    // One user is the only scope: no choice, but the scope is said.
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Erase everything for user bob across the org?" }),
+    );
+    await waitFor(() =>
+      expect(api.requestErasure).toHaveBeenCalledWith(
+        "dev",
+        { scope_type: "user_id", scope_value: "bob" },
+        "alice",
+        false,
         expect.anything(),
       ),
     );

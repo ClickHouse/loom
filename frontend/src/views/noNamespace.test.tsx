@@ -23,6 +23,7 @@ import { Agents } from "./admin/Agents";
 import { Audit } from "./admin/Audit";
 import { Documents } from "./Documents";
 import { Health } from "./admin/Health";
+import { Spending } from "./admin/Spending";
 import { Setup } from "./Setup";
 
 const ANSWER = {
@@ -237,6 +238,48 @@ describe("with no namespace picked", () => {
     expect(posts.filter((p) => p.op === "ops.health" && "namespace" in p.body)).toEqual([]);
   });
 
+  it("Health's projection failures are the org's: the list and Retry name no namespace", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+    });
+    const failure = {
+      failure_id: "f1",
+      namespace: "team",
+      projection: "memory_chunks",
+      source_operation: "memory.set",
+      memory_keys: ["a/b"],
+      error_type: "Timeout",
+      error_message: "timed out",
+      created_at: null,
+    };
+    answers = { "ops.projection_failures.list": { rows: [failure] } };
+    const user = userEvent.setup();
+    render(<Health />);
+    await user.click(await screen.findByRole("tab", { name: /Projection failures/ }));
+    await user.click(await screen.findByRole("button", { name: "Retry failures" }));
+    await settle();
+    const ops = posts.filter((p) => p.op.startsWith("ops.projection_failures."));
+    expect(ops.map((p) => p.op)).toEqual(
+      expect.arrayContaining(["ops.projection_failures.list", "ops.projection_failures.retry"]),
+    );
+    expect(ops.filter((p) => "namespace" in p.body)).toEqual([]);
+  });
+
+  it("Usage keeps the org's spend and reads no namespace's usage or coding agents", async () => {
+    answers = {
+      "cost.budget_status": { spent_24h_usd: 1.5, namespaces_with_spend: 2, cap_source: "uncapped" },
+      "cost.agent_summary": { rows: [], total_turns: 0, total_sessions: 0, total_cost_usd: 0, unpriced_turns: 0 },
+    };
+    render(<Spending />);
+    expect(await screen.findByText("Org-wide 24h spend")).toBeInTheDocument();
+    expect(screen.getByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    await settle();
+    expect(screen.queryByText("Coding agents")).toBeNull();
+    expect(screen.queryByText("No operations recorded")).toBeNull();
+    expect(posts.filter((p) => p.op === "cost.summary" || p.op === "cost.agent_summary")).toEqual([]);
+    expect(blank()).toEqual([]);
+  });
+
   it("the Audit log's Erasures offer no namespace to erase or export, and say why", async () => {
     const user = userEvent.setup();
     render(<Audit />);
@@ -306,6 +349,22 @@ describe("with no namespace picked", () => {
     expect(opened).toEqual([]);
     expect(screen.getByRole("button", isNew)).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", isNew)).toHaveAccessibleDescription(NO_NAMESPACE_PICKED);
+    expect(blank()).toEqual([]);
+  });
+
+  it("a New dialog left open when the namespace empties closes, and saves nothing blank", async () => {
+    // The phone's More sheet opens the same dialogs, which the header mounts.
+    render(<Header />);
+    for (const which of ["memory", "document"] as const) {
+      act(() => useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } }));
+      act(() => useNewDialogs.setState({ [which]: true }));
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      // A Back to the address with no namespace picked.
+      act(() => useStore.setState({ identity: { org: "acme", namespace: "", agent: "loom-ui" } }));
+      await settle();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(useNewDialogs.getState()[which]).toBe(false);
+    }
     expect(blank()).toEqual([]);
   });
 

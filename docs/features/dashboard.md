@@ -921,10 +921,11 @@ shows the same namespace.
   be read) lands on the Library; a person's own collection alone does not count.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
   Policies and Regression suites, which read only the namespace in use, say so instead of
-  reading, and a `?memory=` link opens no memory. The header's search lists nothing, and
-  New and an agent's **Forget its memories** are unavailable, with the reason. Guardrails,
-  Health, the Audit log, Settings and Usage keep what they show of the org and say why
-  their namespace's parts are empty.
+  reading, and a `?memory=` link opens no memory. The Library opens the person's own files.
+  The header's search lists no documents, profile or memories, only the namespaces under
+  **Jump to**, and New and an agent's **Forget its memories** are unavailable, with the
+  reason. Guardrails, Health, the Audit log, Settings and Usage keep what they show of the
+  org and say why their namespace's parts are empty.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without

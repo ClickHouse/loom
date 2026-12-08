@@ -19,8 +19,9 @@ import { TableSkeleton } from "../../components/Skeleton";
 
 /**
  * Projection failures: derived rows (an embedding, a graph edge, a summary) a write
- * could not produce. Retry runs this namespace's newest failures again (`RETRY_LIMIT` a
- * call); Dismiss marks one resolved without retrying it. The ops are ORG_ADMIN.
+ * could not produce, in this namespace or, with none picked, the org. Retry runs the newest
+ * of them again (`RETRY_LIMIT` a call); Dismiss marks one resolved without retrying it. The
+ * ops are ORG_ADMIN.
  */
 export function ProjectionFailuresPanel() {
   const identity = useIdentity();
