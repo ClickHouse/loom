@@ -3,10 +3,11 @@ listed to a same-org caller as a request-only row (readable=False) whenever
 its join rule lets that caller ask — open or approval — including a
 restricted repository whose rule is approval; a restricted one with any other
 rule is hidden from a caller with no grant or request there, as the join
-answers such a caller. Its members and requesters keep their row whatever the
-rule; anyone else sees no closed entry and no entry whose rule is unread (flat
-ADMIN still sees a standard closed entry flagged unreadable, the adopt path), and
-a caller from another org sees nothing."""
+answers such a caller. Nobody who may not read an entry whose rule is unread sees
+it, its members and requesters included; on a rule that was read, its members and
+requesters keep their row whatever the rule, and anyone else sees no closed entry
+(flat ADMIN still sees a standard closed entry flagged unreadable, the adopt path).
+A caller from another org sees nothing."""
 
 from __future__ import annotations
 
@@ -380,15 +381,28 @@ async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
 
 
 @pytest.mark.asyncio
-async def test_an_entry_whose_rule_is_unread_is_hidden(plane) -> None:
-    """An unread rule lists the entry to nobody who may not read it: with no directory
-    row the join takes nothing there, and after a failed read the rule is unknown. That
-    holds for one restricted only by a row this process has not loaded."""
+@pytest.mark.parametrize("standing", ["none", "member", "pending"])
+async def test_an_entry_whose_rule_is_unread_is_hidden(
+    plane, monkeypatch: pytest.MonkeyPatch, standing: str
+) -> None:
+    """An unread rule lists the entry to nobody who may not read it, its members and
+    requesters included: with no directory row the join takes nothing there, and after a
+    failed read the rule is unknown. That holds for one restricted only by a row this
+    process has not loaded."""
     from server.code.api.models_repos import CodeReposInput
 
     entries, policies = plane
     entries[1] = _cfg("code-example-private")
     policies.clear()
+    keys = [(ORG, e.namespace) for e in entries]
+    mine = {} if standing == "none" else dict.fromkeys(keys, standing)
+    # As the grants read gives it: a member's active row carries a role, a request none.
+    roles = dict.fromkeys(keys, "viewer") if standing == "member" else {}
+
+    async def _state(auth):
+        return repos_mod._DirectoryState({}, {}, mine, roles, set())
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
         AuthInfo(
             subject="v@x",
