@@ -615,50 +615,67 @@ describe("Transport with a token provider", () => {
     expect(v1(srv).map(auth)).toEqual(["Bearer shared"]);
   });
 
-  it("cancels only the selected callers across token and response schedules", async () => {
+  it("cancels only the selected callers wherever their cancel lands in the token and response schedule", async () => {
     const indices = [0, 1, 2, 3, 4, 5];
     await fc.assert(
-      fc.asyncProperty(
-        fc.scheduler(),
-        fc.shuffledSubarray(indices, { minLength: 1, maxLength: 5 }),
-        async (scheduler, cancelled) => {
-          let releaseToken!: (token: string) => void;
-          const pending = new Promise<string>((resolve) => {
-            releaseToken = resolve;
-          });
-          const srv = server();
-          const transport = new Transport({
-            baseUrl: BASE,
-            tokenProvider: { token: () => pending, origin: BASE },
-            fetch: scheduler.scheduleFunction(srv.fetch),
-          });
-          const controllers = indices.map(() => new AbortController());
-          const requests = indices.map(async (index) => {
-            const request = transport.post(
+      fc.asyncProperty(fc.scheduler(), fc.subarray(indices), async (scheduler, cancelled) => {
+        let releaseToken!: (token: string) => void;
+        const pending = new Promise<string>((resolve) => {
+          releaseToken = resolve;
+        });
+        const srv = server();
+        const transport = new Transport({
+          baseUrl: BASE,
+          tokenProvider: { token: () => pending, origin: BASE },
+          fetch: scheduler.scheduleFunction(srv.fetch),
+        });
+        const controllers = indices.map(() => new AbortController());
+        const outcomes = indices.map(async (index) => {
+          try {
+            const answer = await transport.post(
               "memory.get",
               { org: "o", memory_key: `key-${index}` },
               { signal: controllers[index].signal },
             );
-            if (cancelled.includes(index)) {
-              await expect(request).rejects.toThrow("aborted");
-            } else {
-              await expect(request).resolves.toEqual({ ok: true });
-            }
-          });
-          const release = Promise.all(
-            cancelled.map((index) =>
-              scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => controllers[index].abort()),
-            ),
-          ).then(() => releaseToken("shared"));
-          await scheduler.waitFor(Promise.all([release, ...requests]));
+            expect(answer).toEqual({ ok: true });
+            return "answered";
+          } catch (e) {
+            expect(String(e)).toContain("aborted by caller");
+            return "aborted";
+          }
+        });
+        // The token and each cancel are separate tasks, so a cancel can land before the
+        // token, after it, or while that caller's response is pending.
+        let released = false;
+        const token = scheduler.schedule(Promise.resolve(), "token").then(() => {
+          released = true;
+          releaseToken("shared");
+        });
+        const early = new Set<number>();
+        const cancels = cancelled.map((index) =>
+          scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => {
+            if (!released) early.add(index);
+            controllers[index].abort();
+          }),
+        );
+        const results = await scheduler.waitFor(Promise.all(outcomes));
+        await scheduler.waitFor(Promise.all([token, ...cancels]));
 
-          const received = v1(srv);
-          const keys = received.map(({ init }) => JSON.parse(String(init.body)).memory_key);
-          expect(keys.sort()).toEqual(indices.filter((index) => !cancelled.includes(index)).map((i) => `key-${i}`));
-          expect(received.every((call) => auth(call) === "Bearer shared")).toBe(true);
-        },
-      ),
-      { numRuns: 50 },
+        const sent = v1(srv).map(({ init }) => JSON.parse(String(init.body)).memory_key as string);
+        expect(new Set(sent).size).toBe(sent.length);
+        for (const index of indices) {
+          const key = `key-${index}`;
+          if (!cancelled.includes(index)) {
+            expect(results[index]).toBe("answered");
+            expect(sent).toContain(key);
+          } else if (early.has(index)) {
+            expect(results[index]).toBe("aborted");
+            expect(sent).not.toContain(key);
+          }
+        }
+        expect(v1(srv).map(auth)).toEqual(sent.map(() => "Bearer shared"));
+      }),
+      { numRuns: 100 },
     );
   });
 
