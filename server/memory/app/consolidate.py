@@ -17,11 +17,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import (
-    ChecksRequiredError,
-    ValidationError,
-    stored_caller_text,
-)
+from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -643,7 +639,9 @@ async def _write_canonical(
     embedded raises `_EmbedFailed`, before anything is written. A merged row at the key
     changed since the read raises `_HeldSince`; under Postgres, a merged row deleted,
     rewritten, redacted or erased before the commit raises it too. A summary that repeats
-    a value a forget or an erasure refused raises `_Forgotten`."""
+    a value a forget or an erasure refused raises `_Forgotten`, ahead of the `_HeldSince`
+    of a deleted, rewritten or redacted merged row; an erased one still raises
+    `_HeldSince`."""
     try:
         policy = await blacklist_guard.enforce_rows(
             [{"org": input.org, "namespace": input.namespace, "value": canonical_value}]

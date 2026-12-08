@@ -6046,13 +6046,14 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
-    # Milliseconds a memory commit waits for a lock (a refusal lock a forget or an erasure
-    # holds, or its namespace's generation), or a `memory.redact` for its namespace's
-    # generation, which an erasure holds while it runs, before answering a retryable 503,
-    # so a long erasure does not hold every pooled connection it blocks; also how long a
-    # read that judges a head once it settles (a write whose commit answer was lost, a
-    # sensitivity relabel's close of its owed facts, by the sweep or the projection
-    # repair) waits on each head's lock.
+    # Milliseconds a Postgres commit waits for any one lock before answering a retryable
+    # 503, so a long erasure or forget does not hold every pooled connection it blocks.
+    # It bounds a memory commit's refusal, policy, generation and head locks, a
+    # `memory.redact`'s generation row (an erasure holds it while it runs), and a
+    # knowledge document commit's or dataset approval's namespace lock. It is also how
+    # long a read that judges a head once it settles (a write whose commit answer was
+    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
+    # projection repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering

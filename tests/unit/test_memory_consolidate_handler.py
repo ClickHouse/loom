@@ -536,7 +536,6 @@ async def test_consolidate_results_follow_cluster_order_not_completion_order(
     the order their merges started, the cluster order."""
     import asyncio
 
-    from server.memory.app import consolidate
     from server.settings import settings
 
     assert "Later entries update earlier ones, never the reverse" in consolidate._MERGE_SYSTEM
@@ -816,7 +815,6 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
 ) -> None:
     """The canonical key is a merged one whose head was pinned, locked or rewritten after
     the cluster read: the merge leaves it, and its cluster counts as failed."""
-    from server.memory.app import consolidate
 
     inserted: list[Any] = []
 
@@ -890,7 +888,6 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
 async def test_a_canonical_over_a_merged_key_goes_above_it_with_every_merged_row_as_a_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     over = next(r for r in cluster if r["memory_key"] == "dog_food")
@@ -926,7 +923,6 @@ async def test_a_key_holding_a_head_the_merge_never_read_gives_way_to_the_cluste
 ) -> None:
     """The summary is not written over a live head it never read, protected or not: it
     takes the cluster's own key."""
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     unread = _existing("33333333-3333-3333-3333-333333333333", "taken").model_copy(
@@ -957,7 +953,6 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
 ) -> None:
     """Clusters merge concurrently: the second to choose a key takes its own, whatever the
     first has written yet."""
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     read: list[str] = []
@@ -998,16 +993,13 @@ async def test_a_summary_with_both_its_keys_taken_leaves_the_cluster(
     assert ch.inserts == []
 
 
-_TOO_LONG = ValidationError("too long", reason="value_too_long")
-
-
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
         (pg_memory.AdmissionContendedError("moved"), consolidate._HeldSince),
         (pg_memory.MemoryErased(), consolidate._HeldSince),
         (ValidationError("refused", reason="forgotten"), consolidate._Forgotten),
-        (_TOO_LONG, ValidationError),
+        (ValidationError("too long", reason="value_too_long"), ValidationError),
     ],
     ids=["contended", "erased", "forgotten", "another 422"],
 )
@@ -1040,15 +1032,13 @@ async def test_a_commit_the_merge_cannot_stand_behind_leaves_the_cluster(
         )
     assert len(commits) == 1
     assert ch.inserts == []
-    if error is _TOO_LONG:
-        assert raised.value is error
+    assert error in (raised.value, raised.value.__cause__)
 
 
 @pytest.mark.asyncio
 async def test_a_merged_key_in_another_session_is_retired_beside_a_canonical_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     for r in cluster:
@@ -1082,7 +1072,6 @@ def _patch_retire(
     as rewritten since the read and the `gone` ones as deleted, then a
     `["search rows"]` for each search-row retire and a `["chunks", key]` for each chunk
     retire it makes."""
-    from server.memory.store import pg_memory
 
     batches: list[list[str]] = []
 
@@ -1121,7 +1110,6 @@ async def _retire(
     gone: frozenset[str] = frozenset(),
 ) -> list[list[str]]:
     """What `_retire_merged` writes (`_patch_retire`), checking what it answers."""
-    from server.memory.app import consolidate
     from server.settings import settings
 
     batches = _patch_retire(monkeypatch, contended=contended, erased=erased, held=held, gone=gone)
@@ -1191,7 +1179,6 @@ async def test_a_cluster_the_merge_cannot_write_is_recorded_as_failed(
     monkeypatch: pytest.MonkeyPatch, refusal: str, drop: str, reason: str
 ) -> None:
     """Counted, in the drop ledger and in a failed run row, and nothing written."""
-    from server.memory.app import consolidate
 
     ch = _CH(_two_row_cluster())
     _wire(
@@ -1219,7 +1206,6 @@ async def test_a_cluster_the_merge_cannot_write_is_recorded_as_failed(
 async def test_merged_rows_left_live_are_recorded_beside_a_written_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app import consolidate
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_admission_rounds", 2)
@@ -1253,7 +1239,6 @@ async def test_a_failed_summary_vector_is_owed_under_postgres_and_raised_on_clic
     """The failure leaves the commit's `then`, so the commit does not settle the document
     it owes; the merge goes on under Postgres, where the delivery worker writes it."""
     from server.core import pg
-    from server.memory.app import consolidate
 
     class _DownCH(_CH):
         async def insert(self, table, rows, settings=None):
@@ -1288,7 +1273,7 @@ async def test_a_high_summarys_failed_fence_is_recorded_and_the_summary_stands(
     """At a key of no merged row's, only a vector still in flight goes unfenced: the key is
     recorded, and the merge goes on to retire its rows."""
     from server.core import pg
-    from server.memory.app import consolidate, high_fence
+    from server.memory.app import high_fence
 
     async def _down(*_a, **_k):
         raise RuntimeError("CH down")
@@ -1320,7 +1305,6 @@ async def test_a_high_summary_never_takes_a_merged_rows_key(
 ) -> None:
     """The merged row at the model's key keeps vectors only a fence would hide: the summary
     takes the cluster's own key, and the row is tombstoned with its vectors."""
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     over = next(r for r in cluster if r["memory_key"] == "dog_food")
@@ -1368,7 +1352,6 @@ async def test_a_summary_over_a_deleted_head_goes_above_it_on_clickhouse(
     """A deleted head is read too, so a summary lands above one whose writer's clock ran
     ahead instead of below its tombstone, never served."""
     from server.core import pg
-    from server.memory.app import consolidate
     from server.memory.store.rows import next_version
 
     asked: list[bool] = []
@@ -1403,7 +1386,6 @@ async def test_two_clusters_choosing_one_key_leave_it_to_the_one_whose_row_is_th
 ) -> None:
     """The first to read the key finds the other's row and takes its own key; the key is
     not left claimed, so the cluster holding that row writes over it."""
-    from server.memory.app import consolidate
 
     owner = _two_row_cluster()  # dog_food (session '-') and dog_name
     other = [
@@ -1441,7 +1423,6 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The result and the retire name the key written, not the one the model chose."""
-    from server.memory.app import consolidate
 
     ch = _CH(_two_row_cluster())
     _wire(monkeypatch, ch, _LLM(json.dumps({"canonical_key": "dog", "canonical_value": "v"})))
@@ -1464,7 +1445,6 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
 async def test_a_merged_row_held_since_the_read_is_left_live_and_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     moved = next(r for r in cluster if r["memory_key"] == "dog_name")
@@ -1487,7 +1467,6 @@ async def test_a_merged_row_deleted_since_the_read_is_not_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Gone, not left live: nothing is recorded and the retire is complete."""
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     deleted = next(r for r in cluster if r["memory_key"] == "dog_name")
@@ -1505,7 +1484,6 @@ async def test_a_high_summary_with_its_own_key_taken_too_is_refused(
 ) -> None:
     """The model's key holds a merged row and the cluster's own key a row the merge never
     read: nothing is free, and neither key is read twice."""
-    from server.memory.app import consolidate
 
     cluster = _two_row_cluster()
     own = consolidate._cluster_key("dog_food", cluster)
@@ -1528,7 +1506,6 @@ async def test_a_summary_that_cannot_be_embedded_claims_no_key(
 ) -> None:
     """The embed runs before the key is chosen: another cluster of the pass may still take
     the model's key."""
-    from server.memory.app import consolidate
 
     class _Down(_Emb):
         async def embed(self, text):
@@ -1631,7 +1608,6 @@ async def test_a_cluster_with_a_covered_key_makes_no_model_call(
     cluster is counted as failed, or when a dry run answers differently."""
     from server.knowledge.app.suite_checks import Cover
     from server.knowledge.domain import suites
-    from server.memory.app import consolidate
 
     cover = Cover(suites.coverage([("pets", ["dog_name"], [])]), frozenset({"pets"}))
     reads: list[tuple[str, str]] = []
@@ -1672,7 +1648,6 @@ async def test_a_consolidation_with_no_cluster_reads_no_cover(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass that found nothing to merge still pays the suites' read."""
-    from server.memory.app import consolidate
 
     async def _cover(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the cover was read with no cluster to merge")
@@ -1695,7 +1670,6 @@ async def test_a_refused_canonical_key_is_counted_and_the_pass_goes_on(
     prefix ends the pass, retires the cluster's sources, or goes uncounted."""
     from server.core.errors import ChecksRequiredError
     from server.memory import store as memory_repo
-    from server.memory.app import consolidate
     from tests.unit.test_suite_write_gate import _held
 
     ch, llm = _CH(_dog_and_cat_rows()), _PerCluster(dog_key="deploy_pets")
