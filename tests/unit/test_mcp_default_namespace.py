@@ -1106,7 +1106,10 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
     from server.auth import login, scim
     from server.auth.authz import CachedGate
 
+    checked: list[Any] = []
+
     async def _unreadable(auth: Any, *, org: str) -> bool:
+        checked.append(auth)
         raise login.SignInUnavailable("the directory cannot be read")
 
     monkeypatch.setattr(scim, "refuses_auth", _unreadable)
@@ -1116,6 +1119,8 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
     gate = CachedGate(_platform_admin(), "o")
     with pytest.raises(BackendUnavailableError):
         asyncio.run(gate.admits_without_platform_reach("team", Role.WRITER))
+    # The first subject check is the real token's, before the role is lowered.
+    assert Role.PLATFORM_ADMIN in checked[0].roles
     with pytest.raises(BackendUnavailableError):
         asyncio.run(home.default_and_readable(_platform_admin(), "o"))
 

@@ -1037,10 +1037,12 @@ read-only scope, lists any tenancy row the directory does not place.
   `GRANT_BUSY`, to retry, when a replace moved it to another org meanwhile), so a
   subject `check_acted_for` refuses there gets a 403 that names
   no cell. A platform-admin read that names no org (`audit.summary`,
-  `budget.violations`, `consumers`, `events.tail`) runs `check_acted_for` once in each
-  org it would read (`admin_routes.admitted_orgs`) and leaves out the rows of every org
-  that refuses the subject, as if that org held none; a check it cannot read answers
-  503, never a partial answer. Only those with no verified principal (a sign-up, an agent
+  `budget.violations`, `consumers`, `events.tail`, and `fleet.cost`, which takes none)
+  runs `check_acted_for` once in each org it would read (`admin_routes.admitted_orgs`, a
+  few orgs at a time) and leaves out the rows of every org that refuses the subject, as
+  if that org held none; a check it cannot read answers 503, never a partial answer.
+  With no org admitted it answers empty without reading further. Only those with no
+  verified principal (a sign-up, an agent
   claim, a signed push, a provider's redirect) check the cell alone, and the census
   lists them. An op whose org field is named otherwise (`from_org`) reaches the same
   check through `check_authorized`, and a census test lists every such field. A

@@ -128,7 +128,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging. |
-| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window. |
+| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
@@ -199,10 +199,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   every agent's rows, and `memory.update` finds the key in the whole namespace. A
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
-  names its own namespace and agent; on a single-user server with no token, a blank
-  or `"-"` namespace on one that requires a namespace (code and tracker ops aside)
-  is refused as missing. A call with a token (one the Python SDK finds by itself
-  included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
+  names its own namespace and agent. A call with a token (one the Python SDK finds by
+  itself included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
   neither does any call in another identity mode.
 - **`consumer`.** Any body may carry `consumer`, a short tag for the product or
   module calling; it is stored on the request and audit ledgers. A token minted
@@ -237,10 +235,13 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A padded
-  `org` or `namespace` is stripped. Over MCP, a connection's `X-Loom-Code-Scope`
-  names the repository for any `code.*` call that names none, the `code.repo.*`
-  writes included.
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
+  `"-"` namespace that nothing fills is left out of the body before validation: an
+  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`, and an
+  op where it is optional runs without one. No op runs on the literal namespace,
+  which the gate never checks. A padded `org` or `namespace` is stripped. Over
+  MCP, a connection's `X-Loom-Code-Scope` names the repository for any `code.*`
+  call that names none, the `code.repo.*` writes included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal.
 - A rate limiter or traffic classifier that fails lets the request through and
