@@ -2774,6 +2774,10 @@ def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(
         assert _report_shows_its_canary(seed, op, r), f"{op} misses its canary: {r.text[:600]}"
         # What the walk compares: a registered nonce outside the fields that echo the request.
         assert seed.leaked(r.text), f"{op}: the walk would not see the canary in this answer"
+        # Another namespace's admin holds the role curator.status asks for, and no grant on A.
+        other = _past_own_pace(control_plane_url, tokens["b_admin"], op, body)
+        assert other.status_code in _OK_STATUSES, f"{op} as B's admin: {other.status_code}"
+        assert not seed.leaked(other.text), f"{op} as B's admin: {seed.leaked(other.text)}"
     # A path read echoes the ends it is asked for, and an echo is not a leak.
     assert not seed.leaked(json.dumps(seed.path_ends)), "an end of the path holds a nonce"
 
