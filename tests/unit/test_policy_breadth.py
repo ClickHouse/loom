@@ -52,7 +52,7 @@ class _Counted(_CH):
 
 
 @pytest.fixture
-def count_cache(monkeypatch):
+def clock(monkeypatch):
     """An empty live-row count cache with a 30 s TTL, on a clock the test moves."""
     from server.settings import settings
     from tests.unit.clock_fake import ManualClock
@@ -124,7 +124,7 @@ def test_actor_pin_without_a_token_cannot_hold():
     assert holds is False and out[0].skipped == "no actor on this call"
 
 
-def test_evaluates_count_and_fraction_forms(count_cache):
+def test_evaluates_count_and_fraction_forms(clock):
     ch = _Counted([{"protected_history": 0, "n": 120}], total=1500)
     out: list = []
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=100)
@@ -140,7 +140,7 @@ def test_evaluates_count_and_fraction_forms(count_cache):
     assert asyncio.run(pol._eval_leaf(leaf_f, _ctx(namespace="empty"), ch0, out)) is False
 
 
-def test_forbid_rule_denies_when_breadth_exceeds_the_budget(count_cache):
+def test_forbid_rule_denies_when_breadth_exceeds_the_budget(clock):
     rule = rules.parse_rule(
         {
             "policy_id": "breadth-5pct",
@@ -194,7 +194,7 @@ def test_the_leaf_reads_only_the_exposures_and_the_events():
     assert "count()" not in c.sql and "FINAL" not in c.sql
 
 
-def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(count_cache):
+def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
     ch = _Counted([{"protected_history": 0, "n": 120}], total=1500)
     out: list = []
 
@@ -206,16 +206,16 @@ def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(count_cache)
     assert out[-1].value == {"distinct_keys": 120, "namespace_rows": 1500, "fraction": 0.08}
     sql, params = ch.counts[0]
     assert "tombstoned_at IS NULL" in sql and params == {"org": "acme", "ns": "shop"}
-    count_cache.advance(29)
+    clock.advance(29)
     asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out))
     assert len(ch.counts) == 1
-    count_cache.advance(31)  # two TTLs old: the call waits for the recount
+    clock.advance(31)  # two TTLs old: the call waits for the recount
     ch.total = 3000  # 120 / 3000 = 0.04, under the budget
     assert asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out)) is False
     assert len(ch.counts) == 2
 
 
-def test_a_count_leaf_reads_no_denominator(count_cache):
+def test_a_count_leaf_reads_no_denominator(clock):
     ch = _Counted([{"protected_history": 0, "n": 120}], total=1500)
     out: list = []
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=100)
@@ -240,7 +240,7 @@ class _Fails(_Counted):
         return {"n": self.total}
 
 
-def test_a_failed_count_is_the_leaf_error_and_the_next_call_counts_again(count_cache):
+def test_a_failed_count_is_the_leaf_error_and_the_next_call_counts_again(clock):
     rule = rules.parse_rule(
         {
             "policy_id": "p",
@@ -256,7 +256,6 @@ def test_a_failed_count_is_the_leaf_error_and_the_next_call_counts_again(count_c
         assert verdict.holds is None and verdict.errors
         # The caller sees the error's kind only; the text stays in the log.
         assert verdict.leaves[0].error == "breadth_within: _CountUnavailable"
-        await asyncio.sleep(0)  # the failed count's callback runs
         ch.down = False
         assert (await pol.evaluate_rule(rule, _ctx(), ch)).denies is True
 
@@ -264,17 +263,16 @@ def test_a_failed_count_is_the_leaf_error_and_the_next_call_counts_again(count_c
     assert len(ch.counts) == 2
 
 
-def test_a_failed_recount_is_logged_and_the_next_call_counts_again(count_cache, caplog):
+def test_a_failed_recount_is_logged_and_the_next_call_counts_again(clock, caplog):
     ch = _Fails([{"protected_history": 0, "n": 120}], total=1500)
     ch.down = False
 
     async def calls():
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True
-        count_cache.advance(30)
+        clock.advance(30)
         ch.down, ch.total = True, 3000
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True  # 120 / 1500
         await asyncio.wait(list(pol._count_tasks.values()))
-        await asyncio.sleep(0)
         assert "count of acme/shop failed: count unavailable" in caplog.text
         ch.down = False
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True  # served, recounting
@@ -285,7 +283,7 @@ def test_a_failed_recount_is_logged_and_the_next_call_counts_again(count_cache, 
     assert len(ch.counts) == 3
 
 
-def test_the_count_runs_outside_the_callers_context(count_cache):
+def test_the_count_runs_outside_the_callers_context(clock):
     from server.core import ch as ch_mod
 
     seen: dict = {}
@@ -306,7 +304,7 @@ def test_the_count_runs_outside_the_callers_context(count_cache):
     assert seen == {"quota": "", "tag": "policy.namespace_rows"}
 
 
-def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(count_cache):
+def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
     counting, released = asyncio.Event(), asyncio.Event()
 
     class _Blocked(_Counted):
@@ -333,7 +331,7 @@ def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(count_cache):
     assert len(ch.counts) == 1
 
 
-def test_a_recount_serves_the_count_in_hand_under_two_ttls(count_cache):
+def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
     counting, released = asyncio.Event(), asyncio.Event()
 
     class _Slow(_Counted):
@@ -349,7 +347,7 @@ def test_a_recount_serves_the_count_in_hand_under_two_ttls(count_cache):
     async def calls():
         out: list = []
         await pol._eval_leaf(_FRACTION, _ctx(), ch, out)
-        count_cache.advance(30)
+        clock.advance(30)
         ch.total = 3000
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # 120 / 1500
         await counting.wait()
@@ -357,7 +355,7 @@ def test_a_recount_serves_the_count_in_hand_under_two_ttls(count_cache):
         released.set()
         await asyncio.wait(list(pol._count_tasks.values()))
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is False  # 120 / 3000
-        count_cache.advance(60)  # two TTLs: the next call waits for its recount
+        clock.advance(60)  # two TTLs: the next call waits for its recount
         ch.total = 1500
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True
 

@@ -231,12 +231,8 @@ _count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
 
 
 async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
-    """The namespace's live rows. A replica runs one count per namespace at a time and
-    recounts once the count in hand is a TTL old, so it counts once per TTL while counts
-    succeed. While a recount runs, a call is served the count in hand if it is under two
-    TTLs old; otherwise it waits for the recount, which one cancelled caller leaves
-    running. A failed count is the error of the calls waiting on it, and the next call
-    counts again."""
+    """The namespace's live rows, recounted once the count is a TTL old; while one recount
+    runs, a count under two TTLs old is served and an older one waits."""
     from server.settings import settings
 
     key = (org, namespace)

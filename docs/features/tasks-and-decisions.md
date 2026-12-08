@@ -713,8 +713,6 @@ The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call 
 other replicas see a rule change within it) and `LOOM_POLICY_COUNT_TTL_SECONDS` (default 30; the age at which a replica
 recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
 
-A `breadth_within` `fraction` divides by the namespace's live rows; a `value` leaf reads no count.
-
 ## Limits
 
 - Claims are exclusive but not transactional with the work. Completing a task and writing its result are two calls;
