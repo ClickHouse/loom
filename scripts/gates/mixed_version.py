@@ -85,8 +85,8 @@ from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
 JWT_SECRET = "mixed-version-gate-secret-" + "0" * 32
-# How long the carrying processes may take to acknowledge a new column
-# (server/core/rmt_carry.py `ACK_WAIT_S`).
+# How long the carrying processes may take to acknowledge a change of loom.memory's
+# columns (server/core/rmt_carry.py `ACK_WAIT_S`).
 CARRY_ACK_WAIT_S = 120.0
 # The N+1 bundle: one line more in the entry module changes its hashed name.
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
@@ -965,7 +965,12 @@ class Scenario:
             self.call(label, "memory.update_by_id", tags)
             probe = sql(self.ch_port, f"SELECT gate_probe FROM loom.memory FINAL WHERE {where}")
             self.check(probe == "kept", f"{label}'s version write keeps a column it does not know")
+        # The drop adds no ledger row, so a build sees it only by loom.memory's metadata
+        # time, which counts whole seconds: the drop lands in a later second than the add.
+        time.sleep(1)
         sql(self.ch_port, "ALTER TABLE loom.memory DROP COLUMN gate_probe")
+        # A build names the column in its next version write until it reads its lists again.
+        self.await_carry_acks()
 
     def await_carry_acks(self) -> None:
         """Every live `loom.carry_acks` row has loom.memory's current columns
@@ -988,7 +993,7 @@ class Scenario:
             if not behind:
                 return
             if time.monotonic() > deadline:
-                raise RuntimeError(f"carrying processes never acknowledged the column: {behind}")
+                raise RuntimeError(f"carrying processes never acknowledged the columns: {behind}")
             time.sleep(0.5)
 
     def newer_ledger_warns(self) -> None:
