@@ -133,7 +133,7 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     """Fails when the session gate refuses an undeclared call at either rate, when a
     hundred calls a second run a proof each, or when more proofs run at once than the
     gate has slots: with `S` the seconds one proof takes, the proofs a second are at most
-    `PROOF_SLOTS / S`.
+    `PROOF_SLOTS / S` in each server process.
 
     Ten a second are searches over HTTP. A hundred a second are the gate's own calls in a
     child process: a hundred whole requests a second are more than one server process
@@ -184,8 +184,13 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     measured = f"{len(refused)} refused; {proofs} proofs of {proof_seconds} s each"
     assert not refused, (measured, refused[:3])
     assert [answer.status for answer in answers] == [200] * (10 * SECONDS), measured
-    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second.
-    assert 1 <= proofs <= len(answers) and statement_seconds <= PROOF_SLOTS * window
+    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second
+    # in each process: the gate is a process's own, and the sample counts every process.
+    async with httpx.AsyncClient(timeout=30) as client:
+        shape = (await client.get(f"{control_plane_url}/v1/health")).json()["ratelimit"]
+    processes = int(shape["replica_count"]) * int(shape["web_workers"])
+    budget = PROOF_SLOTS * processes * window
+    assert 1 <= proofs <= len(answers) and statement_seconds <= budget, (measured, processes)
 
     measured = await asyncio.to_thread(_child, ch_client, "hundred_a_second")
     assert measured["calls"] == measured["admitted"] == 100 * SECONDS
