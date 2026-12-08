@@ -57,6 +57,7 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "profile",
     "grants",
     "erasure",
+    "instance",
     "cost",
     "audit",
     "facts",
@@ -225,6 +226,7 @@ class SyncAgent:
     profile: _SyncClientProxy
     grants: _SyncClientProxy
     erasure: _SyncClientProxy
+    instance: _SyncClientProxy
     cost: _SyncClientProxy
     audit: _SyncClientProxy
     facts: _SyncClientProxy

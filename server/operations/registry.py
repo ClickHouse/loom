@@ -18,6 +18,7 @@ from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_grants as grants
+from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_policy as policy
@@ -112,6 +113,7 @@ _OPERATION_MODULES = (
     collections,
     agents,
     admin_users,
+    instance,
     model_calls,
     facts,
     profile,

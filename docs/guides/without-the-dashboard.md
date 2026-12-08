@@ -183,6 +183,9 @@ primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 0
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
+stewardship: 3 overdue, 1 due, 2 with nobody to act
+reminders: inbox curation
+  last reminder: 2027-W02, blocked
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
@@ -226,7 +229,16 @@ $ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> val
 
 The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. An `unpin` finding's arguments are complete: pass them to `memory.unpin` as they
-are. In Python the report is `await agent.client.curator.status()`.
+are.
+
+The last lines are about [stewardship](../architecture/stewardship.md#reminders): how
+many items wait for a person, by state, and how many name nobody who can act, or
+`nothing waits`. The `reminders` line names the task inbox that receives the namespace's
+weekly reminder. It reads `off` when the namespace named none, and
+`not posted, the inbox is not this namespace's` when the named inbox is no longer one
+the namespace owns. Under it is the newest reminder, with its week and its status.
+
+In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you

@@ -105,7 +105,7 @@ export class MachineLogin implements TokenProvider {
     this.#key = opts.key;
     this.#audience = opts.audience ?? "";
     const f = opts.fetch ?? (globalThis.fetch as FetchFn | undefined);
-    if (!f) throw new LoomError("no fetch available: pass `fetch` (Node ≥ 18 has one)");
+    if (!f) throw new LoomError("no fetch available: pass `fetch`");
     this.#fetch = f;
     this.#now = opts.now ?? (() => Date.now());
     this.#import = opts.importModule ?? loadModule;

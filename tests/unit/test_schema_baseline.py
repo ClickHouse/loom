@@ -20,6 +20,7 @@ BASELINE = MIGRATIONS / "016_baseline.sql"
 # other census table carries no TTL: Loom deletes memory only when its writer
 # asks.
 TRANSIENT_TABLES = {
+    "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
@@ -202,6 +203,7 @@ def test_the_journal_files() -> None:
         "153_namespace_reminder_inbox.sql",
         "154_chunk_vectors.sql",
         "155_chunk_vector_state.sql",
+        "156_instance_transfers.sql",
     ]
 
 

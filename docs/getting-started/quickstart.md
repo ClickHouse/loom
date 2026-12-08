@@ -41,7 +41,7 @@ indexers are included and enabled, and so is the C++ one (`scip-clang`) on `amd6
 repository indexed with the TypeScript indexer gets its dependencies installed
 automatically. Both images support Linux `amd64` and `arm64`, including Docker Desktop
 on Apple Silicon. Use `jq` if you want to format the example HTTP responses below.
-The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 20 or later.
+The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 22.13.0 or later.
 
 Once Loom answers, the installer:
 

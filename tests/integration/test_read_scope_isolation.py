@@ -357,6 +357,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
         # The corrections ops: a reference to V's fact, and an id of the shape the server
         # issues, so each model accepts the body and the answer is the gate's.
         "inputs": [f"memory:{seed.memory_ids_v[0]}"],
