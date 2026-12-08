@@ -195,6 +195,7 @@ describe("Transport properties", () => {
           baseUrl: "https://loom.test",
           tokenProvider: { token: () => pending, origin: "https://loom.test" },
           fetch: scheduler.scheduleFunction(fetch),
+          logLevel: "off",
         });
         const controllers = indices.map(() => new AbortController());
         const outcomes = indices.map((index) =>
