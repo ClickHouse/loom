@@ -255,8 +255,10 @@ does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 
 Before a rollback to an older build, the operator turns `knowledge_gaps_enabled` off and
 deletes the rows of `loom.search_misses` and `loom.knowledge_gaps`, and runs the same
-delete once more after the first older replica serves, for what this build wrote in
-between.
+delete once more when the older build serves alone and the send bound has passed
+(`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default), for what this build
+wrote in between: a miss passes the gate when it is recorded and is inserted later,
+with no second check.
 
 ## Invariants
 

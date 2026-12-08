@@ -902,8 +902,9 @@ total are the sign
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
 the deployment (`loom settings set read_receipts_enabled false`) and runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0`, and runs it
-once more after the first older replica serves and the writes this build had in flight
-have ended, for what this build wrote in between.
+once more when the older build serves alone and the send bound has passed
+(`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default), for what this build
+wrote in between.
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
 `loom settings reset read_receipts_enabled` turns receipts back on

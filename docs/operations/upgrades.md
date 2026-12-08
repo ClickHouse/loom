@@ -654,22 +654,21 @@ environment) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
 table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
-first replica of the previous build serves and the writes the newer build had in flight
-have ended, for the rows written in between: that build's erasure has no step for the
-table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
-newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+older build serves alone and the send bound has passed, for the rows written in between
+(15 s + `LOOM_CH_TIMEOUT_WRITE_S` + 5 s, 80 s by default: an insert a stopped process
+left running in ClickHouse ends within it). That build's erasure has no step for the
+table ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75).
+Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
-then again once the first replica of the previous build serves and the writes the newer
-build had in flight have ended, for the rows written in between: that build's erasure
-has no step for the table, so an erasure it completes leaves the erased user's or
-namespace's rows in the table
+then again once the older build serves alone and the send bound has passed, for the rows
+written in between: that build's erasure has no step for the table, so an erasure it
+completes leaves the erased user's or namespace's rows in the table
 ([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
 Before rolling back to a build without corrections, do the same for `loom.corrections`
-([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). Both deletes
+([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
 An erasure a build without stewardship runs leaves the namespace's rows in
