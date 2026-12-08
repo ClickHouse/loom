@@ -1011,7 +1011,7 @@ read-only scope, lists any tenancy row the directory does not place.
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
   cell's org answers `isError`, so a batch keeps its other answers). MCP checks two
-  calls earlier, in the gate's order. A call acting in
+  calls earlier, in the gate's order (`tenancy.acted_for_and_held`). A call acting in
   the caller's own org (an org-wide token's sign-up org), which a call naming no org
   acts in once its defaults fill it in (a code.* call acts in the code plane's org), is
   checked before the caller's defaults are read, since they live in that org. A
@@ -1997,13 +1997,12 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   `schemas/migrations/094_cell_heartbeats.sql`: the cell's tables;
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
   run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
-  (`server/transport/gates.py`), `check_authorized`, `admit_org` and the task watch,
-  and alone by the routes with no verified principal that name an org and by MCP's check
-  of a call in the token's own org (`mcp_call._another_cells_org`), which runs before the
-  gate's `check_acted_for`;
+  (`server/transport/gates.py`), MCP's checks of a call in the token's own org and of a
+  search's fan-out, `check_authorized`, `admit_org` and the task watch, and alone only by
+  the routes with no verified principal that name an org;
   `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
   registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
-  every route;
+  every route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
   (`server/router/routing.py`, which decides, and the forward), the org lookup with its

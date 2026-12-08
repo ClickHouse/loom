@@ -945,6 +945,25 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     )
 
 
+def test_the_transports_check_the_cell_only_after_the_subject() -> None:
+    """The transports (the op gate, MCP's pre-checks, the tenancy middleware) check a
+    verified call's cell only through `acted_for_and_held`, never `ensure_held` itself,
+    so the subject the token acts for is always checked first."""
+    import ast
+    from pathlib import Path
+
+    import server.transport
+
+    bare = [
+        f"{path.name}:{n.lineno}"
+        for path in sorted(Path(server.transport.__file__).parent.rglob("*.py"))
+        for n in ast.walk(ast.parse(path.read_text()))
+        if isinstance(n, ast.Call)
+        and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == "ensure_held"
+    ]
+    assert not bare, f"these transport lines call ensure_held, not acted_for_and_held: {bare}"
+
+
 def test_every_route_is_tenancy_checked_or_org_free() -> None:
     import os
     import subprocess
