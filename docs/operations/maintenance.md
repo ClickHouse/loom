@@ -606,10 +606,10 @@ What the figure says and does not say:
 - The share `edited_while_pending / proposed_keys` says how often evidence gathered for a
   proposal's earlier text would stand beside other text in this queue.
 - It counts keys, not edits: a proposal edited five times counts once.
-- It overstates in one case. A key that was proposed, decided and proposed again with
-  other text has two hashes among its proposed versions and counts as edited, though no
-  text changed while it was pending. A rejected key that its writer proposes again is the
-  common form. The figure is an upper bound.
+- It overstates when a key is proposed again. A key that was proposed, then decided or
+  deleted, and proposed again with other text has two hashes among its proposed versions
+  and counts as edited, though no text changed while it was pending. A rejected key that
+  its writer proposes again is the common form. The figure is an upper bound.
 - It counts what the history still holds. Versions an [erasure](#erasure) removed are not
   counted.
 - A namespace with no proposal answers `0, 0`.

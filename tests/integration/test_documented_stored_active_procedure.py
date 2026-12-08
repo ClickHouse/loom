@@ -29,6 +29,8 @@ HEADING = "Proposals stored as active rows"
 # holds every proposal for review.
 UNHELD, HELD = "a1b2c3d", "e4f5a6b"
 RELEASE_BOT, IMPORTER, NOTES_BOT = "release-bot", "importer", "notes-bot"
+# A principal that writes under another agent's identity and holds no proposed version.
+OPERATOR = "user:operator"
 CONTRAST = "session_contrast"
 
 
@@ -68,10 +70,12 @@ class _Store:
         written_at: float = 0,
         tombstoned: bool = False,
         pinned: int = 0,
+        actor: str | None = None,
     ) -> str:
         """One version of `key` under `writer`'s identity; returns the row's id. Versions
         of a key share `created_at` (the n-th key written is n seconds after `start`) and
-        rise in `version` in the order written."""
+        rise in `version` in the order written. `actor` is the principal that wrote the
+        version, the writer's own process unless named."""
         mid = self.memory_id(ns, writer, key)
         if mid not in self._created:
             self._created[mid] = self.start + timedelta(seconds=len(self._created))
@@ -95,7 +99,7 @@ class _Store:
             "tombstoned_at": self.at(written_at) if tombstoned else None,
             "created_at": self._created[mid],
             "updated_at": self.at(written_at),
-            "actor": f"process:{writer}",
+            "actor": actor or f"process:{writer}",
             "source_class": "asserted",
         }
         self.ch.insert("loom.memory", [list(row.values())], column_names=list(row))
@@ -166,11 +170,16 @@ def _candidates(result: Any) -> list[tuple[Any, ...]]:
 
 
 def _listed(
-    store: _Store, ns: str, key: str, memory_type: str, sensitivity: str = "", writer: str = ""
+    store: _Store,
+    ns: str,
+    key: str,
+    memory_type: str,
+    sensitivity: str = "",
+    writer: str = RELEASE_BOT,
+    actor: str | None = None,
 ) -> tuple[Any, ...]:
-    writer = writer or RELEASE_BOT
     mid = store.memory_id(ns, writer, key)
-    return (writer, "-", "-", key, mid, memory_type, sensitivity, f"process:{writer}")
+    return (writer, "-", "-", key, mid, memory_type, sensitivity, actor or f"process:{writer}")
 
 
 def _facts(store: _Store, ns: str) -> datetime:
@@ -280,7 +289,8 @@ def test_the_form_by_time_and_writer_lists_the_rows_when_the_events_are_gone(
     """With no event at all the second statement lists nothing, and the third lists the
     served rows of the affected kinds that hold a version written in the period: a row
     pinned since and a row the server's own proposing step wrote included, a later row, a
-    held proposal and a row put back under review left out."""
+    held proposal and a row put back under review left out. A row that a principal with
+    no proposed version pinned since is listed only with `any_writer = 1`."""
     store = _store(ch_client, unique_org("stored-active"))
     ns, since, until = "archive", 60, 120
     inside, after = 90, 180
@@ -307,6 +317,12 @@ def test_the_form_by_time_and_writer_lists_the_rows_when_the_events_are_gone(
     # Written in the period and pinned after it: the head is newer than the period.
     store.version(ns, "profile/pinned", memory_type="profile", written_at=inside)
     store.version(ns, "profile/pinned", memory_type="profile", written_at=after, pinned=1)
+    # Written in the period by a writer that proposes, pinned after it by a principal that
+    # holds no proposed version: the head carries the principal that pinned.
+    store.version(ns, "profile/repinned", memory_type="profile", written_at=inside)
+    store.version(
+        ns, "profile/repinned", memory_type="profile", written_at=after, pinned=1, actor=OPERATOR
+    )
     # Not listed.
     store.version(ns, "profile/later", memory_type="profile", written_at=after)
     store.version(ns, "deploy_window", status="proposed", written_at=inside)
@@ -346,6 +362,7 @@ def test_the_form_by_time_and_writer_lists_the_rows_when_the_events_are_gone(
     assert _candidates(_run(ch_client, by_period, **bound, any_writer=0)) == in_period
     assert _candidates(_run(ch_client, by_period, **bound, any_writer=1)) == [
         *in_period,
+        _listed(store, ns, "profile/repinned", "profile", actor=OPERATOR),
         _listed(store, ns, "log/import", "episodic", writer=IMPORTER),
     ]
 

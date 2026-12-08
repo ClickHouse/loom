@@ -473,6 +473,10 @@ Take two values from it for the next statement:
   from which only builds that pass the check served writes, in UTC. Bind any time when no
   such row is listed.
 
+The statements answer `first_event`, `last_event`, `created_at` and `updated_at` in the
+ClickHouse server's time zone. Run each with `--session_timezone=UTC` on the command line
+to read them in UTC, the zone the time parameters are bound in.
+
 ### Candidates the events name
 
 A write's event names the row it wrote in `args['out_memory_id']`. `memory.pin` is read
@@ -505,11 +509,13 @@ ORDER BY created_at, memory_key
 from any time: a writer that never proposes did not send `proposed`, and its plain writes
 are left out. A writer whose every proposal was of the kinds above, and which stopped
 writing before the upgrade, holds no proposed version; `any_writer = 1` lists every
-writer and finds it. Save the statement to a file and bind its parameters on the command
-line:
+writer and finds it. The writer compared is the one that wrote the row's newest version
+(`memory.set` and `memory.pin` stamp their caller), so a row another principal has set or
+pinned since is also found only with `any_writer = 1`. Save the statement to a file and
+bind its parameters on the command line:
 
 ```bash
-clickhouse-client --param_org='<org>' --param_ns='<namespace>' \
+clickhouse-client --session_timezone=UTC --param_org='<org>' --param_ns='<namespace>' \
   --param_fixed_builds="['<commit>']" --param_fixed_since='<YYYY-MM-DD hh:mm:ss>' \
   --param_any_writer=0 --queries-file stored-active.sql
 ```
@@ -517,8 +523,9 @@ clickhouse-client --param_org='<org>' --param_ns='<namespace>' \
 ### Candidates by time and writer
 
 The statement above cannot see a period whose events are gone, nor a write that made no
-request. Events are kept `LOOM_RETENTION_AGENT_EVENTS_DAYS` days (0 keeps them for good)
-and an erasure scrubs them. The server's own steps that propose make no request event:
+request. Events are kept `LOOM_RETENTION_AGENT_EVENTS_DAYS` days, or the namespace's
+`retention_days` when it sets one (with neither, for good), and an erasure scrubs them.
+The server's own steps that propose make no request event:
 the session contrast step writes as `process:session_contrast`. A mirror's events are
 kept in `loom.agent_events_private` and name no key or id. For those, the third statement
 replaces the event condition with the versions written in a period, `since` to `until` in
@@ -548,8 +555,9 @@ ORDER BY created_at, memory_key
 ```
 
 It takes `--param_since` and `--param_until` in place of `--param_fixed_builds` and
-`--param_fixed_since`. A row pinned or tagged after the period is still listed: the
-version written in the period matches.
+`--param_fixed_since`. A row pinned or tagged after the period still matches by its
+version written in the period; `any_writer = 0` then compares the writer of the newer
+version.
 
 ### What the lists hold and prove
 
@@ -578,9 +586,12 @@ describes:
 1. Read the complete value with `memory.get`, under the row's `agent`, `user_id`,
    `session_id` and `memory_key`. The read of a `high` row is
    [audited](../architecture/security.md#sensitivity).
-2. Mark the row rejected with `memory.reject`, under the same identity and key.
+2. Mark the row rejected with `memory.reject`, under the row's `agent`, `user_id` and
+   `memory_key`. The reject covers the key's live rows in every session of that agent and
+   user: read each of them first (step 1) and propose each again (step 3).
 3. Write the complete value as a proposal with `memory.set(proposed=true)`, under the same
-   identity and key.
+   identity and key. A key that another identity of the namespace holds as an accepted
+   fact answers 409 `KEY_HOLDS_FACT`: write the proposal under a new key.
 
 The proposal then waits for an administrator other than the one who proposed it. Do not
 clear the review bit by hand, and do not treat a passing grade as approval. The statements
