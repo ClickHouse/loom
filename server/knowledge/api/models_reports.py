@@ -13,6 +13,9 @@ ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
 ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
+# What a resolved report with no target names: a memory row stored under no user, the
+# namespace's shared copy of a key, or the namespace's own document; empty for none.
+ResolutionKindWire = Literal["", "memory", "shared", "document"]
 
 _EVIDENCE_HELP = "References only, never copied text: gap:<id>, reflection:<id> or run:<id>."
 
@@ -131,7 +134,22 @@ class KnowledgeReportDetail(KnowledgeReport):
     evidence: list[str] = Field(default_factory=list)
     related: list[str] = Field(default_factory=list)
     reason: str = ""
-    resolution_revision: str = ""
+    resolution_revision: str = Field(
+        default="",
+        description="The revision the report was resolved with: the target's, or the one"
+        " the server read at the reference below.",
+    )
+    resolution_kind: ResolutionKindWire = Field(
+        default="",
+        description="For a resolved report with no target: what holds the knowledge now,"
+        " memory, shared or document; empty otherwise.",
+    )
+    resolution_key: str = Field(
+        default="", description="That memory's key or that document's source URI."
+    )
+    resolution_agent: str = Field(
+        default="", description="For kind memory: the agent the row is stored under."
+    )
     # False when the caller cannot read the target now, or it is gone: a maintainer then
     # sees the report without its words, as for a mirrored copy that changed since.
     target_readable: bool = True
@@ -204,14 +222,35 @@ class KnowledgeReportsListOutput(BaseModel):
 class KnowledgeReportsUpdateInput(BaseModel):
     """A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens
     a report, or links related reports. dismiss, request_evidence and reopen need a
-    reason. resolve names the published revision that corrected the target."""
+    reason. resolve names the published revision that corrected the target; a report with
+    no target is resolved by naming the memory or document that now holds the knowledge."""
 
     org: str
     namespace: str
     report_id: str = Field(min_length=1, max_length=64)
     action: ReportActionWire | None = None
     reason: str = Field(default="", max_length=2000)
-    resolution_revision: str = Field(default="", max_length=128)
+    resolution_revision: str = Field(
+        default="",
+        max_length=128,
+        description="For a report about a memory or document: the revision that corrected"
+        " it. Send none with resolution_kind: the server reads that revision.",
+    )
+    resolution_kind: ResolutionKindWire = Field(
+        default="",
+        description="For a report with no target: what holds the knowledge now, memory (a"
+        " row stored under no user), shared (the namespace's shared copy) or document.",
+    )
+    resolution_key: str = Field(
+        default="",
+        max_length=512,
+        description="With resolution_kind: the memory key, or the document's source URI.",
+    )
+    resolution_agent: str = Field(
+        default="",
+        max_length=256,
+        description="With resolution_kind memory: the agent the row is stored under.",
+    )
     related: list[str] = Field(default_factory=list, description="Report ids to link.")
     expected_version: int | None = Field(
         default=None, ge=1, description="Refuse when the report changed since this version."

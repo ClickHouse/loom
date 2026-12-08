@@ -661,6 +661,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
     )
+    # The list by the documents' dates: its first page, and a later one.
+    await D.list_with_chunk_counts(
+        ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
+    )
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -956,6 +960,19 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register_category with a precondition: the read of the live category,
+    which a register without one never makes."""
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_register_category
+
+    await handle_namespace_register_category(
+        NamespaceRegisterCategoryInput(
+            org=ORG, namespace=NS, name="ticket", if_match_sha256="absent"
+        )
+    )
+
+
 async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import budget_notifications
 
@@ -1163,6 +1180,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
+    await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1305,6 +1323,14 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
+
+
+async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace's open reports: the count by kind, then the targets they are about."""
+    from server.knowledge.store import reports as store
+
+    await store.open_counts(ORG, NS, ch=ch)
+    await store.open_on_targets(ORG, NS, 20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1465,8 +1491,9 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The order statement of a knowledge.search ordered by date, bare and narrowed by
-    every tag, by the time Loom wrote the chunk and by the document's date."""
-    from server.knowledge.app.search import HybridSearchQuery, lexical_search
+    every tag, by the time Loom wrote the chunk and by the document's date; on a later
+    page, after its cursor's position, with the read of the documents answered before."""
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
 
     at = _DT.replace(tzinfo=None)
     f = c["filtered"]
@@ -1482,8 +1509,52 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         dated=DateRange(at, at) if f else None,
         tokens=["refund"],
         recent=True,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
     )
-    await lexical_search(query, ch=ch)
+    await recent_page(query, ch=ch)
+    if c["paged"]:
+        await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
+
+
+def _ranked_lexical_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The ranking's answer: a full window of one score, so the leg also orders the
+    tie group and reads the page's rows."""
+    key = {"namespace": NS, "source_uri": "policies/refunds.md", "doc_version": 2}
+    if "lexical_bits" in sql:
+        return [
+            {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
+            for i in range(params["window"])
+        ]
+    if "{bits:UInt64}" in sql:
+        return [{**key, "chunk_idx": 0, "distance": 0.5}]
+    return []
+
+
+async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The three statements of knowledge.search's ranked lexical leg (the ranking, the
+    one that orders a tie group at the page's cut and the row read at the page's keys),
+    bare and narrowed by every tag, by the time Loom wrote the chunk and by the
+    document's date."""
+    from server.knowledge.app import lexical_leg
+    from server.knowledge.app.search import HybridSearchQuery
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+    )
+    await lexical_leg.rank(query, ch=ch)
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1551,6 +1622,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "handlers.category_guard",
+            "server.identity.app.namespace_catalog",
+            _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "memory_proposals",
             "server.memory.store.proposals",
             _proposals,
@@ -1585,7 +1665,16 @@ def cases() -> list[Case]:
             "knowledge_search.recent_leg",
             "server.knowledge.store.source_candidates",
             _recent_search_leg,
+            {"filtered": (False, True), "paged": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.ranked_lexical_leg",
+            "server.knowledge.store.lexical",
+            _ranked_lexical_leg,
             {"filtered": (False, True)},
+            rows=_ranked_lexical_rows,
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
@@ -1632,6 +1721,16 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case(
+            "report_counts",
+            "server.knowledge.store.reports",
+            _report_reads,
+            {},
+            # The count is an aggregate that unpacks exactly one row.
+            rows=lambda sql, params: [{}],
+        )
+    )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
         Case(

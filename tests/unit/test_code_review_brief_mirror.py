@@ -744,6 +744,49 @@ async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
 
 
 @pytest.mark.asyncio
+async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_once(
+    demo: dict[str, Any],
+) -> None:
+    """A merged brief of this payload version stored with history verdict `regressions`
+    and no `history_named` (by a build that let a title or description name a function) is
+    built again on read, and the build marks itself, so the next read serves it. A marked
+    one, an open PR's, or one of another history verdict is served as stored."""
+    repo = demo["repo"]
+    row = await _stale_row(demo)
+    payload = json.loads(row["payload"])
+    payload["v"] = rb.PAYLOAD_VERSION  # placed, as every build of this version is
+    assert payload[rb.DRIFT_PLACED] is True
+    payload.pop(rb.HISTORY_NAMED)  # as a build before the mark stored it
+    history = payload["sections"]["history"]
+    for marked, verdict, overlay in (
+        (True, "regressions", False),
+        (False, "file_fixes", False),
+        (False, "regressions", True),
+    ):
+        stored = {
+            **payload,
+            "sections": {**payload["sections"], "history": {**history, "verdict": verdict}},
+        }
+        stored |= {rb.HISTORY_NAMED: True} if marked else {}
+        stored |= {"overlay": True} if overlay else {}
+        repo.stored = {**row, "payload": json.dumps(stored)}
+        out, notes = await _read()  # served as stored, not stale
+        assert out.source == "precomputed" and notes == [] and repo.inserted == []
+    regressed = {
+        **payload,
+        "sections": {**payload["sections"], "history": {**history, "verdict": "regressions"}},
+    }
+    repo.stored = {**row, "payload": json.dumps(regressed)}
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and out.stored is True and notes == []
+    [(_table, [built])] = repo.inserted
+    assert json.loads(built["payload"])[rb.HISTORY_NAMED] is True
+    repo.stored = built  # the next read serves the rebuilt brief
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_rebuild_of_an_unplaced_drifted_brief_is_marked_at_its_version(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

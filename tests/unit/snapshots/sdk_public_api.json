@@ -908,6 +908,30 @@
               "body",
               "options"
             ],
+            "corrections_cancel": [
+              "body",
+              "options"
+            ],
+            "corrections_checkpoint": [
+              "body",
+              "options"
+            ],
+            "corrections_close": [
+              "body",
+              "options"
+            ],
+            "corrections_get": [
+              "body",
+              "options"
+            ],
+            "corrections_list": [
+              "body",
+              "options"
+            ],
+            "corrections_open": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -2988,7 +3012,8 @@
           "uri_prefix",
           "fields",
           "since",
-          "until"
+          "until",
+          "order"
         ],
         "outline": [
           "source_uri",
@@ -3009,6 +3034,20 @@
           "since",
           "until",
           "order",
+          "cursor",
+          "extra"
+        ],
+        "search_page": [
+          "query",
+          "tags",
+          "since_seconds",
+          "top_k",
+          "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
+          "order",
+          "cursor",
           "extra"
         ],
         "synthesize": [
@@ -3119,7 +3158,10 @@
           "memory_keys",
           "user_id",
           "session_id",
-          "fields"
+          "fields",
+          "known_as_of",
+          "as_of",
+          "stated_dates_only"
         ],
         "bulk_set": [
           "entries",
@@ -3177,14 +3219,19 @@
           "session_id",
           "run_id",
           "agent_id",
+          "known_as_of",
           "as_of",
+          "version",
+          "stated_dates_only",
           "if_version",
           "fields",
           "follow"
         ],
         "get_by_id": [
           "memory_id",
-          "as_of"
+          "known_as_of",
+          "as_of",
+          "stated_dates_only"
         ],
         "history": [
           "memory_key",
@@ -3225,7 +3272,10 @@
           "include_duplicates",
           "tags",
           "tags_every",
-          "fields"
+          "fields",
+          "known_as_of",
+          "stated_dates_only",
+          "cursor"
         ],
         "lock": [
           "memory_key",
@@ -3605,7 +3655,8 @@
           "name",
           "description",
           "summary",
-          "namespace"
+          "namespace",
+          "if_match_sha256"
         ],
         "search_categories": [
           "query",
@@ -4190,6 +4241,7 @@
     "NETWORK_ERROR_CODE",
     "NotFound",
     "OpsClient",
+    "PastTimeNotAnswered",
     "PreconditionFailed",
     "ROLE_RANK",
     "RateLimit",

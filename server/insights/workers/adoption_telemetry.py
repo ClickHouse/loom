@@ -25,8 +25,9 @@ from server.workers import pass_context, status_store
 
 _COLLECTOR_URL = "https://loom.clickhouse.com/api/v1/adoption"
 _WINDOW = timedelta(hours=12)
+_SNAPSHOT_INTERVAL = timedelta(minutes=30)
 # not a setting: the collector accepts only five-minute snapshot timestamps.
-SNAPSHOT_INTERVAL_SECONDS = 300
+_SNAPSHOT_BUCKET_SECONDS = 300
 # not a setting: the collector accepts reports up to one MiB.
 _MAX_REPORT_BYTES = 1_048_576
 # not a setting: bounds reads of the collector acknowledgement record.
@@ -119,7 +120,8 @@ async def first_pass_due() -> bool:
     if not settings.adoption_telemetry_enabled:
         return False
     start, _ = _reporting_window()
-    return await status_store.resume_cursor("adoption_telemetry") < start.isoformat()
+    cursor = await status_store.resume_cursor("adoption_telemetry")
+    return cursor.partition("/")[0] < start.isoformat()
 
 
 async def run_pass() -> None:
@@ -135,30 +137,42 @@ async def run_pass() -> None:
     installation_id = uuid5(NAMESPACE_URL, f"loom/adoption/v1/{UUID(authority['deployment_id'])}")
     pass_context.record_outcome("adoption_telemetry", {"installation_id": str(installation_id)})
 
+    # Keep the report timestamp first so the cursor sorts by window during rolling upgrades.
+    window_cursor, _, snapshot_cursor = pass_context.resume_cursor().partition("/")
+    start, end = _reporting_window()
+    window_due = window_cursor < start.isoformat()
+    # Round down to a shared bucket and leave time for ledger rows to flush.
+    cutoff = int((utc_now() - timedelta(minutes=1)).timestamp())
+    observed_at = datetime.fromtimestamp(cutoff - cutoff % _SNAPSHOT_BUCKET_SECONDS, tz=UTC)
+    snapshot_due = snapshot_cursor <= (observed_at - _SNAPSHOT_INTERVAL).isoformat()
+    if not (window_due or snapshot_due):
+        return
+
     metadata = {"auth_required": settings.auth_actually_required(), **await _postgres_metadata()}
     restricted = configured_restricted_pairs()
-    start, end = _reporting_window()
-    cursor = start.isoformat()
-    if pass_context.resume_cursor() < cursor:
+    if window_due:
         report = await window_report(
             start, end, installation_id, restricted=restricted, scim_prefix=SCIM_PREFIX, ch=ch
         )
         report.update(metadata)
         if await _send_report(report, "window_start"):
-            pass_context.set_cursor(cursor)
+            window_cursor = start.isoformat()
+            pass_context.set_cursor(f"{window_cursor}/{snapshot_cursor}")
 
-    # Round down to a shared bucket and leave time for ledger rows to flush.
-    cutoff = int((utc_now() - timedelta(minutes=1)).timestamp())
-    observed_at = datetime.fromtimestamp(cutoff - cutoff % SNAPSHOT_INTERVAL_SECONDS, tz=UTC)
+    if not snapshot_due:
+        return
     snapshot = await domain_snapshot(observed_at, installation_id, restricted=restricted, ch=ch)
     if snapshot is None:
+        # Wait for the next snapshot interval before repeating a bounded read.
         pass_context.record_outcome(
             "adoption_telemetry",
             {"installation_id": str(installation_id), "snapshot": "read_limit"},
         )
-        return
-    snapshot.update(metadata)
-    await _send_report(snapshot, "observed_at")
+    else:
+        snapshot.update(metadata)
+        if not await _send_report(snapshot, "observed_at"):
+            return
+    pass_context.set_cursor(f"{window_cursor}/{observed_at.isoformat()}")
 
 
 async def _send_report(report: dict[str, Any], timestamp_field: str) -> bool:

@@ -1403,6 +1403,60 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def corrections_cancel(
+        self, body: _ops.KnowledgeCorrectionsCancelBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCancelOutput:
+        """`knowledge.corrections.cancel`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCancelOutput",
+            await self._agent.call("knowledge.corrections.cancel", body, **options),
+        )
+
+    async def corrections_checkpoint(
+        self, body: _ops.KnowledgeCorrectionsCheckpointBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCheckpointOutput:
+        """`knowledge.corrections.checkpoint`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCheckpointOutput",
+            await self._agent.call("knowledge.corrections.checkpoint", body, **options),
+        )
+
+    async def corrections_close(
+        self, body: _ops.KnowledgeCorrectionsCloseBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCloseOutput:
+        """`knowledge.corrections.close`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCloseOutput",
+            await self._agent.call("knowledge.corrections.close", body, **options),
+        )
+
+    async def corrections_get(
+        self, body: _ops.KnowledgeCorrectionsGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsGetOutput:
+        """`knowledge.corrections.get`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsGetOutput",
+            await self._agent.call("knowledge.corrections.get", body, **options),
+        )
+
+    async def corrections_list(
+        self, body: _ops.KnowledgeCorrectionsListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsListOutput:
+        """`knowledge.corrections.list`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsListOutput",
+            await self._agent.call("knowledge.corrections.list", body, **options),
+        )
+
+    async def corrections_open(
+        self, body: _ops.KnowledgeCorrectionsOpenBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsOpenOutput:
+        """`knowledge.corrections.open`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsOpenOutput",
+            await self._agent.call("knowledge.corrections.open", body, **options),
+        )
+
     async def dataset_approve(
         self, body: _ops.KnowledgeDatasetApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeDatasetApproveOutput:

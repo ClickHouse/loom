@@ -2,10 +2,10 @@ import { Suspense, forwardRef, lazy, useEffect, useRef, useState, type Component
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import { markNamespaceSeen, setSavedNamespace, isAuthDisabled } from "../api";
+import { markNamespaceSeen, isAuthDisabled } from "../api";
 import type { PickerDialogOpen } from "./NamespacePickerList";
 import { invalidateShared } from "../lib/sharedReads";
-import { useStore } from "../lib/state";
+import { savePick, useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE } from "../lib/namespace";
 import { Loading } from "./ui";
 import { PopoverTrigger } from "./ui/Menu";
@@ -106,7 +106,7 @@ function NamespacePickerMenu() {
         .catch(() => {});
     }
     setIdentity({ ...identity, namespace: ns });
-    setSavedNamespace(ns);
+    savePick(ns);
     setOpen(false);
   };
 

@@ -422,3 +422,53 @@ func TestContextPackQueryPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestClientRaisesWhenCoverageMissing(t *testing.T) {
+	// An older build serves today's row and names the field in ignored_args.
+	srv, rec := fakeServer(t, http.StatusOK, `{"found":true,"value":"today's text","ignored_args":["known_as_of"]}`, nil)
+
+	_, err := newClient(srv).Memory.Get(context.Background(), "deploy_window",
+		WithInput(MemoryGetInput{KnownAsOf: Some("2030-01-01T00:00:00Z")}))
+
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("err = %v, want an *Error", err)
+	}
+	if e.Code != CodePastTimeNotAnswered || !e.Retryable || e.Category != CategoryDependency || e.RequestID == "" {
+		t.Errorf("error = %+v", e)
+	}
+	if rec.body["known_as_of"] != "2030-01-01T00:00:00Z" {
+		t.Errorf("request body = %v", rec.body)
+	}
+}
+
+func TestAnAnswerWithCoverageIsReturned(t *testing.T) {
+	srv, _ := fakeServer(t, http.StatusOK,
+		`{"found":false,"verdict":"no_recorded_assertion","coverage":{"clock":"record","complete":true}}`, nil)
+
+	out, err := newClient(srv).Memory.Get(context.Background(), "deploy_window",
+		WithInput(MemoryGetInput{Version: json.RawMessage("7")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.Coverage.Get(); !ok {
+		t.Errorf("coverage = %v", out.Coverage)
+	}
+}
+
+func TestOpWithoutCoverageDoesNotRaise(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := fakeServer(t, http.StatusOK, `{"found":true}`, nil)
+	if _, err := newClient(srv).Memory.Get(ctx, "deploy_window"); err != nil {
+		t.Errorf("a read with no time field: %v", err)
+	}
+	// An operation whose answer has no coverage block keeps its as_of.
+	listed, _ := fakeServer(t, http.StatusOK, `{"results":[]}`, nil)
+	var out map[string]any
+	in := map[string]any{
+		"org": "acme", "namespace": "support", "query": "q", "as_of": "2030-01-01T00:00:00Z",
+	}
+	if err := newClient(listed).call(ctx, "memory.search", in, &out); err != nil {
+		t.Errorf("memory.search with as_of: %v", err)
+	}
+}

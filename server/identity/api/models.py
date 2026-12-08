@@ -149,6 +149,15 @@ class NamespaceRegisterInput(BaseModel):
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
+    reminder_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Task inbox owned by this namespace that receives its weekly reminder, where "
+            "every reader of the inbox sees how much waits and which accounts should act; "
+            "empty turns the reminder off and None, the default, keeps the stored inbox."
+        ),
+    )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
@@ -161,7 +170,8 @@ class NamespaceRegisterInput(BaseModel):
     # `private` = members-only; `public` = read-by-anyone-in-org + appears in
     # namespace.browse. Write access still requires membership.
     visibility: VisibilityStr | None = None  # fresh: private
-    # When true, writer/admin self-joins go pending; viewer stays auto-approved.
+    # Read only under `inherit`: when true, every self-join, viewer included, waits for an
+    # admin.
     requires_approval: bool | None = None
     # How the namespace is joined. None keeps the stored value
     # (a settings write never resets it); `inherit` derives the rule from
@@ -255,6 +265,8 @@ class _NamespaceEntry(BaseModel):
     daily_cost_cap_usd: float = 0.0
     daily_user_cost_cap_usd: float = 0.0
     budget_alert_inbox: str = ""
+    # Task inbox that receives the namespace's weekly reminder; empty for none.
+    reminder_inbox: str = ""
     conflict_threshold: float | None = None
     retention_days: int = 0
     warm_days: int = 0
@@ -304,6 +316,8 @@ class NamespaceGetOutput(BaseModel):
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
+    # Task inbox owned by this namespace that receives its weekly reminder; empty for none.
+    reminder_inbox: str | None = None
     # Cosine at which a write is flagged `conflicted`; None inherits the server threshold.
     conflict_threshold: float | None = None
     # Rows older than this many days are deleted, except memory, document and chunk rows
@@ -313,7 +327,8 @@ class NamespaceGetOutput(BaseModel):
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
     visibility: VisibilityStr | None = None
-    # True when writer/admin self-joins wait for an admin's approval.
+    # Read only under `inherit`: true makes every self-join, viewer included, wait for an
+    # admin.
     requires_approval: bool | None = None
     # The stored word and the resolved one (inherit folded).
     join_policy: str | None = None
@@ -419,9 +434,12 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant. viewer auto-activates; writer/admin ALWAYS land
-    # pending (regardless of requires_approval) — an existing admin approves
-    # via grants.approve. The creator is auto-granted admin at register time.
+    # Role to self-grant or ask for, writer by default: viewer on an open namespace whose
+    # directory row is not restricted is active at once, and a join for more than the
+    # caller holds waits for an admin's grants.approve. A closed namespace takes none, nor
+    # does one whose row is restricted from a caller with no grant or request there, unless
+    # it is a repository whose rule resolves to approval. The creator is auto-granted admin
+    # at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
@@ -432,16 +450,17 @@ class NamespaceJoinOutput(BaseModel):
     # false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The role that actually took effect now. A gated writer/admin request
-    # auto-grants viewer so the user is functional while waiting.
+    # The caller's role after the call; while the request of a caller holding no grant
+    # waits, the role it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
-    # `active` when the role took effect, `pending` while a request waits for an admin.
+    # `active` when the role this call asked for is in effect, `pending` while it waits for
+    # an admin.
     status: str = "active"
-    # The role queued for, when a writer/admin request was gated.
+    # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
     # Active admins who can approve the pending request; empty when nothing is pending.
     pending_admins: list[str] = Field(default_factory=list)
-    # When the grant row was written; for a no-op, the existing grant's time.
+    # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
 
 

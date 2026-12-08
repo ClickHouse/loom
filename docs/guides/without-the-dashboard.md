@@ -58,8 +58,10 @@ $ loom token revoke --name ci
   `tags:='["a","b"]'`). `--data` takes a whole JSON object, `@file` or `-`
   for stdin.
 - **Output:** the answer prints as JSON. An error from the server prints one
-  line with its code on stderr and exits 1; a mistake in the command itself
-  (an unknown operation, a malformed field) exits 2.
+  line with its code on stderr and exits 1; when the error's detail holds a
+  `reason`, a `reason:` line repeats it (a code on a refused resolve). A
+  mistake in the command itself (an unknown operation, a malformed field)
+  exits 2.
 
 The fields of each operation are listed in the
 [operations reference](../reference/operations.md).
@@ -85,6 +87,7 @@ are on `agent.account` and `agent.deployment`.
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                       |
+| Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel` ([corrections](../architecture/corrections.md))            | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`           |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
@@ -147,12 +150,16 @@ $ loom call knowledge.reports.update report_id=<id> action=reopen reason="The pa
 $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
+$ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
-a related report, add evidence as its reporter, and resolve it with the published revision
-that corrected the target. The states, the actions and who reads what are in
+a related report, add evidence as its reporter, resolve it with the published revision
+that corrected the target, and resolve a report with no target by naming the memory that
+now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
+copy, `resolution_kind=document` with the source URI a document). The states, the
+actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person

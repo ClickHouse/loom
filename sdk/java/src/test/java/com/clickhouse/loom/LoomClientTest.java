@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -149,6 +150,41 @@ class LoomClientTest {
     GetResult missing = client(null).get("nope");
     assertFalse(missing.found());
     assertNull(missing.version());
+  }
+
+  @Test
+  void clientRaisesWhenCoverageMissing() {
+    // An older build serves today's row and names the field in ignored_args.
+    answer(200, "{\"found\":true,\"value\":\"today's text\",\"ignored_args\":[\"known_as_of\"]}");
+    Instant at = Instant.parse("2030-01-01T00:00:00Z");
+    LoomException e =
+        assertThrows(LoomException.class, () -> client(null).get("seat_pref", at, null));
+    assertEquals(LoomClient.PAST_TIME_NOT_ANSWERED, e.code());
+    assertEquals("dependency", e.category());
+    assertTrue(e.retryable());
+    assertTrue(e.getMessage().contains("known_as_of"));
+    assertEquals("2030-01-01T00:00:00Z", seen.get(0).body().get("known_as_of").asText());
+    assertFalse(seen.get(0).body().has("as_of"));
+
+    answer(200, "{\"found\":false,\"verdict\":\"no_recorded_assertion\","
+        + "\"coverage\":{\"complete\":true}}");
+    GetResult r = client(null).get("seat_pref", null, at);
+    assertFalse(r.found());
+    assertEquals("no_recorded_assertion", r.raw().get("verdict").asText());
+    assertEquals("2030-01-01T00:00:00Z", seen.get(1).body().get("as_of").asText());
+  }
+
+  @Test
+  void opWithoutCoverageDoesNotRaise() {
+    answer(200, "{\"found\":true}");
+    assertTrue(client(null).get("seat_pref").found());
+    // An op whose answer has no coverage block keeps its as_of, through the generic call.
+    answer(200, "{\"results\":[]}");
+    JsonNode listed =
+        client(null).call("memory.search", Map.of("query", "q", "as_of", "2030-01-01T00:00:00Z"));
+    assertEquals(0, listed.get("results").size());
+    assertEquals("/v1/memory.search", seen.get(1).path());
+    assertEquals("dev", seen.get(1).body().get("org").asText());
   }
 
   @Test

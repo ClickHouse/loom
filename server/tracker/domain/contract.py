@@ -115,6 +115,8 @@ OPTIONAL: dict[str, dict[str, str]] = {
         "stack_functions": "Array(String)",
         "error_code": "UInt",
         "created_at": "DateTime",
+        # the incidents-in-area read selects it
+        "has_test": "UInt",
     },
     "support_cases": {"id": "UUID", "source_id": "String", "title": "String"},
     "slack_threads": {"source_id": "String", "title": "String", "body": "String"},
@@ -215,6 +217,7 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
     },
     "core_incidents": {
         "severity_level": (Alias("''", note="incidents carry no severity upstream"),),
+        "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
     },
     # the cross-source bug view the answer route reads (not a contract table)
     "qa_bugs": {

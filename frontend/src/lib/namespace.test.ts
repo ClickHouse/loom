@@ -13,6 +13,7 @@ import {
   reachableNamespaces,
   referenceNamespaces,
   WILDCARD_NAMESPACE,
+  withReached,
 } from "./namespace";
 
 // The landing rule: saved pick if reachable → the user's own namespace → the first real
@@ -294,6 +295,16 @@ describe("isMemoryNamespace: what a memory view may read from", () => {
     expect(isMemoryNamespace("team", mine)).toBe(true);
     expect(isMemoryNamespace("unlisted", mine)).toBe(true);
     expect(isMemoryNamespace("anything", null)).toBe(true);
+  });
+});
+
+describe("withReached: the membership rows plus the namespaces platform reach opened", () => {
+  it("appends the reached rows the membership rows do not name, and returns the rows themselves when none", () => {
+    const rows = [admin("team"), entry("asked", { status: "pending", pending_role: null })];
+    const reached = entry("other", { role: "jwt" });
+    // A pending request's row keeps its place: its kind is the server's.
+    expect(withReached(rows, [reached, entry("asked", { role: "jwt" })])).toEqual([...rows, reached]);
+    expect(withReached(rows, [])).toBe(rows);
   });
 });
 

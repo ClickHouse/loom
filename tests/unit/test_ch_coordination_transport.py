@@ -87,8 +87,8 @@ async def test_proof_uses_an_owned_transport_instead_of_rotating_the_shared_pool
     assert client.client is shared and shared.calls == [] and not shared.closed
     assert len(channels) == 1 and not channels[0].closed
     assert channels[0].close_calls == 0 and channels[0].force_calls == 0
-    assert [call["session_check"] for call in channels[0].calls] == [0, 1]
-    assert len({call["session_id"] for call in channels[0].calls}) == 1
+    assert [call["session_check"] for call in channels[0].calls] == [0]
+    assert channels[0].calls[0]["session_id"]
     assert {key: options[0][key] for key in client._connection_config} == client._connection_config
     assert options[0]["connector_limit"] == options[0]["connector_limit_per_host"] == 1
     assert options[0]["query_retries"] == 0
@@ -145,8 +145,11 @@ async def test_a_missing_checked_session_closes_only_its_channel_without_reboots
     capacity = client._proof_slots._value
     with pytest.raises(DatabaseError, match="SESSION_NOT_FOUND"):
         async with client.coordination_session():
-            await client.query_one("SELECT 1")
+            # The statement that creates the session, then two that require it.
+            for _ in range(3):
+                await client.query_one("SELECT 1")
     assert len(channel.calls) == fail_at and channel.force_calls == 1
+    assert [call["session_check"] for call in channel.calls] == [0, 1][:fail_at]
     assert channel.closed and not client.client.closed and client.client.calls == []
     assert client._proof_slots._value == capacity and ch._coordination_session.get() is None
     factory.assert_awaited_once()
@@ -239,8 +242,9 @@ async def test_ordinary_work_can_use_the_shared_driver_while_a_proof_owns_its_ch
         release.set()
         assert await pending == {"value": 1}
         assert len(client.client.calls) == 1 and "session_id" not in client.client.calls[0]
-        assert len(channel.calls) == 1
+        assert channel.calls == []
         assert await client.query_one("SELECT 1") == {"value": 1}
+        assert len(channel.calls) == 1 and len(client.client.calls) == 1
     assert not channel.closed and not client.client.closed
     await client.disconnect()
     assert channel.closed
@@ -317,6 +321,7 @@ async def test_transport_queue_uses_the_original_proof_deadline_without_a_fifth_
 
     async def proof(index: int) -> None:
         async with asyncio.timeout(5), client.coordination_session():
+            assert await client.query_one("SELECT 1") == {"value": 1}
             entered[index].set()
             await release[index].wait()
 
@@ -465,8 +470,8 @@ async def test_a_stale_idle_transport_is_closed_not_reused(
     client._generation += 1
     async with client.coordination_session():
         assert await client.query_one("SELECT 1") == {"value": 1}
-    assert len(channels) == 3 and not channels[2].closed and len(channels[2].calls) == 2
+    assert len(channels) == 3 and not channels[2].closed and len(channels[2].calls) == 1
     for stale in channels[:2]:
-        assert stale.closed and stale.force_calls == 1 and len(stale.calls) == 1
+        assert stale.closed and stale.force_calls == 1 and stale.calls == []
     await client.disconnect()
     assert channels[2].closed and channels[2].close_calls == 1

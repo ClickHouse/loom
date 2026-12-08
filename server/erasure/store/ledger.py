@@ -11,6 +11,11 @@ from server.core.ch import sequential_reads
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+from server.erasure.domain.ledger_sql import (
+    UNFINISHED_REACHING,
+    UNFINISHED_SINCE,
+    unfinished_reaching_params,
+)
 from server.erasure.domain.receipts import receipt_version
 from server.erasure.store.rows import (
     CheckpointRow,
@@ -282,12 +287,6 @@ async def list_requests(
     )
 
 
-# An erasure still open for a reader that started at `since`: not completed, or completed
-# after it, less the clock margin.
-_UNFINISHED_SINCE = """(status != 'completed'
-    OR completed_at >= fromUnixTimestamp({since:Int64}) - INTERVAL {margin:UInt32} SECOND)"""
-
-
 async def unfinished_since(
     org: str,
     since_s: int,
@@ -308,7 +307,7 @@ async def unfinished_since(
             f"""
             SELECT toString(id) AS erasure_id, scope_type, scope_value, toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {_UNFINISHED_SINCE}
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE}
             {limit_clause}
             """,
             params={"org": org, "since": int(since_s), "margin": int(margin_s)},
@@ -336,24 +335,11 @@ async def unfinished_reaching(
             f"""
             SELECT scope_type, scope_value, purge
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {_UNFINISHED_SINCE}
-              AND NOT ({{skip_abandoned:Bool}} AND status = 'failed'
-                       AND startsWith(failure_reason, {{abandoned:String}}))
-              AND ((scope_type = 'namespace' AND scope_value = {{ns:String}})
-                   OR (scope_type = 'user_id'
-                       AND ({{any_user:Bool}} OR scope_value = {{uid:String}}))
-                   OR scope_type NOT IN ('namespace', 'user_id'))
+            WHERE {UNFINISHED_REACHING}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "uid": user_id or "",
-                "any_user": user_id is None,
-                "since": int(since_s),
-                "margin": int(margin_s),
-                "skip_abandoned": skip_abandoned,
-                "abandoned": ABANDONED_REASON_PREFIX,
-            },
+            params=unfinished_reaching_params(
+                org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
+            ),
         )
 
 

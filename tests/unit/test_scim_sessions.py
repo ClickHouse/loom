@@ -33,7 +33,7 @@ def session(people, monkeypatch):
 
     async def rotate(grant, refresh):
         rotated.append(grant["upstream_refresh"])
-        return oidc.Refreshed("unit-upstream-next", "")
+        return oidc.Refreshed("unit-upstream-next", "", "")
 
     async def revoke(value):
         revoked.append(value)
@@ -177,7 +177,7 @@ async def test_later_outage_keeps_an_already_rotated_upstream_credential(
         session["rotated"].append(current["upstream_refresh"])
         authz.forget_ended("identity", "alice")
         people.unavailable = True
-        return oidc.Refreshed("unit-upstream-next", "")
+        return oidc.Refreshed("unit-upstream-next", "", "")
 
     monkeypatch.setattr(oauth, "_ask_identity_provider", rotated_then_unavailable)
     await session["store"].save_refresh("unit-refresh", grant())

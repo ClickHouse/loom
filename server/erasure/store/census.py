@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -36,6 +37,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_PERSON,
     STEWARD_OR_ACTOR,
     UID,
@@ -379,6 +381,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_reports.delete",
         sequential=True,
     ),
+    # A correction holds references with revisions and hashes, and names the people it
+    # rests on; the user scope also counts the corrections the user decided, until the
+    # step clears their name from them.
+    Substrate(
+        "loom.corrections",
+        "1",
+        CORRECTION_PERSON,
+        "corrections.delete",
+        "corrections.delete",
+        sequential=True,
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None
@@ -468,8 +481,11 @@ _CENSUS: tuple[Substrate, ...] = (
     # user's erasure does not reach a draft.
     Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
-    # and issue text; keyed on the inbox's owner namespace, no user axis.
-    Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),
+    # and issue text; keyed on the inbox's owner namespace. Its user axis is the
+    # reminder task, whose brief names the accounts that should act.
+    Substrate(
+        "loom.tasks", "is_deleted = 0", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"
+    ),
     Substrate("loom.task_events", "1", UID, "tasks.delete", "tasks.delete", final=False),
     Substrate("loom.agent_runs", "1", UID, "agent_runs.delete", "agent_runs.delete"),
     Substrate("loom.operator_edges", LIVE, None, "curation.tombstone", None),
@@ -543,6 +559,12 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.datasets", "1", UID, "documents.tombstone", "documents.tombstone"),
     Substrate(
         "loom.dataset_rows", "1", UID, "documents.tombstone", "documents.tombstone", final=False
+    ),
+    # The index table for document vectors: a copy of each indexed chunk's vector under
+    # the chunk's identity. Its step drops whole partitions, so every row of a namespace
+    # in scope leaves, and any row counts.
+    Substrate(
+        "loom.chunk_vectors", "1", UID, "chunk_vectors.drop", "chunk_vectors.drop", final=False
     ),
 )
 

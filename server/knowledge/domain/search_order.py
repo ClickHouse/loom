@@ -5,7 +5,6 @@ for, and the key its hits are ordered by. Pure: no I/O.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 
 from server.core.errors import (
     OrderRecentNeedsAWordError,
@@ -16,6 +15,8 @@ from server.core.errors import (
 # The `source` of a hit ordered by date. Its `distance` is no cosine, so it is not the
 # `knowledge` marker the retrieval-quality metrics read a similarity from.
 UNSCORED_SOURCE = "knowledge_recent"
+# The largest `doc_version` its `UInt64` column holds.
+LAST_VERSION = 2**64 - 1
 
 
 def check_recent(*, search_mode: str, rerank: str, narrow_spans: bool, tokens: list[str]) -> None:
@@ -40,10 +41,25 @@ def check_recent(*, search_mode: str, rerank: str, narrow_spans: bool, tokens: l
         )
 
 
-def newest_first(dated_at: datetime | None, namespace: str, source_uri: str) -> tuple[Any, ...]:
-    """The key the order statement sorts by, for a merge of the pages it ordered:
-    largest first is newest first, then namespace and address descending."""
-    return (dated_at or datetime.min, namespace, source_uri)
+def newest_first(
+    dated_at: datetime | None, namespace: str, source_uri: str, doc_version: int
+) -> tuple[datetime, str, str, int]:
+    """The key the order statement sorts its rows by, for a merge of the pages it
+    ordered and for a position in the order (`search_cursor.Position`): largest first
+    is newest first, then namespace, address and document version descending."""
+    return (dated_at or datetime.min, namespace, source_uri, doc_version)
 
 
-__all__ = ["UNSCORED_SOURCE", "check_recent", "newest_first"]
+def copy_position(
+    dated_at: datetime | None, namespace: str, source_uri: str
+) -> tuple[datetime, str, str, int]:
+    """A mirrored copy's place in the order, under the namespace and address it is
+    served at: before every row of that address and second. A mirror row's version is
+    not on the counter of the document stored at that address, and no read tells a
+    later page which copies answered, so a copy is placed by its date and address
+    alone. With the largest version, a position at any row of its address and second
+    is at or after the copy: a page that ended there has passed every copy of it."""
+    return newest_first(dated_at, namespace, source_uri, LAST_VERSION)
+
+
+__all__ = ["LAST_VERSION", "UNSCORED_SOURCE", "check_recent", "copy_position", "newest_first"]

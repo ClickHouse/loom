@@ -37,6 +37,11 @@ export async function listMemories(
     pinnedOnly?: boolean;
     // Only rows whose status is `conflicted`.
     conflictedOnly?: boolean;
+    // A list at another time: the record time, the world time, and the cursor of the page
+    // after the first. Such a list is in key order and takes no offset.
+    knownAsOf?: string;
+    asOf?: string;
+    cursor?: string;
   } & RequestOpts = {},
 ): Promise<MemoryListResponse> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
@@ -60,6 +65,9 @@ export async function listMemories(
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.asOf ? { as_of: opts.asOf } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
       // Tags as typed; the server matches them in any case. Two or more must all match (a
       // build that predates `tags_every` matches any one, and the page then requires every tag
       // itself).
@@ -115,10 +123,14 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean } & RequestOpts = {},
+  opts: { include_recall_breakdown?: boolean; known_as_of?: string; as_of?: string } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
+  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
+  // row from a server that does not read the fields, which answers without `coverage`.
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 
