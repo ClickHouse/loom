@@ -122,8 +122,8 @@ function countsLine(list: StewardshipList): string {
  * that does not serve stewardship says so in one line.
  *
  * An address that names an item (`STEWARDSHIP_ITEM_KEYS`) draws that item first, marked as selected,
- * and gives its link the focus; when the unfiltered list does not hold it, a line says so
- * over the list.
+ * and gives its link the focus; when the whole list (no filter, not cut) does not hold it, a line
+ * says so over the list.
  */
 export function StewardshipPanel() {
   const identity = useIdentity();
