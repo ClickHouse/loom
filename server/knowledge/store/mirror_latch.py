@@ -4,6 +4,13 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
 Nothing is kept: the answer goes to the requests that waited for it and to no later one.
+
+A proof that reads the latch absent sends five statements in one coordination session:
+the head (both engines, the Keeper client and the latch; it creates the session and names
+the backend), the barrier write of the proof's own key, the ordered read (the latch and
+that key), the release of the key, and the tail (the key is gone, on the Keeper client the
+head read). A latch the head reads as set answers with that one statement. `ensure` sends
+a head, the latch write on the request pool and a head in a second session.
 """
 
 from __future__ import annotations
@@ -27,31 +34,40 @@ from server.core.logging_config import request_id_var
 
 log = logging.getLogger(__name__)
 
-_LATCH = (
-    "SELECT toString(serverUUID()) AS server_id, count() AS enabled "
-    "FROM loom.knowledge_mirror_latch WHERE id = 0 LIMIT 1"
+# What a proof reads, each an aggregate with no GROUP BY: one row whatever it finds. A
+# read statement joins the ones whose order within it cannot matter, as derived tables.
+# None is a scalar subquery, whose result ClickHouse may reuse. A KeeperMap read keeps
+# its key in its own WHERE, so it is a get by key and never a listing.
+_ENGINES = (
+    "(SELECT groupArray((name, engine_full)) AS engines FROM system.tables "
+    "WHERE database = {database:String} "
+    "AND name IN ('knowledge_mirror_latch', '_migration_lock')) AS e"
 )
+_KEEPER = (
+    "(SELECT groupArray((client_id, is_expired, isNotNull(index))) AS clients "
+    "FROM system.zookeeper_connection WHERE name = 'default') AS k"
+)
+_LATCH = "(SELECT count() AS enabled FROM loom.knowledge_mirror_latch WHERE id = 0) AS l"
+_NONCE = (
+    "(SELECT groupArray((holder, renewed_at + toIntervalSecond(ttl_s) > now64(3), "
+    "build_commit)) AS holders FROM loom._migration_lock WHERE name = {name:String}) AS n"
+)
+_SERVER = "SELECT toString(serverUUID()) AS server_id, "
+# The session's first statement: it creates the session and names the proof's backend.
+_HEAD = (
+    f"{_SERVER}engines, clients, enabled FROM {_ENGINES} CROSS JOIN {_KEEPER} CROSS JOIN {_LATCH}"
+)
+_BARRIER = LOCK_INSERT.replace("{commit:String}", "toString(serverUUID())")
+# After the barrier. The Keeper client is not read here: it must be read after this
+# latch read, and one statement gives no order.
+_ORDERED = f"{_SERVER}enabled, holders FROM {_LATCH} CROSS JOIN {_NONCE}"
+# After the release: the proof's own key is gone, on the Keeper client the head read.
+_TAIL = f"{_SERVER}holders, clients FROM {_NONCE} CROSS JOIN {_KEEPER}"
 _SET = (
     "INSERT INTO loom.knowledge_mirror_latch (id, set_at) "
     "SETTINGS keeper_map_strict_mode = 1, async_insert = 0 "
     "SELECT throwIf(toString(serverUUID()) != {backend:String}, "
     "'Session protection writer changed'), now64(3)"
-)
-_ENGINES = (
-    "SELECT toString(serverUUID()) AS server_id, groupArray((name, engine_full)) AS engines "
-    "FROM system.tables WHERE database = {database:String} "
-    "AND name IN ('knowledge_mirror_latch', '_migration_lock') LIMIT 1"
-)
-_KEEPER = (
-    "SELECT toString(serverUUID()) AS server_id, "
-    "groupArray((client_id, is_expired, isNotNull(index))) AS clients "
-    "FROM system.zookeeper_connection WHERE name = 'default' LIMIT 1"
-)
-_BARRIER = LOCK_INSERT.replace("{commit:String}", "toString(serverUUID())")
-_NONCE = (
-    "SELECT toString(serverUUID()) AS server_id, "
-    "groupArray((holder, renewed_at + toIntervalSecond(ttl_s) > now64(3), build_commit)) "
-    "AS holders FROM loom._migration_lock WHERE name = {name:String} LIMIT 1"
 )
 
 
@@ -233,8 +249,10 @@ async def _one(
     return actual, row
 
 
-async def _engines(ch: CHClient) -> uuid.UUID:
-    backend, row = await _one(ch, _ENGINES, {"database": database()})
+async def _head(ch: CHClient) -> tuple[uuid.UUID, dict[str, Any]]:
+    """A session's first statement: the backend it names and its row, once both tables
+    have the engines the proof relies on."""
+    backend, row = await _one(ch, _HEAD, {"database": database()})
     expected = {
         "knowledge_mirror_latch": qualify(
             "KeeperMap('/loom/knowledge_mirror_latch') PRIMARY KEY id"
@@ -243,30 +261,23 @@ async def _engines(ch: CHClient) -> uuid.UUID:
     }
     if len(row["engines"]) != 2 or dict(row["engines"]) != expected:
         raise LatchUnavailable()
-    return backend
+    return backend, row
 
 
-async def _latched(ch: CHClient, backend: uuid.UUID) -> bool:
-    _, row = await _one(ch, _LATCH, backend=backend)
+def _latched(row: dict[str, Any]) -> bool:
     if type(row["enabled"]) is not int or row["enabled"] not in (0, 1):
         raise LatchUnavailable()
     return bool(row["enabled"])
 
 
-async def _keeper(ch: CHClient, backend: uuid.UUID) -> int:
-    _, row = await _one(ch, _KEEPER, backend=backend)
+def _keeper(row: dict[str, Any]) -> int:
+    """The id of the one live, connected Keeper client a row read."""
     if len(row["clients"]) != 1:
         raise LatchUnavailable()
     client_id, expired, connected = row["clients"][0]
     if type(client_id) is not int or not client_id or expired != 0 or connected != 1:
         raise LatchUnavailable()
     return client_id
-
-
-async def _confirm(ch: CHClient, backend: uuid.UUID, params: dict[str, Any]) -> None:
-    _, row = await _one(ch, _NONCE, params, backend=backend)
-    if row["holders"] != [(params["me"], 1, str(backend))]:
-        raise LatchUnavailable()
 
 
 class _Group:
@@ -433,33 +444,30 @@ async def _enabled(ch: CHClient, progress: _ProofProgress, begun: Callable[[], N
                 ch.coordination_session(stage=_starting(entering, deadline, begun)),
             ):
                 _started(deadline)
-                progress.enter("enabled.engines")
-                backend = await _engines(ch)
-                progress.enter("enabled.latch")
-                if await _latched(ch, backend):
+                progress.enter("enabled.head")
+                backend, head = await _head(ch)
+                # A latch read as set needs no order: it answers before the Keeper check.
+                if _latched(head):
                     progress.enter("enabled.close")
                     return True
-                progress.enter("enabled.keeper_before")
-                before = await _keeper(ch, backend)
+                before = _keeper(head)
                 # The writer attests itself; a replayed bootstrap may exist on two backends.
                 sent = True
                 progress.enter("enabled.barrier")
                 await ch.execute(_BARRIER, params)
-                progress.enter("enabled.ordered_latch")
-                latched = await _latched(ch, backend)
-                progress.enter("enabled.keeper_after_barrier")
-                if await _keeper(ch, backend) != before:
+                progress.enter("enabled.ordered")
+                _, ordered = await _one(ch, _ORDERED, params, backend=backend)
+                latched = _latched(ordered)
+                # The barrier is this proof's own: held by it, live, written by this backend.
+                if ordered["holders"] != [(params["me"], 1, str(backend))]:
                     raise LatchUnavailable()
-                progress.enter("enabled.nonce_confirm")
-                await _confirm(ch, backend, params)
                 progress.enter("enabled.nonce_release")
                 await ch.execute(LOCK_RELEASE, params)
-                progress.enter("enabled.nonce_verify")
-                _, row = await _one(ch, _NONCE, params, backend=backend)
-                if row["holders"]:
-                    raise LatchUnavailable()
-                progress.enter("enabled.keeper_after_clear")
-                if await _keeper(ch, backend) != before:
+                progress.enter("enabled.tail")
+                _, tail = await _one(ch, _TAIL, params, backend=backend)
+                # Read after the ordered latch read: the Keeper client the head read wrote
+                # the barrier and read the latch.
+                if tail["holders"] or _keeper(tail) != before:
                     raise LatchUnavailable()
                 sent = False
                 progress.enter("enabled.close")
@@ -486,8 +494,10 @@ async def _ensure(ch: CHClient, progress: _ProofProgress, begun: Callable[[], No
                 starting = _starting(progress.session(), deadline, begun)
                 async with ch.coordination_session(stage=starting):
                     _started(deadline)
-                    progress.enter("ensure.engines_before")
-                    backend = await _engines(ch)
+                    # Only the engines decide here: the write is sent whatever this
+                    # backend reads of the latch.
+                    progress.enter("ensure.head_before")
+                    backend, _ = await _head(ch)
                     progress.enter("ensure.close_before")
                 progress.enter("ensure.set")
                 try:
@@ -497,10 +507,9 @@ async def _ensure(ch: CHClient, progress: _ProofProgress, begun: Callable[[], No
                         raise
                 progress.enter("ensure.coordination_after")
                 async with ch.coordination_session(stage=starting):
-                    progress.enter("ensure.engines_after")
-                    backend = await _engines(ch)
-                    progress.enter("ensure.latch_after")
-                    if not await _latched(ch, backend):
+                    progress.enter("ensure.head_after")
+                    _, head = await _head(ch)
+                    if not _latched(head):
                         raise LatchUnavailable()
                     progress.enter("ensure.close_after")
         except Exception as error:  # noqa: BLE001 — uncertain privacy state refuses without public backend diagnostics

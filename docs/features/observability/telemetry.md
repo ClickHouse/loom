@@ -462,9 +462,9 @@ the requests to such an op, declared or not, which share it the same way.
 | `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
-  proofs hold), `channel_open` (opening the coordination session's channel, with its
-  ready check) and `statements` (everything after, a refused proof's cleanup of its own
-  key included).
+  proofs hold), `channel_open` (opening the coordination session's channel, which sends
+  no statement) and `statements` (everything after, from the statement that creates the
+  session to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
   deadline or met a store too busy to run a statement) and `unavailable` (every other
