@@ -255,11 +255,12 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     """The org a create takes the bot from gets an `auth.machine_moved` row, and the org it
     is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
     rows, so neither names the other org or tells one org the other's bot. Once the save has
-    returned the rows are written whatever comes after it: the cutoff waiting on another
-    revocation, the change's bound expiring as a claim is released, or the request cancelled
-    then. The resend that failure asks for finds the bot moved already, with no move left to
-    record. The old tokens are cut off first, never left waiting behind the audit's inserts,
-    and the rows go in before the wait for every replica's clock, which a stop may cut."""
+    returned the old tokens are cut off and the rows written whatever comes after it: the
+    cutoff waiting on another revocation, the change's bound expiring as a claim is
+    released, or the request cancelled then. The resend that failure asks for finds the bot
+    moved already, with no move left to record. The old tokens are cut off first, never left
+    waiting behind the audit's inserts, and the rows go in before the wait for every
+    replica's clock, which a stop may cut."""
     asyncio.run(
         account_admin.create_bot(
             {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
@@ -323,8 +324,7 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     assert audited[0][2]["moved"] is True and "beta" not in repr(audited[0][2])
     assert audited[1][2] == {"name": "triage", "moved": True}
     rows = ["auth.machine_created", "auth.machine_moved"]
-    expected = {None: ["cutoff", *rows, "wait"], "cutoff": ["cutoff", *rows]}
-    assert order == expected.get(failing, rows)
+    assert order == (["cutoff", *rows, "wait"] if failing is None else ["cutoff", *rows])
 
 
 def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
@@ -423,8 +423,9 @@ def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
 ) -> None:
     """The save itself, the bound on the change cutting it off once it landed, and the
     bound running out as the bot's claim is released after it: each leaves a bot that may
-    be saved, never a failure that reads as a refusal. Only a bot that existed has old
-    tokens left to cut off, and only a save that returned is audited as made."""
+    be saved, never a failure that reads as a refusal. Only a save that returned is
+    finished: the tokens of a bot that existed are cut off and the create audited, so only
+    an unfinished one says the old tokens are left."""
     if existed:
         asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     before = len(world["audited"])
@@ -432,11 +433,78 @@ def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
     assert cause in str(unfinished.value.__cause__)
-    assert ("old tokens not yet cut off" in unfinished.value.state) is existed
-    assert ("old tokens not yet cut off" in str(unfinished.value)) is existed
+    left = existed and not returned
+    assert ("old tokens not yet cut off" in unfinished.value.state) is left
+    assert ("old tokens not yet cut off" in str(unfinished.value)) is left
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
     made = [e for e, _ in world["audited"][before:]]
     assert made == (["auth.machine_created"] if returned else [])
+    assert world["revoked"] == ([("sa:triage", "bot replaced")] if existed and returned else [])
+
+
+@pytest.mark.parametrize("cancelled_in", ["release", "cutoff", "refused cutoff"])
+def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
+    world, monkeypatch, caplog, cancelled_in: str
+) -> None:
+    """An anyio scope cancels again at every await, as a request's does when the server
+    stops. A move cancelled once its save returned, as the bot's claim is released or while
+    the old tokens are cut off, still cuts them off and writes both rows, the audit held
+    meanwhile, and the drain of shielded writes at shutdown waits for them. Authz checks
+    only that an active bot holds the name, so the old tokens would live on until they
+    expire, in the org the bot left too. A cutoff refused then, which no caller is left to
+    hear of, is logged."""
+    import anyio
+
+    from server.core import shielded
+
+    asyncio.run(
+        account_admin.create_bot(
+            {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
+        )
+    )
+    releasing = _bot_claim_released_slowly(monkeypatch) if cancelled_in == "release" else None
+    rows: list[tuple[str, str]] = []
+
+    async def admit(org: str) -> None:
+        return None
+
+    async def create() -> None:
+        orgs = await account_admin.admit_bot_move("triage", "acme", admit)
+        await account_admin.create_bot(
+            _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
+        )
+
+    async def scenario() -> list[str]:
+        cutting, let_cut, let_emit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def emit(event_type: str, **kw: Any) -> str:
+            await let_emit.wait()
+            rows.append((event_type, kw["org"]))
+            return ""
+
+        async def cut_off(subject: str, **kw: Any) -> None:
+            cutting.set()
+            if cancelled_in != "release":
+                await let_cut.wait()  # as behind another revocation's claim
+            if cancelled_in == "refused cutoff":
+                raise GrantBusyError("another revocation of this subject is running")
+            world["revoked"].append((subject, kw["reason"]))
+
+        monkeypatch.setattr(account_admin.audit, "emit", emit)
+        monkeypatch.setattr(revocation, "cut_off", cut_off)
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(create)
+            await (releasing or cutting).wait()
+            tg.cancel_scope.cancel()
+        let_cut.set()
+        let_emit.set()
+        return await shielded.drain(timeout_s=5)
+
+    assert asyncio.run(scenario()) == []
+    refused = cancelled_in == "refused cutoff"
+    assert world["revoked"] == ([] if refused else [("sa:triage", "bot replaced")])
+    assert ("bot triage: its old tokens are not cut off" in caplog.text) is refused
+    assert rows == [("auth.machine_created", "acme"), ("auth.machine_moved", "beta")]
 
 
 def test_a_failure_under_the_claims_before_the_save_is_raised_as_itself(world, monkeypatch) -> None:
@@ -627,16 +695,22 @@ def test_the_wait_covers_a_replica_whose_clock_runs_behind(monkeypatch) -> None:
     assert slept[0] > 5 + revocation.CLOCK_SKEW_S
 
 
-def test_a_disable_waits_out_its_cutoff(world, monkeypatch) -> None:
-    waited: list[Any] = []
+def test_a_disable_audits_then_waits_out_its_cutoff(world, monkeypatch) -> None:
+    """The row goes in before the wait for every replica's clock, which a stop may cut."""
+    order: list[Any] = []
 
     async def wait(cutoff: Any) -> None:
-        waited.append(cutoff)
+        order.append(cutoff)
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        order.append(event_type)
+        return ""
 
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     monkeypatch.setattr(revocation, "wait_out", wait)
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
-    assert waited == [world["cutoff"]]
+    assert order == ["auth.machine_disabled", world["cutoff"]]
 
 
 def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:

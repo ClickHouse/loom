@@ -442,7 +442,10 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   it then refuses as taken. With `replace`, or over a disabled bot, it moves the
   bot out of that org: the org left gets an `auth.machine_moved` row with the
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
-  neither row names the other org. Without a generated key, a create that failed
+  neither row names the other org. A `bots.create` whose save returned is audited
+  even when what follows fails or the request is cancelled, and a cancelled one
+  still cuts off the tokens of the bot it replaced; one whose save raised writes
+  no row. Without a generated key, a create that failed
   once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
   `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
   without `replace` that did save answers 422, so its 503 says `retryable` false;

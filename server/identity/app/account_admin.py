@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -14,10 +15,13 @@ from typing import Any
 from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
 from server.core.errors import GrantBusyError
+from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.shielded import shielded
 from server.observability import audit
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The API's check of an org an account or bot action reaches, which raises to refuse it;
 # the host CLI passes none.
@@ -572,22 +576,10 @@ async def create_bot(
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
-    cutoff = None
     try:
-        if existing is not None:
-            # Tokens from its old key or wider roles end now, not when they expire.
-            # The cutoff is taken after the save, so a request that read the old
-            # row falls under it. Another revocation of the subject running now refuses
-            # it (GRANT_BUSY), which leaves the saved bot standing.
-            cutoff = await end_tokens(machines.subject(name), by=by, reason="bot replaced")
-    except Exception as e:
+        cutoff = await shielded(_finish(bot, existing, by=by), name="bot-create-finish")
+    except Exception as e:  # the cutoff's: `_finish` audits whatever it did
         raise SaveUnfinished(name, e, replaced=True) from e
-    finally:
-        # The save returned, so its rows go in whether the cutoff passed or not, and
-        # before the wait below, which a stop may cut: the resend either asks for finds
-        # the bot moved already and records no move. Shielded, a cancellation cannot cut
-        # them; `audit.emit` never raises, so the cutoff's error is the one raised.
-        await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
     if cutoff is not None:
         # Returning once every replica is past it lets the new key's first token live.
         await revocation.wait_out(cutoff)
@@ -599,7 +591,7 @@ async def _save_checked(
     """Save `bot` under the claims its checks need, and return the bot of its name it
     replaces, active or disabled. SaveUnfinished for a failure once the save began. A
     failure after the save returned (a claim's bound running out as the claims are
-    released), or a cancellation then, writes the audit rows before it raises."""
+    released), or a cancellation then, is raised once `_finish` has run."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
@@ -634,13 +626,42 @@ async def _save_checked(
             saving = True
             await machines.save(bot, by=by)
             saved = True
-    except BaseException as e:  # a cancellation too: a save that returned is audited
-        if saved:  # shielded from a cancellation; `audit.emit` never raises, so `e` is raised
-            await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
+    except BaseException as e:  # a cancellation too: a save that returned is finished
+        left = saving and existing is not None  # old tokens not cut off
+        if saved:
+            try:
+                await shielded(_finish(bot, existing, by=by), name="bot-create-finish")
+                left = False
+            except Exception:  # noqa: BLE001 — logged by `_finish`; `e` is the one raised
+                pass
         if saving and isinstance(e, Exception):  # a write that raised may have landed
-            raise SaveUnfinished(name, e, replaced=existing is not None) from e
+            raise SaveUnfinished(name, e, replaced=left) from e
         raise
     return existing
+
+
+async def _finish(
+    bot: machines.Machine, existing: machines.Machine | None, *, by: str
+) -> datetime | None:
+    """End the tokens of the bot `existing` replaced and return the cutoff, then write the
+    create's rows whatever the cutoff did. Run shielded wherever a save that returned can be
+    cancelled: authz asks only that an active bot hold the name, so tokens left uncut would
+    live until they expire. Its failure is logged here, as a cancelled caller never reads it."""
+    try:
+        if existing is None:
+            return None
+        # Tokens from its old key or wider roles end now, not when they expire. The cutoff
+        # is taken after the save, so a request that read the old row falls under it.
+        # Another revocation of the subject running now refuses it (GRANT_BUSY), which
+        # leaves the saved bot standing.
+        return await end_tokens(machines.subject(bot["name"]), by=by, reason="bot replaced")
+    except Exception:
+        log.warning("bot %s: its old tokens are not cut off", log_value(bot["name"]), exc_info=True)
+        raise
+    finally:
+        # The save returned: its rows go in whatever the cutoff did, and before the wait a stop may
+        # cut, since a resend finds the bot moved and records no move. `audit.emit` never raises.
+        await _audit_created(bot, existing, by=by)
 
 
 async def _audit_created(
@@ -728,13 +749,12 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
         if admitted is not None and bot["org"] != admitted:
             raise machines.moved(name)
         await machines.save(bot, by=by, active=False)
-    # Waited out, as a replace's is, so a bot made again at once is not refused.
-    await revocation.wait_out(
-        await end_tokens(machines.subject(name), by=by, reason="bot disabled")
-    )
-    await audit.emit(
+    cutoff = await end_tokens(machines.subject(name), by=by, reason="bot disabled")
+    await audit.emit(  # before the wait, which a stop may cut
         "auth.machine_disabled", org=bot["org"], namespace="-", actor=by, subject={"name": name}
     )
+    # Waited out, as a replace's is, so a bot made again at once is not refused.
+    await revocation.wait_out(cutoff)
     return True
 
 
