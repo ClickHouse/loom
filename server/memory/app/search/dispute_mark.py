@@ -98,7 +98,7 @@ async def read_marks(
         for i, hit in enumerate(hits)
         if _definition_hit(input, hit) and (_copy(hit) or i in served_versions)
     }
-    if not wanted or input.as_of is not None or request_scope().narrowed:
+    if not wanted or request_scope().narrowed:
         return {}
     try:
         found = await asyncio.wait_for(

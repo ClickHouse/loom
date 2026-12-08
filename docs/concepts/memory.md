@@ -91,8 +91,8 @@ shared volume.
 - **One engine.** Under the default ClickHouse authority, vector search, lexical search,
   the graph walk, filters, audit and erasure are SQL over the same rows, with no second
   store to keep in step. The cost is that every read is a query, not a key-value hit.
-  Under the Postgres authority, point reads (by key or id, outside an `as_of` replay)
-  are answered from Postgres.
+  Under the Postgres authority, point reads of today's state (by key or id) are answered
+  from Postgres.
 - **A write is a new version.** The memory tables are `ReplacingMergeTree(version)` read
   with `FINAL`. A revision, tombstone, pin or restore inserts a new version row.
 
@@ -986,10 +986,11 @@ number written in its text is edited, and `files` only by the link pass's own re
 | `tombstoned_at`   | record | When the writer deleted it.                                                             |
 | `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
 
-An `as_of` read replays one axis. `as_of_basis="valid_time"` (the default) asks what was
-true at T: rows whose best world date (`valid_at`, else `temporal_anchor`, else
-`created_at`) is at or before T. `as_of_basis="knowledge_time"` asks what Loom had
-learned by T: rows written by T and not retired, deleted or invalidated by T.
+A read or a search with a time field answers from the version history. `as_of` asks
+what held at T in the world: the versions whose content applied then, by `valid_at`,
+else the event date the row carries, else its first write. `known_as_of` asks what Loom
+had recorded by T: each key's newest version at T
+([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's, so a backfill of old facts does not retire

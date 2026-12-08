@@ -405,7 +405,9 @@ def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
 
     today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
     assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
-    assert coverage_field(SearchOutput) is None
+    assert coverage_field(SearchOutput) == "coverage"
+    present = SearchOutput().model_dump(mode="json")
+    assert "coverage" not in lean_search_result(present, {})
 
 
 def test_tool_text_starts_with_the_coverage_sentence() -> None:
@@ -458,3 +460,98 @@ def test_lean_keeps_item_times_on_list_entries() -> None:
     dumped = today.model_dump(mode="json")
     assert "coverage" not in dumped and "next_cursor" not in dumped
     assert not {"verdict", "since", "actor", "valid_to"} & set(dumped["entries"][0])
+
+
+def _past_search() -> dict:
+    """A `search.query` answer for another time: one hit matched by its words, one whose
+    text a later deletion withholds, and the coverage block."""
+    from server.core.past_time import Instants, build_coverage, kind_coverage
+    from server.memory.api.models_search import _MemorySearchHit
+
+    def hit(key: str, **fields: object) -> _MemorySearchHit:
+        base: dict = {
+            "memory_key": key,
+            "memory_type": "semantic",
+            "content_excerpt": "the text of then",
+            "distance": 1.0,
+            "similarity": 0.0,
+            "status": "active",
+            "source_class": "asserted",
+            "version": 1_900_000_000_000_000_000,
+            "matched_on": "words",
+            "recorded_at": "2030-03-01T00:00:00Z",
+            "since": "changed",
+            "superseded_at": "2030-04-01T00:00:00+00:00",
+        }
+        return _MemorySearchHit(**{**base, **fields})
+
+    coverage = build_coverage(
+        Instants(clock="record", record_ns=1_900_000_000_000_000_000),
+        namespace="team",
+        kinds=[kind_coverage("memory"), kind_coverage("shared")],
+        gaps=[],
+        searched=True,
+        todays=["ranking", "vectors", "access"],
+        retention_days=None,
+    )
+    hits = [hit("plan"), hit("secret", content_excerpt="", withheld="refused")]
+    return SearchOutput(
+        memory={"results": [h.model_dump(mode="json") for h in hits]},
+        coverage=coverage,
+    ).model_dump(mode="json")
+
+
+def test_lean_search_keeps_past_time_fields() -> None:
+    """On an answer that has `coverage` a memory hit keeps the version served, when it
+    was recorded, what happened to the key since, which leg matched it and why it has no
+    text; the block passes through whole. A hit that lost `version` or `withheld` reads
+    as today's row."""
+    full = _past_search()
+    out = lean_search_result(copy.deepcopy(full), {"query": "plan"}, "team")
+    assert out["coverage"] == full["coverage"] and out["coverage"]["gaps"] == []
+    plan, secret = out["memory"]["results"]
+    assert plan["version"] == 1_900_000_000_000_000_000
+    assert (plan["matched_on"], plan["since"]) == ("words", "changed")
+    assert plan["recorded_at"] and plan["superseded_at"] and plan["withheld"] is None
+    assert (secret["withheld"], secret.get("content_excerpt", "")) == ("refused", "")
+    for gone in ("similarity", "status", "source_class"):
+        assert gone not in plan, gone
+    explained = lean_search_result(
+        copy.deepcopy(full), {"query": "plan", "explain": True}, "team", lambda _h: "why"
+    )
+    assert explained["coverage"] == full["coverage"]
+    assert explained["memory"]["results"][0]["version"] == 1_900_000_000_000_000_000
+
+
+def test_search_text_starts_with_coverage_sentence() -> None:
+    """The text of a `loom_search` result for another time starts with the coverage
+    sentence, which names the namespace and that only it was searched; with no time
+    field the text starts as before."""
+    full = _past_search()
+    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team", "")
+    text = answer["content"][0]["text"]
+    summary = full["coverage"]["summary"]
+    assert text.startswith(summary) and "namespace team" in summary
+    assert "Only this namespace was searched." in summary
+    assert answer["structuredContent"]["coverage"] == full["coverage"]
+    today = SearchOutput().model_dump(mode="json")
+    assert "coverage" not in today
+    text = mcp_tools.search_answer(today, {"query": "plan"}, "team", "")["content"][0]["text"]
+    assert text.startswith("loom_search 'plan':")
+
+
+def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> None:
+    """Over MCP an unset scope is the fan-out; beside a time field it is the addressed
+    namespace, and a scope the caller named is kept for the op to refuse."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    for fields, scope in (
+        ({}, "all_mine"),
+        ({"known_as_of": "2030-01-01T00:00:00Z"}, "this"),
+        ({"as_of": "2030-01-01"}, "this"),
+        ({"as_of": "2030-01-01", "namespace_scope": "all_mine"}, "all_mine"),
+        ({"known_as_of": None}, "all_mine"),
+    ):
+        arguments = {"query": "q", **fields}
+        coerce_search_arguments(arguments)
+        assert arguments["namespace_scope"] == scope, fields

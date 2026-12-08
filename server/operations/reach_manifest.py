@@ -719,7 +719,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("sdk_method",),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": ("sdk_method",),
-    "memory.ask": ("sdk_method",),
+    "memory.ask": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.assign_category": ("sdk_method",),
     "memory.auto_retirements": (
         "sdk_method",
@@ -1243,7 +1246,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.retract_credit": ("sdk_method",),
     "run.revision_runs": ("sdk_method",),
-    "search.query": ("sdk_method",),
+    "search.query": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "session.brief_delete": (
         "sdk_method",
         "dashboard",

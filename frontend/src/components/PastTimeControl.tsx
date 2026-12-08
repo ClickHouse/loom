@@ -55,7 +55,9 @@ const GAP_WORDS: Record<string, string> = {
   before_retained_history: "The time asked is before the history this namespace keeps.",
   retention_window: "Keys past the retention window may have left.",
   pending: "Writes near the time asked may not have settled yet.",
-  cut: "A key has more versions than one read counts.",
+  // True of a read by key (a key with more versions than one read counts) and of a
+  // search (candidates ran out, or the query could not be embedded).
+  cut: "The answer stopped at a bound of one read, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
 };
 
@@ -70,6 +72,17 @@ const LEVEL_WORDS: Record<string, string> = {
   today_only: "today's state",
   none: "not read at another time",
 };
+
+const TODAYS_WORDS: Record<string, string> = {
+  ranking: "the ranking",
+  vectors: "the vectors",
+  access: "the access check",
+};
+
+/** What in the answer is today's, in one sentence. */
+function todaysLine(todays: string[]): string {
+  return `Today's, not of the time asked: ${todays.map((name) => TODAYS_WORDS[name] ?? name).join(", ")}.`;
+}
 
 function kindLine(kind: CoverageKind): string {
   const level = LEVEL_WORDS[kind.level] ?? kind.level;
@@ -137,6 +150,8 @@ export function PastTimeControl({
   const gaps = shown?.gaps ?? [];
   // Every kind is named by the statement alone: an answer of content names memory.
   const kinds = stated?.kinds ?? [];
+  // A search says what in its answer is today's.
+  const todays = coverage?.todays ?? [];
   const earliest = (stated?.kinds ?? shown?.kinds ?? []).find((kind) => kind.kind === "memory")?.retained_from ?? null;
   const beforeHistory = gaps.some((gap) => gap.reason === "before_retained_history");
   return (
@@ -175,7 +190,7 @@ export function PastTimeControl({
             text={shown.complete ? "complete" : "incomplete"}
           />
           <span className="text-text-muted">{shown.summary}</span>
-          {(gaps.length > 0 || kinds.length > 0) && (
+          {(gaps.length > 0 || kinds.length > 0 || todays.length > 0) && (
             <Popover>
               <PopoverTrigger>
                 <Button type="empty" htmlType="button">
@@ -197,6 +212,7 @@ export function PastTimeControl({
                     ))}
                   </ul>
                 )}
+                {todays.length > 0 && <p className="mt-2 text-sm text-text-muted">{todaysLine(todays)}</p>}
               </Popover.Content>
             </Popover>
           )}
@@ -223,7 +239,7 @@ export type PastRead =
 
 /** The answer without `coverage` is today's row from a server that did not read the time
  *  fields: it is an error, never shown as the value of then. */
-const NOT_ANSWERED =
+export const NOT_ANSWERED =
   "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
 
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
@@ -262,11 +278,14 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
   return read;
 }
 
-const SINCE: Record<string, { text: string; state: BadgeState }> = {
+export const SINCE: Record<string, { text: string; state: BadgeState }> = {
   current: { text: "unchanged since", state: "success" },
   changed: { text: "changed since", state: "warning" },
   deleted: { text: "deleted since", state: "danger" },
 };
+
+/** What stands in for a text a later deletion withholds. */
+export const WITHHELD_WORDS = "The text matches a deletion and is not shown.";
 
 /** What a read at a time or of a version says when it serves no text, by its verdict. */
 export const VERDICT_WORDS: Record<string, string> = {
@@ -294,7 +313,7 @@ export function PastTimeAnswer({ read }: { read: PastRead }) {
   const verdict = answer.verdict ?? "";
   const since = answer.since ? SINCE[answer.since] : undefined;
   if (answer.withheld) {
-    return <p className="text-sm text-text-muted">The text matches a deletion and is not shown.</p>;
+    return <p className="text-sm text-text-muted">{WITHHELD_WORDS}</p>;
   }
   if (verdict !== "value" || !answer.found) {
     return (
