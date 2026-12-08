@@ -835,11 +835,12 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
-    listed (its existence is part of what is kept), except a restricted repository whose
-    rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it, so a client can render Join /
-    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace
+    (by its directory row or its repository config) is not listed (its existence is part of
+    what is kept), except a restricted repository (a `code` directory row) whose rule
+    resolves to approval, which a person may find and ask for. Each row carries the resolved
+    join policy and the caller's standing on it, so a client can render Join / Request /
+    Pending without a second call. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [

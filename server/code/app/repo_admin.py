@@ -447,7 +447,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
     classification = input.classification
-    # A restricted repository is never open: a maintainer approves each reader.
+    # code.repo.add never registers a restricted repository open: a maintainer approves each reader.
     join_policy = "approval" if classification == "restricted" else input.join_policy
     # The remote first: what is indexed here is told only to a caller who reads it.
     try:
@@ -789,7 +789,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     joins the classification snapshot, a widening drops it), and every other
     process re-reads the row
     within `code_repos_refresh_seconds`. Widening restricted → standard
-    needs `confirm` = namespace; a restricted index is never `open`. The change
+    needs `confirm` = namespace; this op never sets a restricted index `open`. The change
     then syncs the repository's maintainers, quietly: a restriction's failed sync is
     finished by the ingest pass, a widening's by the next sync of the repository."""
     require_code_intel()
@@ -810,7 +810,8 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         )
     if cls == "restricted" and pol == "open":
         raise ValidationError(
-            "a restricted repository is never open — choose approval or closed",
+            "code.repo.set_access never sets a restricted repository open — "
+            "choose approval or closed",
             code="RESTRICTED_NOT_OPEN",
         )
     await reg.refresh_db_repos(force=True)

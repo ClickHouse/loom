@@ -18,9 +18,10 @@ either role when joining; a reader join on an ``open`` repository is active at
 once, a maintainer request always pends, and any current maintainer decides.
 
 A restricted namespace (by its directory row or its repository config) grants nothing at
-once, whatever its rule. Of those, only a repository whose rule resolves to ``approval``
-is listed and takes a stranger's request (``listed_when_restricted``); any other answers
-a caller with no grant or request there as an absent name does.
+once, whatever its rule. Of those, only a repository (a ``code`` directory row) whose
+rule resolves to ``approval`` is listed and takes a stranger's request
+(``listed_when_restricted``); any other answers a caller with no grant or request there
+as an absent name does.
 """
 
 from __future__ import annotations
