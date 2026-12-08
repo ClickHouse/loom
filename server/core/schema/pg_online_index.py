@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from asyncio import sleep
 from dataclasses import dataclass
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 _ID = r"[a-z_][a-z0-9_]{0,62}"
 # A column may name the C collation; the catalog check asks C of every text column.
@@ -100,11 +104,7 @@ WHERE n.nspname = $1 AND c.relname = $2
 """
 
 
-async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
-    """The declared predicate as this server prints it, from an index on an empty copy of
-    the table, so the comparison holds across Postgres versions. Rolled back."""
-    if index.predicate is None:
-        return None
+async def _print(conn: Any, index: OnlineIndex) -> str:
     transaction = conn.transaction()
     await transaction.start()
     try:
@@ -124,12 +124,31 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
     return printed
 
 
+async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
+    """The declared predicate as this server prints it, from an index on an empty copy of
+    the table, so the comparison holds across Postgres versions. Rolled back.
+
+    The copy takes ACCESS SHARE on the table, which another replica's later ALTER may
+    hold past `lock_timeout`; the wait is retried as an ordinary migration file's is."""
+    import asyncpg
+
+    if index.predicate is None:
+        return None
+    attempts = 5
+    for attempt in range(1, attempts):
+        try:
+            return await _print(conn, index)
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning("online-index %s waited too long for a lock; retrying", index.qualified)
+            await sleep(attempt)
+    return await _print(conn, index)
+
+
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:
     """Absent, matching incomplete, or matching ready; foreign objects always refuse."""
     row = await conn.fetchrow(_CATALOG, index.schema, index.name)
     if row is None:
         return None
-    predicate = await _printed_predicate(conn, index)
     expected = {
         "relkind": "i",
         "table_schema": index.schema,
@@ -139,11 +158,13 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "columns": list(index.columns),
         "collations": ["C" if collatable else None for collatable in row["collatable"]],
         "options": [0] * len(index.columns),
-        "predicate": predicate,
         "default_opclasses": [True] * len(index.columns),
         "dependent": False,
     }
     differences = {key: row[key] for key, value in expected.items() if row[key] != value}
+    # The printed predicate costs a DDL transaction: asked only when all else matches.
+    if not differences and row["predicate"] != await _printed_predicate(conn, index):
+        differences["predicate"] = row["predicate"]
     if differences:
         raise ValueError(
             f"online-index {index.qualified} has a different definition or dependency: "

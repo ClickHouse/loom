@@ -92,6 +92,94 @@ def test_other_online_sql_is_refused(sql: str) -> None:
         pg_online_index.parse(sql)
 
 
+class _BusyTable:
+    """A connection whose indexed table stays locked for the first `busy` predicate
+    prints, and whose catalog row is `row`."""
+
+    def __init__(self, busy: int, row: dict) -> None:
+        self.busy = busy
+        self.row = row
+        self.prints = 0
+
+    def transaction(self):
+        class _Transaction:
+            async def start(self) -> None:
+                return None
+
+            async def rollback(self) -> None:
+                return None
+
+        return _Transaction()
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+    async def execute(self, sql, *args):
+        import asyncpg
+
+        if sql.startswith("CREATE TEMP TABLE"):
+            self.prints += 1
+            if self.busy:
+                self.busy -= 1
+                raise asyncpg.exceptions.LockNotAvailableError("55P03")
+
+    async def fetchval(self, sql, *args):
+        return "(NOT settled)"
+
+
+def _catalog_row(**changes) -> dict:
+    row = {
+        "relkind": "i",
+        "table_schema": "loom",
+        "table_name": "d",
+        "amname": "btree",
+        "plain": True,
+        "columns": ["org", "seq"],
+        "collatable": [True, False],
+        "collations": ["C", None],
+        "options": [0, 0],
+        "default_opclasses": [True, True],
+        "dependent": False,
+        "predicate": "(NOT settled)",
+        "indisvalid": True,
+        "indisready": True,
+        "indislive": True,
+    }
+    return row | changes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("busy", "matched"), [(4, True), (5, False)])
+async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
+    monkeypatch: pytest.MonkeyPatch, busy: int, matched: bool
+) -> None:
+    import asyncpg
+
+    async def _no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(pg_online_index, "sleep", _no_sleep)
+    index = pg_online_index.parse(_partial("NOT settled"))
+    assert index is not None
+    conn = _BusyTable(busy, _catalog_row())
+    if matched:
+        assert await pg_online_index.ready(conn, index) is True
+    else:
+        with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+            await pg_online_index.ready(conn, index)
+    assert conn.prints == 5
+
+
+@pytest.mark.asyncio
+async def test_an_index_differing_in_its_catalog_fields_is_refused_before_any_print() -> None:
+    index = pg_online_index.parse(_partial("NOT settled"))
+    assert index is not None
+    conn = _BusyTable(0, _catalog_row(columns=["seq", "org"]))
+    with pytest.raises(ValueError, match="different definition.*columns"):
+        await pg_online_index.ready(conn, index)
+    assert conn.prints == 0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pending", [True, False])
 async def test_ledger_retries_commit_a_wal_fence_even_when_already_recorded(

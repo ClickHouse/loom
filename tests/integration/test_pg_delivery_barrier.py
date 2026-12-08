@@ -83,58 +83,15 @@ async def _seed(conn: Any) -> dict[tuple[str, str], int]:
     return generations
 
 
-async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_index(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture(scope="module")
+async def seeded() -> AsyncIterator[tuple[Any, dict[tuple[str, str], int]]]:
+    """A connection to the seeded database, and each namespace's generation."""
     import asyncpg
 
     async with own_database() as dsn:
         conn = await asyncpg.connect(dsn)
         try:
             generations = await _seed(conn)
-            sent: list[str] = []
-
-            async def fetch(sql: str, *args: Any) -> list[Any]:
-                sent.append(sql)
-                rows = await conn.fetch(sql, *args)
-                # One row per scope: another org's generation would add a second.
-                scopes = [(r.get("org"), r["scope"]) for r in rows if "scope" in r.keys()]
-                assert len(set(scopes)) == len(scopes), rows
-                return rows
-
-            async def fetchval(sql: str, *args: Any) -> Any:
-                sent.append(sql)
-                return await conn.fetchval(sql, *args)
-
-            monkeypatch.setattr(pg, "fetch", fetch)
-            monkeypatch.setattr(pg, "fetchval", fetchval)
-            assert await pg_memory.unsearchable_through(ORG, None) == {
-                "a": generations[ORG, "a"],
-                "c": generations[ORG, "c"],
-            }
-            assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {
-                "a": generations[ORG, "a"]
-            }
-            assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
-                "a": generations[ORG, "a"]
-            }
-            assert await pg_memory.unsearchable_through(OTHER, None) == {
-                "b": generations[OTHER, "b"]
-            }
-            # The watermark stops below the first owed revision; "b" owes only its audit row.
-            settled, parked, _ = _DELIVERIES[ORG]["a"]
-            assert (await pg_memory.capture(ORG, "a"))[ORG, "a"] == settled + parked
-            assert (await pg_memory.capture(ORG, "b"))[ORG, "b"] == generations[ORG, "b"]
-            assert await pg_memory.search_backlog(ORG, "a", generations[ORG, "a"])
-            assert not await pg_memory.search_backlog(ORG, "a", settled + parked)
-            assert not await pg_memory.search_backlog(ORG, "b", generations[ORG, "b"])
-            # A bulk write's identity dedup: "a" owes one memory row, "b" none.
-            everyone = SimpleNamespace(narrowed=False)
-            keepers = await pg_memory.unpublished_keepers(ORG, "a", "", "-", ["x"], scope=everyone)
-            assert len(keepers) == 1, keepers
-            assert (
-                await pg_memory.unpublished_keepers(ORG, "b", "", "-", ["x"], scope=everyone) == []
-            )
             # asyncpg prepares each statement, and Postgres may serve it with the generic
             # plan; EXPLAIN (GENERIC_PLAN) shows that plan, run on the statement's text
             # through a function because the statement carries $n placeholders.
@@ -143,12 +100,90 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
                 "LANGUAGE plpgsql AS $f$ BEGIN "
                 "RETURN QUERY EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || q; END $f$"
             )
-            for sql in sent:
-                plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
-                text = "\n".join(r[0] for r in plan)
-                assert "memory_deliveries_owed" in text, text
+            yield conn, generations
         finally:
             await conn.close()
+
+
+@pytest.fixture
+def sent(seeded: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The statements the reads send, run on the seeded database."""
+    conn, _ = seeded
+    statements: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        statements.append(sql)
+        rows = await conn.fetch(sql, *args)
+        # One row per scope: another org's generation would add a second.
+        scopes = [(r.get("org"), r["scope"]) for r in rows if "scope" in r.keys()]
+        assert len(set(scopes)) == len(scopes), rows
+        return rows
+
+    async def fetchval(sql: str, *args: Any) -> Any:
+        statements.append(sql)
+        return await conn.fetchval(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    return statements
+
+
+async def _read_through_the_index(conn: Any, sent: list[str]) -> None:
+    assert sent
+    for sql in sent:
+        plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
+        text = "\n".join(r[0] for r in plan)
+        assert "memory_deliveries_owed" in text, text
+
+
+async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    conn, generations = seeded
+    assert await pg_memory.unsearchable_through(ORG, None) == {
+        "a": generations[ORG, "a"],
+        "c": generations[ORG, "c"],
+    }
+    assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {"a": generations[ORG, "a"]}
+    assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
+        "a": generations[ORG, "a"]
+    }
+    assert await pg_memory.unsearchable_through(OTHER, None) == {"b": generations[OTHER, "b"]}
+    await _read_through_the_index(conn, sent)
+
+
+async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_index(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    conn, generations = seeded
+    # The watermark stops below the first owed revision; "b" owes only its audit row.
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    assert (await pg_memory.capture(ORG, "a"))[ORG, "a"] == settled + parked
+    assert (await pg_memory.capture(ORG, "b"))[ORG, "b"] == generations[ORG, "b"]
+    await _read_through_the_index(conn, sent)
+
+
+async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    conn, generations = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    assert await pg_memory.search_backlog(ORG, "a", generations[ORG, "a"])
+    assert not await pg_memory.search_backlog(ORG, "a", settled + parked)
+    assert not await pg_memory.search_backlog(ORG, "b", generations[ORG, "b"])
+    await _read_through_the_index(conn, sent)
+
+
+async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    conn, _ = seeded
+    # A bulk write's identity dedup: "a" owes one memory row, "b" none.
+    everyone = SimpleNamespace(narrowed=False)
+    keepers = await pg_memory.unpublished_keepers(ORG, "a", "", "-", ["x"], scope=everyone)
+    assert len(keepers) == 1, keepers
+    assert await pg_memory.unpublished_keepers(ORG, "b", "", "-", ["x"], scope=everyone) == []
+    await _read_through_the_index(conn, sent)
 
 
 def _deliveries_read(plan: Any) -> float:

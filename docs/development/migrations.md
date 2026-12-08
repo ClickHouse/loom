@@ -203,9 +203,11 @@ rolled back, so a Postgres major upgrade that prints it differently refuses
 nothing. Because the check runs on every boot of a build carrying a partial
 index, the migration role needs the `TEMP` privilege on the database, and each
 boot briefly takes an `ACCESS SHARE` lock on the indexed table, bounded by the
-session's `lock_timeout`. A matching incomplete index is dropped concurrently
-and rebuilt; a different same-named object refuses without being dropped. A
-recorded but absent or invalid index refuses as corruption. Even when every file
+session's `lock_timeout` and retried as an ordinary file is. The copy is made
+only for an index that matches in every other field. A matching incomplete index
+is dropped concurrently and rebuilt; a different same-named object refuses
+without being dropped. A recorded but absent or invalid index refuses as
+corruption. Even when every file
 is recorded, a build carrying an online file validates its index and
 acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
 synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
