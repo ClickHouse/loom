@@ -516,10 +516,10 @@ member's own namespace starts with the team's standing rules without asking for 
   <summary>` with the text indented under it, then its pinned rows, newest first, at most
   five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
 - **What is never served.** A row that is not pinned, a duplicate, superseded or
-  proposed row, a row past its `expires_at` or its `valid_to` and the placeholder an
-  `anonymize` expiry leaves, a high-sensitivity row, a transcript row, a row of a type an unfiltered
-  search leaves out (session replays, profiles, reflections), and a row outside the
-  request's read scope. A pack that names a `user_id` is served each guide and, of the
+  proposed row, a row past its `expires_at` or its `valid_to`, the placeholder an
+  `anonymize` expiry leaves, a high-sensitivity row, a transcript row, a row of a type an
+  unfiltered search leaves out (session replays, profiles, reflections), and a row
+  outside the request's read scope. A pack that names a `user_id` is served each guide and, of the
   pinned rows, only the ones filed under that user: none a teammate pinned under another
   user or under no user. A token narrowed to one user or session gets no section at all.
   When one of the section's reads fails the section is left out, the rest of the pack is
