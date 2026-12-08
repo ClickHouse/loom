@@ -3457,6 +3457,7 @@ def callee_targets(
     typed_lang = pf.lang in _EXTRA_CALL_NODES_BY_LANG or pf.lang in ("python", "go")
     if not typed_lang or pf.tree is None:
         return {}
+    from server.code.domain.extract.py_library_methods import PY_LIBRARY_METHODS
     from server.code.domain.extract.ts_receivers import ReceiverTyper
 
     local_by_name: dict[str, list[Symbol]] = {}
@@ -3509,6 +3510,12 @@ def callee_targets(
         typed = resolver.typed_target(receiver, bare, 0) if receiver else None
         if typed is not None:
             out[callee] = typed[1]
+            continue
+        if resolver.python and bare in PY_LIBRARY_METHODS and not (
+            resolver.typer.typed_anywhere(receiver)
+        ):
+            # `options.copy()` on a receiver the file never types is a library call,
+            # as call binding treats it: a repository namesake's return does not apply.
             continue
         sole = resolver.sole_definition(candidates, receiver)
         if sole is not None:

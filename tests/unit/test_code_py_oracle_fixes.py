@@ -340,3 +340,50 @@ def test_a_dotted_base_and_a_plain_module_reexport_resolve():
     assert ("calls", 11, "web.sql.elements::and_") in kinds, (
         "a plain module's `import ... as` re-export"
     )
+
+
+_CONTEXT = (
+    b"class Context:\n    def copy(self) -> Context:\n        return self\n"
+    b"    def describe(self):\n        return 'context'\n"
+)
+
+
+def test_a_dictionary_copy_does_not_take_an_unrelated_method_return_type():
+    # `options` is never typed, so `options.copy()` is a library call: the one
+    # repository `copy` must not type its result.
+    calls, _ = _edges(
+        {
+            "lib/context.py": _CONTEXT,
+            "app/mount.py": (
+                b"def mount(options):\n    options = options.copy()\n    return options.describe()\n"
+            ),
+        },
+        "app/mount.py",
+    )
+    # Only the untyped-receiver guess for `describe` remains, never a typed binding.
+    assert calls == {(3, "lib.context::Context::describe", 0.6)}
+
+
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        (b"def mount(c: Context):\n    d = c.copy()\n    return d.describe()\n", (3, 4)),
+        (b"def mount(c: Context):\n    c = c.copy()\n    return c.describe()\n", (3, 4)),
+        (b"def mount(c: Context):\n    return c.copy().describe()\n", (3, 3)),
+        (
+            b"class Svc:\n    def __init__(self, opts: Context):\n"
+            b"        self.opts = opts.copy()\n    def run(self):\n"
+            b"        return self.opts.describe()\n",
+            (4, 6),
+        ),
+    ],
+    ids=["new-name", "rebound", "chained", "class-field"],
+)
+def test_a_typed_receiver_keeps_its_library_named_method_return(body, lines):
+    calls, _ = _edges(
+        {"lib/context.py": _CONTEXT, "app/mount.py": b"from lib.context import Context\n" + body},
+        "app/mount.py",
+    )
+    copy_line, describe_line = lines
+    assert (copy_line, "lib.context::Context::copy", 0.9) in calls
+    assert (describe_line, "lib.context::Context::describe", 0.9) in calls

@@ -169,6 +169,7 @@ class _Scope:
     start: int  # 1-indexed, inclusive
     end: int
     bindings: dict[str, str] = field(default_factory=dict)  # receiver text -> type name
+    params: dict[str, str] = field(default_factory=dict)  # as annotated, before the body
 
 
 def _param_bindings(params: Any, source: bytes, into: dict[str, str]) -> None:
@@ -488,7 +489,8 @@ class PyReceiverTyper:
                 scope = _Scope(child.start_point[0] + 1, child.end_point[0] + 1)
                 if class_bindings:
                     scope.bindings.update(class_bindings)
-                _param_bindings(child.child_by_field_name("parameters"), source, scope.bindings)
+                _param_bindings(child.child_by_field_name("parameters"), source, scope.params)
+                scope.bindings.update(scope.params)
                 # an untyped parameter a test or fixture
                 # requests is the fixture's yield — typed once the fixture's
                 # row is read (`fixture:<name>` waits like `call:<callee>`)
@@ -533,6 +535,17 @@ class PyReceiverTyper:
         # a name no scope binds is an import's — its
         # definition's annotation (`conf: AirflowConfigParser = …`) is its type
         return self._returns.get(NAME_PREFIX + key, "")
+
+    def typed_anywhere(self, receiver: str) -> bool:
+        """Whether some scope types `receiver`: a binding, or a parameter's annotation
+        that the body rebinds (`ctx = ctx.copy()`)."""
+        key = receiver.strip()
+        if self._resolve(self._module.bindings.get(key) or ""):
+            return True
+        return any(
+            self._resolve(scope.bindings[key]) or self._resolve(scope.params.get(key, ""))
+            for scope in self._binders.get(key, [])
+        )
 
     def _resolve(self, binding: str) -> str:
         if binding.startswith(_FIXTURE_PREFIX):
