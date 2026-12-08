@@ -830,6 +830,10 @@ class ChangedPage:
 _AT_SINCE = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
 _AT_UNTIL = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
 _IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
+# The lives of a key begun by the later bound of a change read, which hold every version
+# that counts at it: the partitions written by then (`created_at`, as in
+# `scope_reduction`).
+_BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 # The keys a page statement reads, as a number of keys the window touches: the keys of
 # the page, and at least this many, so a short page is not read in many small steps.
 _SPAN_FLOOR = 512
@@ -842,9 +846,9 @@ def _change_range(
     query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, up_to: KeyId | None
 ) -> tuple[str, dict[str, Any]]:
     """The predicate of the versions a change read may read, and its parameters: the
-    namespace, the axes sent, the read scope, the keys after `after` and up to `up_to`,
-    what an erasure's fence leaves, and the partitions written by the later bound
-    (`created_at`, as in `scope_reduction`)."""
+    namespace, the axes sent, the read scope, the keys after `after` and up to `up_to`
+    and what an erasure's fence leaves. `_BEGUN_BY_UNTIL` narrows a read that is not
+    `FINAL` to the partitions written by the later bound."""
     params: dict[str, Any] = {
         "org": query.org,
         "ns": query.namespace,
@@ -869,9 +873,7 @@ def _change_range(
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
     where += fenced_and(query.fenced_users, params)
-    in_range = f"""org = {{org:String}} AND namespace = {{ns:String}}{where}
-          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')"""
-    return in_range, params
+    return f"org = {{org:String}} AND namespace = {{ns:String}}{where}", params
 
 
 def _changes(
@@ -888,10 +890,15 @@ def _changes(
 
     The aggregate reads the mirror with `FINAL`, so rows that share a key and a version
     are reduced to the one the mirror keeps, and it reads only the keys a narrow pass
-    over the same range found a version of in the window. With a retention window in
-    force, a key whose newest row is due by the test a read by key applies to the head
-    (`app.past_time.window_due`) is not returned: the row's own expiry or the window,
-    and the day the versions of the key's current life leave together.
+    over the same range found a version of in the window. The narrow pass reads the
+    partitions written by `until_ns` (`_BEGUN_BY_UNTIL`). The aggregate reads every life
+    of those keys: a bound on `created_at` narrows no partition of a `FINAL` read, and a
+    later life holds the key's head. With a retention window in force, a key is not
+    returned when a read by key at `until_ns` would not serve it: its head, the newest
+    version of any life, is due (`app.past_time.window_due`: the head's own expiry or
+    the window, and the day the versions of its life leave together), or the window has
+    removed the life of the version that counts at `until_ns`
+    (`app.past_time.aged_out`), an earlier life of a key deleted and written again.
 
     The two versions carry only what the kind is decided from. The content hash and
     who wrote the after version are read apart, for the keys of one page alone
@@ -899,13 +906,16 @@ def _changes(
     page bounds the range (`changed_keys`) and only the counts read the whole window."""
     in_range, params = _change_range(query, scope=scope, after=after, up_to=up_to)
     params["live"] = list(CHANGE_LIVE_STATUSES)
-    having = ""
+    deadlines = having = ""
     if query.retention_days is not None:
-        due = "newest.2 + toIntervalDay({n:UInt32})"
+        deadlines = f""",
+               argMax((expires_at, created_at), version) AS head,
+               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"""
+        window = "toIntervalDay({n:UInt32})"
         judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
-        having += (
-            f"\n           AND coalesce(newest.1, {due}) > {judged_at} AND {due} > {judged_at}"
-        )
+        having = f"""
+           AND coalesce(head.1, head.2 + {window}) > {judged_at}
+           AND head.2 + {window} > {judged_at} AND after_born + {window} > {judged_at}"""
         params |= {"n": int(query.retention_days), "now_s": int(query.now_s)}
     before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
     after_live = "has({live:Array(String)}, after.2)"
@@ -925,14 +935,13 @@ def _changes(
                argMaxIf((version, toString(status), isNotNull(tombstoned_at)),
                         version, {_AT_UNTIL}) AS after,
                maxIf(version, {_AT_UNTIL} AND tombstoned_at IS NOT NULL) AS last_delete,
-               countIf({_IN_WINDOW}) AS versions_in_window,
-               argMax((expires_at, created_at), version) AS newest
+               countIf({_IN_WINDOW}) AS versions_in_window{deadlines}
         FROM loom.memory_versions FINAL
         WHERE {in_range}
           AND ({_KEY_COLS}) IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
-              WHERE {in_range}
+              WHERE {in_range}{_BEGUN_BY_UNTIL}
                 AND {_IN_WINDOW})
         GROUP BY {_KEY_COLS}
         HAVING versions_in_window > 0 AND (rows_before = 0 OR before.1 != after.1){having}
@@ -954,7 +963,7 @@ async def _span_end(
         f"""
         SELECT {_KEY_COLS}
         FROM loom.memory_versions
-        WHERE {in_range}
+        WHERE {in_range}{_BEGUN_BY_UNTIL}
           AND {_IN_WINDOW}
         GROUP BY {_KEY_COLS}
         ORDER BY {_KEY_COLS}

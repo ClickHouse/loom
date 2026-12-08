@@ -23,6 +23,7 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit
 from tests.integration.test_past_time_get import (
     AGENT,
+    _get,
     _ledger_row,
     _ledger_version,
     _now,
@@ -865,6 +866,43 @@ async def test_changes_retention_window_hides_keys_and_names_window(client, me, 
     assert cov["retention_days"] == 30
     assert cov["gaps"] == [{"kind": "memory", "reason": "retention_window", "count": None}]
     assert "past its window" not in str(out)
+
+
+async def test_changes_retention_window_judges_the_head_a_read_by_key_judges(
+    client, me, ch_client
+) -> None:
+    """Under a retention window, a key changed inside a past window, then deleted and
+    written again after `until`, is listed exactly when a read by key at `until` serves
+    it. Fails when the deadline is read from the life that held the change: a key whose
+    head has passed its own expiry is listed, and a key whose head is kept is not. Fails
+    too when the head alone decides: a change in an earlier life that the window has
+    removed is listed."""
+    now = _now()
+    _register(ch_client, me, retention_days=30, age_days=400)
+    since, tw, until = (now - timedelta(hours=h) for h in (10, 5, 1))
+    gone, born = now - timedelta(minutes=30), now - timedelta(minutes=20)
+    lapsed, old = now - timedelta(minutes=1), now - timedelta(days=60)
+    _put(ch_client, me, "head-lapsed", "changed in the window", tw)
+    _delete(ch_client, me, "head-lapsed", gone, created_at=tw)
+    _put(ch_client, me, "head-lapsed", "written again", born, expires_at=lapsed)
+    _put(ch_client, me, "head-kept", "changed in the window", tw, expires_at=lapsed)
+    _delete(ch_client, me, "head-kept", gone, created_at=tw, expires_at=lapsed)
+    _put(ch_client, me, "head-kept", "written again", born)
+    _put(ch_client, me, "life-left", "first life", old)
+    _put(ch_client, me, "life-left", "changed in the window", tw, created_at=old)
+    _delete(ch_client, me, "life-left", gone, created_at=old)
+    _put(ch_client, me, "life-left", "second life", born)
+    served = {
+        key: (await _get(client, me, key, known_as_of=until))["verdict"]
+        for key in ("head-lapsed", "head-kept", "life-left")
+    }
+    assert served == {
+        "head-lapsed": "not_retained",
+        "head-kept": "value",
+        "life-left": "not_retained",
+    }
+    out = await _changes(client, me, since=since, until=until)
+    assert _kinds(out) == {"head-kept": "added"} and out["counts"] == _zero(added=1), out
 
 
 async def test_changes_scope_of_a_narrowed_token(
