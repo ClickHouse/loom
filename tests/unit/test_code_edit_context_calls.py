@@ -465,3 +465,21 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
     # where a bound of its own for the signature fill would take about 1.1 s
     assert time.monotonic() - started < 0.85
     assert [c["signature"] for c in out["callees"]] == [""]
+
+
+def test_two_spellings_of_one_definition_serve_one_unit_with_the_calls_one_read():
+    # the bare and the path spelling are read apart; the callee read of the first fails
+    class FirstCalleeReadFails(CallsRepo):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, **kw):
+            if direction == "callees" and not self.callee_reads:
+                self.callee_reads.append(list(ids))
+                raise RuntimeError("edge read failed")
+            return await super().edges_for_symbols(org, ns, ids, direction=direction, **kw)
+
+    repo = FirstCalleeReadFails([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET])
+    out = run_edit_context(repo, names=["get", "pkg/a/x.py:get"])
+    assert len(repo.callee_reads) == 2, "each spelling read its calls"
+    (unit,) = out.definitions
+    assert [c["name"] for c in unit.callees] == ["pkg.a.p::parse"]
+    assert unit.callers["count"] == 2
+    assert [t.definition_indices for t in out.edit_targets] == [[0], [0]]
