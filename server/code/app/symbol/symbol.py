@@ -1281,8 +1281,8 @@ async def _rank_by_fan_in(
 def _unverified_clues(
     input: CodeSymbolInput, org: str, ns: str, started: float, op_name: str
 ) -> CodeSymbolOutput:
-    """The answer when a matched definition's source does not hold the caller's file
-    clues: no definition, traced and counted as an abstention."""
+    """The answer when a matched definition's source does not hold a literal match at its
+    line (`_matches_source`): no definition, traced and counted as an abstention."""
     route = "file_clues_unverified"
     trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
     set_code_span_attributes(
