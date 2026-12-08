@@ -1,4 +1,5 @@
-import { cleanup, render, screen, within } from "../../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CorrectionDetail as Correction, CorrectionStage } from "../../api/corrections";
 import { axeViolations } from "../../test/axe";
@@ -226,11 +227,51 @@ describe("One correction", () => {
     expect(screen.getByText("Partly published, 1 of 3 published")).toBeInTheDocument();
   });
 
-  // Fails if a correction that does not exist and one the caller may not read differ, or
-  // either shows a Retry or an error.
+  // Fails if a Cancel pressed on a correction that closed with a plan since the page read it
+  // sends the cancel, which the server would store as the plan's rejection.
+  it("sends no cancel for a correction that closed since it was read", async () => {
+    const closed = correction({
+      state: "closed",
+      result: "awaiting_review",
+      plan_state: "awaiting_review",
+      plan_items: 2,
+      actions: ["cancel", "apply"],
+      action_reasons: {},
+    });
+    const fetchMock = stubFetch(
+      json({ found: true, correction: correction() }),
+      json({ found: true, correction: closed }),
+      json({ found: true, correction: closed }),
+    );
+    render(<CorrectionDetail org="acme" namespace="team" correctionId={ID} onBack={() => {}} onChanged={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel correction…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this correction" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Reason" }), "the host stopped");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel correction" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The correction as it is now, with no control that would reject its plan.
+    expect(await screen.findByText("Awaiting review, 0 of 2 published")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
+    expect(fetchMock.mock.calls.map(([url]) => String(url).split("/v1/")[1])).toEqual([
+      "knowledge.corrections.get",
+      "knowledge.corrections.get",
+      "knowledge.corrections.get",
+    ]);
+  });
+
+  // Fails if a correction that does not exist, one the caller may not read and an id the
+  // server does not take as one differ, or any of them shows a Retry or an error.
   it("says one thing for a missing and an unreadable correction", async () => {
-    stubFetch(json({ found: false }), json({ found: false, correction: null }));
-    for (const _ of [0, 1]) {
+    stubFetch(
+      json({ found: false }),
+      json({ found: false, correction: null }),
+      // A cut or mistyped id is refused before the read.
+      json(
+        { detail: [{ type: "string_pattern_mismatch", loc: ["correction_id"], msg: "String should match pattern" }] },
+        422,
+      ),
+    );
+    for (const _ of [0, 1, 2]) {
       render(<CorrectionDetail org="acme" namespace="team" correctionId={ID} onBack={() => {}} onChanged={() => {}} />);
       expect(
         await screen.findByText("This correction is not available: it does not exist, or you cannot read it."),

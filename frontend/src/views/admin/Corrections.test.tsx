@@ -308,8 +308,8 @@ describe("The Review queue's Corrections tab", () => {
     expect(sent(fetchMock, "list")).toHaveLength(2);
   });
 
-  // Fails if a link that carries a correction and no tab opens another tab, or reads no
-  // correction.
+  // Fails if a link that carries a correction and no tab opens another tab, reads no
+  // correction, or leaves the address without the tab it opened.
   it("opens the tab from an address that names only a correction", async () => {
     const fetchMock = stubOps({ get: [found(detail())] });
     window.history.replaceState(null, "", `${QUEUE}?correction=${ID}`);
@@ -318,6 +318,11 @@ describe("The Review queue's Corrections tab", () => {
     await screen.findByRole("heading", { name: "Stages" }, WAIT);
     expect(screen.getByRole("tab", { name: /Corrections/ })).toHaveAttribute("aria-selected", "true");
     expect(sent(fetchMock, "get")).toEqual([{ org: "acme", namespace: "team", correction_id: ID }]);
+    // The address names the tab it opened, so the tab outlives the correction: Back to
+    // corrections leaves an address a reload opens on this tab.
+    expect(address()).toBe(`${QUEUE}?correction=${ID}&tab=corrections`);
+    await userEvent.click(screen.getByRole("button", { name: "Back to corrections" }));
+    expect(address()).toBe(`${QUEUE}?tab=corrections`);
     // The tab stands last.
     expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Corrections");
   });
@@ -373,7 +378,14 @@ describe("The Review queue's Corrections tab", () => {
     const refusal = "corrections are stored once every replica runs this release";
     const fetchMock = stubOps({
       list: [page([row(ID)]), page([row(ID, { state: "cancelled" })])],
-      get: [found(detail()), found(detail({ state: "cancelled", actions: [], action_reasons: { cancel: "state" } }))],
+      // The read that opens it, the read before each of the two writes, and the read after
+      // the cancel that went through.
+      get: [
+        found(detail()),
+        found(detail()),
+        found(detail()),
+        found(detail({ state: "cancelled", actions: [], action_reasons: { cancel: "state" } })),
+      ],
       cancel: [
         json(
           { detail: { code: "BACKEND_UNAVAILABLE", message: refusal, category: "dependency", retryable: true } },
@@ -403,14 +415,15 @@ describe("The Review queue's Corrections tab", () => {
     expect(sent(fetchMock, "cancel")).toEqual([
       { org: "acme", namespace: "team", correction_id: ID, reason: "the host stopped" },
     ]);
-    // Nothing was read again for a cancel that did not go through.
-    expect(sent(fetchMock, "get")).toHaveLength(1);
+    // A cancel that did not go through reads nothing after it: the one read since the
+    // correction opened is the check before the write.
+    expect(sent(fetchMock, "get")).toHaveLength(2);
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel correction" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await screen.findByText("Cancelled")).toBeInTheDocument();
     expect(sent(fetchMock, "cancel")).toHaveLength(2);
-    expect(sent(fetchMock, "get")).toHaveLength(2);
+    expect(sent(fetchMock, "get")).toHaveLength(4);
     expect(screen.getByRole("button", { name: "Cancel correction…" })).toHaveAccessibleDescription(
       "This correction is already final.",
     );

@@ -1077,7 +1077,8 @@ in part, and **Interrupted** to the open ones that stopped. The tab reads 50 row
 **Load more** reads the next 50; when a later page fails, the rows on hand stay, with the
 failure and **Retry** under them. The tab does not poll: it reads when it opens, when the
 filter changes and after a cancel. Below `writer` the tab names the role it takes and
-reads nothing.
+reads nothing. The tab reads `knowledge.corrections.list` and, for an opened correction,
+`knowledge.corrections.get`; **Cancel correction…** calls `knowledge.corrections.cancel`.
 
 A row opens the correction in place of the list, and **Back to corrections** returns to
 it. `/admin/review_queue?tab=corrections&correction=<id>` opens one correction, and so does
@@ -1101,15 +1102,20 @@ an address that carries `correction` and no `tab`. The page shows:
 
 Nothing of a plan's content is shown. Everything the server sends is drawn as plain
 text: nothing in a reason, a label, an address or a reference is drawn as markup or as
-a link. A correction that does not exist and one that is not the caller's to read both
-read "This correction is not available: it does not exist, or you cannot read it."
+a link. A correction that does not exist, one that is not the caller's to read and an
+address whose `correction` is not a correction's id all read "This correction is not
+available: it does not exist, or you cannot read it."
 
 **Cancel correction…** on an open correction asks for a reason of at most 500
 characters and ends the correction, for its opener or an admin of the namespace. The
-button is there only where the server offers the call. On a correction that is already
-final it stays in view, unavailable, with "This correction is already final." A refused
-cancel is one alert in the dialog, in the server's words, and the dialog keeps the
-reason that was typed. After a cancel the correction and the list are read again.
+button works only where the server offers the call. On a correction that is already
+final it stays in view, unavailable, with "This correction is already final." A closed
+correction whose plan awaits review or is published in part shows no button: there the
+same call would reject the plan. The dialog reads the correction again before it sends
+the cancel, and for one that is no longer open it sends nothing and closes on the
+correction as it is. A refused cancel is one alert in the dialog, in the server's words,
+and the dialog keeps the reason that was typed. After a cancel the correction and the
+list are read again.
 
 A proposal opens from its key in the list, and
 `/admin/review_queue?tab=proposals&key=<key>`, the key percent-encoded, opens the pending proposal under that

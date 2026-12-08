@@ -28,6 +28,7 @@ import {
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -127,7 +128,10 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
         if (!live()) return;
         setRead(answer.found && answer.correction ? { at: "read", correction: answer.correction } : { at: "missing" });
       } catch (error) {
-        if (live()) setRead({ at: "failed", error });
+        if (!live()) return;
+        // An id the server does not take as one names no correction: a Retry cannot find it.
+        const refusedId = error instanceof ApiError && (error.status === 400 || error.status === 422);
+        setRead(refusedId ? { at: "missing" } : { at: "failed", error });
       }
     },
     [org, namespace, correctionId, reload],
@@ -347,9 +351,10 @@ function Stage({ stage }: { stage: CorrectionStage }) {
 }
 
 /**
- * End an open correction with a reason. One write runs at a time, and nothing is sent
- * again without a press. A refusal is one alert in the dialog, in the server's words, and
- * the dialog stays open with what was typed.
+ * End an open correction with a reason. The correction is read again before the write, and
+ * one that is no longer open gets no call: the dialog closes on the correction as it is.
+ * One write runs at a time, and nothing is sent again without a press. A refusal is one
+ * alert in the dialog, in the server's words, and the dialog stays open with what was typed.
  */
 function CancelDialog({
   org,
@@ -387,7 +392,13 @@ function CancelDialog({
     setBusy(true);
     setLine(null);
     try {
-      await cancelCorrection({ org, namespace }, correctionId, typed);
+      // The server judges the correction as it is now, and on one that closed with a plan
+      // the same call rejects that plan: nothing is sent unless it is still open.
+      const now = await getCorrection({ org, namespace }, correctionId);
+      if (now.found && now.correction?.state === "open") {
+        await cancelCorrection({ org, namespace }, correctionId, typed);
+      }
+      // Either way the detail and the list behind it read again.
       if (mounted.current) onDone();
     } catch (error) {
       if (mounted.current) setLine(errorLine(error));

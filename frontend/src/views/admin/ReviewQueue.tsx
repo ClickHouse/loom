@@ -233,6 +233,8 @@ export function ReviewQueue() {
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
       const next = readTab();
       if (!next) return;
+      // A tab opened for a `correction` alone is written, so it outlives that correction.
+      if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
       settled.current = true;
       picks.current += 1;
       setTab(next);

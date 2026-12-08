@@ -196,53 +196,50 @@ export function CorrectionsPanel() {
         <ListState kind="filtered" things="corrections" onClear={() => setFilter("all")} />
       ) : (
         <>
-          <div
-            ref={(el) => {
-              listBox.current = el;
-              nav(el);
-            }}
-          >
-            <Table
-              aria-label="Corrections"
-              aria-busy={loadingMore || undefined}
-              size="sm"
-              headers={HEADERS}
-              rows={rows.map((r) => ({
-                id: r.correction_id,
-                items: [
-                  {
-                    label: (
-                      <Link
-                        component="button"
-                        type="button"
-                        data-row-open=""
-                        data-key={r.correction_id}
-                        size="sm"
-                        weight="mono"
-                        className="min-w-0 max-w-full break-all text-left"
-                        onClick={() => open(r.correction_id)}
-                      >
-                        {r.correction_id}
-                      </Link>
-                    ),
-                    overflowMode: "wrap" as const,
-                  },
-                  { label: <ListTime time={r.updated_at} quiet /> },
-                  {
-                    label: (
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        {stateWords(r.state)}
-                        {r.interrupted && <Badge text="Interrupted" state="warning" size="sm" />}
-                      </span>
-                    ),
-                  },
-                  { label: r.result ? resultWords(r.result) : NONE },
-                  { label: r.plan_state ? planWords(r) : NONE },
-                  { label: r.opened_by ? <NameBadge name={r.opened_by} quiet /> : NONE },
-                  { label: <span className="tabular">{usd(r.cost_usd)}</span> },
-                ],
-              }))}
-            />
+          <div ref={nav}>
+            <div ref={listBox}>
+              <Table
+                aria-label="Corrections"
+                aria-busy={loadingMore || undefined}
+                size="sm"
+                headers={HEADERS}
+                rows={rows.map((r) => ({
+                  id: r.correction_id,
+                  items: [
+                    {
+                      label: (
+                        <Link
+                          component="button"
+                          type="button"
+                          data-row-open=""
+                          data-key={r.correction_id}
+                          size="sm"
+                          weight="mono"
+                          className="min-w-0 max-w-full break-all text-left"
+                          onClick={() => open(r.correction_id)}
+                        >
+                          {r.correction_id}
+                        </Link>
+                      ),
+                      overflowMode: "wrap" as const,
+                    },
+                    { label: <ListTime time={r.updated_at} quiet /> },
+                    {
+                      label: (
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          {stateWords(r.state)}
+                          {r.interrupted && <Badge text="Interrupted" state="warning" size="sm" />}
+                        </span>
+                      ),
+                    },
+                    { label: r.result ? resultWords(r.result) : NONE },
+                    { label: r.plan_state ? planWords(r) : NONE },
+                    { label: r.opened_by ? <NameBadge name={r.opened_by} quiet /> : NONE },
+                    { label: <span className="tabular">{usd(r.cost_usd)}</span> },
+                  ],
+                }))}
+              />
+            </div>
           </div>
           {/* Under the rows, which stay. The button asks for the page that failed again, and
               is one element through both labels, so it keeps the focus. */}
