@@ -236,6 +236,38 @@ def test_a_password_link_is_absolute_without_an_issuer_set(calls, monkeypatch) -
     assert link["url"] == "http://testserver/oauth/set-password?code=the-code"
 
 
+def test_a_bot_moved_to_another_org_during_its_disable_answers_a_retry(monkeypatch) -> None:
+    """A replace that moves the bot to another org after its org was admitted is a race the
+    client retries: 503 GRANT_BUSY with its wait, not a 422 that says the input is wrong."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import tenancy
+    from server.core.errors import register_exception_handler
+    from server.insights.app import admin_routes
+
+    bot = {"name": "triage", "org": "acme", "active": 1}
+
+    async def get(name: str, *, active_only: bool = True) -> dict[str, Any]:
+        return dict(bot)
+
+    async def admitted(org: str, auth: Any) -> None:
+        bot["org"] = "beta"  # a replace saves it in another org before the bot's lock
+
+    saved = AsyncMock()
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", saved)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", admitted)
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.include_router(admin_account_routes.router)
+    register_exception_handler(app)
+    r = TestClient(app).post("/v1/admin/bots.disable", json={"name": "triage"})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "GRANT_BUSY"
+    assert r.headers["retry-after"] == "1"
+    assert saved.await_count == 0
+
+
 def test_a_bot_whose_claim_was_never_had_hands_out_no_key(calls, monkeypatch) -> None:
     from server.auth.grant_claims import NotClaimed
     from server.core.errors import GrantBusyError

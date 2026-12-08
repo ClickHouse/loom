@@ -91,7 +91,7 @@ async def locate_pending(
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
     the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
-    nanosecond of a row's last write (one for a whole batch a Loom pass rewrites), orders
+    nanosecond of a row's last write (entity extraction rewrites a batch at one version), orders
     those of one second in the same direction, and the id, in one order for both, those
     of one version. Each comes without its text: the key, the id (`mid`), the version, the
     stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
