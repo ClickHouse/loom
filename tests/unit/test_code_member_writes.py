@@ -38,6 +38,12 @@ GRANTS = {
     ("code-example-private", "maint"): Role.ADMIN,
     ("team-notes", "bob"): Role.VIEWER,  # a memory namespace bob only views
 }
+# The member rule's refusal; a non-member gets the ordinary gate's.
+_MEMBER_REFUSAL = (
+    r"acts for a member of this repository, but its claim does not reach it\. A token "
+    r"whose namespaces name the repository \(and whose write claim, if it has one, holds "
+    r"it\) writes a member's own team rows there\.$"
+)
 
 
 def _auth(subject: str) -> AuthInfo:
@@ -160,15 +166,6 @@ async def test_the_rule_admits_its_three_writes_and_never_a_read(
                 await _authorize("bob", name, "code-clickhouse")
             assert cmw.admitted_as_code_member() is False
     assert cmw.CODE_MEMBER_WRITE_OPS == {"memory.set", "memory.update", "memory.delete"}
-
-
-_MEMBER_REFUSAL = (
-    r"acts for a member of this repository, but its claim does not reach it\. A token "
-    r"whose namespaces name the repository \(and whose write claim, if it has one, holds "
-    r"it\) writes there: a member's own team rows at viewer, and more where the grant it is "
-    r"checked against \(for a delegated token, its creator's\) and, on a scoped or delegated "
-    r"token, its own role there allow more\.$"
-)
 
 
 def _token(**claims: Any) -> AuthInfo:
