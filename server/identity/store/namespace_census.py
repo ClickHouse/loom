@@ -30,44 +30,43 @@ GROUP BY m.org, m.namespace
 """
 
 # Registered `kind = 'bench'` namespaces that still hold live memory and have
-# not been written to for {idle:UInt32} hours. The write mark
-# is the primary clock; a namespace with no mark falls
-# back to its newest memory row. The registry row itself must be older than
-# the idle window too, so a namespace registered ahead of its first write is
-# never a candidate. `bench` is every name any registry version marks bench, read
-# without FINAL: a superset of the candidates that keeps each read to the bench
-# names' (org, namespace) key ranges, so a pass reads their rows, not every
-# tenant's. An empty {org:String} or {nss:Array(String)} narrows nothing.
+# not been written to for {idle:UInt32} hours. The write mark is the primary
+# clock; a namespace with no mark falls back to its newest memory row. The
+# registry row itself must be older than the idle window too, so a namespace
+# registered ahead of its first write is never a candidate. `bench` holds the
+# registered names old enough to qualify and `idle` drops those with a recent
+# write mark, so the memory read covers only the names that can be purged. An
+# empty {org:String} or {nss:Array(String)} narrows nothing.
 BENCH_GC_CANDIDATES_SQL = """
 WITH bench AS (
-    SELECT org, namespace
-    FROM loom.namespaces
-    WHERE kind = 'bench'
+    SELECT org, namespace, owner_email
+    FROM loom.namespaces FINAL
+    WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
       AND ({org:String} = '' OR org = {org:String})
       AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
+),
+idle AS (
+    SELECT b.org AS org, b.namespace AS namespace, b.owner_email AS owner_email,
+           ifNull(w.last_write, toDateTime64(0, 3)) AS marked
+    FROM bench AS b
+    LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
+               FROM loom.namespace_write_marks
+               WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
+               GROUP BY org, namespace) AS w
+      ON b.org = w.org AND b.namespace = w.namespace
+    WHERE marked < now64(3) - INTERVAL {idle:UInt32} HOUR
 )
-SELECT n.org AS org, n.namespace AS namespace, n.owner_email AS owner_email,
+SELECT i.org AS org, i.namespace AS namespace, i.owner_email AS owner_email,
        live.live_rows AS live_rows,
-       greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-                toDateTime64(live.last_created, 3)) AS last_write
-FROM (SELECT org, namespace, owner_email
-      FROM loom.namespaces FINAL
-      WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
-        AND kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR) AS n
+       greatest(i.marked, toDateTime64(live.last_created, 3)) AS last_write
+FROM idle AS i
 INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
             FROM loom.memory FINAL
-            WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
+            WHERE (org, namespace) IN (SELECT org, namespace FROM idle)
               AND tombstoned_at IS NULL
             GROUP BY org, namespace) AS live
-  ON n.org = live.org AND n.namespace = live.namespace
-LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
-           FROM loom.namespace_write_marks
-           WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
-           GROUP BY org, namespace) AS w
-  ON n.org = w.org AND n.namespace = w.namespace
-WHERE greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-               toDateTime64(live.last_created, 3)) < now64(3) - INTERVAL {idle:UInt32} HOUR
-"""
+  ON i.org = live.org AND i.namespace = live.namespace
+WHERE toDateTime64(live.last_created, 3) < now64(3) - INTERVAL {idle:UInt32} HOUR"""
 
 
 async def unregistered_live(
@@ -171,6 +170,6 @@ async def bench_gc_candidates(
         lim = "LIMIT {lim:UInt32}"
         params["lim"] = int(limit)
     rows = await ch.query_all(
-        f"{BENCH_GC_CANDIDATES_SQL}ORDER BY last_write ASC, namespace {lim}", params
+        f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace {lim}", params
     )
     return [BenchGcCandidate.from_row(r) for r in rows]

@@ -50,19 +50,30 @@ async def test_candidates_are_registered_bench_rows_with_live_memory_and_no_rece
     assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
 
 
-def _memory(org: str, ns: str, rows: int, *, tombstoned: bool = False) -> str:
+def _memory(org: str, ns: str, rows: int, *, days: int = 2, tombstoned: bool = False) -> str:
     gone = "now()" if tombstoned else "NULL"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, memory_key, memory_type, value,"
         f" created_at, tombstoned_at) SELECT '{org}', '{ns}', 'a', toString(number), 'fact',"
-        f" 'v', now() - INTERVAL 2 DAY, {gone} FROM numbers({rows})"
+        f" 'v', now() - INTERVAL {days} DAY, {gone} FROM numbers({rows})"
     )
 
 
-def _registered(org: str, ns: str, kind: str = "bench", hours_ago: int = 48) -> str:
+def _registered(
+    org: str, ns: str, kind: str = "bench", hours_ago: int = 48, version: int = 0
+) -> str:
+    """One registry version; a higher `version` is a later `updated_at`."""
     return (
-        "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
-        f" VALUES ('{org}', '{ns}', 'b', '{kind}', now() - INTERVAL {hours_ago} HOUR)"
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at,"
+        f" updated_at) VALUES ('{org}', '{ns}', 'b', '{kind}', now() - INTERVAL"
+        f" {hours_ago} HOUR, now() - INTERVAL {10 - version} MINUTE)"
+    )
+
+
+def _recent_mark(org: str, ns: str) -> str:
+    return (
+        f"INSERT INTO loom.namespace_write_marks VALUES ('{org}', '{ns}', 'memory',"
+        " now64(3) - INTERVAL 1 HOUR)"
     )
 
 
@@ -75,12 +86,11 @@ def _gc_store(*rows: str) -> LocalCH:
 async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
     ch = _gc_store(
         _registered("dev", "lme-idle"),
-        _memory("dev", "lme-idle", 3),
+        _memory("dev", "lme-idle", 3, days=3),
         # written to an hour ago
         _registered("dev", "lme-busy"),
         _memory("dev", "lme-busy", 3),
-        "INSERT INTO loom.namespace_write_marks VALUES ('dev', 'lme-busy', 'memory',"
-        " now64(3) - INTERVAL 1 HOUR)",
+        _recent_mark("dev", "lme-busy"),
         # registered inside the idle window
         _registered("dev", "lme-new", hours_ago=1),
         _memory("dev", "lme-new", 3),
@@ -90,29 +100,50 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         # not a bench namespace
         _registered("dev", "prod", kind="memory"),
         _memory("dev", "prod", 3),
+        # registered bench, then re-registered as memory
+        _registered("dev", "lme-kept"),
+        _registered("dev", "lme-kept", kind="memory", version=1),
+        _memory("dev", "lme-kept", 3),
+        # registered as memory, then re-registered as bench
+        _registered("dev", "lme-late", kind="memory"),
+        _registered("dev", "lme-late", version=1),
+        _memory("dev", "lme-late", 1, days=4),
         # the same bench name in another org
         _registered("ops", "lme-idle"),
         _memory("ops", "lme-idle", 2),
     )
     found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
-    assert sorted((c.org, c.namespace, c.live_rows) for c in found) == [
+    # oldest write first
+    assert [(c.org, c.namespace, c.live_rows) for c in found] == [
+        ("dev", "lme-late", 1),
         ("dev", "lme-idle", 3),
         ("ops", "lme-idle", 2),
     ]
-    narrowed = await census.bench_gc_candidates(
+    oldest = await census.bench_gc_candidates(idle_hours=24, limit=1, ch=ch)
+    assert [(c.org, c.namespace) for c in oldest] == [("dev", "lme-late")]
+    in_ops = await census.bench_gc_candidates(idle_hours=24, org="ops", ch=ch)
+    assert [(c.org, c.namespace) for c in in_ops] == [("ops", "lme-idle")]
+    named = await census.bench_gc_candidates(idle_hours=24, namespaces=("lme-idle",), ch=ch)
+    assert [(c.org, c.namespace) for c in named] == [("dev", "lme-idle"), ("ops", "lme-idle")]
+    both = await census.bench_gc_candidates(
         idle_hours=24, org="ops", namespaces=("lme-idle",), ch=ch
     )
-    assert [(c.org, c.namespace) for c in narrowed] == [("ops", "lme-idle")]
+    assert [(c.org, c.namespace) for c in both] == [("ops", "lme-idle")]
 
 
 @local
 @pytest.mark.asyncio
-async def test_a_pass_reads_the_bench_names_rows_not_every_tenants() -> None:
-    """Another tenant's 20,000 rows stay unread: the memory read keeps to the bench
-    names' key ranges, whatever the fleet holds."""
+async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
+    """Another tenant's 20,000 memory rows and 20,000 write marks stay unread, and so do
+    the rows of a bench name written to inside the idle window."""
     ch = _gc_store(
         _registered("big", "prod", kind="memory"),
         _memory("big", "prod", 20_000),
+        "INSERT INTO loom.namespace_write_marks SELECT 'big', toString(number), 'memory',"
+        " now64(3) FROM numbers(20000)",
+        _registered("dev", "lme-busy"),
+        _memory("dev", "lme-busy", 20_000),
+        _recent_mark("dev", "lme-busy"),
         _registered("dev", "lme-a"),
         _memory("dev", "lme-a", 3),
         "SET max_rows_to_read = 2000",
