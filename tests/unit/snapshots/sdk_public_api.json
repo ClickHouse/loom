@@ -1666,6 +1666,10 @@
               "body",
               "options"
             ],
+            "history_coverage": [
+              "body",
+              "options"
+            ],
             "inventory": [
               "body",
               "options"

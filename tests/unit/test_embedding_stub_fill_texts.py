@@ -398,3 +398,25 @@ def test_the_head_read_asks_once_per_batch_for_the_columns_the_fill_reads() -> N
     assert heads[key]["value"] == '"v"'
     assert asyncio.run(embeddings.stub_heads([], ch=_CH())) == {}  # type: ignore[arg-type]
     assert len(statements) == 2
+
+
+def test_the_head_reads_of_long_keys_bind_a_form_field_at_a_time() -> None:
+    """500 long keys exceed one form field (ClickHouse refuses it: "Field value too
+    long"): the worker's head read and the post-copy check send them in statements whose
+    key list fits one field."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+    from server.memory.store import embeddings
+
+    sent: list[list[Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params["keys"])
+            return []
+
+    keys = [("o", "n", "a", "-", "-", "project/" + "x" * 400 + f"/{i}") for i in range(500)]
+    for read in (embeddings.stub_heads, embeddings.head_sensitivities):
+        sent.clear()
+        assert asyncio.run(read(keys, ch=_CH())) == {}  # type: ignore[operator]
+        assert len(sent) > 1 and [k for part in sent for k in part] == keys
+        assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)

@@ -164,7 +164,7 @@ class AdminRoutes:
         )
 
     async def fleet_cost(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window."""
+        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
         )

@@ -1602,30 +1602,43 @@ def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> No
         "asserted",
         "semantic",
     )
-    # A write naming neither org nor namespace, read back the same way by
-    # another org: the reproduction of the leak.
-    dash = {"org": "-", "namespace": "-", "agent": "a", "memory_key": f"{key}_dash"}
-    r = _post(control_plane_url, tokens["a_writer"], "memory.set", {**dash, "value": nonce})
-    assert r.status_code == 200, r.text[:200]
-    dash_id = r.json()["memory_id"]
-    # memory.get answers no namespace or key: finding the row under the
-    # writer's org, namespace "-" and this key is what places it.
-    r = _post(control_plane_url, tokens["a_writer"], "memory.get", {**dash, "org": seed.org})
-    assert r.status_code == 200, r.text
-    row = r.json()
-    assert row["found"] is True, r.text[:200]
-    assert (row["memory_id"], row["agent"], row["value"], row["actor"], row["source_class"]) == (
-        dash_id,
-        "a",
-        nonce,
-        "process:alice",
-        "asserted",
+    body = {"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}
+    r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
+    assert r.status_code in _OK_STATUSES, r.text[:200]
+    assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+
+
+@pytest.mark.parametrize("namespace", ["-", "", "  "])
+def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
+    control_plane_url, seed, tokens, mint_test_token, namespace
+) -> None:
+    """The gate checks no namespace for a blank or "-" one, only the caller's role
+    across the org. Run there, a write by a token claimed to namespace B, or by an
+    org-wide token claimed to a namespace of another name, would land in a namespace
+    no claim or grant names, and a token claimed to namespace A would read it back.
+    The call is refused as missing its namespace instead, for a write and a read
+    alike, before its handler runs."""
+    org_wide = mint_test_token(
+        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
-    assert (row["user_id"], row["session_id"], row["memory_type"]) == ("-", "-", "semantic")
-    for body in ({"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}, dash):
-        r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
-        assert r.status_code in _OK_STATUSES, r.text[:200]
-        assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+    body = {
+        "org": seed.org,
+        "namespace": namespace,
+        "agent": "a",
+        "memory_key": f"blank_ns_{uuid.uuid4().hex[:6]}",
+    }
+    calls = [
+        ("b_writer", "memory.set", {**body, "value": "v"}),
+        ("a_writer", "memory.get", body),
+        ("b_viewer", "memory.search", {**body, "query": "q"}),
+        ("org_wide", "memory.set", {**body, "value": "v"}),
+    ]
+    for who, op, payload in calls:
+        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
+        detail = r.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
+        assert [e["loc"] for e in detail["errors"]] == [["namespace"]], r.text[:300]
 
 
 def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespaces(
@@ -4830,6 +4843,57 @@ def test_memory_changes_other_namespace(control_plane_url, seed, tokens) -> None
             lambda token=token: _post(control_plane_url, token, "memory.history", history),
             lambda text: seed.keys[0] in text or bool(seed.leaked(text)),
         )
+
+
+def test_coverage_other_namespace_is_missing(control_plane_url, seed, tokens) -> None:
+    """namespace.history_coverage states where tenant A's history starts and how many
+    keys changed. A caller of another namespace or another org is answered for A's
+    namespace as it is for a namespace that does not exist: the same status and code,
+    and on a 200 the same block with no bound and no count. Fails when the answer for a
+    namespace the caller may not read differs from that, or carries a bound or count."""
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    own = _post(control_plane_url, tokens["a_writer"], "namespace.history_coverage", scope)
+    assert own.status_code == 200, own.text
+    assert own.json()["coverage"]["kinds"][0]["retained_from"] is not None, own.text
+    counted = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "namespace.history_coverage",
+        {**scope, "since": since},
+    )
+    assert counted.status_code == 200 and sum(counted.json()["changes"].values()) > 0, counted.text
+    absent = f"never-registered-{uuid.uuid4().hex[:8]}"
+
+    def unnamed(r: httpx.Response, namespace: str) -> typing.Any:
+        """The answer with the namespace it was asked about, and the times of the
+        request, left out: the status, the code and every bound and count remain."""
+        if r.status_code != 200:
+            return r.status_code, r.json()["detail"]["code"]
+        body = r.json()
+        for block in (body["coverage"], body["coverage_start"]):
+            if block is None:
+                continue
+            assert block["namespace"] == namespace, r.text
+            assert block["kinds"][0]["retained_from"] is None, r.text
+            for field in ("namespace", "summary", "known_as_of", "precision"):
+                del block[field]
+        assert set((body["changes"] or {}).values()) <= {0}, r.text
+        return 200, body
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for asked in ({}, {"since": since}):
+            held = _post(
+                control_plane_url, tokens[who], "namespace.history_coverage", {**scope, **asked}
+            )
+            missing = _post(
+                control_plane_url,
+                tokens[who],
+                "namespace.history_coverage",
+                {"org": seed.org, "namespace": absent, **asked},
+            )
+            assert not seed.leaked(held.text), (who, held.text)
+            assert unnamed(held, seed.ns_a) == unnamed(missing, absent), (who, held.text)
 
 
 def _narrowed_changes(

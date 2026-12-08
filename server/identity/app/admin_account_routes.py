@@ -189,8 +189,13 @@ class BotInput(_Input):
 @router.post("/v1/admin/bots.create")
 async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     """Register a bot. With `generate_key` the answer carries its private key,
-    once: Loom keeps only the public half."""
+    once: Loom keeps only the public half. The org of the bot saved under the name,
+    when another, is admitted too: the create moves the bot out of it."""
     await admit_org(info, input.org, "register a bot in")
+    # Before anything is written and outside the `try` below: a refusal saves nothing.
+    admitted = await account_admin.admit_bot_move(
+        input.name, input.org, _admit(info, "move a bot out of")
+    )
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
         # successor: a leaked token would become a permanent one.
@@ -220,11 +225,13 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     if private:
         answer["private_key_pem"] = private.decode()
     try:
-        await account_admin.create_bot(bot, by=_by(info), replace=input.replace)
+        await account_admin.create_bot(bot, by=_by(info), replace=input.replace, admitted=admitted)
     except ValueError as e:
         raise _invalid(e) from None
     except (GrantBusyError, NotClaimed):
-        raise  # its claim was not had: nothing is saved, so the key is worth nothing
+        # Its claim was not had, or the bot moved since its org was admitted: nothing is
+        # saved, so the key is worth nothing.
+        raise
     except Exception:  # it may be saved: its only key must not be lost
         if not private:
             raise

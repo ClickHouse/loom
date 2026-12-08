@@ -7239,6 +7239,26 @@ fn namespace_rollback() {
     );
 }
 #[test]
+fn namespace_history_coverage() {
+    let value: clickhouse_loom::NamespaceHistoryCoverageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceHistoryCoverageOutput = serde_json::from_str("{\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage_start"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:coverage_start"
+    );
+    assert_eq!(
+        encoded["changes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:changes"
+    );
+}
+#[test]
 fn namespace_taxonomy() {
     let value: clickhouse_loom::NamespaceTaxonomyInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

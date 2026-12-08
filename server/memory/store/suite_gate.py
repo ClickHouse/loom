@@ -46,10 +46,9 @@ async def read_pairs(
 
 
 async def read(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) -> SuiteAnswer:
-    """The answer for the rows of a batch that would be served: one read a namespace,
-    none for a batch that serves nothing (tombstones, rejections, proposals), through
-    `ch`, the client the commit writes with; None, for a commit that takes none, reads
-    through the process's client."""
+    """The answer for the rows of a batch that would be served: one read a namespace
+    through `ch`, the client the commit writes with (the process's client when None),
+    and none for a batch that serves nothing (tombstones, rejections, proposals)."""
     by_scope: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for org, namespace, key, sha in suite_gate.pairs(suite_gate.newest(rows)):
         by_scope.setdefault((org, namespace), []).append((key, sha))

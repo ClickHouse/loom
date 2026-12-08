@@ -528,7 +528,26 @@ def _check_platform_admin(
         raise ValueError("a platform-admin trust names every claim exactly, no prefix (*)")
 
 
-async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
+async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
+    """Admit the org a create of bot `name` in `org` moves the bot out of: that of the bot
+    saved under the name, active or disabled, when it is another org, since the create
+    takes the name from there and cuts off its tokens. Returns the orgs the create may find
+    the bot in, `org` (which the caller admits) and that one, for `create_bot` to check
+    again under the bot's lock."""
+    found = await machines.get(name, active_only=False)
+    if found is None or found["org"] == org:
+        return frozenset({org})
+    await admit(found["org"])
+    return frozenset({org, found["org"]})
+
+
+async def create_bot(
+    bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None = None
+) -> None:
+    """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
+    tokens the one it replaces holds. `admitted`, the orgs `admit_bot_move` admitted (the
+    host CLI passes none), is checked under the bot's lock against the org of the bot saved
+    under the name: GrantBusyError (retry) when a replace moved it to another org since."""
     from server.core.ch import get_client
     from server.identity.store import namespaces
 
@@ -561,6 +580,8 @@ async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
         # A disabled one too: its disable may have saved the row and stopped
         # before its cutoff, so its tokens end here as a replace's do.
         existing = live or await machines.get(name, active_only=False)
+        if admitted is not None and existing is not None and existing["org"] not in admitted:
+            raise machines.moved(name)
         if bot["agent_claim"]:
             await _refuse_overlap(name)
         if bot["issuer"]:
@@ -650,7 +671,7 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
         if bot is None:
             return False
         if admitted is not None and bot["org"] != admitted:
-            raise _moved(name)
+            raise machines.moved(name)
         await machines.save(bot, by=by, active=False)
     # Waited out, as a replace's is, so a bot made again at once is not refused.
     await revocation.wait_out(
@@ -670,39 +691,23 @@ async def provision_agent(
     tag, the agent as its one owner, the trust's `max_agents`), so grants can
     name the agent's subject first; its first exchange adopts it. Returns the
     org and the namespace. Run again, it changes nothing. Raises ValueError for
-    a trust that tells no agents apart, or a namespace the trust refuses.
-    `admit` is awaited for the trust's org, where the namespace is made, before the
-    trust is read again under its lock; raises GrantBusyError (retry) when a replace
-    moved it to another org meanwhile."""
-    admitted = None
-    if admit:
-        admitted = _agent_trust(await machines.get(name), name)["org"]
-        await admit(admitted)
-    # Held for the read alone: `ensure_namespace` takes the lock itself, after the
-    # namespace's, and a second take of it here would wait on this one.
-    async with bot_change(name):  # a replace running now is read whole
-        bot = _agent_trust(await machines.get(name), name)
-        if admitted is not None and bot["org"] != admitted:
-            raise _moved(name)
+    a malformed agent name, a trust that tells no agents apart, or a namespace the
+    trust refuses. `admit` is awaited for the trust's org, where the namespace is
+    made; `ensure_namespace` reads the trust again under its lock before it writes,
+    and raises GrantBusyError (retry) when a replace moved it to another org since."""
     if not agents.AGENT.fullmatch(agent):
-        # As its claim must give it: the name is refused, never rewritten.
+        # As its claim must give it: the name is refused, never rewritten. Its format is
+        # public, so it is checked before the trust is read or its org admitted.
         raise ValueError("agent: lower-case letters, digits and '-', at most 63")
+    bot = await machines.get(name)
+    if bot is None or not bot["agent_claim"]:
+        raise ValueError(f"no active bot {name!r} with an agent claim")
+    if admit:
+        await admit(bot["org"])
     try:
         return bot["org"], await agents.ensure_namespace(bot, agent, by=by)
     except machines.Refused as e:
         raise ValueError(e.description or e.error) from None
-
-
-def _agent_trust(bot: machines.Machine | None, name: str) -> machines.Machine:
-    if bot is None or not bot["agent_claim"]:
-        raise ValueError(f"no active bot {name!r} with an agent claim")
-    return bot
-
-
-def _moved(name: str) -> GrantBusyError:
-    """A replace moved the bot to another org after its org was admitted: the caller
-    retries, and its org is admitted then."""
-    return GrantBusyError(f"bot {name!r} moved to another org; send this again")
 
 
 async def end_tokens(subject: str, *, by: str, reason: str) -> datetime:

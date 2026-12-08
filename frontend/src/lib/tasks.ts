@@ -7,6 +7,7 @@ import { ApiError } from "./errors";
 import type { PosterPolicy, TaskEvent, TaskListRow, TaskRow, TaskStatus } from "../api/tasks";
 import { displaySubject, listTime, parseChTime } from "./format";
 import { isRecord } from "./guards";
+import { stateLabel } from "./stewardship";
 
 // ------------------------------------------------------------------ time
 
@@ -355,9 +356,19 @@ export type TaskAction =
   | "cancel"
   | "reassign"
   | "edit"
-  | "reopen";
+  | "reopen"
+  | "dismiss";
 
-export function actionsFor(status: TaskStatus): TaskAction[] {
+/** The kind of the weekly reminder Loom posts to a namespace's inbox
+ *  (`server/tasks/domain/reminders.py`). */
+export const REMINDER_KIND = "namespace_reminder";
+
+/** A reminder waits on a person and is closed by one: Dismiss (`task.wont_do` with a fixed
+ *  reason) or Cancel while it is blocked, and nothing once it is closed. Unblock and Reopen
+ *  would move it to To do, where an agent's pull claims it, and the server refuses an edit
+ *  and a reassign of the kind. */
+export function actionsFor(status: TaskStatus, kind?: string): TaskAction[] {
+  if (kind === REMINDER_KIND) return status === "blocked" ? ["dismiss", "cancel"] : [];
   switch (status) {
     case "triage":
       return ["accept", "wont_do", "edit", "reassign", "cancel"];
@@ -392,6 +403,7 @@ export const ACTION_LABEL: Record<TaskAction, string> = {
   reassign: "Reassign",
   edit: "Edit brief",
   reopen: "Reopen",
+  dismiss: "Dismiss",
 };
 
 /** A move's name in a menu: the ones that open the action dialog end in "…". */
@@ -429,11 +441,13 @@ export function actionDone(action: TaskAction, title: string): string {
       return `Saved ${t}`;
     case "reopen":
       return `Reopened ${t}`;
+    case "dismiss":
+      return `Dismissed ${t}`;
   }
 }
 
 /** Actions that take a reason or a choice and so open the action dialog;
- *  the rest (accept, start, unblock, resume) fire on the click. */
+ *  the rest (accept, start, unblock, resume, dismiss) fire on the click. */
 export const DIALOG_ACTIONS: ReadonlySet<TaskAction> = new Set([
   "complete",
   "fail",
@@ -453,11 +467,11 @@ const DROP_ACTIONS: Record<Group, readonly TaskAction[]> = {
   todo: ["accept", "unblock", "resume", "reopen"],
   in_progress: ["start"],
   waiting: ["block"],
-  closed: ["complete", "wont_do"],
+  closed: ["complete", "wont_do", "dismiss"],
 };
 
-export function dropAction(status: TaskStatus, to: Group): TaskAction | null {
-  const offered = actionsFor(status);
+export function dropAction(status: TaskStatus, to: Group, kind?: string): TaskAction | null {
+  const offered = actionsFor(status, kind);
   return DROP_ACTIONS[to].find((a) => offered.includes(a)) ?? null;
 }
 
@@ -472,7 +486,8 @@ export interface UpdateConflict {
   current: ConflictRow | null;
 }
 
-function isTaskStatus(v: unknown): v is TaskStatus {
+/** Whether a status the server sent is one this build has words for. */
+export function isTaskStatus(v: unknown): v is TaskStatus {
   return typeof v === "string" && Object.hasOwn(STATUS_META, v);
 }
 
@@ -582,6 +597,66 @@ export function briefSections(brief: Record<string, unknown> | null | undefined)
   if (isRecord(b.inputs)) for (const [k, v] of Object.entries(b.inputs)) inputs.push([k, v]);
   for (const k of Object.keys(b).sort()) if (!BRIEF_OWN_KEYS.has(k)) inputs.push([k, b[k]]);
   return { objective, criteria, inputs, constraints };
+}
+
+/** The words for the keys of a reminder brief's `waiting` map, in the order the panel lists
+ *  them. A key with no entry is shown by its name, after these. */
+export const WAITING_LABEL: Record<string, string> = {
+  proposals_pending: "Proposals waiting",
+  proposals_oldest_days: "Oldest proposal, days",
+  reports_open: "Open reports",
+  drafts_pending: "Drafts waiting",
+};
+
+/** A reminder's brief in the parts the panel draws. */
+export interface ReminderBrief {
+  objective: string;
+  week: string;
+  /** The namespace the reminder is about. */
+  namespace: string;
+  /** Each count above zero, in the order the panel lists them. */
+  counts: Array<{ label: string; n: number }>;
+  accounts: Array<{ account: string; items: number }>;
+  /** The accounts the brief left out of its list. */
+  moreAccounts: number;
+  /** The address of the namespace's Stewardship tab, as the server wrote it. */
+  url: string;
+}
+
+const briefText = (v: unknown) => (typeof v === "string" ? v : "");
+const briefCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** A reminder's brief (`server/memory/domain/reminders.py::brief`) as the panel draws it.
+ *  Every number is the server's: the stewardship states that hold an item, the items
+ *  nobody can act on, then what else waits. A part that is missing or of another type
+ *  reads as empty. */
+export function reminderBrief(brief: Record<string, unknown> | null | undefined): ReminderBrief {
+  const b = brief ?? {};
+  const states = isRecord(b.stewardship) ? b.stewardship : {};
+  const waiting = isRecord(b.waiting) ? b.waiting : {};
+  const counts = [
+    ...Object.keys(states)
+      .filter((state) => state !== "nobody_to_act")
+      .map((state) => ({ label: stateLabel(state), n: briefCount(states[state]) })),
+    { label: "Nobody to act", n: briefCount(states.nobody_to_act) },
+    // The keys with words first, in their order, as the server's sentence lists them.
+    ...Object.keys(WAITING_LABEL).map((key) => ({ label: WAITING_LABEL[key], n: briefCount(waiting[key]) })),
+    ...Object.keys(waiting)
+      .filter((key) => !Object.hasOwn(WAITING_LABEL, key))
+      .map((key) => ({ label: key.replace(/_/g, " "), n: briefCount(waiting[key]) })),
+  ].filter((c) => c.n > 0);
+  const accounts = (Array.isArray(b.responsible) ? b.responsible : []).flatMap((r) =>
+    isRecord(r) && typeof r.account === "string" ? [{ account: r.account, items: briefCount(r.items) }] : [],
+  );
+  return {
+    objective: briefText(b.objective),
+    week: briefText(b.week),
+    namespace: briefText(b.namespace),
+    counts,
+    accounts,
+    moreAccounts: briefCount(b.more_accounts),
+    url: briefText(b.url),
+  };
 }
 
 type InputKind = "url" | "issue" | "span" | "file" | "hex" | "text";
