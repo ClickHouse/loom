@@ -198,7 +198,7 @@ ClickHouse connection, query shaping and vector storage.
 
 ### Caller-shaped read ceilings
 
-Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query, run.reliance). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
+Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
@@ -465,6 +465,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_CLANG_PATH` | `str` | `'scip-clang'` |  | The scip-clang binary: a name looked up on PATH, or a path. The image carries it on amd64 only (upstream builds no arm64 Linux binary). |
 | `LOOM_CODE_SCIP_CLANG_JOBS` | `int` | `0` |  | scip-clang's parallel jobs in a delta or full run; 0 = half the CPUs the host shows (a container sees the node's). Each job holds a translation unit's AST: a few GiB for a large C++ tree. |
 | `LOOM_CODE_SCIP_WORK_DIR` | `str` | `''` |  | Where the C++ harness writes its index and delta (several GB for a full run of a large tree); "" = the system temp dir. |
+| `LOOM_CODE_MIN_FREE_DISK_GB` | `float` | `5.0` | live | GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index stops at or below it. Positive; sampled, not reserved. |
+| `LOOM_CODE_DISK_CHECK_INTERVAL_S` | `float` | `0.5` | live | Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples. |
 | `LOOM_CODE_SCIP_DELTA_MAX_TUS` | `int` | `200` |  | Max translation units one delta indexes; past it only the changed `.cpp` files are indexed and the header fan-out heals on the next full run. |
 | `LOOM_CODE_SCIP_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the C++ delta harness may run before it is killed. |
 | `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` | `int` | `180` | live | Largest compiler-tier delta file the server reads, in MiB; a larger one fails the entry's pass. It bounds the work of an entry's pass and the path text kept (code-index-operations.md). |

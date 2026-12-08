@@ -278,6 +278,7 @@ _CORE = {
     "run.get",
     "run.list",
     "run.reliance",
+    "run.revision_runs",
     "working_memory.get",
     "working_memory.render",
     "learnings.list",
@@ -1601,30 +1602,43 @@ def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> No
         "asserted",
         "semantic",
     )
-    # A write naming neither org nor namespace, read back the same way by
-    # another org: the reproduction of the leak.
-    dash = {"org": "-", "namespace": "-", "agent": "a", "memory_key": f"{key}_dash"}
-    r = _post(control_plane_url, tokens["a_writer"], "memory.set", {**dash, "value": nonce})
-    assert r.status_code == 200, r.text[:200]
-    dash_id = r.json()["memory_id"]
-    # memory.get answers no namespace or key: finding the row under the
-    # writer's org, namespace "-" and this key is what places it.
-    r = _post(control_plane_url, tokens["a_writer"], "memory.get", {**dash, "org": seed.org})
-    assert r.status_code == 200, r.text
-    row = r.json()
-    assert row["found"] is True, r.text[:200]
-    assert (row["memory_id"], row["agent"], row["value"], row["actor"], row["source_class"]) == (
-        dash_id,
-        "a",
-        nonce,
-        "process:alice",
-        "asserted",
+    body = {"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}
+    r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
+    assert r.status_code in _OK_STATUSES, r.text[:200]
+    assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+
+
+@pytest.mark.parametrize("namespace", ["-", "", "  "])
+def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
+    control_plane_url, seed, tokens, mint_test_token, namespace
+) -> None:
+    """The gate checks no namespace for a blank or "-" one, only the caller's role
+    across the org. Run there, a write by a token claimed to namespace B, or by an
+    org-wide token claimed to a namespace of another name, would land in a namespace
+    no claim or grant names, and a token claimed to namespace A would read it back.
+    The call is refused as missing its namespace instead, for a write and a read
+    alike, before its handler runs."""
+    org_wide = mint_test_token(
+        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
-    assert (row["user_id"], row["session_id"], row["memory_type"]) == ("-", "-", "semantic")
-    for body in ({"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}, dash):
-        r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
-        assert r.status_code in _OK_STATUSES, r.text[:200]
-        assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+    body = {
+        "org": seed.org,
+        "namespace": namespace,
+        "agent": "a",
+        "memory_key": f"blank_ns_{uuid.uuid4().hex[:6]}",
+    }
+    calls = [
+        ("b_writer", "memory.set", {**body, "value": "v"}),
+        ("a_writer", "memory.get", body),
+        ("b_viewer", "memory.search", {**body, "query": "q"}),
+        ("org_wide", "memory.set", {**body, "value": "v"}),
+    ]
+    for who, op, payload in calls:
+        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
+        detail = r.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
+        assert [e["loc"] for e in detail["errors"]] == [["namespace"]], r.text[:300]
 
 
 def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespaces(
@@ -2834,6 +2848,143 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
     for who, r in (("bob", pack(bob, bob_home)), ("cat", cat_pack)):
         for leaked in (guide_nonce, pin_nonce, team):
             assert leaked not in r.text, f"{who}'s pack carries {leaked}"
+
+
+_RELIANCE_RECEIPT = [
+    "ts",
+    "org",
+    "namespace",
+    "kind",
+    "item_key",
+    "version",
+    "operation",
+    "run_id",
+    "actor",
+    "token_id",
+    "user_id",
+    "session_id",
+]
+
+
+def test_reliance_names_no_item_of_an_unreadable_namespace(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A run label is a client's own value, and receipts under it can sit in a namespace
+    the caller cannot read. Fails when any field of the caller's answer differs with
+    and without such receipts, or when naming that namespace answers anything but the
+    refusal it gave before they existed."""
+    org = unique_org("reliance-leak")
+    tag = uuid.uuid4().hex[:6]
+    home, secret = f"home-{tag}", f"secret-{tag}"
+    ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{tag}")
+    mine = {"org": org, "namespace": home}
+
+    def ok(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, ann, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    run = ok("run.begin", {**mine, "agent": "a", "goal": "answer"})["run_id"]
+    now = datetime.now(UTC).replace(microsecond=0)
+    nonce = _canary()
+
+    def receipt(namespace: str, key: str) -> list[Any]:
+        reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
+        return [now, org, namespace, "memory", key, 1, "memory.get", run, *reader]
+
+    ch_client.insert(
+        "loom.read_receipts", [receipt(home, "own-key")], column_names=_RELIANCE_RECEIPT
+    )
+    reliance = {**mine, "run_id": run}
+    wait_until(
+        lambda: "own-key" in _post(control_plane_url, ann, "run.reliance", reliance).text,
+        description="the run's own read is listed",
+    )
+    before = ok("run.reliance", reliance)
+    refused_before = _post(
+        control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]}
+    )
+
+    ch_client.insert(
+        "loom.read_receipts",
+        [receipt(secret, f"secret-key-{nonce}"), receipt(secret, "own-key")],
+        column_names=_RELIANCE_RECEIPT,
+    )
+    stored = ch_client.query(
+        "SELECT count() FROM loom.read_receipts WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND run_id = {run:String}",
+        parameters={"org": org, "ns": secret, "run": run},
+    ).result_rows
+    assert stored == [(2,)]
+
+    assert ok("run.reliance", reliance) == before
+    refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
+    assert refused.status_code == refused_before.status_code == 403
+    assert refused.json()["detail"] == refused_before.json()["detail"]
+    assert nonce not in refused.text and nonce not in json.dumps(before)
+
+
+def test_two_principals_under_one_label_each_see_only_their_runs_window(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """Two principals who may both read a team namespace open runs under one label in
+    their own namespaces, one after the other. Fails when one principal's answer holds
+    a team item read under the label outside that principal's own run's window, or the
+    reader, actor, token or session of any read."""
+    org = unique_org("reliance-label")
+    tag = uuid.uuid4().hex[:6]
+    team, label, nonce = f"team-{tag}", f"shared-label-{tag}", _canary()
+    homes = {who: f"{who}-{tag}" for who in ("ann", "bob")}
+    tokens = {
+        who: mint_test_token(
+            org=org, namespaces=[home, team], roles=["writer"], subject=f"{who}-{tag}"
+        )
+        for who, home in homes.items()
+    }
+
+    def ok(who: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        body = {"org": org, "namespace": homes[who], **payload}
+        r = _post(control_plane_url, tokens[who], op, body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def team_read(who: str, key: str, at: datetime) -> None:
+        reader = [f"{who}-{tag}", f"jti-{who}-{nonce}", f"user-{who}-{nonce}"]
+        row = [at, org, team, "memory", key, 1, "memory.get", label, *reader, f"sess-{nonce}"]
+        ch_client.insert("loom.read_receipts", [row], column_names=_RELIANCE_RECEIPT)
+
+    def second() -> datetime:
+        return datetime.now(UTC).replace(microsecond=0)
+
+    assert ok("ann", "run.begin", {"agent": "a", "goal": "first", "run_id": label})["run_id"] == (
+        label
+    )
+    team_read("ann", "read-in-anns-window", second())
+    ok("ann", "run.complete", {"run_id": label, "status": "completed"})
+    closed = second()
+    # A receipt's time is a whole second: bob's run opens in a later one than ann's closed in.
+    wait_until(lambda: second() > closed, description="the next second")
+    assert ok("bob", "run.begin", {"agent": "a", "goal": "second", "run_id": label})["run_id"] == (
+        label
+    )
+    team_read("bob", "read-in-bobs-window", second())
+
+    def listed(who: str) -> dict[str, Any]:
+        return ok(who, "run.reliance", {"run_id": label, "namespaces": [team]})
+
+    wait_until(lambda: listed("bob")["items"], description="bob's read is listed")
+    answers = {who: listed(who) for who in homes}
+
+    assert [(i["namespace"], i["key"]) for i in answers["ann"]["items"]] == [
+        (team, "read-in-anns-window")
+    ]
+    assert [(i["namespace"], i["key"]) for i in answers["bob"]["items"]] == [
+        (team, "read-in-bobs-window")
+    ]
+    for who, answer in answers.items():
+        text = json.dumps(answer)
+        for private in (nonce, f"ann-{tag}", f"bob-{tag}", "jti-", "sess-"):
+            assert private not in text, f"{who}'s answer names {private}"
 
 
 def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(
@@ -4692,6 +4843,57 @@ def test_memory_changes_other_namespace(control_plane_url, seed, tokens) -> None
             lambda token=token: _post(control_plane_url, token, "memory.history", history),
             lambda text: seed.keys[0] in text or bool(seed.leaked(text)),
         )
+
+
+def test_coverage_other_namespace_is_missing(control_plane_url, seed, tokens) -> None:
+    """namespace.history_coverage states where tenant A's history starts and how many
+    keys changed. A caller of another namespace or another org is answered for A's
+    namespace as it is for a namespace that does not exist: the same status and code,
+    and on a 200 the same block with no bound and no count. Fails when the answer for a
+    namespace the caller may not read differs from that, or carries a bound or count."""
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    own = _post(control_plane_url, tokens["a_writer"], "namespace.history_coverage", scope)
+    assert own.status_code == 200, own.text
+    assert own.json()["coverage"]["kinds"][0]["retained_from"] is not None, own.text
+    counted = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "namespace.history_coverage",
+        {**scope, "since": since},
+    )
+    assert counted.status_code == 200 and sum(counted.json()["changes"].values()) > 0, counted.text
+    absent = f"never-registered-{uuid.uuid4().hex[:8]}"
+
+    def unnamed(r: httpx.Response, namespace: str) -> typing.Any:
+        """The answer with the namespace it was asked about, and the times of the
+        request, left out: the status, the code and every bound and count remain."""
+        if r.status_code != 200:
+            return r.status_code, r.json()["detail"]["code"]
+        body = r.json()
+        for block in (body["coverage"], body["coverage_start"]):
+            if block is None:
+                continue
+            assert block["namespace"] == namespace, r.text
+            assert block["kinds"][0]["retained_from"] is None, r.text
+            for field in ("namespace", "summary", "known_as_of", "precision"):
+                del block[field]
+        assert set((body["changes"] or {}).values()) <= {0}, r.text
+        return 200, body
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for asked in ({}, {"since": since}):
+            held = _post(
+                control_plane_url, tokens[who], "namespace.history_coverage", {**scope, **asked}
+            )
+            missing = _post(
+                control_plane_url,
+                tokens[who],
+                "namespace.history_coverage",
+                {"org": seed.org, "namespace": absent, **asked},
+            )
+            assert not seed.leaked(held.text), (who, held.text)
+            assert unnamed(held, seed.ns_a) == unnamed(missing, absent), (who, held.text)
 
 
 def _narrowed_changes(

@@ -1098,6 +1098,64 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
     assert recorded == []
 
 
+def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real token's subject check runs before the lowered one, and SCIM provisioning
+    it cannot read is the gate's 503: it reaches the caller, never a namespace passed over."""
+    from server.auth import login, scim
+    from server.auth.authz import CachedGate
+
+    checked: list[Any] = []
+
+    async def _unreadable(auth: Any, *, org: str) -> bool:
+        checked.append(auth)
+        raise login.SignInUnavailable("the directory cannot be read")
+
+    monkeypatch.setattr(scim, "refuses_auth", _unreadable)
+    _grants(monkeypatch, {"team": 2})
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    gate = CachedGate(_platform_admin(), "o")
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(gate.admits_without_platform_reach("team", Role.WRITER))
+    # The first subject check is the real token's, before the role is lowered.
+    assert Role.PLATFORM_ADMIN in checked[0].roles
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(home.default_and_readable(_platform_admin(), "o"))
+
+
+def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry the gate raises while a platform admin's search home is asked keeps the
+    `all_mine` search on the default filled in, as any failure of the move does."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from server.auth import fanout
+    from server.auth.authz import CachedGate
+    from server.core.errors import OverloadedError
+    from server.transport import mcp_call
+
+    async def _fanout(org: str, *_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(namespaces=["alice", "team"])
+
+    async def _shed(self: Any, namespace: str, required_role: Role) -> bool:
+        raise OverloadedError("the collection tree read was shed")
+
+    monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
+    monkeypatch.setattr(CachedGate, "admits_without_platform_reach", _shed)
+    token = dataclasses.replace(
+        _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
+    )
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.search_home(token, "o", ["alice", "team"], "team"))
+    arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
+    asyncio.run(mcp_call._address_home(arguments, token))
+    assert arguments["namespace"] == "team"
+
+
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
 def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role

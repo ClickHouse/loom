@@ -271,6 +271,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "hosts and reviewers list and cancel corrections through the API, the SDKs and "
             "the CLI; no dashboard page calls it until the Review queue shows corrections"
         ),
+        "run.revision_runs": (
+            "read through the API, the command line and the SDKs; no dashboard page calls "
+            "it until the Served revisions section"
+        ),
+        "knowledge.schema_checks.set": (
+            "an admin attaches a check through the API or the CLI; the dashboard has no "
+            "attach dialog yet"
+        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

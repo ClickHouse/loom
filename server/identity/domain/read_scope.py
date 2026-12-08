@@ -305,6 +305,9 @@ SCOPED_OPS = frozenset(
         "memory.stack",
         "memory.statuses",
         "memory.timeline",
+        # The oldest version and the change counts carry the scope: a caller scoped to
+        # its own user reads where its own rows start.
+        "namespace.history_coverage",
         # Memory and run counts carry the scope; documents and members are counted as
         # `knowledge.*` and `grants.list` read them. Records (one per key, whoever wrote it)
         # and webhooks (`webhook.list` is refused) are not read under a narrowed scope.
@@ -513,13 +516,14 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
 # gap lists other people's questions, a knowledge report holds other people's words, a
-# correction names reports and other users' rows, and a regression suite is the
-# namespace's record, read by its administrators only.
+# correction names reports and other users' rows, and a regression suite and a schema
+# check are the namespace's record, kept by its administrators only.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
     "knowledge.query_history.",
     "knowledge.reports.",
+    "knowledge.schema_checks.",
     "knowledge.suites.",
 )
 # Single ops refused the same way: a live source read and worker setup answer only a

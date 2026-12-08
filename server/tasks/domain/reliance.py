@@ -20,8 +20,9 @@ RelianceState = Literal["returned", "reported", "reported_and_served", "not_reco
 
 class Served(NamedTuple):
     """One item of the run's receipts, with the (content hash, version) pairs as stored:
-    an empty hash and a zero version are not recorded."""
+    an empty hash and a zero version are not recorded. `namespace` holds the item."""
 
+    namespace: str
     kind: str
     key: str
     seen: Sequence[tuple[str, int]]
@@ -46,6 +47,7 @@ class Revision(NamedTuple):
 
 
 class Reliance(NamedTuple):
+    namespace: str
     kind: str
     key: str
     state: RelianceState
@@ -83,28 +85,44 @@ def _names(report: Reported, revisions: Iterable[Revision]) -> bool:
     )
 
 
-def reliance(served: Iterable[Served], reported: Iterable[Reported]) -> list[Reliance]:
+def reliance(
+    served: Iterable[Served], reported: Iterable[Reported], run_namespace: str
+) -> list[Reliance]:
     """One item per reported key in the order reported, then the served items no report
-    names in the order given. A report is of memory keys, so it matches a memory item
-    only; a key reported twice counts as its first entry."""
+    names in the order given. A report is of memory keys of the run's own namespace, so
+    it matches a memory item of `run_namespace` only: another namespace's item with a
+    reported key is `returned`. A key reported twice counts as its first entry."""
     record = list(served)
-    memories = {item.key: item for item in record if item.kind == MEMORY}
+
+    def reportable(item: Served) -> bool:
+        return item.kind == MEMORY and item.namespace == run_namespace
+
+    memories = {item.key: item for item in record if reportable(item)}
     out: dict[str, Reliance] = {}
     for report in reported:
         if report.key in out:
             continue
         item = memories.get(report.key)
         if item is None:
-            out[report.key] = Reliance(MEMORY, report.key, "not_recorded", (), None)
+            out[report.key] = Reliance(run_namespace, MEMORY, report.key, "not_recorded", (), None)
             continue
         revisions = revisions_of(item.seen)
         state: RelianceState = "reported_and_served" if _names(report, revisions) else "reported"
-        out[report.key] = Reliance(MEMORY, item.key, state, revisions, item.last_served)
+        out[report.key] = Reliance(
+            run_namespace, MEMORY, item.key, state, revisions, item.last_served
+        )
     return [
         *out.values(),
         *(
-            Reliance(item.kind, item.key, "returned", revisions_of(item.seen), item.last_served)
+            Reliance(
+                item.namespace,
+                item.kind,
+                item.key,
+                "returned",
+                revisions_of(item.seen),
+                item.last_served,
+            )
             for item in record
-            if item.kind != MEMORY or item.key not in out
+            if not reportable(item) or item.key not in out
         ),
     ]

@@ -350,6 +350,35 @@ own again at each post.
 pass reads, the inbox, whether the namespace still owns it and the newest reminder with
 its week and status. `loom curator status` prints them.
 
+**In the dashboard.** The Review queue's **Stewardship** tab has a **Weekly reminder**
+line under the fallback steward: the stored inbox or **Off**, a selector of the task
+inboxes the namespace owns, **Save** and **Turn off**. A save is one
+`namespace.register` that carries the registry row read just before it with the one
+changed field, so it resets no other setting, and the row is read again after it: a
+save that a replica one release behind dropped is said on the line. Whoever may change
+the namespace's settings may save: a namespace admin, the owner of an auto-registered
+namespace, and on a restricted namespace the caller its gate admits. Every other role
+sees the stored inbox, and the controls name what changing it needs. The line says
+when reminders are not posted because the stored inbox is no longer one the namespace
+owns, which it reads from `inbox.list` unless that list is cut at 200 inboxes, and when
+the inbox has no webhook, so the reminder shows on the Tasks page and the bell only. A
+server that serves no `reminder_inbox` draws no line.
+
+The **Curator** tab's **Stewardship** card shows the section above: a figure for each
+state that holds an item and for the items nobody can act on, the inbox or that
+reminders are off or not posted, and the newest reminder with its week, its status and,
+while the namespace owns the inbox, a link to its task.
+
+On the Tasks page a reminder's panel shows the objective, the counts above zero under
+**When posted** with the time the task was posted, the accounts that should act with
+their number of items, and a link to the Stewardship tab. The counts are those of the
+moment the task was posted and are not refreshed. While it is blocked a reminder offers
+two moves: **Dismiss**, which is `task.wont_do` with the reason `dismissed` and asks
+for none, and **Cancel task**. A drag onto Closed dismisses it. The page offers no
+Unblock and no Reopen, which would move the task to To do where an agent's `task.pull`
+claims it, and no Edit brief or Reassign, which the server refuses. The bell and the
+attention tiles count a reminder as any task blocked on a person.
+
 **The kind.** A reminder is a task of kind `namespace_reminder` whose poster is
 `process:namespace_reminder`. Its brief lists the accounts that should act in
 `brief.accounts`, lower-cased.

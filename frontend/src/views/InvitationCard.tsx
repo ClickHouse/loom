@@ -11,9 +11,10 @@ import {
   keptInviteLink,
   takeInviteLink,
 } from "../lib/inviteLink";
-import { humanizeError } from "../lib/errorWords";
+import { asSentence, humanizeError } from "../lib/errorWords";
+import { sentenceCase } from "../lib/format";
 import { ApiError } from "../lib/errors";
-import { isCollectionName, isReferenceKind, NAMESPACE_NAME, repoRoleWord } from "../lib/namespace";
+import { isCollectionName, isReferenceKind, NAMESPACE_NAME, roleWord } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
@@ -94,7 +95,7 @@ export function InvitationCard() {
       const onScreen = shown.current?.secret === current.secret;
       drop(current.secret);
       setLink((s) => (s?.secret === current.secret ? null : s));
-      toast(`Joined ${out.namespace} as ${out.kind === "code" ? repoRoleWord(out.role) : out.role}`, "ok");
+      toast(`Joined ${out.namespace} as ${roleWord(out.kind, out.role)}`, "ok");
       invalidateShared("mine:");
       if (!onScreen) return;
       // A collection, repository or tracker opens where a notice links it; any other becomes the
@@ -109,11 +110,18 @@ export function InvitationCard() {
     } catch (e) {
       // Only the server's refusal of the link drops it: an ended session, a rate limit or a
       // replica that does not serve the op yet keeps it for a retry.
-      if (e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED")) {
+      const refusal =
+        e instanceof ApiError && (e.code === "RESOURCE_NOT_FOUND" || e.code === "VALIDATION_FAILED") ? e : null;
+      if (refusal) {
         drop(current.secret);
         setRefusedSecret(current.secret);
       }
-      setError({ secret: current.secret, text: humanizeError(e) });
+      // The server's words say why this link is refused; a generic "not found" lead-in before
+      // them would say it may have been deleted. The accept refusals start with a common word,
+      // never a name, so the sentence takes a capital.
+      const said = refusal?.serverMessage.trim();
+      const text = said ? sentenceCase(asSentence(said)) : humanizeError(e);
+      setError({ secret: current.secret, text });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.
       inFlight.current.delete(current.secret);

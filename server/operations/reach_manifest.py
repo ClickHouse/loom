@@ -548,6 +548,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.query": ("sdk_method",),
     "knowledge.query_history.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.query_history.list": (
@@ -585,6 +586,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.restore": (
         "sdk_method",
         "dashboard",
+    ),
+    "knowledge.schema_checks.set": (
+        "sdk_method",
+        "sdk_example",
     ),
     "knowledge.search": (
         "sdk_method",
@@ -1036,6 +1041,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.history_coverage": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.inventory": (
         "sdk_method",
         "dashboard",
@@ -1223,6 +1232,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),
+    "run.revision_runs": ("sdk_method",),
     "search.query": ("sdk_method",),
     "session.brief_delete": (
         "sdk_method",

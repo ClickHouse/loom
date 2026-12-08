@@ -18,12 +18,28 @@ the evidence and removes that attempt's candidate versions.
 Library, **Query history** opens the source list and connection form. A registration has
 a name, host, port, TLS choice, read-only account, database allowlist and optional cluster.
 Its password is sealed at rest and never returned. The connection reuses the tracker's
-host checks, pinned address and read-only grant review. The account needs `SELECT` on
-`system.query_log`, its `tables` and `columns` included, and a cluster also needs
-`REMOTE`: `knowledge.query_history.add` refuses a credential the source denies that read
-with 422 `VALIDATION_FAILED` and stores nothing. A source that refuses the login, cannot
-be reached or has no readable query log gets the same refusal, in fixed words that carry
-no host, account or driver text.
+host checks, pinned address and read-only grant review.
+
+A registration has one of two forms, chosen by `query_log` on
+`knowledge.query_history.add`:
+
+- **A drafting source** (`query_log` true, the default). The add needs
+  `knowledge_query_history_enabled`. The account needs `SELECT` on `system.query_log`,
+  its `tables` and `columns` included, and a cluster also needs `REMOTE`: the add
+  refuses a credential the source denies that read with 422 `VALIDATION_FAILED` and
+  stores nothing. A source that refuses the login, cannot be reached or has no readable
+  query log gets the same refusal, in fixed words that carry no host, account or driver
+  text.
+- **A source for schema checks only** (`query_log` false). The add needs neither the
+  deployment switch nor a grant on the query log, and refuses a cluster. The login, the
+  host checks and the read-only grant review are the same. The worker never selects the
+  registration, so its query log is never read and no draft comes from it. A
+  [schema check](schema-checks.md) can name either form.
+
+Both forms count toward `knowledge_query_history_max_sources`, and `.list` returns
+`query_log` on each source. A registration does not change form in place: remove it and
+add it again under the same name with the other value. An add under a registered name
+is refused in either form.
 Removing a registration stops subsequent turns without deleting an existing draft or
 definition. Disconnect remains available when the operator disables query history.
 
@@ -169,6 +185,10 @@ Apply the migration and upgrade every server and worker before enabling either d
 path. Keep both paths disabled while any serving build is older or unknown. An older
 build does not filter private candidates or erase registrations. Fleet checks alone do
 not protect a rollback: a request can pass its check before an older heartbeat appears.
+
+A registration for schema checks only waits for every live replica to hold the
+`query_log` column, since an older worker drafts from every live registration
+([rolling upgrades](rolling-upgrades.md), rule 136).
 
 Rollback requires a maintenance window before any older reader starts:
 
