@@ -317,7 +317,7 @@ def _summarize() -> dict[str, Any]:
     parsed: dict[str, Any] = {}
     files: dict[str, Any] = {}
     name_table: dict[str, list[tuple[str, str, str]]] = {}
-    scope_dialects: dict[str, str] = {}
+    symbol_dialects: dict[str, set[str]] = {}
     for rel in fixture_paths():
         # the corpus root stands for the repository root: `hosts/.github/…`
         # and `sql/dbt/models/…` keep the directory shape the lanes key on
@@ -382,7 +382,7 @@ def _summarize() -> dict[str, Any]:
             # The file-level dialect the island edges narrow by
             for fct in facets:
                 if fct.kind == "dialect" and fct.ordinal == 0:
-                    scope_dialects[module_scope(rel)] = fct.name
+                    symbol_dialects.update((s.id, {fct.name}) for s in pf.symbols)
         for s in pf.symbols:
             name_table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
         files[rel] = {
@@ -570,7 +570,9 @@ def _summarize() -> dict[str, Any]:
                 # kinds; the corpus pins the extraction with `calls`
                 es = [
                     *es,
-                    *island_edges(pf, statements, scopes, sql_gated, scope_dialects=scope_dialects),
+                    *island_edges(
+                        pf, statements, scopes, sql_gated, symbol_dialects=symbol_dialects
+                    ),
                 ]
         if pf.lang == "prisma":
             es = [*es, *prisma_edges(pf)]

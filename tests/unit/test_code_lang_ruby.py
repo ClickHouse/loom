@@ -15,7 +15,7 @@ from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import (
     _lane_site_edges,
     _py_island_edges,
-    _scope_dialects_for,
+    _symbol_dialects_for,
 )
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _resolve_lane_includes
@@ -1543,9 +1543,68 @@ end
 
     table = {"entries": [(rb.id, rb.qualified_name, "table"), ("ch", "db.ch::entries", "table")]}
     repo: Any = Repo()
-    dialects = asyncio.run(_scope_dialects_for(repo, "o", "n", table))
+    dialects = asyncio.run(_symbol_dialects_for(repo, "o", "n", table))
     assert narrow_by_dialect(table, "postgres", dialects)["entries"] == [table["entries"][0]]
     assert narrow_by_dialect(table, "clickhouse", dialects)["entries"] == [table["entries"][1]]
+
+
+def test_tables_one_ruby_file_creates_for_two_databases_keep_their_own_dialects() -> None:
+    src = b"""class Setup
+  def up
+    pg.exec("CREATE TABLE pg_items (id BIGSERIAL PRIMARY KEY, body JSONB)")
+    ch.execute("CREATE TABLE ch_items (id UInt64) ENGINE = MergeTree ORDER BY id")
+    pg.exec("CREATE TABLE items (id BIGSERIAL PRIMARY KEY)")
+    ch.execute("CREATE TABLE items (id UInt64) ENGINE = MergeTree ORDER BY id")
+  end
+end
+"""
+    pf, err = parse_for_ingest("db/setup.rb", src)
+    assert err == "" and pf is not None
+    facets = _chunks_for(pf, pf.path, src, 6000)[2]
+    rows = {
+        "db/setup.rb": [
+            {"facet_kind": f.kind, "ordinal": f.ordinal, "name": f.name} for f in facets
+        ],
+        "db/ch.sql": [{"facet_kind": "dialect", "ordinal": 0, "name": "clickhouse"}],
+        "db/pg.sql": [{"facet_kind": "dialect", "ordinal": 0, "name": "postgres"}],
+    }
+    rb = {s.name: s for s in pf.symbols if s.kind == "table"}
+
+    class Repo:
+        async def symbol_paths_for_ids(self, org: str, ns: str, ids: list[str]) -> Any:
+            return {
+                **{s.id: "db/setup.rb" for s in rb.values()},
+                "ch": "db/ch.sql",
+                "pg": "db/pg.sql",
+            }
+
+        async def live_facets_for_path(self, org: str, ns: str, path: str) -> Any:
+            return rows[path]
+
+    # both names have a second definition, and the Postgres one is visited first
+    table = {
+        "pg_items": [
+            (rb["pg_items"].id, rb["pg_items"].qualified_name, "table"),
+            ("ch", "db.ch::pg_items", "table"),
+        ],
+        "ch_items": [
+            (rb["ch_items"].id, rb["ch_items"].qualified_name, "table"),
+            ("pg", "db.pg::ch_items", "table"),
+        ],
+        "items": [
+            (rb["items"].id, rb["items"].qualified_name, "table"),
+            ("ch", "db.ch::items", "table"),
+        ],
+    }
+    repo: Any = Repo()
+    dialects = asyncio.run(_symbol_dialects_for(repo, "o", "n", table))
+    assert narrow_by_dialect(table, "postgres", dialects)["pg_items"] == [table["pg_items"][0]]
+    assert narrow_by_dialect(table, "clickhouse", dialects)["pg_items"] == [table["pg_items"][1]]
+    assert narrow_by_dialect(table, "clickhouse", dialects)["ch_items"] == [table["ch_items"][0]]
+    assert narrow_by_dialect(table, "postgres", dialects)["ch_items"] == [table["ch_items"][1]]
+    # one name the file creates in both databases speaks both, so ClickHouse stays ambiguous
+    assert narrow_by_dialect(table, "postgres", dialects)["items"] == [table["items"][0]]
+    assert narrow_by_dialect(table, "clickhouse", dialects)["items"] == table["items"]
 
 
 @pytest.mark.parametrize(

@@ -924,51 +924,52 @@ async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     names = reference_names(statements)
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
     gated = gate_name_table(table, SQL_LANG)
-    scope_dialects = await _scope_dialects_for(repo, org, ns, gated)
+    symbol_dialects = await _symbol_dialects_for(repo, org, ns, gated)
     return island_edges(
         pf,
         statements,
         scopes,
         gated,
         rw_kinds=True,
-        scope_dialects=scope_dialects,
+        symbol_dialects=symbol_dialects,
     )
 
 
-async def _scope_dialects_for(
+async def _symbol_dialects_for(
     repo: CodeRepo,
     org: str,
     ns: str,
     table: dict[str, list[tuple[str, str, str]]],
-) -> dict[str, str]:
-    """{candidate's scope: its dialect} for every name the table holds MORE than one
-    definition of, as `narrow_by_dialect` reads it: the file's `dialect` facet, else that of
-    the statement that creates the name (the SQL a code file runs has no file-level one). One
-    id → path read, then one facet read per path; a file whose tables are all unambiguous
-    pays nothing."""
+) -> dict[str, set[str]]:
+    """{candidate's symbol id: its dialects} for every name the table holds MORE than one
+    definition of, as `narrow_by_dialect` reads it: the file's `dialect` facet, else those
+    of the statements that create the name (the SQL a code file runs has no file-level one,
+    and may create one name in two databases). One id → path read, then one facet read per
+    path; a file whose tables are all unambiguous pays nothing."""
     from server.code.domain.extract.lang_sql_objects import FACET_CREATES
 
     ambiguous = [(n, c) for n, cands in table.items() if len(cands) > 1 for c in cands][:200]
     if not ambiguous:
         return {}
     paths = await repo.symbol_paths_for_ids(org, ns, [c[0] for _n, c in ambiguous])
-    by_path: dict[str, dict[str, str]] = {}  # {created name, '' for the file: dialect}
+    by_path: dict[str, dict[str, set[str]]] = {}  # {created name, '' for the file: dialects}
     for path in sorted(set(paths.values())):
         rows = await repo.live_facets_for_path(org, ns, path)
         dialects: dict[int, str] = {}
         for f in rows:
             if str(f["facet_kind"]) == "dialect":
                 dialects.setdefault(int(f["ordinal"]), str(f["name"]))
-        known = by_path[path] = {"": dialects.get(0, "")}
+        known = by_path[path] = {"": {dialects[0]} if dialects.get(0) else set()}
         for f in rows:
-            if str(f["facet_kind"]) == FACET_CREATES:
-                known.setdefault(str(f["name"]), dialects.get(int(f["ordinal"]), ""))
-    out: dict[str, str] = {}
-    for name, (sid, qn, _kind) in ambiguous:
+            dialect = dialects.get(int(f["ordinal"]), "")
+            if str(f["facet_kind"]) == FACET_CREATES and dialect:
+                known.setdefault(str(f["name"]), set()).add(dialect)
+    out: dict[str, set[str]] = {}
+    for name, (sid, _qn, _kind) in ambiguous:
         known = by_path.get(paths.get(sid, ""), {})
-        dialect = known.get("") or known.get(name, "")
-        if dialect:
-            out.setdefault(qn.split("::", 1)[0], dialect)
+        found = known.get("") or known.get(name)
+        if found:
+            out[sid] = found
     return out
 
 
