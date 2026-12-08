@@ -190,24 +190,23 @@ the call and writes nothing. Writers that store a memory without its vector
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
 call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore
 batch its request did not publish is queued by the delivery worker when it publishes the
-batch, and `namespace.rollback` writes only its tombstones' stubs: the delivery worker
-builds a reinstated live row's document once the commit's lease ends. The orphan scan of
-`embedding_worker` queues a memory whose key holds no live embedding row, such as a
-write that stopped before its stub, once the memory is older than
-`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
-insert and its embedding insert, and a stub over that writer's vector would be filled
-without the write's conflict mark. Among the memories created in the last
-`embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
-embedding rows, none of them the memory's text under the served model (a copy over a key
-that held a vector, whose stub write failed): the statement compares the head's content
-hash with the hash on the served row. The scan queues a stub and retires nothing, and a
-`high` row, a type that is never embedded and an empty value get none. Its slower pass
-over every memory joins on the key alone, so a vector of other text under a memory
-created before that window stays until the key is written again or `memory.reindex` runs
-with `force`. So does every such vector when no pass reads the window
-(`embedding_worker_orphan_full_scan_seconds` or `embedding_worker_orphan_recent_seconds`
-at 0) or the window is at or below the grace. Observation rows are `episodic` and are
-never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
+batch. The orphan scan of `embedding_worker`
+queues a memory whose key holds no live embedding row, such as a write that stopped
+before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
+a younger one may be a write between its memory insert and its embedding insert, and a
+stub over that writer's vector would be filled without the write's conflict mark.
+Among the memories created in the last `embedding_worker_orphan_recent_seconds` the scan
+also queues one whose key holds live embedding rows, none of them the memory's text
+under the served model (a copy over a key that held a vector, whose stub write failed):
+the statement compares the head's content hash with the hash on the served row. The scan
+queues a stub and retires nothing, and a `high` row, a type that is never embedded and
+an empty value get none. Its slower pass over every memory joins on the key alone, so a
+vector of other text under a memory created before that window stays until the key is
+written again or `memory.reindex` runs with `force`. So does every such vector when no
+pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
+`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
+Observation rows are `episodic` and
+are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. The fill stores and embeds the texts `memory.set` builds
 from the type, value and key of the stub's head, which the pass reads in one keyed
 statement for its batch: the clipped excerpt, its vector (a procedure's situation, not
@@ -217,8 +216,9 @@ stub whose head a lagging read misses or returns at other content; the insert ad
 such a fill only while the head holds the stub's content. A filled row that holds other
 text keeps it until its key is written again or `memory.reindex` runs with `force`; one
 with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
-failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. Every vector leg filters `embedding_dim > 0`.
+failing accrues `embed_attempts` and is
+marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
+`embedding_dim > 0`.
 
 ## The conflict resolver
 
@@ -1575,7 +1575,7 @@ Table-level retention and tiering are operator TTLs, off by default
 | `memory.redact`        | The row of org-wide `(memory_id, version)` (`loom.memory_revisions` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
 | `namespace.snapshot`   | Live `memory` rows, type configs, curated rows                                                                                                                                        | A portable payload with `version`, `content_sha256` and the attestation columns, plus a `loom.namespace_snapshots` audit row.                                                                                                                                                                                                               |
 | `namespace.restore`    | A snapshot payload                                                                                                                                                                    | Rows into a target namespace (created if missing; the caller becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                                                      |
-| `namespace.rollback`   | `memory` heads and `memory_versions` at `as_of`                                                                                                                                       | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; a live key's embedding stub for the worker and a tombstone's stub, which retires its vectors (under the Postgres authority, only the tombstone's). Dry run by default.                                                                                   |
+| `namespace.rollback`   | `memory` heads and `memory_versions` at `as_of`                                                                                                                                       | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
 | `loom instance import` | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                              | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
 
 Restores, rollback reinstatements and consolidated summaries run the current target

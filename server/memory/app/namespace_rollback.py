@@ -1,7 +1,6 @@
 """The memory side of namespace.rollback: the version-history reads the plan is made from,
 and the writes that apply it (reinstated heads re-emitted through the version-row builder,
-removed keys tombstoned, and a stub embedding row per touched key that is embedded: under
-Postgres only a tombstone's, the delivery worker building a live row's document)."""
+removed keys tombstoned, one stub embedding row per touched key for the embedding worker)."""
 
 from __future__ import annotations
 
@@ -74,12 +73,11 @@ async def apply_rollback(
     applied: Applied,
 ) -> None:
     """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
-    heads read just before it (`_write`), with a stub embedding row per touched key: a live
-    key's for the embedding worker to fill, a tombstone's to retire the key's vectors, and
-    under Postgres the tombstones' alone (`_write`). A row that is not embedded ('high', or
-    a non-searchable type) gets no stub: its excerpt would carry the value into search.
-    Counts in `applied` what landed, batch by batch: a key erased since the plan is not
-    reinstated, and one deleted since is not removed again."""
+    heads read just before it (`_write`), with a stub embedding row per touched key for the
+    worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
+    stub: its excerpt would carry the value into search. Counts in `applied` what landed,
+    batch by batch: a key erased since the plan is not reinstated, and one deleted since
+    is not removed again."""
     from server.embedding import get_embedder
     from server.memory.app import blacklist_guard
     from server.memory.domain.excerpt import build_excerpt
@@ -171,15 +169,11 @@ async def apply_rollback(
             )
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
-            # Under Postgres a live stub would land before the publish, and the embedding
-            # worker would judge it by ClickHouse's old head: the delivery worker builds it.
             stub = (
-                _stub(h, version=new_version, tombstoned_at=h.tombstoned_at)
-                if embedded and (h.tombstoned_at is not None or not pg.enabled())
-                else None
+                _stub(h, version=new_version, tombstoned_at=h.tombstoned_at) if embedded else None
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
-            batch.append(_Planned(row, head, _reinstate_event(h, head), embedded, stub, source))
+            batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
         await _write(batch, ch=ch, landed=applied.add_reinstated, policy=policy)
 
     # --- remove: keys born after as_of are tombstoned ----------------------
@@ -199,7 +193,7 @@ async def apply_rollback(
             )
             embedded = is_embedded(head.memory_type, head.sensitivity)
             stub = _stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
-            batch.append(_Planned(row, head, "memory.tombstoned", embedded, stub))
+            batch.append(_Planned(row, head, "memory.tombstoned", stub))
         await _write(batch, ch=ch, landed=applied.add_removed)
 
     log.info(
@@ -227,14 +221,12 @@ class Applied:
 
 @dataclass(frozen=True, slots=True)
 class _Planned:
-    """One key's rollback write: the row, the head it is written over, its webhook event,
-    whether it is embedded (not when held redacted), and the search stub `_write` inserts:
-    None for a row that is not embedded, and under Postgres for a live one."""
+    """One key's rollback write: the row, the head it is written over, its webhook event
+    and its search stub (None for a row that is not embedded, or is held redacted)."""
 
     row: dict[str, Any]
     head: store.MemoryRow
     event: EventType
-    embedded: bool
     stub: dict[str, Any] | None
     # The revision reinstated, (memory_id, version), when it held its text as read: a
     # redaction of it since refuses the commit.
@@ -250,11 +242,19 @@ async def _write(
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
-    retires the vectors, `fenced_once_committed` fences the batch's 'high' rows, and the
-    delivery worker builds the documents the commit owes that no stub settled."""
+    retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
+    fences the batch's 'high' rows."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
-    unembedded = [p.row for p in batch if not p.embedded]
+    unembedded = [p.row for p in batch if p.stub is None]
+    stubs = [p.stub for p in batch if p.stub is not None]
+    documents: list[dict[str, Any]] = []
+    if pg.enabled():
+        # A live key's stub goes after its row, in the flush that settles the document the
+        # row owes: inserted before, the embedding worker would judge it by ClickHouse's
+        # old head. A tombstone's owes none, and goes in with the follow-ups.
+        documents = [s for s in stubs if s["tombstoned_at"] is None]
+        stubs = [s for s in stubs if s["tombstoned_at"] is not None]
     fence = [
         (store.identity_key(r), int(r["version"])) for r in unembedded if r["sensitivity"] == "high"
     ]
@@ -271,7 +271,6 @@ async def _write(
                 await store.retire_vectors_for_keys(retire, ch=ch)
             finally:  # at the same version, the later insert wins the tie
                 await fence_high(fence, ch=ch)
-        stubs = [p.stub for p in batch if p.stub is not None]
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
@@ -282,7 +281,9 @@ async def _write(
             ch=ch,
             then=_follow_ups,
             landed=_announce,
-            documented=[p.embedded and p.row["tombstoned_at"] is None for p in batch],
+            # A reinstated live row's document is owed until its stub lands.
+            documented=[p.stub is not None and p.row["tombstoned_at"] is None for p in batch],
+            documents=documents,
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,

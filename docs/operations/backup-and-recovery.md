@@ -222,8 +222,7 @@ mirror of every insert into `loom.memory` (merges drop superseded versions from
 
 - refuses an `as_of` older than the namespace's history or in the future;
 - skips hard-deleted keys (`skipped_no_head`);
-- leaves the embedding worker to re-embed the reinstated heads, or under the Postgres
-  authority the delivery worker once the commit's lease ends.
+- leaves the embedding worker to re-embed the reinstated heads.
 
 ```bash
 AS_OF=$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)   # GNU date; the instant before the bad writes

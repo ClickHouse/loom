@@ -329,8 +329,7 @@ versions, so it can be undone the same way.
   applies it.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
   `truncated` says to call again.
-- The `embedding_worker` re-embeds reinstated heads; under the Postgres authority the
-  delivery worker embeds them once the commit's lease ends.
+- The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.

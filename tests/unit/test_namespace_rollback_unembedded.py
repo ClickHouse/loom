@@ -504,35 +504,41 @@ async def test_under_postgres_a_head_moved_since_its_read_refuses_the_batch(
     assert announced == [] and calls["stubs"] == []
 
 
-async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery_worker(
+async def test_under_postgres_a_reinstated_rows_stub_goes_with_the_publish(
     calls: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The commit owes the search document of the embedded row it reinstates, and the
-    rollback inserts no stub for it: one inserted before the publish would be judged by
-    the embedding worker against ClickHouse's head, which still holds the old version.
-    The delivery worker builds the document once the commit's lease ends. A tombstone,
-    which no worker fills, is inserted: a reinstated delete's and a removed key's, which
-    retire the key's vectors."""
+    """The commit owes the search document of the embedded row it reinstates, and its
+    stub is sent with the publish, after the row in the flush that settles it: one
+    inserted before would be judged by the embedding worker against ClickHouse's head,
+    which still holds the old version, and one owed under the commit's lease would hold
+    search at its barrier. A tombstone owes no document and is inserted with the
+    follow-ups: a reinstated delete's and a removed key's, which retire the key's
+    vectors."""
     from server.memory.store import pg_memory, pg_publish
 
     owed: list[Any] = []
+    committed: list[Any] = []
+    published: list[Any] = []
     settled: list[Any] = []
+    held: list[Any] = []
 
     async def _commit(rows: list[Any], *, targets: Any, **_: Any) -> Any:
         owed.extend(targets)
+        committed.extend(rows)
         seqs = [("test", "personal", i) for i in range(len(rows))]
         return pg_memory.Committed(
             rows=rows, audits=[], seqs=seqs, targets=list(targets), deadline=time.monotonic() + 60
         )
 
-    async def _published(*_a: Any, **_k: Any) -> None:
-        return None
+    async def _published(committed: Any, *, documents: Any = (), **_: Any) -> None:
+        published.extend(documents)
 
     async def _complete(seqs: list[Any], done: int, **_: Any) -> None:
         settled.extend(seqs)
 
     async def _held(org: str, ns: str, ids: list[Any], **_: Any) -> set[Any]:
-        return {pg_publish.document_id(row) for row in calls["stubs"]} & set(ids)
+        held.extend(ids)
+        return set()
 
     deleted_at = _NOW - timedelta(days=2)
     calls["historical"].append(_row("deleted", 13, tombstoned_at=deleted_at))
@@ -554,9 +560,13 @@ async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     assert owed == [plain | pg_memory.SEARCH_DOC, plain, plain, plain]  # 'secret' is high
+    [document] = published
+    [row] = [r for r in committed if r["memory_key"] == "plain"]
+    assert (document["memory_key"], document["version"]) == ("plain", row["version"])
+    assert document["tombstoned_at"] is None
     tombstones = [(s["memory_key"], s["tombstoned_at"]) for s in calls["stubs"]]
     assert tombstones == [("deleted", deleted_at), ("born", _NOW)]
-    assert settled == []  # 'plain' is owed to the delivery worker
+    assert settled == [] and held == []  # the flush settles it, not a read before
 
 
 async def test_a_batch_whose_stub_fails_is_still_announced(
