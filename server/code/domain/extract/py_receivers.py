@@ -536,16 +536,37 @@ class PyReceiverTyper:
         # definition's annotation (`conf: AirflowConfigParser = …`) is its type
         return self._returns.get(NAME_PREFIX + key, "")
 
-    def typed_anywhere(self, receiver: str) -> bool:
-        """Whether some scope types `receiver`: a binding, or a parameter's annotation
-        that the body rebinds (`ctx = ctx.copy()`)."""
+    def typed_anywhere(self, receiver: str, seen: frozenset[str] = frozenset()) -> bool:
+        """Whether some scope types `receiver`, or binds it to a call whose return is
+        still to be read (a later round types it). A call on the receiver itself
+        (`options = options.copy()`), or a library-named call on a receiver no scope
+        types, does not count. A parameter's annotation that the body rebinds
+        (`ctx = ctx.copy()`) counts."""
+        from server.code.domain.extract.py_library_methods import PY_LIBRARY_METHODS
+
         key = receiver.strip()
-        if self._resolve(self._module.bindings.get(key) or ""):
-            return True
-        return any(
-            self._resolve(scope.bindings[key]) or self._resolve(scope.params.get(key, ""))
-            for scope in self._binders.get(key, [])
-        )
+        seen = seen | {key}
+
+        def typed(binding: str) -> bool:
+            if self._resolve(binding) or binding.startswith(_FIXTURE_PREFIX):
+                return True
+            if not binding.startswith(_CALL_PREFIX):
+                return False
+            inner, _, bare = binding[len(_CALL_PREFIX):].rpartition(".")
+            if not inner:
+                return True  # `get_conn()`: its return is read by name
+            if inner in seen:
+                return False
+            return bare not in PY_LIBRARY_METHODS or self.typed_anywhere(inner, seen)
+
+        scopes = self._binders.get(key, [])
+        if key in self._module.bindings or scopes:
+            return typed(self._module.bindings.get(key) or "") or any(
+                typed(scope.bindings[key]) or typed(scope.params.get(key, ""))
+                for scope in scopes
+            )
+        # A name the file imports: its definition's annotation, once read, types it.
+        return bool(self._returns.get(NAME_PREFIX + key))
 
     def _resolve(self, binding: str) -> str:
         if binding.startswith(_FIXTURE_PREFIX):

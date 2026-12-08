@@ -348,20 +348,24 @@ _CONTEXT = (
 )
 
 
-def test_a_dictionary_copy_does_not_take_an_unrelated_method_return_type():
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        (b"def mount(options):\n    options = options.copy()\n    return options.describe()\n", 3),
+        (
+            b"def mount(options):\n    cloned = options.copy()\n"
+            b"    again = cloned.copy()\n    return again.describe()\n",
+            4,
+        ),
+    ],
+    ids=["rebound", "copied-twice"],
+)
+def test_a_dictionary_copy_does_not_take_an_unrelated_method_return_type(body, line):
     # `options` is never typed, so `options.copy()` is a library call: the one
     # repository `copy` must not type its result.
-    calls, _ = _edges(
-        {
-            "lib/context.py": _CONTEXT,
-            "app/mount.py": (
-                b"def mount(options):\n    options = options.copy()\n    return options.describe()\n"
-            ),
-        },
-        "app/mount.py",
-    )
+    calls, _ = _edges({"lib/context.py": _CONTEXT, "app/mount.py": body}, "app/mount.py")
     # Only the untyped-receiver guess for `describe` remains, never a typed binding.
-    assert calls == {(3, "lib.context::Context::describe", 0.6)}
+    assert calls == {(line, "lib.context::Context::describe", 0.6)}
 
 
 @pytest.mark.parametrize(
@@ -387,3 +391,29 @@ def test_a_typed_receiver_keeps_its_library_named_method_return(body, lines):
     copy_line, describe_line = lines
     assert (copy_line, "lib.context::Context::copy", 0.9) in calls
     assert (describe_line, "lib.context::Context::describe", 0.9) in calls
+
+
+def test_a_receiver_typed_by_another_files_return_keeps_a_library_named_chain():
+    # `conn` waits on `get_conn`'s return, read in the first round; `cursor` and
+    # `execute` are library-named, so each link must still count as typed.
+    calls, _ = _edges(
+        {
+            "lib/db.py": (
+                b"class Rows:\n    def first(self):\n        return 1\n"
+                b"class Cursor:\n    def execute(self, q) -> Rows:\n        return Rows()\n"
+                b"class Connection:\n    def cursor(self) -> Cursor:\n        return Cursor()\n"
+                b"def get_conn() -> Connection:\n    return Connection()\n"
+            ),
+            "app/run.py": (
+                b"from lib.db import get_conn\n"
+                b"def run(q):\n    conn = get_conn()\n    cur = conn.cursor()\n"
+                b"    rows = cur.execute(q)\n    return rows.first()\n"
+            ),
+        },
+        "app/run.py",
+    )
+    assert {
+        (4, "lib.db::Connection::cursor", 0.9),
+        (5, "lib.db::Cursor::execute", 0.9),
+        (6, "lib.db::Rows::first", 0.9),
+    } <= calls

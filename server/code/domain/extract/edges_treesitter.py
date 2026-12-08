@@ -3511,9 +3511,8 @@ def callee_targets(
         if typed is not None:
             out[callee] = typed[1]
             continue
-        if resolver.python and bare in PY_LIBRARY_METHODS and not (
-            resolver.typer.typed_anywhere(receiver)
-        ):
+        library = resolver.python and bare in PY_LIBRARY_METHODS
+        if library and not resolver.typer.typed_anywhere(receiver):
             # `options.copy()` on a receiver the file never types is a library call,
             # as call binding treats it: a repository namesake's return does not apply.
             continue
