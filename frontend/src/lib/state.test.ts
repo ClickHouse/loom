@@ -666,3 +666,19 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
   });
 });
+
+describe("losing the platform admin role", () => {
+  it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
+    const own = { namespace: "own", role: "admin", status: "active" } as never;
+    const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
+    const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
+    const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
+    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.getState().addReachedNamespace(reached);
+    // A grant arrived since: list_mine now names group-b, so its own row stands.
+    useStore.getState().setMyNamespaces([own, grant]);
+    useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
+    expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+});

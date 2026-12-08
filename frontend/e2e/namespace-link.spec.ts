@@ -6,7 +6,7 @@ import { installApi, NAMESPACE } from "./fixtures";
 // and the saved pick stays; one it cannot read opens a page that says so, axe-clean, with
 // the picker in the header; Continue opens the page on the namespace the picker shows.
 // The denied account holds no platform admin role (`viewer`). That role's links read
-// namespace.get first: the last test, and App.boot.test.tsx.
+// namespace.get first: the platform admin test below, and App.boot.test.tsx.
 
 const JOINED = {
   namespace: "group-a-shared",

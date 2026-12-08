@@ -39,6 +39,7 @@ describe("opening a tracker source", () => {
     vi.mocked(setSavedNamespace).mockClear();
     vi.mocked(forgetSavedNamespace).mockClear();
     vi.mocked(postDefaultNamespace).mockClear();
+    vi.mocked(listMine).mockClear();
     localStorage.clear();
     useStore.setState({ linkOpened: null, whoami: null, myNamespaces: null });
     history.replaceState(null, "", "/repositories?repo=loom");

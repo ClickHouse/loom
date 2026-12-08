@@ -350,10 +350,10 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   namespace of the list it may write (anything else, such as a repository, a collection or
   a namespace it only reads, is a 422 naming it), else the first such namespace in the
   list's order, else nowhere by default: a call names where it saves (with no write role
-  it only reads). So a token can search a shared namespace first
-  and save to another. Switching namespace on the dashboard never moves it. If the token
-  may no longer write there, a call lands in the first memory namespace of its list it may
-  write (never a collection), then, to read, in the recorded one or the first namespace of
+  it only reads). So a token can search a shared namespace first and save to another.
+  Switching namespace on the dashboard never moves it. If the token may no longer write
+  there, a call lands in the first memory namespace of its list it may write (never a
+  collection), then, to read, in the recorded one or the first namespace of
   its list it may read, a collection only while it cannot write there; never in the
   person's dashboard pick. `saves_to` goes with a list only (`*` takes the namespace
   before it), and `loom token create --saves-to` sends whichever form the token takes. A
