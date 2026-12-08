@@ -19,7 +19,7 @@
 // the one a cached match of the code index names, where one is cached for the
 // checkout, then `upstream`, `origin` and the first remote: without the
 // setting, a session with a cached match and one without can read different
-// rows in one checkout (a fork whose parent is the indexed repository).
+// rows in one checkout.
 //
 // The test cost line, in a session that has the test report, where an earlier
 // session stored what a whole run of a slow test file costs in this

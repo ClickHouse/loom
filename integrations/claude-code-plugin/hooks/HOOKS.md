@@ -1131,25 +1131,25 @@ in.
   a cached match of the code index names, where one is cached for the
   checkout, then `upstream`, `origin` and the first remote, so without the
   setting a session with a cached match and one without can read different
-  rows in one checkout (a fork whose parent is the indexed repository). The
-  two reads are sent together, and each is waited for at most 2,500 ms, the
-  default bound of a prompt that asks for no pick, or `LOOM_HOOK_TIMEOUT_MS`
-  where that is lower: an answer that has not come by then, an error and a
-  miss print nothing. Before the first read is sent the script resolves the
-  checkout's scope in its own thread: where no script of the prompt has done
-  so in the process, that is git calls of 1,500 ms at most each (one
-  `git config` where the index's match is cached). Under Claude Code the
-  launcher prints the prompt's one answer when the pointers, the lines and
-  the recall have each answered or their wait is over: a prompt whose search
-  has answered waits for a row's read up to the read's 2,500 ms bound, and
-  the pointers are the same bytes with or without the lines. The row as it
-  was read, a miss too, is kept in the session's state with its hash, the
-  agent that wrote it, the key and scope the read named and the checkout it
-  was read in. The state keeps one row of each kind, the one read last: a
-  later bug report in that checkout asks nothing, one in another checkout
-  reads that repository's row in its place, and the session's end writes to
-  the key of the row kept. A read that failed, or had not answered within
-  its bound, keeps nothing and is asked again at the next bug report.
+  rows in one checkout. The two reads are sent together, and each is waited
+  for at most 2,500 ms, the default bound of a prompt that asks for no pick,
+  or `LOOM_HOOK_TIMEOUT_MS` where that is lower: an answer that has not come
+  by then, an error and a miss print nothing. Before the first read is sent
+  the script resolves the checkout's scope in its own thread: where no
+  script of the prompt has done so in the process, that is git calls of
+  1,500 ms at most each (one `git config` where the index's match is
+  cached). Under Claude Code the launcher prints the prompt's one answer
+  when the pointers, the lines and the recall have each answered or their
+  wait is over: a prompt whose search has answered waits for a row's read up
+  to the read's 2,500 ms bound, and the pointers are the same bytes with or
+  without the lines. The row as it was read, a miss too, is kept in the
+  session's state with its hash, the agent that wrote it, the key and scope
+  the read named and the checkout it was read in. The state keeps one row of
+  each kind, the one read last: a later bug report in that checkout asks
+  nothing, one in another checkout reads that repository's row in its place,
+  and the session's end writes to the key of the row kept. A read that
+  failed, or had not answered within its bound, keeps nothing and is asked
+  again at the next bug report.
   **The test cost line.** The first line, where an earlier session stored
   what a whole run of a slow test file costs in the repository
   (**loom-test-report**, below, **The cost of a run**):

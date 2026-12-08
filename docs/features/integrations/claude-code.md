@@ -1973,7 +1973,8 @@ What it does not do:
   parallel lowers a row that a serial run made, a row under 60 s prints nothing, and the
   next serial run raises it again;
 - a session none of whose prompts read the row stores nothing: one with no bug report, one
-  in a checkout with no remote, and every session with the prompt's context off;
+  in a checkout with no remote and no `LOOM_REPO_REMOTE`, and every session with the
+  prompt's context off;
 - a session stores only where it ends in the checkout of the row it read last: one that
   ends in a checkout whose row it read before a bug report in another checkout stores
   nothing;
@@ -2089,8 +2090,8 @@ runs the command, reads a result it cannot use, and runs it again with the flag.
 memory plane on and session memory not switched off, the plugin counts the flags that
 sessions add this way from their shell commands, with no model call, and a later session
 in the repository is told before its first run. It does so in a Claude Code session on a
-POSIX host, in any checkout with a remote, with or without code pointers: the session
-needs no test report and no code index.
+POSIX host, in any checkout with a remote (or with `LOOM_REPO_REMOTE` set), with or
+without code pointers: the session needs no test report and no code index.
 
 The reader refuses a shape it does not know. A missed convention costs nothing. A wrong
 line is read by every later session.
@@ -2397,7 +2398,8 @@ What it does not do:
   is not seen: an alias, a shell function, an `eval`, a variable that expands to one. A
   run after such a change is noted in the command's folder;
 - a session none of whose prompts read the row stores nothing: one with no bug report, one
-  in a checkout with no remote, and every session with the prompt's context off;
+  in a checkout with no remote and no `LOOM_REPO_REMOTE`, and every session with the
+  prompt's context off;
 - a convention that no longer holds stays in the row while the row hands it, since the
   sessions that are handed it do not count. So does a pair that 30 sessions did not
   hand, until a new pair takes its place in a full row: while the row holds it, a

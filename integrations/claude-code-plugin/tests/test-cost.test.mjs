@@ -1977,21 +1977,28 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.equal(failing.sent("memory.get").length, 2);
   assert.equal(fs.existsSync(failed.row), false);
 
-  // The row's answer comes five seconds after it is asked for, inside a
-  // request bound of eight: the read is given up at its own bound, 2,500 ms,
+  // The row's answer comes ten seconds after it is asked for, inside a
+  // request bound of twenty: the read is given up at its own bound, 2,500 ms,
   // which a higher request bound does not raise, and the pointers are printed
   // without the line.
-  const slow = await loom(t, { get: row(), getStall: 5000 });
+  const slow = await loom(t, { get: row(), getStall: 10000 });
   const box = sandbox(t, slow);
+  const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
   const started = Date.now();
-  const r = await ask(box, { extra: { LOOM_HOOK_TIMEOUT_MS: "8000" } });
+  const r = await ask(box, { extra });
   const took = Date.now() - started;
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   assert.equal(context(r), BLOCK);
   assert.equal(slow.sent("memory.get").length, 1);
   // The prompt waited for the read as long as its bound, and not for the answer.
-  assert.ok(took >= 2500 && took < 5000, `the hook returned after ${took} ms`);
+  assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
   // Nothing is kept of a read that did not answer: the next bug report asks again.
+  assert.equal(fs.existsSync(box.row), false);
+  // The row hook started alone gives the read up at the same bound and prints nothing.
+  const from = Date.now();
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
+  const alone = Date.now() - from;
+  assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
   assert.equal(fs.existsSync(box.row), false);
   await settled(box);
 });
@@ -2029,6 +2036,14 @@ test("a bug report carries the cost line with the code pointers off, in memory m
   // A question is no bug report: nothing is printed, though the session keeps the row.
   const question = await ask(box, { prompt: "How are nested record prefixes combined?" });
   assert.deepEqual(question, QUIET);
+  // Nor is a question that names a definition, or a slash command, with the words of a
+  // failure in it.
+  for (const prompt of [
+    "Where is combine_prefixes defined? It raises an error",
+    "/review the crash in the record parser, it raises an error",
+  ]) {
+    assert.deepEqual(await ask(box, { prompt }), QUIET, prompt);
+  }
 });
 
 test("a session with the code pointers off, in memory mode or in a checkout no index holds stores the first row", {
