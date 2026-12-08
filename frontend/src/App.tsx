@@ -441,6 +441,15 @@ export default function App() {
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
         const effectiveOrg = w.org || "dev";
+        // The waiting list before this tab can act: the membership list's answer may predate a
+        // join, withdraw or leave made once the shell paints.
+        const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
+        let listedBefore: string[] | null = null;
+        try {
+          listedBefore = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+        } catch {
+          /* blocked or unreadable: the check below reads the list as it stands */
+        }
         // A deep link whose namespace the token's own claims already settle paints its
         // shell and starts its reads now, before the membership list answers; the answer
         // below replaces the namespace only when it differs (a joined namespace the
@@ -529,13 +538,20 @@ export default function App() {
         // person stands. Without that list nothing is decided, and the list is kept.
         if (membershipRead) {
           try {
-            const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
             const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
-            const nowPending = new Set(
-              mine
-                .filter((m) => m.pending_role || m.status === "pending")
-                .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
+            // A namespace whose entries changed while the membership list was read keeps this
+            // list's: the list's answer may predate the change.
+            const before = listedBefore ?? priorPending;
+            const nsOf = (key: string) => key.split("::")[0];
+            const changed = new Set(
+              [...before, ...priorPending].filter((k) => before.includes(k) !== priorPending.includes(k)).map(nsOf),
             );
+            const nowPending = new Set([
+              ...mine
+                .filter((m) => (m.pending_role || m.status === "pending") && !changed.has(m.namespace))
+                .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
+              ...priorPending.filter((k) => changed.has(nsOf(k))),
+            ]);
             // Written before the granters are read: a join, withdraw or leave made meanwhile
             // edits this list, and a later write would undo it.
             localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));

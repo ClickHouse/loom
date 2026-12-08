@@ -317,7 +317,9 @@ describe("boot order", () => {
     expect(below.closest("[data-toast-kind]")).toHaveAttribute("data-toast-kind", "info");
     expect(screen.queryByText(/approved your admin request on docs/)).toBeNull();
     expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
-    await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe("[]");
+    // docs2's granter is the last one read.
+    await until(() => grantsRead(read, "docs2"));
     // A grant below the request whose granter is unread may be the requester's own row.
     expect(screen.queryByText(/ on (ops|gone|docs2|tok)\b/)).toBeNull();
     // A namespace with no row is not asked about, as grants.list would refuse the caller
@@ -368,6 +370,49 @@ describe("boot order", () => {
     expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
   });
 
+  it("keeps a request withdrawn or filed while it reads the membership list", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const mineGate = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami")
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "namespace.list_mine") return mineGate.promise;
+      if (path === "grants.list")
+        return json({
+          ...GENERIC,
+          rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+        });
+      if (path === "namespace.cancel_request")
+        return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
+      if (path === "namespace.join")
+        return json({ joined: false, namespace: "beta", role: "viewer", status: "pending", requested_role: "writer" });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    // The deep link paints before the membership list answers.
+    await until(() => useStore.getState().identity !== null);
+    await act(async () => {
+      await withdrawRequest(ORG, "ops");
+      await joinMembership(ORG, "beta", { role: "writer" });
+    });
+    // The answer was read before both: ops waits there, and beta has no row.
+    mineGate.resolve(
+      json({
+        ...GENERIC,
+        rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+      }),
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+  });
+
   it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
     bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
     expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
@@ -393,7 +438,7 @@ describe("boot order", () => {
     // alice's writer request on lab waits in another org; here ann granted her writer on a lab.
     localStorage.setItem(pendingKey("alice", "beta"), JSON.stringify(["lab::writer"]));
     const read = bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann" } }, []);
-    // The check writes this org's list once it is done; deciding a request reads its grants.
+    // The check writes this org's list before it reads any granter; deciding a request reads its grants.
     await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
     await settle();
     expect(grantsRead(read, "lab")).toBe(false);

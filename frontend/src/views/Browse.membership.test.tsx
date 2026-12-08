@@ -117,6 +117,18 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
     expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
   });
 
+  it("shows none of another org's standing when this org's membership read fails", async () => {
+    listMine.mockResolvedValueOnce([{ ...entry("active"), role: "admin" }]).mockRejectedValue(new Error("unavailable"));
+    render(<Browse />);
+    expect(await screen.findByRole("heading", { name: /Namespaces you manage/ })).toBeInTheDocument();
+    invalidateShared();
+    act(() => useStore.setState({ identity: { org: "beta", namespace: "team", agent: "loom-ui" } }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
+    expect(screen.queryByRole("heading", { name: /Namespaces you manage/ })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "Join" })).toBeInTheDocument();
+  });
+
   it("drops a join's read that answers after the org changed", async () => {
     let answer: (rows: MyNamespaceEntry[]) => void = () => {};
     listMine
