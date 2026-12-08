@@ -43,9 +43,9 @@ class MemoryProposalsInput(BaseModel):
     # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
     # Which end of the queue is listed first, by when each proposal was first written, to
-    # the second, then by its last write, then by id: `newest` (the default) or `oldest`,
-    # the proposals that waited longest. Past the scan cap the listing reads that end only.
-    # `count_only` counts the same rows either way.
+    # the second, then by its last write, then by id, ascending in both orders: `newest`
+    # (the default) or `oldest`, the proposals that waited longest. Past the scan cap the
+    # listing reads that end only. `count_only` counts the same rows either way.
     order: Literal["newest", "oldest"] = "newest"
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;

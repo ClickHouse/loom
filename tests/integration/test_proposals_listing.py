@@ -24,8 +24,9 @@ _TEXTS = {
 async def test_each_page_carries_the_previews_of_its_own_rows(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a page's preview is another row's, is missing, or is cut elsewhere than
-    the first 400 bytes of the stored value."""
+    """Fails when a page of one or two holds other rows than the newest, or when a page's
+    preview is another row's, is missing, or is cut elsewhere than the first 400 bytes of
+    the stored value."""
     who = minted_identity(mint_test_token, "proposals-listing")
     scope = {"org": who["org"], "namespace": who["namespace"]}
     headers = {"Authorization": f"Bearer {who['token']}"}
