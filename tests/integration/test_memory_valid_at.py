@@ -74,8 +74,8 @@ async def test_get_as_of_null_valid_at_falls_through_to_created_at(agent) -> Non
 
 @pytest.mark.asyncio
 async def test_list_as_of_excludes_future_rows(agent, ch_client) -> None:
-    """memory.list(as_of=X) returns only rows whose
-    coalesce(valid_at, created_at) <= X."""
+    """memory.list(as_of=X) lists the keys whose content held on X: a key whose stated
+    `valid_at` is later is not listed."""
     await agent.memory.set(
         "fact_old",
         "true in 2020",
