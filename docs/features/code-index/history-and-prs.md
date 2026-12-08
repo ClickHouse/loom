@@ -364,9 +364,9 @@ only at a new head or payload version. A read of that brief, or of a brief of an
 version, builds it again, a merged PR's from its own merge commit and an open PR's at the
 same head, and stores the new brief in its place (`source` names the build); a read after
 that serves it as stored. The old brief is served instead, its verdict `gaps`, or
-`unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of the current
-version, and `degraded` names `code.review_brief: stale_brief_served` with the reason. That
-happens when:
+`unsettled` with the cause that left it out of date (`brief:v<n>`, `symbols:drifted:<n>`,
+`history:not_read:<n>`), and `degraded` names `code.review_brief: stale_brief_served` with
+the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
