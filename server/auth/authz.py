@@ -124,6 +124,11 @@ class ActedForRefused(PermissionError):
     `sa:` subject naming no active bot): a refusal of the subject, not of the caller's
     access to an index, so a transport adds no index reason to it."""
 
+    @property
+    def message(self) -> str:
+        """The refusal as the caller reads it: Loom's words, as a Loom error's are."""
+        return str(self)
+
 
 async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None) -> None:
     from server.auth import login, scim
@@ -851,6 +856,8 @@ async def _check_restricted(
     message = f"principal {auth.subject!r} cannot access {org}/{namespace}"
     refusal = PermissionError(message)
     noted = PermissionError(with_unwielded_note(message, auth))
+    # So a handler refusing in its own words can say it too.
+    setattr(noted, "unwielded", True)  # noqa: B010 — PermissionError declares no field
     if not settings.restricted_serve:
         raise refusal
     try:

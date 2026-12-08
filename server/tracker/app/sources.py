@@ -843,13 +843,11 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         return src  # auth off: dev mode
     subject, _ = current_caller()
     # Names no namespace: the caller may not see them all.
-    refusal = AuthInsufficientError(
-        f"principal {subject!r} does not administer tracker source {name!r}"
-    )
+    refusal = f"principal {subject!r} does not administer tracker source {name!r}"
     if not src.namespaces:
         # A row whose namespaces did not parse names none, and nobody
         # administers none (`all([])` would admit it).
-        raise refusal
+        raise AuthInsufficientError(refusal)
     admitted: list[bool] = []
     failed: list[bool] = []
     for ns, spec in sorted(src.namespaces.items()):
@@ -860,7 +858,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         # The server's refusal only when the reads that failed decided it.
         if _decides(need, [a or f for a, f in zip(admitted, failed, strict=True)]):
             note_answered_unverified()
-        raise refusal
+        raise authz.scope_refusal(refusal)
     return src
 
 

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
-from server.auth.authz import ActedForRefused
+from server.auth.authz import ActedForRefused, may_act_in_org, with_unwielded_note
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -154,8 +154,6 @@ def _refusal_body(msg: str, ns: str, auth: AuthInfo | None, **extra: Any) -> dic
     it says itself when the token holds a `platform_admin` it does not wield
     (`authz.with_unwielded_note`): from the token alone, so the answer is the same whether
     or not the namespace exists."""
-    from server.auth.authz import with_unwielded_note
-
     if not is_reserved_name(ns):  # a mirror's or code store's name refuses every token
         msg = with_unwielded_note(msg, auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
@@ -199,7 +197,6 @@ async def _plane_namespace(
     acts in, where the name resolves; one the token may not act in, or none (the
     resolver reads an empty org as every org), resolves nothing, so every name is
     refused on the name as given."""
-    from server.auth.authz import may_act_in_org
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
     from server.transport import namespace_resolve as nr
@@ -448,7 +445,6 @@ async def _screen_tool_call(
     if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
         args.pop("namespace", None)
         req_ns = None
-    from server.auth.authz import may_act_in_org, with_unwielded_note
 
     # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):
@@ -493,8 +489,8 @@ async def _screen_tool_call(
         _ledger_refusal(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
-        body = {"error": str(e), "code": ROLE_REFUSAL_CODE}
-        refused = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+        body = {"error": e.message, "code": ROLE_REFUSAL_CODE}
+        refused = {"content": [{"type": "text", "text": e.message}], "isError": True}
         return _ok(req.get("id"), {**refused, "structuredContent": body})
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP

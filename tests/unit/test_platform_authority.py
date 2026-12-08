@@ -31,6 +31,7 @@ from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
+from server.insights.app import admin_routes
 from server.knowledge.app import sources
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import blacklist, procedure_evolve
@@ -38,6 +39,8 @@ from server.memory.app.search.request import _apply_top_k_ceiling
 from server.operations.base import Role, grant_rank
 from server.tasks.app import common as tasks_common
 from server.tasks.app import watch_routes
+from server.tracker.app import registry_sources
+from server.tracker.app import sources as tracker_sources
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -385,6 +388,8 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
     ),
     "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
+    "admin route in another org": lambda a: admin_routes.admit_org(a, OTHER, "list bots"),
+    "tracker source rotation": lambda a: tracker_sources._authority(HOME, "team-issues", "every"),
 }
 
 
@@ -409,6 +414,13 @@ async def test_a_refusal_off_the_gate_says_why_a_held_platform_admin_does_not_co
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
+    # No grant anywhere, read without failing: each refusal is the role's.
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    # One self-service tracker source, over a standard namespace.
+    team_issues = SimpleNamespace(namespaces={"tracker-team": {}})
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock())
+    monkeypatch.setattr(registry_sources, "find", lambda org, name: team_issues)
+    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
     for auth in HOLDS_ONLY.values():
         assert (await _refusal(auth, NOTED[site])).endswith(f". {authz.UNWIELDED_NOTE}")
     writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))

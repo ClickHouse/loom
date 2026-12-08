@@ -309,34 +309,38 @@ counts as `writer` and why (`authz.with_unwielded_note`). The refusal adds the n
 where it is made, and a token that wields the role or never held it gets none. The
 gate's refusals of another org, of a namespace the token's claim and grants do not cover
 (a claim capped at a grant below the op's role included) and of a role short of the op's
-add it whenever the token holds the role: wielding it passes them, but for a
-writer-or-above check on a repository, which platform reach does not cover. The
-restricted gate (`_check_restricted`) adds it only where wielding the role would pass:
-on the own-role factor when the direct grant reaches the role, and on a repository read,
-which a token wielding the role reads on its own authority; a restricted namespace the
-claim does not name refuses without it. A handler that takes a yes or no from
-`authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
-namespace screen, cannot tell why the gate refused, so they add the note from the token
-alone: it can appear where the role did not decide, and a precise note there would tell
-a restricted namespace from a missing one. Neither transport adds it to a refused
-subject (`ActedForRefused`) or to a mirror's or code store's name, which refuse every
-token alike, and the error envelope adds it to no 403: one the role does not decide (a
-restricted namespace made public, a poster an inbox denies) would name a remedy that
-does not exist, and `memory.apply` carries a row's refusal in its answer. The refusals
-that carry it: the gate's; a route's refusal of another org (`tenancy.refused_because`,
+add it whenever the token holds the role, though wielding it does not pass every one:
+platform reach covers no blank, `-` or `*` org, and at writer or above no repository and
+no namespace outside the token's `ns_write` claim. The gate's refusal of a
+namespace-scoped token (one with `ns_roles`) carries none: no scoped token wields the
+role, and the refusal names the token to mint. The restricted gate (`_check_restricted`)
+adds it only where wielding the role would pass: on a repository read, which a token
+wielding the role reads on its own authority whether or not the claim names the
+repository, and on the own-role factor when the direct grant reaches the role; any other
+restricted namespace the claim does not name refuses without it. A handler that takes a
+yes or no from `authz.row_in_scope` and refuses in its own words
+(`authz.scope_refusal`), and the MCP namespace screen, cannot tell why the gate refused,
+so they add the note from the token alone: it can appear where the role did not decide,
+and a precise note there would tell a restricted namespace from a missing one. Neither
+transport adds it to a refused subject (`ActedForRefused`) or to a mirror's or code
+store's name, which refuse every token alike, and the error envelope adds it to no 403:
+one the role does not decide (a restricted namespace made public, a poster an inbox
+denies) would name a remedy that does not exist, and `memory.apply` carries a row's
+refusal in its answer. The refusals that carry it: the gate's; a route's refusal of
+another org (`admin_routes.refuse_foreign_org`, `tenancy.refused_because`,
 `task.watch`); the MCP org check and the MCP refusals of a namespace, collection, code
 or tracker index the token may not read (`mcp_auth._not_accessible_result`,
 `access_refusal.refusal`); the update of an existing namespace
 (`registration.not_admin_error`) and, on the restricted gate's own-role factor only, of
-a restricted one; a shared document source, an inbox's owner or admin side, a task
-watch, a copy, a copy rule, a cross-promotion, a procedure fork, a coverage watch, a
-code fan-out, an owner report and a verification; the `/v1/admin` gate; the collection
-gate; the erasure refusals of a mirror, of a scope the token does not administer and of
-an export of a user or a namespace list without the org-wide view; a blacklist scope; an
-assigned source's removal; an instance transfer; the self-service repository rule and a
-git proxy identity. Every other refusal gives its own reason only. The
-`namespace.restricted_access` audit row of such a token records the counted roles beside
-the minted ones (`wielded_roles`).
+a restricted one; a shared document source, a tracker source's rotation or removal, an
+inbox's owner or admin side, a task watch, a copy, a copy rule, a cross-promotion, a
+procedure fork, a coverage watch, a code fan-out, an owner report and a verification;
+the `/v1/admin` gate; the collection gate; the erasure refusals of a mirror, of a scope
+the token does not administer and of an export of a user or a namespace list without the
+org-wide view; a blacklist scope; an assigned source's removal; an instance transfer;
+the self-service repository rule and a git proxy identity. Every other refusal gives its
+own reason only. The `namespace.restricted_access` audit row of such a token records the
+counted roles beside the minted ones (`wielded_roles`).
 
 A trusted caller holding the role acts for subjects of its own org only, unless its
 token is org-wide (`*`), and there holds `writer` on its claim plus the subject's grants.

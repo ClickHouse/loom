@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.auth.authz import with_unwielded_note
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
 from server.core.logging_config import log_value
@@ -92,7 +93,6 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
-    from server.auth.authz import with_unwielded_note
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
     info = await verify_bearer_header(request.headers.get("Authorization"))
@@ -1135,7 +1135,9 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"cannot {action} org {org!r} from org {info.org!r}",
+                "message": with_unwielded_note(
+                    f"cannot {action} org {org!r} from org {info.org!r}", info
+                ),
             },
         )
 

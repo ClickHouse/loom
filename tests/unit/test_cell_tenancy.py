@@ -2306,11 +2306,11 @@ def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_c
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 
 
-def test_the_mcp_pre_check_refuses_a_tracker_call_as_the_index_screen_does(
+def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call refused by the acted-for check gets the gate's role refusal, the
-    answer HTTP and the namespace screen give a refused subject: no index reason."""
+    """A tracker call refused by the acted-for check gets the role refusal's code, with no
+    index reason or namespace and nothing of the cell, ledgered as the caller's failure."""
     _scim_users(monkeypatch, [{"x": 1}])
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-acme", "numbers": [1]}
