@@ -127,6 +127,46 @@ INDEX_CACHE_SHARE: Final = 0.8
 # not a setting: the build's reads of the graph share it.
 VERIFY_READ_SECONDS: Final = 60
 
+# What a search reads through an index. Its candidate read asks for this many rows for
+# each row of the page, and at least the floor.
+CANDIDATES_PER_ROW: Final = 8
+CANDIDATE_FLOOR: Final = 60
+# Above this many candidates ClickHouse scans the partition and does not say so.
+CANDIDATE_CEILING: Final = 1000
+# The time limit of a search's candidate read.
+# not a setting: a search that passes it is answered by the scan.
+SEARCH_READ_SECONDS: Final = 1
+# How long a process ranks a namespace by brute force after a read of its index failed.
+# not a setting: it bounds the searches a broken index slows.
+INDEX_SKIP_SECONDS: Final = 30.0
+
+# Why a search ranked a namespace whose method is `hnsw` by brute force. The build is
+# not ready, or is of another reset, model or width.
+SKIP_BUILDING: Final = "building"
+# The index's parts hold too many rows outside a graph.
+SKIP_MERGING: Final = "merging"
+# The request narrows the chunks, asks for more rows than a candidate read returns, or
+# asks for brute force.
+SKIP_FILTERED: Final = "filtered"
+SKIP_PAGE_SIZE: Final = "page_size"
+SKIP_REQUESTED: Final = "requested"
+# No `ready` row vouches for the index: its stamp is stale or older than the beat of a
+# process below the migration, or the state or the fleet could not be read.
+SKIP_UNVERIFIED: Final = "unverified"
+# A read of the index failed, passed its time limit or returned a short page.
+SKIP_FAILED: Final = "failed"
+SKIP_REASONS: Final = (
+    SKIP_BUILDING,
+    SKIP_MERGING,
+    SKIP_FILTERED,
+    SKIP_PAGE_SIZE,
+    SKIP_REQUESTED,
+    SKIP_UNVERIFIED,
+    SKIP_FAILED,
+)
+# The reasons an answer names in `degraded`: the others are how the method works.
+NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
+
 INDEX_NOT_WRITTEN: Final = (
     "The namespace's vector index could not be written. Retry, or set the namespace's "
     "document vector search method to brute_force."
@@ -172,6 +212,38 @@ class IndexState(NamedTuple):
         """Whether the build row is of the newest reset, this model and this width."""
         d = self.detail
         return (d.get("reset"), d.get("model"), d.get("width")) == (self.reset, model, width)
+
+    def fresh(self, *, later_ms: int = 0) -> bool:
+        """Whether the build row is one a search still trusts, `later_ms` after the
+        state was read: it was written in the last ten minutes."""
+        return self.build_age_ms + later_ms <= STAMP_FRESH_SECONDS * 1000
+
+    def refusal(self, *, model: str, width: int, below_age_ms: int, later_ms: int = 0) -> str:
+        """Why a search of `model` at `width` may not read the index, `later_ms` after
+        the state was read; '' when it may. `below_age_ms` is the age, at that read, of
+        the newest beat of a process below the migration. A search reads an index whose
+        method is `hnsw` and whose `ready` row names the newest reset, the model and
+        the width, with no erasure's drop to come, and was written in the last ten
+        minutes and after that beat."""
+        if (
+            self.method != HNSW
+            or self.build != READY
+            or self.reset_pending
+            or not self.names(model=model, width=width)
+        ):
+            return SKIP_BUILDING
+        if not self.fresh(later_ms=later_ms) or self.build_age_ms >= below_age_ms:
+            return SKIP_UNVERIFIED
+        return ""
+
+    def rescored_rows(self) -> int:
+        """The rows a candidate read of the index fetches at full precision, as the
+        build last recorded them; the bound itself where the row holds no count, so a
+        search of it scans."""
+        estimate = self.detail.get("estimate")
+        if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate >= 0:
+            return estimate
+        return RESCORING_BOUND_ROWS
 
 
 def index_state(row: Mapping[str, Any]) -> IndexState:
@@ -233,6 +305,41 @@ def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> 
         key in exact or distance <= edge for key, distance in found.items() if key not in nearer
     )
     return len(nearer & found.keys()) + min(len(exact) - len(nearer), tied), len(exact)
+
+
+def candidate_count(limit: int) -> int:
+    """The candidates a search of `limit` rows asks the index for."""
+    return max(CANDIDATE_FLOOR, CANDIDATES_PER_ROW * limit)
+
+
+# A chunk's key across namespaces, as a search's keyed read takes it.
+ChunkKey = tuple[str, str, int, int]
+
+
+def nearest_unretired(
+    candidates: Iterable[Mapping[str, Any]], keep: int
+) -> tuple[dict[ChunkKey, float], bool]:
+    """Of a candidate read's rows, nearest first: the first `keep` keys whose version
+    is not flagged retired, each once with its distance, and whether more such keys
+    followed them."""
+    nearest: dict[ChunkKey, float] = {}
+    more = False
+    for row in candidates:
+        if row["retired"]:
+            continue
+        key = (
+            str(row["namespace"]),
+            str(row["source_uri"]),
+            int(row["chunk_idx"]),
+            int(row["doc_version"]),
+        )
+        if key in nearest:
+            continue
+        if len(nearest) == keep:
+            more = True
+            break
+        nearest[key] = float(row["distance"])
+    return nearest, more
 
 
 def recall(hits: int, wanted: int) -> float:

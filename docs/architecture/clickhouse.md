@@ -575,12 +575,13 @@ flush never fails a request; a crash loses the queue.
   [recommended settings](../operations/deployment.md#recommended-clickhouse-settings).
   Query vectors bind as `Array(Float32)`. A memory carries up to two vectors (value and
   key), so at 3072 dimensions up to 12 KiB of vectors.
-- **No search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
+- **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
   size, not corpus size. One table, `chunk_vectors`, declares such an index; writes and
-  the index build fill it for a namespace whose method is `hnsw`, the build reads it to
-  check it, and no search reads it.
+  the index build fill it for a namespace whose method is `hnsw`, and the vector leg of
+  an unfiltered document search reads it once the build has verified it
+  ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
 - **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
@@ -632,9 +633,11 @@ document vectors. A row is a chunk's key, its identity columns and a copy of its
 from `chunks`. A write inserts a chunk's row there when the namespace's document vector
 search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)),
 and the index build copies the chunks that were there before.
-No namespace has that method unless a row of `chunk_vector_state` says so, and no search
-reads the table: every document search reads `chunks`. The memory, code and conversation
-tables have no vector index, for the four measured reasons that follow the layout.
+No namespace has that method unless a row of `chunk_vector_state` says so. A document
+search reads the table only for the keys of its nearest chunks
+([a search through the index](#a-search-through-the-index)): every row a search returns
+is read from `chunks`. The memory, code and conversation tables have no vector index,
+for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -1032,6 +1035,109 @@ both inserted fails the uniqueness check.
 The constants are in `server/knowledge/domain/vector_index.py` and the build's module.
 The batch size, the rescoring bound and the recall floor are provisional until they are
 measured on a corpus of production size.
+
+### A search through the index
+
+The vector leg of a document search (`hybrid_search` in
+`server/knowledge/app/search.py`) reads a namespace's index under rules that keep the
+answer what the scan would give, or say that it is not. The index proposes keys with
+exact distances, `chunks` decides what is returned, and a search the index cannot
+answer in full is answered by the scan, with the reason in the answer. The lexical and
+exact-key legs, the access-mirror passes and the Postgres authority's filter after the
+statement read `chunks` as before.
+
+**Which index is read.** The state a search decides on is the org's state rows, each
+namespace's ages computed by ClickHouse's clock, and the age of the newest beat of a
+process below the state table's migration. A process reads them once per org and keeps
+them 30 s (`vector_index_state.verified_states`), and only for an org that has a
+namespace whose method is `hnsw`: any other search costs the state read a write already
+shares. The rule is one function, `IndexState.refusal`
+(`server/knowledge/domain/vector_index.py`): the method is `hnsw`; the `build` row says
+`ready` and names the newest reset, the request's model and the query vector's width,
+with no erasure's drop to come; and the row was written in the last ten minutes and
+after that beat. The ages grow with the time since the read, so a stamp that goes stale
+inside the cache period stops being trusted then. A state or a fleet that cannot be
+read is no index.
+
+**Which request reads one.** A request with a filter does not: `tags`,
+`since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
+`formats`, `block_types` and the read of shared documents only. ClickHouse applies such
+a filter to the rows the graph returned, which gives a short page of the wrong rows,
+and a source prefix is a sort-key range, for which it scans the surviving ranges and
+does not open the graph. The set is closed by construction: a request is filtered when
+`search._filters` returns any predicate, and the keyed read below applies the leg's
+whole `WHERE`, so a filter added later is scanned until this read is taught it. A
+request that sends `brute_force` scans. So does one whose candidate count,
+`max(60, 8 × LIMIT)` for the vector statement's `LIMIT`, passes 1,000: above it
+ClickHouse scans the partition and does not say so. And so does one whose indexes'
+rescoring estimates, as the build last recorded them, sum to the rescoring bound or
+more.
+
+**The read** is two statements for the request's indexed namespaces, beside the scan
+of its other namespaces:
+
+1. The candidate statement, with `LIMIT` the candidate count,
+   `hnsw_candidate_list_size_for_search = max(256, count)` and a one-second limit in
+   ClickHouse and in the server.
+2. In the server: the rows flagged retired and a key's second row are dropped, and the
+   nearest `LIMIT + 10` keys are kept. ClickHouse returns the candidates nearest
+   first, so this is one pass over at most 1,000 short rows. The statement cannot do
+   it: the page's completeness below needs the count of rows the graph returned, and a
+   filter or a `LIMIT BY` beside the graph read is the shape ClickHouse scans for.
+3. The keyed read of `chunks` (`source_candidates.chunks_at`, 64 keys a statement):
+   the hit columns under the leg's own scope, which is the org, these namespaces, the
+   model, `embedding_dim > 0` and the live-chunk predicate, at exactly those keys.
+4. Each row takes its distance from step 1; the rows are ordered by distance, then by
+   key, and cut to `LIMIT`.
+
+The page is whole when it holds `LIMIT` rows, or when the candidate statement returned
+fewer rows than it was asked for and every unflagged key was read. When `LIMIT` live
+rows are among the nearest candidates, every live chunk nearer than the last of them
+is among those candidates too, so an index row whose chunk was retired or deleted
+costs a spare key or a fallback and never a silent miss. Otherwise, and when either
+statement fails or passes its limit, the scan runs for those namespaces and the process
+leaves their indexes alone for 30 s. The two lists merge by distance: both tables
+store a chunk's vector as `Array(BFloat16)`, so both statements compute the same
+cosine distance for a key.
+
+Tenant isolation does not rest on the index. The candidate statement is scoped by the
+token's org and the namespaces the gate admitted, both partition-key columns, and the
+keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
+wrong or stale index row can cost recall or a fallback; it cannot add a row.
+
+| The namespace's method is `hnsw` and                             | Ranked by   | `vector_index_skipped` | `degraded` |
+| ---------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width | brute force | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                 | brute force | `merging`              | no         |
+| the request is filtered                                          | brute force | `filtered`             | no         |
+| the vector statement's `LIMIT` is over 125                       | brute force | `page_size`            | no         |
+| the request sent `brute_force`                                   | brute force | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration      | brute force | `unverified`           | note       |
+| the state or the fleet cannot be read                            | brute force | `unverified`           | note       |
+| a statement failed or passed its limit, or the page is not whole | brute force | `failed`               | note       |
+| this process saw such a failure in the last 30 s                 | brute force | `failed`               | note       |
+| both statements returned a whole page                            | the index   | none                   | no         |
+
+`knowledge.search` answers `vector_methods` (`brute_force`, `hnsw` or both across a
+request's namespaces) and `vector_index_skipped`, from a record the leg keeps for the
+request (`vector_index_read.reporting`). The note is
+`knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
+provider: one namespace's index does not mark the deployment. Another caller of the
+leg gets the same read and keeps no record. A graph that is not loaded on the replica
+a search reaches can pass the one-second limit once: the search is answered by the
+scan, and the build's own read, under its 60 s limit, loads the graph. A process one
+release behind scans every namespace and names `brute_force` in `ignored_args`.
+
+| Bound                                  | Value          | Where                                   |
+| -------------------------------------- | -------------- | --------------------------------------- |
+| candidates for each row of the page    | 8, at least 60 | `CANDIDATES_PER_ROW`, `CANDIDATE_FLOOR` |
+| candidates above which a request scans | 1,000          | `CANDIDATE_CEILING`                     |
+| spare keys the keyed read takes        | 10             | `CANDIDATE_SPARE_KEYS`                  |
+| the candidate statement's time limit   | 1 s            | `SEARCH_READ_SECONDS`                   |
+| how long a failed index is left alone  | 30 s           | `INDEX_SKIP_SECONDS`                    |
+
+The candidates for each row and the spare keys are provisional, as the rescoring bound
+is.
 
 A `vector_similarity` index is one HNSW graph per part. It does not fit the reads of the
 memory, code and conversation tables, for four reasons. Unless a paragraph says otherwise, the figures come from ClickHouse 26.9

@@ -252,18 +252,13 @@ async def advance(state: IndexState, env: Pass) -> str:
         # Another model or width serves, or a process below the migration beat since:
         # it may have written chunks with no index row and erased without the drop.
         return await turn.begin()
-    if ready and _fresh(state):
+    if ready and state.fresh():
         return await _verify(turn)
     if ready:
         # Nobody vouched for the index for ten minutes: catch up before anything else.
         turn.detail["phase"] = vi.PHASE_CATCH_UP
         turn.restart_walk()
     return await _build(turn)
-
-
-def _fresh(state: IndexState) -> bool:
-    """Whether a `ready` row is one a search still trusts."""
-    return state.build_age_ms <= vi.STAMP_FRESH_SECONDS * 1000
 
 
 async def _walk(turn: _Turn, value: str, *, count: bool = False) -> bool | None:
@@ -567,7 +562,7 @@ async def run_once() -> dict[str, int]:
         # The indexes a search trusts first: a build's or a stale index's walk may use
         # the pass's budget, and a search stops trusting an index whose stamp is ten
         # minutes old.
-        for state in sorted(indexed, key=lambda s: not (s.build == vi.READY and _fresh(s))):
+        for state in sorted(indexed, key=lambda s: not (s.build == vi.READY and s.fresh())):
             try:
                 outcome[await advance(state, env)] += 1
             except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp

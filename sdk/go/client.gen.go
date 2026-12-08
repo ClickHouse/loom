@@ -3968,6 +3968,9 @@ type UserSummary = wire.UserSummary
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
 
+// VectorIndexSkip is a model used by Loom operations.
+type VectorIndexSkip = wire.VectorIndexSkip
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 

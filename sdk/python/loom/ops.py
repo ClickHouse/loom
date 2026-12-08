@@ -14416,6 +14416,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14450,6 +14451,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14459,6 +14461,8 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    vector_methods: NotRequired[list[str]]
+    vector_index_skipped: NotRequired[list["VectorIndexSkip"]]
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
 
@@ -14505,6 +14509,11 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class VectorIndexSkip(TypedDict, total=False):
+    namespace: Required[str]
+    reason: Required[str]
 
 
 class KnowledgeLiveResults(TypedDict, total=False):

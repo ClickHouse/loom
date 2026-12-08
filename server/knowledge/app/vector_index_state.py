@@ -14,6 +14,11 @@ limit can lack its index row, so an index is whole only once the chunks of that 
 have been copied into it; an index row written after the method was turned off is
 dropped with the partition.
 
+A search asks more of an org that has such a namespace: each namespace's state with
+its ages by ClickHouse's clock, and the age of the newest beat of a process below the
+state table's migration (`verified_states`), kept as long. Fail closed here too: a
+search that cannot read them reads no index.
+
 `request_reset` and `request_reset_every_index` are the writers of the `reset` slot.
 """
 
@@ -26,6 +31,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import Any, NamedTuple
 
+from server.core import instances
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -44,12 +50,38 @@ class _State(NamedTuple):
     width: int  # the declared index's vector width; 0 with no such namespace or index
 
 
+class Verified(NamedTuple):
+    """What a search reads of an org's indexes, as one read found them."""
+
+    states: dict[str, vector_index.IndexState]  # by namespace
+    # Milliseconds, at the read, since the newest beat of a process below the migration.
+    below_age_ms: int
+    read_at: float  # this process's monotonic clock
+
+    def indexed(self, namespace: str) -> bool:
+        """Whether the namespace's method is `hnsw`."""
+        state = self.states.get(namespace)
+        return state is not None and state.method == vector_index.HNSW
+
+    def refusal(self, namespace: str, *, model: str, width: int) -> str:
+        """Why a search of `model` at `width` may not read the index of a namespace
+        whose method is `hnsw` now; '' when it may (`IndexState.refusal`)."""
+        return self.states[namespace].refusal(
+            model=model,
+            width=width,
+            below_age_ms=self.below_age_ms,
+            later_ms=int((time.monotonic() - self.read_at) * 1000),
+        )
+
+
 _cache: dict[str, tuple[float, _State]] = {}
+_verified: dict[str, Verified] = {}
 
 
 def reset_cache() -> None:
     """Tests only."""
     _cache.clear()
+    _verified.clear()
 
 
 async def _state(org: str, *, fresh: bool = False) -> _State | None:
@@ -100,6 +132,34 @@ async def index_width(org: str) -> int:
     holds no index or no namespace of the org has one."""
     state = await _state(org)
     return 0 if state is None else state.width
+
+
+async def verified_states(org: str) -> Verified | None:
+    """The state of the org's indexes for a search, kept `STATE_CACHE_SECONDS`; None
+    when the state or the fleet cannot be read, which no caller may take for an index
+    it may read. The beat is read first: its age is then the smaller beside a row's
+    by the time between the two reads, so that time never makes a row look newer than
+    the beat."""
+    hit = _verified.get(org)
+    if hit is not None and time.monotonic() - hit.read_at < vector_index.STATE_CACHE_SECONDS:
+        return hit
+    from server.core.ch import get_client
+
+    try:
+        below_age_ms, _live = await instances.read_below(
+            get_client(), vector_index.VECTOR_INDEX_MIGRATION
+        )
+        states = await vector_index_repo.org_build_states(org)
+    except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
+        log.warning(
+            "vector index state unreadable for org %s; searches scan: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        return None
+    found = Verified({s.namespace: s for s in states}, below_age_ms, time.monotonic())
+    _verified[org] = found
+    return found
 
 
 async def request_reset(

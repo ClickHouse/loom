@@ -1,0 +1,234 @@
+"""A document vector search through a namespace's vector index: which namespaces of
+a request it reads, the read's two statements, and the record of what ranked the leg.
+
+The index proposes keys with exact distances, and `loom.chunks` decides what is
+returned: the keyed read applies the leg's own scope again, so a wrong or stale index
+row can cost recall or a fallback and cannot add a row. Any search the index cannot
+answer in full is answered by the scan of `loom.chunks`, and the answer says so.
+
+**A namespace's index is read** when the cached state says its method is `hnsw` and a
+`ready` row vouches for it (`IndexState.refusal`), and this process saw no read of it
+fail in the last 30 s. **A request reads an index** when it carries no filter, does not
+ask for brute force, asks for no more candidates than ClickHouse searches a graph for,
+and the rows its indexes rescore stay under the bound. A filter is applied to the rows
+a graph returned, which gives short, wrong pages, and a source prefix is a sort-key
+range, which turns ClickHouse's index off: the scan filters before it ranks.
+
+**The read.** The candidate statement returns the nearest index rows of the request's
+indexed namespaces with their exact distances, each flagged when its version is
+retired. The process drops the flagged rows and a key's second row and keeps the
+nearest page and some spare keys. The keyed read fetches those keys from `loom.chunks`
+under the leg's scope; each row takes its distance from the candidate statement. The
+page is whole when it is full, or when the index returned fewer rows than asked for
+and every unflagged key was read. When a full page of live rows is among the nearest
+candidates, every live chunk nearer than the last of them is among those candidates
+too: an index row whose chunk is gone costs a spare key or a fallback, never a miss.
+
+A process keeps the namespaces it skips in memory and can lose them: the next read of
+a broken index fails again and is answered by the scan.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import dataclasses
+import logging
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import NamedTuple
+
+from server.core.error_summary import error_summary
+from server.core.logging_config import log_value
+from server.knowledge.app import search, vector_index_state
+from server.knowledge.domain import vector_index as vi
+from server.knowledge.store import source_candidates
+from server.knowledge.store import vector_index as repo
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Report:
+    """What ranked the vector legs of one request."""
+
+    methods: set[str] = field(default_factory=set)
+    # Each namespace whose method is `hnsw` that the scan ranked, with the reason.
+    skipped: dict[str, str] = field(default_factory=dict)
+
+    def vector_methods(self) -> list[str]:
+        return sorted(self.methods)
+
+    def vector_index_skipped(self) -> list[tuple[str, str]]:
+        return sorted(self.skipped.items())
+
+
+_report: contextvars.ContextVar[Report | None] = contextvars.ContextVar(
+    "loom_vector_index_report", default=None
+)
+
+
+@contextmanager
+def reporting() -> Iterator[Report]:
+    """Record what ranks every vector leg run inside the block, in the report it
+    yields. Outside such a block a leg records nothing."""
+    report = Report()
+    token = _report.set(report)
+    try:
+        yield report
+    finally:
+        _report.reset(token)
+
+
+class Plan(NamedTuple):
+    """How one vector leg ranks its namespaces."""
+
+    # The namespaces read through their index.
+    indexed: tuple[str, ...]
+    # The namespaces whose method is `hnsw` that the scan ranks, each with the reason.
+    skipped: dict[str, str]
+
+    def failed(self) -> Plan:
+        """The plan once the read through the indexes failed: the scan ranks them."""
+        return Plan((), self.skipped | dict.fromkeys(self.indexed, vi.SKIP_FAILED))
+
+
+# The namespaces whose index this process does not read, each until a time of its
+# monotonic clock.
+_skip_until: dict[tuple[str, str], float] = {}
+
+
+def reset_skips() -> None:
+    """Tests only."""
+    _skip_until.clear()
+
+
+def _skipped(org: str, namespace: str) -> bool:
+    until = _skip_until.get((org, namespace))
+    if until is None:
+        return False
+    if until > time.monotonic():
+        return True
+    del _skip_until[(org, namespace)]
+    return False
+
+
+def _request_refusal(q: search.HybridSearchQuery) -> str:
+    """Why this request reads no index, whatever its namespaces' state; '' when it may."""
+    if q.brute_force:
+        return vi.SKIP_REQUESTED
+    if search.filtered(q):
+        return vi.SKIP_FILTERED
+    if vi.candidate_count(int(q.top_k)) > vi.CANDIDATE_CEILING:
+        return vi.SKIP_PAGE_SIZE
+    return ""
+
+
+async def plan(q: search.HybridSearchQuery) -> Plan:
+    """Which of the request's namespaces the vector leg reads through their index, and
+    why it scans the others whose method is `hnsw`. A namespace with no such method is
+    in neither. With no state to read, no namespace has an index."""
+    asked = await vector_index_state.indexed_namespaces(q.org)
+    asked = asked.intersection(q.namespaces)
+    if not asked:
+        return Plan((), {})
+    refusal = _request_refusal(q)
+    if refusal:
+        return Plan((), dict.fromkeys(sorted(asked), refusal))
+    verified = await vector_index_state.verified_states(q.org)
+    if verified is None:
+        return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
+    skipped: dict[str, str] = {}
+    indexed: list[str] = []
+    # The state read for the search says which namespaces have the method now.
+    for namespace in dict.fromkeys(ns for ns in q.namespaces if verified.indexed(ns)):
+        reason = verified.refusal(namespace, model=q.embedding_model, width=len(q.query_vec))
+        if not reason and _skipped(q.org, namespace):
+            reason = vi.SKIP_FAILED
+        if reason:
+            skipped[namespace] = reason
+        else:
+            indexed.append(namespace)
+    if sum(verified.states[ns].rescored_rows() for ns in indexed) >= vi.RESCORING_BOUND_ROWS:
+        skipped.update(dict.fromkeys(indexed, vi.SKIP_MERGING))
+        indexed = []
+    return Plan(tuple(indexed), skipped)
+
+
+def record(plan: Plan, *, scanned: bool) -> None:
+    """Record how a vector leg was ranked, in the request's report: `hnsw` when it
+    read an index, `brute_force` when it scanned a namespace, and the plan's skipped
+    namespaces. A skip that is no part of how the method works is named in `degraded`,
+    without counting against a provider: one namespace's index does not mark the
+    deployment. Nothing outside `reporting()`."""
+    report = _report.get()
+    if report is None:
+        return
+    if plan.indexed:
+        report.methods.add(vi.HNSW)
+    if scanned:
+        report.methods.add(vi.BRUTE_FORCE)
+    report.skipped.update(plan.skipped)
+    for reason in sorted(vi.NOTED_SKIPS.intersection(plan.skipped.values())):
+        degradations.partial("knowledge", "vector_index_fallback", reason)
+
+
+async def page(
+    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient
+) -> list[search.ChunkHit] | None:
+    """The request's page over `namespaces`, read through their indexes: the top-K
+    live chunks by cosine distance, then by key. None when a statement failed or
+    passed its time limit, or the page is not whole; the process then skips those
+    namespaces' indexes for `INDEX_SKIP_SECONDS`, and the caller scans."""
+    limit = int(q.top_k)
+    count = vi.candidate_count(limit)
+    try:
+        candidates = await repo.candidates(
+            q.org,
+            namespaces,
+            model=q.embedding_model,
+            vector=q.query_vec,
+            count=count,
+            candidate_list=max(vi.SEARCH_CANDIDATE_LIST, count),
+            seconds=vi.SEARCH_READ_SECONDS,
+            ch=ch,
+        )
+        nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
+        where, params = search._common_where(dataclasses.replace(q, namespaces=namespaces))
+        # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
+        params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+        keys = list(nearest)
+        batches = await asyncio.gather(
+            *(
+                source_candidates.chunks_at(
+                    keys[at : at + 64], source_candidates.HIT_FIELDS, where, params, ch=ch
+                )
+                for at in range(0, len(keys), 64)
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
+        log.warning(
+            "vector index read failed for org %s; its namespaces are scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        hits = None
+    else:
+        hits = [
+            search.vector_hit(row, nearest[key])
+            for rows in batches
+            for row in rows
+            if (key := source_candidates.chunk_key(row)[:4]) in nearest
+        ]
+        hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
+        # Fewer candidates than asked for are the whole of the indexes.
+        if len(hits) < limit and (more or len(candidates) >= count):
+            hits = None
+    if hits is None:
+        until = time.monotonic() + vi.INDEX_SKIP_SECONDS
+        _skip_until.update(dict.fromkeys(((q.org, ns) for ns in namespaces), until))
+        return None
+    return hits[:limit]
