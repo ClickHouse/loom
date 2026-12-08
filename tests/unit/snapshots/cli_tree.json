@@ -7804,7 +7804,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Apply only the analyst user with configured access-management credentials, after live policy, writer and private-event checks. Does not prepare the reader.",
+       "help": "Apply only the analyst user, after live policy, writer and private-event checks. Run it in a server's environment, whose insights.query caps it writes and whose LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management. Does not prepare the reader.",
        "metavar": null
       }
      ]

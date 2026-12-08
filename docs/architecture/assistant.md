@@ -313,8 +313,10 @@ stored key. Elsewhere an admin uses one of two commands:
   only when there is none and no analyst user exists; over a lost row with the user
   still there, it refuses: until the rotation of [analysis key rotation](#analysis-key-rotation-limits), the recovery is
   to drop the analyst user and run it again.
-- `loom ch-setup --apply-analyst-sql`, run with explicitly configured existing
-  access-management credentials, applies only the analyst entities under the same
+- `loom ch-setup --apply-analyst-sql`, run in a server's environment (it writes that
+  environment's `insights.query` caps and opens and seals the secrets with its
+  `LOOM_JWT_SECRET`) with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+  access management, applies only the analyst entities under the same
   lease and lost-key rules. It reads the native policy definitions for Loom's
   database before writing the policies and grants. The setup creates the analyst
   login on first use and keeps its existing password on later writes.
@@ -408,11 +410,11 @@ keeps:
     or cannot list every server's): the two causes look the same, so it names both.
 
 - **The caps apart.** The caps are deployment settings, kept in a second profile of
-  their own: a write holding the lease (a boot, `loom ch-setup`) writes them when the
-  stored ones differ from its settings, the printed SQL always writes them, and nothing
-  else does, so they never touch the version. They are read at boot, not live; with
-  [analysis key rotation](#analysis-key-rotation-limits), `loom doctor` reports a caps profile that differs from the
-  server's settings.
+  their own: every full write of the entities writes them (a boot's, a probe's repair,
+  `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
+  access management also writes them alone when the stored ones differ from its
+  settings and the stored version is not newer than its own; nothing else does. Their
+  own profile and digest keep them out of the version. They are read at boot, not live.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -482,20 +484,29 @@ serves on a check that has not passed; past three probe intervals with no answer
 `/v1/health` answers without a token, so the problem it shows is Loom's own text: a
 ClickHouse error shows as its code and error name, with what it means for a cause Loom
 knows (a password the server's rules refuse, a missing privilege); the password gets its
-own fix, every other cause the default, and an error without a code shows its kind. The
-driver's text and the names of policies and databases go to the server log, and the 503
-a caller gets names no cause. Unless the stored version is newer than its own, a replica
+own fix, every other cause the default (except a finding a write repairs on a server that
+cannot write, below), and an error without a code shows its kind. The driver's text and
+the names of policies and databases go to the server log, and the 503 a caller gets
+names no cause. Unless the stored version is newer than its own, a replica
 that writes the entities itself writes them again under the lease after a check failed
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
 passed since the row's stored time, as `loom doctor` does, since a server still applying
-a rotation looks the same), a grant outside the allowlist. Elsewhere `loom doctor` names
-`loom ch-setup` as the fix. A policy Loom did not write, which a write cannot remove, is
-left to an admin: `loom doctor` reports it, and the server log names it where Loom's
-user can list policies, or the table that admits rows in the reserved scope where it
-cannot. The canary shows only that its own policy has the key; a single table's policy
-under another key, which only a hand edit leaves, shows as empty answers from that
-table.
+a rotation looks the same), a grant outside the allowlist. A policy Loom did not write,
+which a write cannot remove, is left to an admin: `loom doctor` reports it, and the
+server log names it where Loom's user can list policies, or the table that admits rows
+in the reserved scope where it cannot. The canary shows only that its own policy has the
+key; a single table's policy under another key, which only a hand edit leaves, shows as
+empty answers from that table.
+
+On a server whose `LOOM_CH_USER` cannot manage access entities, a finding a write
+repairs adds that the server never writes the analyst user, and its fix names an admin's
+two ways: give `LOOM_CH_USER` access management, so the next probe writes the analyst
+user and later builds keep it current, or run `loom ch-setup --apply-analyst-sql` in a
+server's environment, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+access management, now and again after each upgrade and each change to the
+`insights.query` caps. The probe flags neither an older stored version nor changed caps,
+so an upgrade or a caps change can need it with no finding.
 
 Between a policy dropped by hand and the next probe, ClickHouse by default lets the
 analyst read every row of that table. The ClickHouse that Loom configures itself (the
