@@ -408,11 +408,9 @@ def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
 
 def _platform_reach(auth: AuthInfo) -> bool:
     """Whether the gate's platform authority (`authz._platform_covers`) can admit `auth`
-    past its claim: the principal's own platform admin role, on no third-party client's
-    sign-in session."""
-    from server.auth.authz import is_own_platform_admin
-
-    return is_own_platform_admin(auth) and not (auth.session_id and not auth.first_party)
+    past its claim: a platform admin role the token wields
+    (`AuthorizationClaims.wielded_roles`)."""
+    return auth.has_role(Role.PLATFORM_ADMIN)
 
 
 async def _decidable(

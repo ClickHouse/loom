@@ -144,7 +144,9 @@ attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for hea
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, audit, read-only, client timeout,
+and the time and coverage fields of an op that answers for another time);
+`GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.

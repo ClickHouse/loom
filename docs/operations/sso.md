@@ -431,7 +431,10 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`.
+  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. On a
+  [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
+  calls answer 503 (at once for an org the server has not seen held); on the host,
+  `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
   5 s, and both wait that out (about 6 s) before they return. Replica clocks
   must agree within 5 s (NTP does): a replica ahead could issue a token from
