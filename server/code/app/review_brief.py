@@ -325,11 +325,11 @@ PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
-# Stored briefs, by org, namespace, PR, the row's commit (an open PR's head or the merge
-# commit) and payload version, served stale and unbuilt by this server process, with the
-# cause and notes of the last build: one that reported `placement_pending`, for as long as a
-# stage read is kept (`impact.STAGE_READ_TTL_S`); one refused OVERLOADED, for as long as a
-# probe keeps a refused read (`PROBE_ERROR_TTL_S`), which a build sooner would meet again
+# Stored briefs this server process serves stale without building, keyed by org,
+# namespace, PR, the row's commit (an open PR's head or the merge commit) and payload
+# version, with the cause and notes to serve: after a `placement_pending` build for
+# `impact.STAGE_READ_TTL_S`; after a refused one for `PROBE_ERROR_TTL_S`, as long as a probe
+# keeps the refusal that a sooner build would read back.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], tuple[str, list[str] | None]] = TtlCache(
     STAGE_READ_TTL_S
 )

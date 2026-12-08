@@ -935,6 +935,22 @@ async def test_a_cancelled_share_statement_gives_its_slot_back(
     )
 
 
+async def test_the_share_peak_is_the_requests_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import request_work
+
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT other": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    other = asyncio.create_task(_in_share(c, "SELECT other"))  # another request's holder
+    await asyncio.sleep(0.01)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await asyncio.wait_for(_in_share(c, "SELECT own"), timeout=1.0)
+    held.set()
+    await asyncio.wait_for(other, timeout=1.0)
+    assert bag.ch_share_peak == 1
+
+
 class _Meter:
     """Keeps each observable gauge's callback by name."""
 
@@ -979,7 +995,7 @@ async def test_share_waits_show_in_pool_reading_and_on_the_request(
     assert seen[0]["share_waiters"] == 4 and seen[0]["waiters"] == 0
     assert seen[0]["share_in_use"] == 2
     assert (seen[0]["gauge_share_in_use"], seen[0]["gauge_share_waiters"]) == (2, 4)
-    assert 0 < bag.ch_share_wait_ms <= max(waits)
+    assert 0 < bag.ch_share_wait_ms <= max(waits) + 0.05  # the bag rounds to 0.1 ms
     assert bag.ch_share_peak == 2 and bag.ch_share_in_use == 0
 
 

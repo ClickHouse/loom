@@ -530,7 +530,7 @@ _POOL_IN_USE = 0
 _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
-# not a setting: the Retry-After every slot refusal sends; a share holder waits it out too
+# not a setting: the Retry-After the 503 promises; the share's retry waits the same pause
 _POOL_RETRY_AFTER_S = 1
 
 
@@ -1440,7 +1440,8 @@ class CHClient:
                 op_name,
                 f"no share slot within {limit:g} s (share in use {_SHARE_IN_USE}, "
                 f"waiting {_SHARE_WAITING.count})",
-                "every share slot of this process is busy; retry shortly",
+                "the ClickHouse connections this process keeps for wide fan-outs stayed busy "
+                "past the statement's deadline",
             )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)
