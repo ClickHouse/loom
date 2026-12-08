@@ -8,7 +8,7 @@ registry. It behaves like the [Python SDK](./python-sdk.md): identity binding, a
 
 ## Install
 
-Node 20 or later (it uses the platform `fetch`). No runtime dependencies.
+Node 22.13.0 or later (it uses the platform `fetch`). No runtime dependencies.
 
 ```bash
 npm install @clickhouse/loom
@@ -33,8 +33,7 @@ points: `@clickhouse/loom/integrations/ai-sdk`, `@clickhouse/loom/integrations/l
 ## Credentials
 
 The client picks its server and credential as the Python SDK does (`readEnv`).
-The `profile` option names a `loom login` session and its server (Node 20.16
-or later, 22.3 or later on Node 22). Otherwise
+The `profile` option names a `loom login` session and its server. Otherwise
 `baseUrl` wins, else `LOOM_BASE_URL`, else `http://localhost:7777`, and the
 credential is `tokenProvider` or `apiKey`, then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`MachineLogin`), then the
@@ -312,7 +311,7 @@ const recentAudit = await collect(
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x, which needs Node 22.12 or later). See
+dependency (`ai` 7.x). See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -340,7 +339,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
+dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
