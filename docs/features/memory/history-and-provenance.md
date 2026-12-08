@@ -243,12 +243,12 @@ the whole window, so its time grows with the keys the window changed.
 
 Measured on one ClickHouse node, on 250,000 keys with ten versions each, of which
 100,000 changed, in pages of 500: a page answers in 0.57 s at the median and 0.91 s at
-the 95th percentile, inside the op's 1.5 s budget, and the first page in 1.9 s. Where a
-window changed more than about 100,000 keys, the first page is past the budget: narrow
-the read to an agent, a user, a session or a shorter window.
+the 95th percentile, inside the op's 1.5 s budget, and the first page in 1.9 s, past
+it. For a window that changed about that many keys or more, narrow the read to an
+agent, a user, a session or a shorter window.
 
 ```bash
-LOOM_PAST_TIME_KEYS=40000 pytest tests/integration/test_memory_changes.py -k many_keys -s
+LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k many_keys -s
 ```
 
 ## Who wrote it: actor and source class
