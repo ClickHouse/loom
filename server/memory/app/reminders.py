@@ -61,16 +61,21 @@ _LEASE_TTL_S = 120
 _START = ("", "")
 
 
-# The candidates only a namespace admin lists: the definition drafts and the curator's.
-_DRAFTS = "org = {org:String} AND namespace = {ns:String} AND source_kind IN {kinds:Array(String)}"
+# The candidates only a namespace admin lists, the definition drafts and the curator's,
+# that still hold their text: one a redaction blanked is not open for review.
+_DRAFTS = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_kind IN {kinds:Array(String)} AND proposed_value != ''"
+)
 
 
 async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     """The counts, beyond stewardship, of what waits in the namespace, by key: the one
     place a count joins the reminder. The pending proposals and the whole days the
     oldest has waited by the store's clock (the read `curator.status` makes), the open
-    problem reports of every kind, and the pending drafts, which only the namespace's
-    admins list: their number alone is returned. The three are read side by side. A
+    problem reports of every kind, and the pending drafts that hold their text, which
+    only the namespace's admins list: their number alone is returned. The three are
+    read side by side. A
     count that cannot be read raises, and nothing is posted from a partial read."""
     queue, reports, drafts = await asyncio.gather(
         curator_store.proposal_queue(org, namespace),

@@ -916,6 +916,59 @@ async def _brief_of(api: _Api, namespace: str, inbox: str, week: str) -> dict[st
     return dict(brief)
 
 
+async def _pending_draft(org: str, namespace: str, term: str, body: str, now: datetime) -> str:
+    """A pending definition draft of `term` in the review queue, and its id. An empty
+    `body` is the row a redaction leaves: pending, with no text."""
+    from server.memory.store import learnings
+    from server.memory.store.rows import next_version
+
+    draft_id = str(uuid.uuid4())
+    await learnings.insert_row(
+        {
+            "org": org,
+            "namespace": namespace,
+            "candidate_id": draft_id,
+            "memory_key": f"definition/{term}",
+            "memory_type": "definition",
+            "proposed_value": json.dumps({"term": term, "body": body}) if body else "",
+            "supporter_count": 0,
+            "confidence_avg": 1.0,
+            "supporters": [],
+            "rationale": "asked three times" if body else "",
+            "source_kind": "knowledge_gap",
+            "agent": "-",
+            "status": "pending",
+            "proposed_at": now,
+            "version": next_version(),
+        }
+    )
+    return draft_id
+
+
+async def test_a_draft_that_holds_no_text_is_not_counted(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """Fails when a pending draft whose text a redaction blanked is counted: it is not
+    open for review, and a weekly task would ask for a review of nothing."""
+    org, ns = api.org, "waiting-blank"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    await _pending_draft(org, ns, f"churn-{uuid.uuid4().hex[:8]}", "", now)
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 0, 0), done
+    assert _reminders(ch_client, org) == {}
+
+    # A draft that holds its text posts, and is the one draft counted.
+    await _pending_draft(
+        org, ns, f"churn-{uuid.uuid4().hex[:8]}", "Customers lost in a month.", now
+    )
+    done = await own_passes(now)
+    assert (done["posted"], done["failed"]) == (1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {**NOTHING_ELSE, "drafts_pending": 1}
+    assert brief["objective"] == f"Waiting in {ns}: 1 draft to review."
+
+
 async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     api: _Api, ch_client: Any, own_passes: Pass
 ) -> None:
@@ -923,9 +976,6 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     definition draft is missing from the next week's task, when a proposal filed today
     or a count of zero causes a post, when a report alone causes none, or when a key,
     a term or a text of what is counted reaches the task."""
-    from server.memory.store import learnings
-    from server.memory.store.rows import next_version
-
     org, main, other = api.org, "waiting-main", "waiting-other"
     inbox, other_inbox = await _reminded(api, main), await _reminded(api, other)
     _put_under_stewardship(ch_client, org, [main])
@@ -968,26 +1018,8 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
             "knowledge.reports.submit", namespace=namespace, kind="missing", problem=problem
         )
         assert report["state"] == "open"
-    term, draft_id = f"net-revenue-retention-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
-    await learnings.insert_row(
-        {
-            "org": org,
-            "namespace": main,
-            "candidate_id": draft_id,
-            "memory_key": f"definition/{term}",
-            "memory_type": "definition",
-            "proposed_value": json.dumps({"term": term, "body": "Revenue kept from a cohort."}),
-            "supporter_count": 0,
-            "confidence_avg": 1.0,
-            "supporters": [],
-            "rationale": "asked three times",
-            "source_kind": "knowledge_gap",
-            "agent": "-",
-            "status": "pending",
-            "proposed_at": now,
-            "version": next_version(),
-        }
-    )
+    term = f"net-revenue-retention-{uuid.uuid4().hex[:8]}"
+    draft_id = await _pending_draft(org, main, term, "Revenue kept from a cohort.", now)
 
     # The next week: each namespace gets its task, and the earlier one gives way.
     done = await own_passes(now + timedelta(days=7))

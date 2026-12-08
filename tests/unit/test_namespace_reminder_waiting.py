@@ -170,6 +170,8 @@ async def test_a_pending_draft_alone_posts_and_only_its_count_is_sent(counted: C
     ((where, params, private_namespaces),) = counted.asked
     assert "org = {org:String} AND namespace = {ns:String}" in where
     assert "source_kind IN {kinds:Array(String)}" in where
+    # A draft a redaction blanked is not open for review.
+    assert "proposed_value != ''" in where
     assert params == {"org": ORG, "ns": "team", "kinds": list(PRIVATE_CANDIDATE_KINDS)}
     assert private_namespaces is None
     assert {"knowledge_gap", "query_history", "curator_draft"} == set(PRIVATE_CANDIDATE_KINDS)

@@ -280,7 +280,8 @@ days a review is due in. The three reads are made side by side, each for the one
 `(org, namespace)`. A count that cannot be read ends the namespace's turn: nothing is
 posted from a partial read, and a later pass reads the namespace again.
 
-A draft is listed only to the namespace's admins, and the pass counts them all. Only
+A draft is listed only to the namespace's admins, and the pass counts every one that
+still holds its text: a draft a redaction blanked is not open for review. Only
 the number reaches the task: no key, term or text of a proposal, a report or a draft.
 Naming the inbox is the admin's choice to send these counts, drafts included, to
 everyone who reads that inbox.
