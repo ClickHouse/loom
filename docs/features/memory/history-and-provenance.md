@@ -510,12 +510,32 @@ versions, so it can be undone the same way.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
+- Where a [regression suite is required](../regression-suites.md#require-passing-results),
+  the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
+  order, each with its suite, revision, state and the `content_sha256` to record results
+  under, and counts them all in `held_total`. A key is held when the version it goes
+  back to would serve text the key does not serve now and the suite has no passing
+  results for that text at its current revision. A version that comes back as a
+  deletion, a redacted version, a version whose text the key already serves and every
+  removal are never held.
+- `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
+  and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
+  passing results for each listed hash with `knowledge.suites.submit_results`, turn the
+  suite's requirement off, or roll back the keys that are not held by naming them in
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
+- A requirement published while a rollback is being applied stops it at the batch of
+  500 keys that holds a covered key, with the same 409. The batches before it stay, the
+  audit row records what was written with `completed: false`, and the same rollback can
+  be sent again: its dry run lists the held key.
+- When the suites cannot be read, the dry run and the apply answer 503.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org":"dev","namespace":"local","as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
-  | jq '{reinstate, remove, truncated, sample}'
+  | jq '{reinstate, remove, truncated, sample, held, held_total}'
 ```
 
 ## Snapshots: `namespace.snapshot` and `namespace.restore`
@@ -531,6 +551,16 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+A restore into a namespace with a
+[required regression suite](../regression-suites.md#require-passing-results) is refused
+whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).

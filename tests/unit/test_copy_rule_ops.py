@@ -164,7 +164,10 @@ async def test_a_person_saves_a_paused_rule_owned_by_the_token_subject(rules: An
         "revision": 1,
         "owner": "alice",
         "readable": True,
+        "schedule": None,
+        "executed_as": "copy_rule:runbooks@1",
     }
+    assert rules.rows[(ORG, TEAM, "runbooks")]["schedule_hours"] == 0
     assert [r.rule_id for r in await listed()] == ["runbooks"]
     assert await listed("absent") == []
 

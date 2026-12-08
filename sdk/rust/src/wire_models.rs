@@ -41413,6 +41413,15 @@ impl MemoryCopyRuleDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CopyRuleSchedule {
+    pub every_hours: Integer,
+    pub revision: Integer,
+    pub consented_at: String,
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CopyRule {
     pub rule_id: String,
     pub from_namespace: String,
@@ -41424,6 +41433,10 @@ pub struct CopyRule {
     pub updated_at: String,
     #[serde(default = "default_copy_rule_readable")]
     pub readable: bool,
+    #[serde(default = "default_copy_rule_schedule")]
+    pub schedule: Option<CopyRuleSchedule>,
+    #[serde(default = "default_copy_rule_executed_as")]
+    pub executed_as: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41826,6 +41839,18 @@ pub struct MemoryCopyRuleSetInput {
         deserialize_with = "present_value"
     )]
     pub enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub schedule_hours: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub schedule_revision: Option<Option<Integer>>,
 }
 impl MemoryCopyRuleSetInput {
     pub fn new(
@@ -41840,6 +41865,8 @@ impl MemoryCopyRuleSetInput {
             from_namespace: from_namespace.into(),
             conditions,
             enabled: None,
+            schedule_hours: None,
+            schedule_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41852,6 +41879,22 @@ impl MemoryCopyRuleSetInput {
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = Some(enabled);
+        self
+    }
+    pub fn schedule_hours(mut self, schedule_hours: impl Into<Integer>) -> Self {
+        self.schedule_hours = Some(Some(schedule_hours.into()));
+        self
+    }
+    pub fn schedule_hours_null(mut self) -> Self {
+        self.schedule_hours = Some(None);
+        self
+    }
+    pub fn schedule_revision(mut self, schedule_revision: impl Into<Integer>) -> Self {
+        self.schedule_revision = Some(Some(schedule_revision.into()));
+        self
+    }
+    pub fn schedule_revision_null(mut self) -> Self {
+        self.schedule_revision = Some(None);
         self
     }
     pub async fn send(
@@ -58424,6 +58467,10 @@ pub struct NamespaceRollbackOutput {
     pub sample: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_namespace_rollback_output_applied_at")]
     pub applied_at: Option<String>,
+    #[serde(default = "default_namespace_rollback_output_held")]
+    pub held: Vec<ChecksHeld>,
+    #[serde(default = "default_namespace_rollback_output_held_total")]
+    pub held_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78937,6 +78984,12 @@ fn default_memory_consolidate_output_tokens_out() -> Integer {
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_copy_rule_schedule() -> Option<CopyRuleSchedule> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_rule_executed_as() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -81041,6 +81094,12 @@ fn default_namespace_rollback_output_sample() -> Vec<std::collections::HashMap<S
 }
 fn default_namespace_rollback_output_applied_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_rollback_output_held() -> Vec<ChecksHeld> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_rollback_output_held_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

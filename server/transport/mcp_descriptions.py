@@ -993,7 +993,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "into it from another namespace of the org. Each carries its source "
         "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
-        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+        "evaluate. `schedule` is the interval its owner consented to (null: "
+        "none; `live` false: not in force) and `executed_as` the `source_trace` "
+        "of its proposals. `rule_id` reads one. Only a person saves or deletes "
+        "a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "

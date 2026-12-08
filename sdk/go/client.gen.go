@@ -851,6 +851,9 @@ type CopyRuleConditions = wire.CopyRuleConditions
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
 
+// CopyRuleSchedule is a model used by Loom operations.
+type CopyRuleSchedule = wire.CopyRuleSchedule
+
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
 

@@ -17256,6 +17256,15 @@ class CopyRule(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     readable: NotRequired[bool]
+    schedule: NotRequired[Optional["CopyRuleSchedule"]]
+    executed_as: NotRequired[str]
+
+
+class CopyRuleSchedule(TypedDict, total=False):
+    every_hours: Required[int]
+    revision: Required[int]
+    consented_at: Required[str]  # date-time as ISO-8601 text
+    live: Required[bool]
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
@@ -17311,7 +17320,7 @@ class CopyRuleRow(TypedDict, total=False):
 
 
 class MemoryCopyRuleSetInput(TypedDict, total=False):
-    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+    "Save a copy rule in the namespace it writes into, or consent to its schedule; a"
 
     org: Required[str]
     namespace: Required[str]
@@ -17319,6 +17328,8 @@ class MemoryCopyRuleSetInput(TypedDict, total=False):
     from_namespace: Required[str]
     conditions: Required["CopyRuleConditions"]
     enabled: NotRequired[bool]
+    schedule_hours: NotRequired[Optional[int]]
+    schedule_revision: NotRequired[Optional[int]]
 
 
 class CopyRuleConditions(TypedDict, total=False):
@@ -17335,7 +17346,7 @@ class CopyRuleConditions(TypedDict, total=False):
 
 
 class MemoryCopyRuleSetBody(TypedDict, total=False):
-    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+    "Save a copy rule in the namespace it writes into, or consent to its schedule; a"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -17343,6 +17354,8 @@ class MemoryCopyRuleSetBody(TypedDict, total=False):
     from_namespace: Required[str]
     conditions: Required["CopyRuleConditions"]
     enabled: NotRequired[bool]
+    schedule_hours: NotRequired[Optional[int]]
+    schedule_revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleSetOutput(TypedDict, total=False):
@@ -22037,6 +22050,8 @@ class NamespaceRollbackOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     sample: NotRequired[list[dict[str, Any]]]
     applied_at: NotRequired[Optional[str]]
+    held: NotRequired[list["ChecksHeld"]]
+    held_total: NotRequired[int]
 
 
 class NamespaceSearchCategoriesInput(TypedDict, total=False):
