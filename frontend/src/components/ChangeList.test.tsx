@@ -129,4 +129,63 @@ describe("ChangeList", () => {
     render(<ChangeList since="2029-12-02T00:00:00Z" />);
     expect((await screen.findByTestId("change-list")).textContent).toContain("No key changed");
   });
+
+  it("keeps the rows to the kinds whose chips are pressed, and the counts to the whole window", async () => {
+    vi.mocked(memoryChanges)
+      .mockResolvedValueOnce(page([change("kept"), change("gone", { kind: "deleted" })], { next_cursor: "c-all" }))
+      .mockResolvedValueOnce(
+        page([change("gone", { kind: "deleted" })], { truncated: true, next_cursor: "c-deleted", coverage: CUT }),
+      )
+      .mockResolvedValueOnce(page([change("gone-too", { kind: "deleted" })]))
+      .mockResolvedValueOnce(page([change("kept"), change("gone", { kind: "deleted" })]));
+    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    await screen.findByRole("button", { name: "kept" });
+    const chip = () => screen.getByRole("button", { name: "deleted 0" });
+    expect(chip().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(chip());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "kept" })).toBeNull());
+    await screen.findByRole("button", { name: "gone" });
+    expect(vi.mocked(memoryChanges).mock.calls[1]?.[2]).toMatchObject({ kinds: ["deleted"] });
+    expect(vi.mocked(memoryChanges).mock.calls[1]?.[2]?.cursor).toBeUndefined();
+    expect(chip().getAttribute("aria-pressed")).toBe("true");
+    // The chips hold the counts of the window, not of the kinds shown.
+    expect(screen.getByRole("button", { name: "added 1" })).toBeTruthy();
+    // A later page reads under the kinds its cursor was issued for.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "gone-too" });
+    expect(vi.mocked(memoryChanges).mock.calls[2]?.[2]).toEqual({ kinds: ["deleted"], cursor: "c-deleted" });
+    // Pressed again, the chip lets every kind back in.
+    fireEvent.click(chip());
+    await screen.findByRole("button", { name: "kept" });
+    expect(vi.mocked(memoryChanges).mock.calls[3]?.[2]?.kinds).toBeUndefined();
+  });
+
+  it("shows an error, and no row, for an answer that carries no coverage", async () => {
+    const bare = { ...page([change("unsaid")]), coverage: undefined } as unknown as MemoryChangesResponse;
+    vi.mocked(memoryChanges).mockResolvedValueOnce(bare);
+    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    expect((await screen.findByRole("alert")).textContent).toContain("no coverage");
+    expect(screen.queryByRole("button", { name: "unsaid" })).toBeNull();
+    expect(screen.queryByTestId("change-list")).toBeNull();
+  });
+
+  it("opens a changed key with its two versions ticked, and an added key with none", async () => {
+    vi.mocked(memoryChanges).mockResolvedValueOnce(
+      page([change("deploy/freeze", { kind: "added", version_before_text: null }), change("deploy/window")]),
+    );
+    const inspect = vi.fn();
+    useStore.setState({ inspect });
+    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    fireEvent.click(await screen.findByRole("button", { name: "deploy/window" }));
+    expect(inspect).toHaveBeenLastCalledWith("deploy/window", {
+      agent: "bot",
+      userId: "-",
+      sessionId: "-",
+      namespace: "team",
+      exact: true,
+      versions: ["1893400000000000000", "1893488400000000000"],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "deploy/freeze" }));
+    expect(inspect.mock.calls.at(-1)?.[1]).not.toHaveProperty("versions");
+  });
 });

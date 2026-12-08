@@ -6,6 +6,7 @@ import type {
   CopyToResult,
   Identity,
   MemoryById,
+  MemoryChangeKind,
   MemoryChangesResponse,
   MemoryDetail,
   MemoryListEntry,
@@ -94,7 +95,7 @@ export async function listMemories(
 export async function memoryChanges(
   id: Identity,
   since: string,
-  opts: { until?: string; cursor?: string; limit?: number } & RequestOpts = {},
+  opts: { until?: string; cursor?: string; limit?: number; kinds?: MemoryChangeKind[] } & RequestOpts = {},
 ): Promise<MemoryChangesResponse> {
   return post<MemoryChangesResponse>(
     "/v1/memory.changes",
@@ -104,6 +105,8 @@ export async function memoryChanges(
       since,
       limit: opts.limit ?? 200,
       ...(opts.until ? { until: opts.until } : {}),
+      // The kinds narrow the page, never the counts; a cursor reads back under the same kinds.
+      ...(opts.kinds?.length ? { kinds: opts.kinds } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
     },
     opts.signal,
@@ -147,7 +150,12 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean; known_as_of?: string; as_of?: string } & RequestOpts = {},
+  opts: {
+    include_recall_breakdown?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+    version?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
@@ -155,6 +163,8 @@ export async function getMemory(
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
+  // That exact revision, by its version as a decimal string: the number is past 2^53.
+  if (opts.version) body["version"] = opts.version;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 
