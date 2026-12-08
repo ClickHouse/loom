@@ -481,3 +481,36 @@ def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
         ).definitions
     assert unit.examples == [example]
     assert seen_on_return == [True]
+
+
+@pytest.mark.parametrize(
+    ("matched_text", "served"),
+    [
+        pytest.param("<body get-x>", True, id="the-line-still-holds-the-match"),
+        pytest.param("return self.value", False, id="the-line-changed"),
+    ],
+)
+def test_a_definition_whose_source_no_longer_holds_the_match_is_not_served(
+    monkeypatch, matched_text, served
+):
+    """A literal match placed the edit in `Reader.get`, whose body the runner reads as
+    the one line `<body get-x>`: fails when the definition is served though its body
+    does not hold the matched text at that line, or when the refusal is not traced and
+    counted as an abstention."""
+    from server.code.app.symbol import edit_target
+    from server.code.app.symbol import symbol as h
+
+    match = {"path": "pkg/a/x.py", "line": 10, "text": matched_text}
+
+    async def located(_input: Any) -> edit_target.EditTarget:
+        return edit_target.EditTarget(name="pkg/a/x.py:10", rows=[GET_IN_X], matches=[match])
+
+    spans: list[dict[str, Any]] = []
+    monkeypatch.setattr(edit_target, "locate_edit_target", located)
+    monkeypatch.setattr(h, "set_code_span_attributes", lambda **attrs: spans.append(attrs))
+    repo = EditRepo([GET_IN_X])
+    out = run_edit_context(repo, name="pkg/a/x.py", clues=[matched_text])
+    assert bool(out.definitions) is served and out.trace_run_id
+    assert repo.bodies == ["get-x"]
+    refused = [attrs for attrs in spans if attrs.get("route") == "file_clues_unverified"]
+    assert [attrs["abstain"] for attrs in refused] == ([] if served else [True])

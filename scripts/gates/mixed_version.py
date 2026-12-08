@@ -92,6 +92,13 @@ CARRY_ACK_WAIT_S = 120.0
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 # How long a published asset or a settled lease may take to show.
 SETTLE_S = 90.0
+# How long a build may take to answer an op.
+CALL_TIMEOUT_S = 60.0
+# The most of a build's log a failed call prints.
+LOGGED_MAX = 20000
+# Where the record after a request's last one starts. uvicorn's `ERROR:` is left out:
+# the traceback under it belongs to the request above.
+_LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
 # How long a row link written or deleted beside a response may take to show.
 LINK_WAIT_S = 30.0
 
@@ -319,13 +326,37 @@ class Server:
     def tail(self, n: int = 6000) -> str:
         return self.log.read_text(errors="replace")[-n:] if self.log.exists() else ""
 
+    def logged(self, request_id: str) -> str:
+        """What this build logged for `request_id`, through the traceback under its
+        last line; the end of the log when it logged nothing for it."""
+        text = self.log.read_text(errors="replace") if self.log.exists() else ""
+        first, last = text.find(request_id), text.rfind(request_id)
+        if first < 0:
+            return self.tail()
+        start = text.rfind("\n", 0, first) + 1
+        end = text.find("\n", last)
+        after = _LOG_LINE.search(text, end + 1) if end >= 0 else None
+        return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
+
     def call(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = httpx.post(
-            f"{self.url}/v1/{op}",
-            json=body,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=60,
-        )
+        """The op's answer. A build that answers 5xx or not at all fails the call with
+        what it logged for the request: the reply names only the request id."""
+        request_id = uuid.uuid4().hex
+        try:
+            r = httpx.post(
+                f"{self.url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {token}", "X-Request-Id": request_id},
+                timeout=CALL_TIMEOUT_S,
+            )
+        except httpx.TimeoutException as e:
+            raise AssertionError(
+                f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
+            ) from e
+        if r.status_code >= 500:
+            raise AssertionError(
+                f"{self.name} {op}: {r.status_code} {r.text[:400]}\n{self.logged(request_id)}"
+            )
         if r.status_code != 200:
             raise AssertionError(f"{self.name} {op}: {r.status_code} {r.text[:400]}")
         return dict(r.json())
@@ -528,6 +559,7 @@ class Scenario:
             self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
         except AssertionError as e:
             print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
         for label in self.builds:
             try:
                 out = self.call(label, "knowledge.search", search)
@@ -625,6 +657,7 @@ class Scenario:
                 self.call("N-1", "memory.set", {**body, **write})
             except AssertionError as e:
                 print(f"  {e}")
+                self.check(False, "N-1 answers memory.set")
             self.check(
                 self.links_in_projection(("ana", "porto"), held),
                 f"N-1's {what} the by_fact projection",
@@ -660,7 +693,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(
                 reply.status_code == 200 if label == "N" else reply.status_code in (200, 409),
@@ -680,7 +713,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json={**body, "value": {"clobbered": True}},
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(changed.status_code == 409, f"{label} refuses absence when a row exists")
             other = "N-1" if label == "N" else "N"
@@ -828,7 +861,7 @@ class Scenario:
                         "sql": f"SELECT count() FROM loom.{table}",
                     },
                     headers={"Authorization": f"Bearer {self.token}"},
-                    timeout=60,
+                    timeout=CALL_TIMEOUT_S,
                 )
                 self.check(response.status_code == 422, f"{label} cannot read physical {table}")
             ledger = self.call(
@@ -855,7 +888,7 @@ class Scenario:
                 f"{self.builds[label].url}/v1/insights.query",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             if r.status_code == 200 or time.monotonic() > deadline:
                 return r.status_code == 200
@@ -1170,29 +1203,32 @@ def main(argv: list[str] | None = None) -> int:
     servers: list[Server] = []
     try:
         with clickhouse(args.keep) as ch_port:
-            old = Server("base", base_tree(base, work / "base"), ch_port, work)
-            new = Server("head", ROOT, ch_port, work)
-            nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
-            servers += [old, new, nxt]
-            print(f"next carries {add_noop_migration(nxt.tree)}")
-            if build_frontend(ROOT):
-                print("dashboard bundles: base, head, and head with one line more")
-                build_frontend(old.tree)
-                with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
-                    f.write(NEXT_BUNDLE_LINE)
-                build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
-            print(f"base {base[:12]} boots on an empty ClickHouse")
-            old.start()
-            print("head boots and applies its migrations")
-            new.start()
-            print("base restarts on head's schema")
-            old.restart()
-            nxt.start()
-            failures = Scenario(old, new, nxt, ch_port).run_all()
-    except Exception:
-        for s in servers:
-            print(f"--- {s.name} log tail ---\n{s.tail()}")
-        raise
+            try:
+                old = Server("base", base_tree(base, work / "base"), ch_port, work)
+                new = Server("head", ROOT, ch_port, work)
+                nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
+                servers += [old, new, nxt]
+                print(f"next carries {add_noop_migration(nxt.tree)}")
+                if build_frontend(ROOT):
+                    print("dashboard bundles: base, head, and head with one line more")
+                    build_frontend(old.tree)
+                    with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
+                        f.write(NEXT_BUNDLE_LINE)
+                    build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
+                print(f"base {base[:12]} boots on an empty ClickHouse")
+                old.start()
+                print("head boots and applies its migrations")
+                new.start()
+                print("base restarts on head's schema")
+                old.restart()
+                nxt.start()
+                failures = Scenario(old, new, nxt, ch_port).run_all()
+            except Exception:
+                # Read while ClickHouse is up: once it is removed, every log ends in
+                # the build's failed reconnects, not in what failed the gate.
+                for s in servers:
+                    print(f"--- {s.name} log tail ---\n{s.tail()}")
+                raise
     finally:
         for s in servers:
             s.stop()
