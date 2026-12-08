@@ -336,8 +336,9 @@ class MemoryChangesOutput(BaseModel):
     until: datetime
     # One entry a changed key, in key order.
     changes: list[MemoryChange]
-    # How many keys changed, by kind, over the whole window: the same on every page,
-    # whatever `kinds` and `limit` say.
+    # How many keys changed, by kind, over the whole window, whatever `kinds` and
+    # `limit` say: the same on every page, except under a retention window, where each
+    # page counts again without the keys that have passed their deadline.
     counts: dict[str, int]
     # True when more changes of the asked kinds follow this page.
     truncated: bool = False

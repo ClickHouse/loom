@@ -431,7 +431,7 @@ List the keys of a namespace that changed between two record times, how each cha
 | `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
 | `until` | `datetime` |  |
 | `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
-| `counts` | `dict[str, int]` | How many keys changed, by kind, over the whole window: the same on every page, whatever `kinds` and `limit` say. |
+| `counts` | `dict[str, int]` | How many keys changed, by kind, over the whole window, whatever `kinds` and `limit` say: the same on every page, except under a retention window, where each page counts again without the keys that have passed their deadline. |
 | `truncated` | `bool` | True when more changes of the asked kinds follow this page. |
 | `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
 | `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |

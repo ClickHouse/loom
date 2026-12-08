@@ -202,6 +202,8 @@ holds, where in force means the status is `active` or `conflicted`:
 
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
+Under a retention window each page counts again, without the keys that have passed
+their deadline since the page before: no page lists them.
 `kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by
 default and at most 5,000. While `truncated` is true, send `next_cursor` back as
 `cursor` with the same `since`, `until`, identity fields and `kinds`; a read that sent
@@ -239,7 +241,8 @@ The op is experimental and is not in an MCP tool listing; an agent calls it thro
 the keys up to the one that ends it, so its time follows the page size and not the keys
 that come after. It reads further where the window changed few keys of a large scope,
 or where few changes are of the `kinds` asked. The first page of a read also counts
-the whole window, so its time grows with the keys the window changed.
+the whole window, so its time grows with the keys the window changed; under a
+retention window every page does.
 
 Measured on one ClickHouse node, on 250,000 keys with ten versions each, of which
 100,000 changed, in pages of 500: a page answers in 0.57 s at the median and 0.91 s at

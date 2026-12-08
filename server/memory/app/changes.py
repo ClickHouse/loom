@@ -5,7 +5,8 @@ names the keys whose newest counted version differs between the two times, with 
 kind of each change (`server.memory.domain.past_time.change_kind`, as SQL); a second
 reads who wrote the change for the keys of the page alone, and a third counts the keys
 by kind. The first reads up to the key that ends the page, which a narrow pass finds,
-so a page's time follows the page; the counts read the whole window, once a read. No
+so a page's time follows the page; the counts read the whole window, once a read, or
+once a page under a retention window. No
 entry carries a value, a hash or a label, so the op reads no head and probes no
 refusal, and a delete stays listed after the deleted row itself is gone.
 
@@ -24,7 +25,9 @@ page, how many keys the pages before listed and when the first page started, sea
 with the deployment's secret and bound to the request's scope, bounds and kinds. A
 later page resolves the request as the first did: it takes the instant the first page
 read when `until` was not sent, and the first page's counts unless an erasure has
-since reached the namespace, when it counts again. Nothing is kept in a process.
+since reached the namespace or a retention window is in force, when it counts again:
+each page judges a key's deadline at its own now, so a key that has passed it since
+the first page is in no later page and in no later count. Nothing is kept in a process.
 
 The op writes nothing but the exposure-ledger row of the keys a page named.
 """
@@ -187,7 +190,8 @@ async def _read(
     the page named was gone before its details were read (`store.changed_keys`), so
     the page, its cut and the counts are of one history. The counts are the first
     page's unless a fence holds a user, when they are counted again without that
-    user's keys."""
+    user's keys, or a retention window is in force, when they are counted again at
+    this page's now, without the keys whose deadline has passed since the first page."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
@@ -207,7 +211,7 @@ async def _read(
                 after=None if position is None else position.after,
                 limit=input.limit,
             )
-            if position is not None and not fence.users:
+            if position is not None and not fence.users and query.retention_days is None:
                 counts = position.counts
             else:
                 counts = await store.change_counts(fenced, scope=scope)
@@ -328,7 +332,7 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
     if truncated:
         asked = set(input.kinds) or set(CHANGE_KINDS)
         # At least the key that follows the page: counts taken again under an erasure
-        # may be below what the pages before listed.
+        # or a retention window may be below what the pages before listed.
         remaining = max(sum(counts[kind] for kind in asked) - listed, 1)
         next_cursor = encode_bound_cursor(
             cursor_scope,

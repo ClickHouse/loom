@@ -52,7 +52,8 @@ def _key(user: str, name: str, kind: str = "added") -> ChangedKey:
 class _Store:
     """A namespace that holds `held`; every statement and the ledger answer, except
     `failing`, which raises. `erasures` is what each read of the ledger holds, the
-    last one for every read after."""
+    last one for every read after. `registration` is the namespace's directory row,
+    and `due` the epoch second a key passes its deadline under a retention window."""
 
     def __init__(
         self,
@@ -67,6 +68,8 @@ class _Store:
         self.erasures = erasures or [Fence()]
         self.queries: list[tuple[str, ChangeQuery]] = []
         self.ledger_since: list[int] = []
+        self.registration: Any = None
+        self.due: dict[str, int] = {}
         for owner, name, stub in (
             (changes, "_admit", self._admit),
             (changes.store, "bounds_and_heads", self._directory),
@@ -82,14 +85,18 @@ class _Store:
             raise _Down(name)
 
     def _kept(self, query: ChangeQuery) -> list[ChangedKey]:
-        return [k for k in self.held if k.key[1].lower() not in query.fenced_users]
+        def due(k: ChangedKey) -> bool:
+            # The statement's retention clause: judged at the query's own now.
+            return query.retention_days is not None and self.due.get(k.key[3], 2**62) <= query.now_s
+
+        return [k for k in self.held if k.key[1].lower() not in query.fenced_users and not due(k)]
 
     async def _admit(self, *_a: Any) -> None:
         self._fail("admit")
 
     async def _directory(self, *_a: Any, **_k: Any) -> Any:
         self._fail("bounds_and_heads")
-        return {}, {}, None
+        return {}, {}, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
         self._fail("history_start")
@@ -773,3 +780,41 @@ async def test_a_read_whose_every_reading_loses_a_version_is_refused(
         await changes.handle_memory_changes(_input(limit=2))
     assert (refused.value.status_code, refused.value.code) == (503, "BACKEND_UNAVAILABLE")
     assert len(ch.statements("AS kind")) == _PAGE_READINGS_MAX
+
+
+async def test_a_later_page_under_a_retention_window_counts_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a retention window every page judges each key's deadline at its own now,
+    as a read by key does. A key whose deadline passed after the first page is in no
+    later page, so a later page counts again: its counts hold no key that no page
+    can list. Fails when a later page answers the first page's counts: the key is
+    counted, listed on no page, and the last page is complete with no gap. With no
+    window a later page sends the page statement alone
+    (`test_the_page_and_the_counts_of_one_read`)."""
+    from server.memory.store.past_time import Registration
+
+    first_now = UNTIL + timedelta(hours=1)
+    clock = [first_now, first_now + timedelta(hours=2)]
+    monkeypatch.setattr(changes, "utc_now", lambda: clock.pop(0))
+    store = _Store(monkeypatch, _FOUR)
+    # A namespace younger than its window: no key has left it by the window's age.
+    store.registration = Registration(retention_days=30, created_at=SINCE - timedelta(days=1))
+    store.due = {"k4": int((first_now + timedelta(hours=1)).timestamp())}
+
+    first = await changes.handle_memory_changes(_input(limit=2))
+    assert [c.memory_key for c in first.changes] == ["k1", "k2"]
+    assert first.counts["added"] == 3 and first.coverage.retention_days == 30
+    assert [(g.reason, g.count) for g in first.coverage.gaps] == [("cut", 2)]
+
+    store.queries = []
+    last = await changes.handle_memory_changes(_input(limit=2, cursor=first.next_cursor))
+    assert [c.memory_key for c in last.changes] == ["k3"]
+    assert (last.truncated, last.next_cursor) == (False, None)
+    assert last.counts == {"added": 2, "revised": 0, "retired": 0, "deleted": 1, "restored": 0}
+    assert last.coverage.gaps == [] and last.coverage.complete
+    # The page and the counts are judged at the same now, the later page's own.
+    assert [name for name, _ in store.queries] == ["page", "counts"]
+    assert {q.now_s for _, q in store.queries} == {
+        int((first_now + timedelta(hours=2)).timestamp())
+    }
