@@ -724,7 +724,7 @@ fields let the pipeline drop it:
 
 | Field            | Limit | Content                                                                                                                         |
 | ---------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact whose key carries a served key's subject words is an echo.                         |
+| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact whose key has a served key's subject words and no other is an echo.                |
 | `session_values` | 100   | Text the session's Loom calls carried (values written, queries, results). Not in the MCP schema. A fact quoting one is an echo. |
 
 The Claude Code and Codex plugins send both at `SessionEnd`. A custom client should too;

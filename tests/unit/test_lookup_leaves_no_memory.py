@@ -49,12 +49,12 @@ def test_key_tokens_find_key_shaped_words_only() -> None:
 def test_recall_echoes_name_existing_keys_but_not_their_own_rewrite() -> None:
     facts = [
         {
-            "memory_key": "user_home_location",
+            "key": "user_home_location",
             "value": "User lives in Ujjain, saved in Loom as `where_i_live`.",
         },
-        {"memory_key": "user_city", "value": "User lives in Indore."},
-        {"memory_key": "where_i_live", "value": "indore (was where_i_live: ujjain)"},
-        {"memory_key": "note", "value": "mentions unknown_key_here only"},
+        {"key": "user_city", "value": "User lives in Indore."},
+        {"key": "where_i_live", "value": "indore (was where_i_live: ujjain)"},
+        {"key": "note", "value": "mentions unknown_key_here only"},
     ]
     assert echoes.recall_echoes(facts, {"where_i_live", "fav_place"}) == [0]
 
@@ -106,13 +106,16 @@ def test_a_paraphrased_echo_under_a_wider_key_is_dropped_when_the_session_named_
         == echoes.key_words("coffee_type")
     )
     facts = [
-        {"memory_key": "user_coffee_type", "value": "User's coffee type is Espresso."},
-        {"memory_key": "coffee_type", "value": "espresso"},  # the key's own rewrite stays
+        {"key": "user_coffee_type", "value": "User's coffee type is Espresso."},
+        {"key": "coffee_type", "value": "espresso"},  # the key's own rewrite stays
         {
-            "memory_key": "coffee_grinder_brand",
+            "key": "coffee_grinder_brand",
             "value": "Baratza",
         },  # shares a word, not the subject
-        {"memory_key": "user_home_location", "value": "User lives in Indore."},
+        {"key": "user_home_location", "value": "User lives in Indore."},
+        # a key that adds a word to a served key names another attribute
+        {"key": "user_mom_coffee_type", "value": "User's mom drinks filter coffee."},
+        {"key": "coffee_type_decaf_since", "value": "Decaf since March."},
     ]
     assert echoes.recall_echoes(
         facts, {"coffee_type", "where_i_live"}, recalled_keys={"coffee_type"}

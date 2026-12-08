@@ -46,12 +46,14 @@ def recall_echoes(
 ) -> list[int]:
     """Indices of `facts` that echo a recall: the value names a key in
     `existing_keys`, or the session's own words named a key in
-    `recalled_keys` and the fact's key carries that key's subject words —
-    `user_coffee_type` after the reply said "saved under `coffee_type`".
-    A fact that IS the key is a rewrite, not an echo, and is kept."""
+    `recalled_keys` and the fact's key has that key's subject words and no
+    other — `user_coffee_type` after the reply said "saved under
+    `coffee_type`". A key that adds a word names another attribute
+    (`user_mom_birthday` beside `user_birthday`) and is kept. A fact that IS
+    the key is a rewrite, not an echo, and is kept."""
     hits: list[int] = []
     for i, fact in enumerate(facts):
-        own = str(fact.get("key") or fact.get("memory_key") or "")
+        own = str(fact.get("key") or "")
         named = [
             t for t in key_tokens(str(fact.get("value") or "")) if t in existing_keys and t != own
         ]
@@ -61,7 +63,7 @@ def recall_echoes(
         words = key_words(own)
         for k in recalled_keys:
             kw = key_words(k)
-            if k != own and kw and kw <= words:
+            if k != own and kw and kw == words:
                 hits.append(i)
                 break
     return hits
