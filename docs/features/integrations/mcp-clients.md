@@ -380,7 +380,7 @@ Gemini CLI also installs Loom as an extension, which asks for the MCP URL and, f
 server, a token (leave it empty for a single-user server):
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.5.0
 ```
 
 The command pins a release that contains the extension manifest. An unpinned
