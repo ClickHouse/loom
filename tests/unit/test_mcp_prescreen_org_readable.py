@@ -233,3 +233,31 @@ def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in
         assert refused is not None, name
         assert refused["result"]["structuredContent"] == ar.refusal("eve", plane_org, name), name
         assert arguments["namespace"] == name  # nothing was resolved
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("loom_memory_get", {"namespace": "team", "memory_key": "k"}),
+        ("loom_tracker_item", {"namespace": "tracker-acme", "numbers": [1]}),
+    ],
+)
+def test_the_mcp_screen_reads_a_filled_calls_namespace_in_the_sign_up_org(
+    tracker_org: None, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any]
+) -> None:
+    """An org-wide token's call naming no org acts in its sign-up org, which the defaults
+    fill in: a memory op, and a tracker op where no tracker or code org is set. The screen
+    reads its namespace there, so a grant the token holds only there admits it."""
+    from server.settings import settings
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        held = (org, subject) == (ORG, "bob") and namespace in ("team", "tracker-acme")
+        return Role.VIEWER if held else None
+
+    monkeypatch.setattr(settings, "self_signup_org", ORG)
+    monkeypatch.setattr(settings, "tracker_org", "")
+    monkeypatch.setattr(settings, "code_org", "")
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _grant)
+    params = {"name": tool, "arguments": dict(arguments)}
+    req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    assert asyncio.run(_screen_tool_call(req, _org_wide())) is None

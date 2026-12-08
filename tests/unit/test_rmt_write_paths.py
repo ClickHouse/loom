@@ -166,6 +166,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_schemas": ("gap", "memory"),
     "memory_versions": ("view", "memory_versions_mv"),
     "namespace_calibration_result": ("gap", "memory"),
+    "namespace_finding_counts": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_grants": ("gap", "platform"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
     "namespace_ontology": ("gap", "platform"),
