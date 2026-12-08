@@ -52,6 +52,18 @@ async def delete_links(ch: Any, *, org: str, namespace: str, links: Sequence[Lin
         )
 
 
+def _lists(kept: Collection[str], named: Collection[str]) -> tuple[list[str], list[str]]:
+    """One row's two entity lists as the statement binds them. A list inside the other
+    keeps no pair the other does not, so it is left out: a row's entities rarely change
+    between the two reads, and they are bound once."""
+    first, second = set(kept), set(named)
+    if second <= first:
+        return sorted(first), []
+    if first <= second:
+        return [], sorted(second)
+    return sorted(first), sorted(second)
+
+
 async def delete_links_outside(
     ch: Any,
     *,
@@ -68,20 +80,23 @@ async def delete_links_outside(
 
     The statement names rows and values, not links, because a delete is a mutation that
     rewrites every part holding a matching row, with its `by_fact` projection: a drop of
-    hundreds of rows is one mutation where a list of its links was one per parameter
-    batch. A row's values and entities travel in the same statement. Parameters only: a
-    mutation with a subquery is refused on a replicated table."""
+    hundreds of rows is one mutation where a list of its links is one per parameter
+    batch. A link written to one of `values` after the caller read them is matched like
+    the ones it read. A row's values and entities travel in the same statement.
+    Parameters only: a mutation with a subquery is refused on a replicated table."""
     by_row: dict[str, list[str]] = {}
     for memory_id, sha in values:
         by_row.setdefault(memory_id, []).append(sha)
-    rows = [
-        (
-            [(memory_id, sha) for sha in sorted(set(shas))],
-            [(memory_id, entity) for entity in sorted(kept.get(memory_id, ()))],
-            [(memory_id, entity) for entity in sorted(named.get(memory_id, ()))],
+    rows = []
+    for memory_id, shas in sorted(by_row.items()):
+        first, second = _lists(kept.get(memory_id, ()), named.get(memory_id, ()))
+        rows.append(
+            (
+                [(memory_id, sha) for sha in sorted(set(shas))],
+                [(memory_id, entity) for entity in first],
+                [(memory_id, entity) for entity in second],
+            )
         )
-        for memory_id, shas in sorted(by_row.items())
-    ]
     # A chunk of rows is measured whole, so each of its three lists fits one parameter.
     for part in chunks(rows):
         await ch.execute(

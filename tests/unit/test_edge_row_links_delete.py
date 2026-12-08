@@ -114,6 +114,31 @@ async def test_a_row_with_two_values_is_named_once_with_both() -> None:
     assert delete.params["named"] == []
 
 
+@pytest.mark.parametrize(
+    ("kept", "named", "bound"),
+    [
+        ({"alice", "bob"}, {"alice", "bob"}, (["alice", "bob"], [])),
+        ({"alice", "bob"}, {"alice"}, (["alice", "bob"], [])),
+        ({"alice"}, {"alice", "bob"}, ([], ["alice", "bob"])),
+        ({"alice", "bob"}, {"alice", "carol"}, (["alice", "bob"], ["alice", "carol"])),
+    ],
+)
+async def test_a_rows_entities_are_bound_once_unless_its_two_reads_differ(
+    kept: set[str], named: set[str], bound: tuple[list[str], list[str]]
+) -> None:
+    # Fails when a list that keeps a pair the other does not is left out: the links of
+    # that pair would go. Fails too when two equal lists are both bound, which halves
+    # the rows one statement carries.
+    (row,) = _ids(1)
+    ch = RecordingCH()
+    await edge_row_links.delete_links_outside(
+        ch, org="o", namespace="ns", values=[(row, "a" * 64)], kept={row: kept}, named={row: named}
+    )
+    (delete,) = ch.statements(_DELETE, kind="execute")
+    assert delete.params["kept"] == [(row, entity) for entity in bound[0]]
+    assert delete.params["named"] == [(row, entity) for entity in bound[1]]
+
+
 async def test_no_value_sends_no_delete() -> None:
     # Fails when an empty drop sends a mutation that matches nothing.
     ch = RecordingCH()
