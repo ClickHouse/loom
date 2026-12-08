@@ -2195,6 +2195,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and that the two forms N-1 reads refuse a cursor by date; the mixed-version gate
      does not check this rule.
 
+126. **A namespace's reminder inbox and the reminder task**
+     (`loom.namespaces.reminder_inbox`, migration `153_namespace_reminder_inbox.sql`;
+     the task kind `namespace_reminder`): N stores the inbox a namespace admin names with
+     `namespace.register` and writes it forward with the rest of the registry row. N-1
+     builds that row without the column, so a `namespace.register` N-1 serves during the
+     upgrade returns the namespace's inbox to the column's default, which is no inbox,
+     and N-1 ignores a `reminder_inbox` it is sent (rule 12). The loss is toward off: the
+     admin names the inbox again once every replica runs N. N-1 answers `namespace.get`
+     and `namespace.list` without the field. N-1 does not reserve the kind: it takes a
+     `task.create`, a `task.update` and a `task.reassign` of a task of the kind, serves
+     one to a token narrowed to one user and to the token that posted it, and has no
+     user-erasure step for it. N holds a task a caller posted with the kind through N-1
+     to the kind's rules: it is not edited or moved, its poster reads it only with a
+     role on the inbox's namespace, and a user erasure deletes it when its
+     `brief.accounts` lists the user. `REMINDER_MIGRATION` names the migration for a
+     writer that posts the kind only once every live replica holds it. No gate holds a
+     write of the setting ([reminders](stewardship.md#reminders)).
+     `tests/unit/test_namespace_register_reminder_inbox.py` and
+     `tests/unit/test_task_reminder_kind.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

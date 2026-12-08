@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from server.identity.app.request_scope import request_narrowed
 from server.tasks.api.models_task import (
     InboxCount,
     TaskCountsInput,
@@ -29,6 +30,7 @@ from server.tasks.app.common import (
     _warning_read_filters,
 )
 from server.tasks.domain import cursors as task_cursors
+from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import repo as repo
 
 
@@ -49,6 +51,8 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             from_subject=subject,
             statuses=list(input.statuses) or None,
             kinds=input.kinds or None,
+            # A reminder has no poster side, whatever the token's subject is.
+            exclude_kinds=[REMINDER_KIND],
             limit=input.limit + 1,
             fields=input.fields or None,
             newest_first=input.newest_first,
@@ -62,6 +66,9 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             inbox=input.inbox,
             statuses=list(input.statuses) or None,
             kinds=input.kinds or None,
+            # A request narrowed to one user or session reads no reminder: its brief
+            # names other accounts.
+            exclude_kinds=[REMINDER_KIND] if request_narrowed() else None,
             posted_by=input.posted_by,
             owner=input.owner,
             limit=input.limit + 1,

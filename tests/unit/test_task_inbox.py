@@ -196,6 +196,7 @@ class FakeRepo:
         namespace=None,
         statuses=None,
         kinds=None,
+        exclude_kinds=None,
         posted_by=None,
         from_subject=None,
         owner=None,
@@ -210,6 +211,8 @@ class FakeRepo:
             rows = [r for r in rows if r["status"] in statuses]
         if kinds:
             rows = [r for r in rows if r["kind"] in kinds]
+        if exclude_kinds:
+            rows = [r for r in rows if r["kind"] not in exclude_kinds]
         if posted_by:
             rows = [r for r in rows if posted_by in (r["from_subject"], r.get("from_agent"))]
         if from_subject:

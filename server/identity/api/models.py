@@ -149,6 +149,15 @@ class NamespaceRegisterInput(BaseModel):
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
+    reminder_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Task inbox owned by this namespace that receives its weekly reminder; empty "
+            "turns the reminder off. Everyone who reads the inbox sees how much waits and "
+            "which accounts should act. None keeps the stored inbox."
+        ),
+    )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
@@ -256,6 +265,8 @@ class _NamespaceEntry(BaseModel):
     daily_cost_cap_usd: float = 0.0
     daily_user_cost_cap_usd: float = 0.0
     budget_alert_inbox: str = ""
+    # Task inbox that receives the namespace's weekly reminder; empty for none.
+    reminder_inbox: str = ""
     conflict_threshold: float | None = None
     retention_days: int = 0
     warm_days: int = 0
@@ -305,6 +316,8 @@ class NamespaceGetOutput(BaseModel):
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
+    # Task inbox owned by this namespace that receives its weekly reminder; empty for none.
+    reminder_inbox: str | None = None
     # Cosine at which a write is flagged `conflicted`; None inherits the server threshold.
     conflict_threshold: float | None = None
     # Rows older than this many days are deleted, except memory, document and chunk rows

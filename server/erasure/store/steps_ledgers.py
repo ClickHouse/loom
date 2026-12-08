@@ -40,6 +40,7 @@ from server.erasure.store.predicates import (
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -813,6 +814,32 @@ async def delete_tasks_by_namespace(
         if not held:
             raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_reminder_tasks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row version of every reminder task whose brief names the user under any of
+    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
+    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
+    stay: they hold a kind, statuses and the process's name."""
+    async with leases.holding(
+        writer_lease_name(org),
+        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
+        wait_s=30,
+        ch=ch,
+    ) as held:
+        if not held:
+            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+        return await delete_scoped(
+            "loom.tasks",
+            org=org,
+            scope_where=REMINDER_ACCOUNTS,
+            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
+            # mutation.
+            params={"spellings": sorted(set(spellings))},
+            ch=ch,
+        )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")

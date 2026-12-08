@@ -6871,6 +6871,11 @@ fn namespace_get() {
         "namespace.get:budget_alert_inbox"
     );
     assert_eq!(
+        encoded["reminder_inbox"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:reminder_inbox"
+    );
+    assert_eq!(
         encoded["conflict_threshold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:conflict_threshold"

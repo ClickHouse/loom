@@ -231,6 +231,55 @@ document: the item reads `missing` until an admin ends it. Loom deletes only wha
 writer asked to delete. A row holds the document's `source_uri` and the hash of the
 reviewed content, never its title or text.
 
+## Reminders
+
+A namespace names the task inbox that receives its reminder: a task that tells the
+namespace's people how much waits for them and which accounts should act. The kind of
+that task is reserved, so its brief stays the one place a reminder names an account.
+
+**The setting.** `reminder_inbox` on `namespace.register` names the inbox, and
+`namespace.get` and `namespace.list` serve it. Naming the inbox is the opt-in and the
+empty name turns the reminder off; an omitted field keeps the stored inbox. The inbox is
+a [task inbox](../features/tasks-and-decisions.md#task-inbox) the namespace itself owns:
+another namespace's inbox, and a name that is no inbox, are refused with 422, so
+everyone who reads the inbox can read the reminded namespace's tasks. A register whose
+ownership read fails stores nothing. A collection names no inbox, since
+`namespace.register` refuses a collection, and an
+[instance import](../operations/consolidation.md) lands a namespace with none. From a
+terminal, `loom curator reminders --namespace <ns> --inbox <name>` prints the row it
+would send, and sends it with `--apply`; `--off` clears the inbox.
+
+**The kind.** A reminder is a task of kind `namespace_reminder` whose poster is
+`process:namespace_reminder`. Its brief lists the accounts that should act in
+`brief.accounts`, lower-cased.
+
+| Call                          | Answer                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `task.create` with the kind   | 422: the kind is reserved for the reminder Loom posts.                     |
+| `task.update` of a reminder   | 422, after the 404 of a caller who may not see the task: it is not edited. |
+| `task.reassign` of a reminder | 422: it is not moved to another inbox, whose readers would read its brief. |
+
+`task.cancel`, `task.wont_do`, `task.unblock` and `task.reopen` work as for any task,
+and none of them writes the brief.
+
+**Who reads one.** A caller who reads the inbox's namespace reads a reminder as any
+task. A token whose read scope is one user or one session reads none: `task.get` and
+`task.history` answer as for a missing task, and `task.list` leaves the kind out. A
+reminder has no poster side: a token whose subject is spelled as the process is not its
+poster, so it reads and cancels nothing without a role on the namespace, and
+`task.list` with `posted_by_me` never lists the kind. `task.counts`, `task.updates` and
+the `task.watch` stream are not filtered: they hold a kind, ids and statuses, and no
+brief.
+
+**Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
+(`tasks.delete`). A user erasure deletes every row version of each reminder whose
+`brief.accounts` lists the user under any spelling the directory ties to them
+(`tasks.reminder_delete`), in every namespace of the org, as one mutation under the
+lease the namespace step holds. The reminder is deleted whole, with the other accounts
+it names. Its events stay: they hold a kind, statuses and the process's name. A
+transition a person makes after the step can write a row version that still holds the
+brief: the census counts it, and a resumed saga runs the step again.
+
 ## What fails closed
 
 | Condition                                                   | Answer                                                                                                                                                                                                             |
@@ -263,6 +312,10 @@ under a memory's name; the same rule says what an operator sees meanwhile. After
 rollback, an erasure the older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 
+A build without the `reminder_inbox` column resets a namespace's inbox to none on a
+`namespace.register` it serves, does not reserve the reminder's kind and has no
+user-erasure step for it (rule 126).
+
 ## Source entry points
 
 - `server/memory/domain/stewardship.py` — the two vocabularies, the constants and the
@@ -277,7 +330,10 @@ rollback, an erasure the older build runs leaves the rows; the
 - `server/memory/store/stewardship.py` — every statement on the table.
 - `server/identity/app/direct_roles.py` — the direct grant of each subject.
 - `server/erasure/store/steps_ledgers.py` — `delete_stewardship_by_namespace`,
-  `scrub_stewardship_by_user`.
+  `scrub_stewardship_by_user`, `delete_reminder_tasks_by_user`.
+- `server/tasks/domain/reminders.py` — the reminder's kind, poster and migration.
+- `server/tasks/app/common.py`, `server/tasks/app/transitions.py`,
+  `server/tasks/app/reads.py` — the kind's refusals and who reads a reminder.
 
 ## Invariants
 

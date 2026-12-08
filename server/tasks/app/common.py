@@ -31,6 +31,7 @@ from fastapi import HTTPException
 
 from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
+from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.tasks.api.models_task import (
     InboxPayload,
@@ -39,6 +40,7 @@ from server.tasks.api.models_task import (
     TaskPayload,
 )
 from server.tasks.app import wakeups as task_wakeups
+from server.tasks.domain.reminders import is_reminder
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, PolicyRow, TaskEventRow, TaskRow
 
@@ -225,6 +227,10 @@ async def _require_admin_side(org: str, namespace: str) -> None:
 
 
 def _is_poster(task: TaskRow, subject: str) -> bool:
+    # A reminder has no poster side: a token whose subject is spelled as the process
+    # that posts it reads and cancels nothing through the poster's way in.
+    if is_reminder(task):
+        return False
     return bool(subject) and task.get("from_subject") == subject
 
 
@@ -523,6 +529,10 @@ async def _drop_lease(task: TaskRow) -> None:
 
 
 async def _readable(task: TaskRow) -> bool:
+    # A reminder's brief names the accounts that should act: a request whose read scope
+    # is one user or one session reads none, and is answered as for a missing task.
+    if is_reminder(task) and request_narrowed():
+        return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
     if _is_poster(task, _caller_subject()):
         return True

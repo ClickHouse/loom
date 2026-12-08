@@ -75,6 +75,7 @@ from server.tasks.app.trust import (
     _triage_note,
 )
 from server.tasks.domain.cursors import BACKFILLED
+from server.tasks.domain.reminders import REMINDER_KIND, is_reminder
 from server.tasks.domain.states import TaskStatus
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, TaskRow
@@ -83,6 +84,8 @@ from server.tasks.store.rows import InboxRow, TaskRow
 async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
     """Poster side. ``namespace`` is the poster's own; ``inbox`` the target."""
 
+    if input.kind == REMINDER_KIND:
+        raise _invalid(f"the kind {REMINDER_KIND!r} is reserved for the reminder Loom posts")
     inbox = await _load_inbox(input.org, input.inbox)
     subject = _caller_subject(input.from_subject)
     await _require_poster(inbox, subject, input.agent)
@@ -768,6 +771,10 @@ async def handle_task_update(input: TaskUpdateInput) -> TaskUpdateOutput:
     if not owner_side and not poster:
         _owner_refusal(unverified)
         raise _not_found()
+    if is_reminder(task):
+        # Its brief is the one place a reminder names an account, which user erasure
+        # deletes it by; an edit could write a name anywhere else on the row.
+        raise _invalid("a reminder is not edited; cancel it or mark it wont_do")
     if task["status"] not in EDITABLE:
         raise _conflict("TASK_NOT_EDITABLE", f"task is {task['status']!r}; add a note instead")
     if int(task["version"]) != int(input.if_match_version):
@@ -819,6 +826,9 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
     (the destination's trust policy applies to the original poster)."""
 
     task = await _load_task_owner_side(input.org, input.task_id)
+    if is_reminder(task):
+        # A copy in another inbox would show the brief to that inbox's readers.
+        raise _invalid("a reminder is not moved to another inbox")
     if task["status"] in TERMINAL:
         raise await _state_conflict("TASK_TERMINAL", task, want="it is already finished")
     dest = await _load_inbox(input.org, input.to_inbox)
