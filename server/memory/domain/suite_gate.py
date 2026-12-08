@@ -129,6 +129,37 @@ def pairs(rows: Sequence[Any]) -> list[Pair]:
     return [_pair(row) for row in rows if served(row)]
 
 
+class Unanswered(Exception):
+    """The answer does not name the pair: no read of the suites answered for it."""
+
+
+def verdict(pair: Pair, answer: SuiteAnswer) -> Check | None:
+    """What the answer says about one new content of one key: the check that holds it,
+    or None when it passes (no required suite covers the key, or its content is
+    `satisfied` at the suite's current revision). A pair the answer does not name
+    raises `Unanswered`. The one rule for a memory row and for a shared row."""
+    if pair not in answer.answered:
+        raise Unanswered
+    check = answer.checks.get(pair)
+    return None if check is None or check.state == _SATISFIED else check
+
+
+def hold(pair: Pair, check: Check, *, high: bool, identity: tuple[str, ...]) -> Held:
+    """The entry of a pair `verdict` holds, for the row with that identity key."""
+    return Held(
+        memory_key=pair[2],
+        suite=check.suite,
+        revision=check.revision,
+        state=check.state,
+        passed=check.passed,
+        failed=check.failed,
+        unavailable=check.unavailable,
+        content_sha256=pair[3],
+        high=high,
+        identity=identity,
+    )
+
+
 def held(
     rows: Sequence[Any], current: Mapping[Any, Any], answer: SuiteAnswer
 ) -> tuple[list[Held], bool]:
@@ -146,24 +177,18 @@ def held(
         head = heads.get(row_identity(row))
         if served(head) and served_hash(head) == pair[3]:
             continue
-        if pair not in answer.answered:
+        try:
+            check = verdict(pair, answer)
+        except Unanswered:
             unanswered = True
             continue
-        check = answer.checks.get(pair)
-        if check is None or check.state == _SATISFIED:
-            continue
-        out.append(
-            Held(
-                memory_key=pair[2],
-                suite=check.suite,
-                revision=check.revision,
-                state=check.state,
-                passed=check.passed,
-                failed=check.failed,
-                unavailable=check.unavailable,
-                content_sha256=pair[3],
-                high=str(row_field(row, "sensitivity") or "") == "high",
-                identity=row_identity(row),
+        if check is not None:
+            out.append(
+                hold(
+                    pair,
+                    check,
+                    high=str(row_field(row, "sensitivity") or "") == "high",
+                    identity=row_identity(row),
+                )
             )
-        )
     return out, unanswered

@@ -5223,3 +5223,95 @@ def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespa
     ]
     assert f"'{own_suite}' (revision 1):" in detail["message"]
     assert "failed" not in refused.text and other_suite not in refused.text
+
+
+def test_a_narrowed_token_refused_by_a_suite_on_a_promotion_reads_no_state(
+    control_plane_url: str,
+) -> None:
+    """A promotion a required suite would refuse tells a token narrowed to one user
+    nothing of the suite: `memory.promote` refuses such a token before it reads the
+    suites. Fails when a narrowed administrator's promotion is answered with the suite,
+    the state of its checks, a count or the content hash."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("leak-suite-promote")
+    ns, suite = "held", f"own-{uuid.uuid4().hex[:10]}"
+    source, target = "notes/refunds", "policy/refunds"
+    text = f"Refunds are paid within 14 days {_canary()}."
+
+    def token(role: str, **claims: Any) -> str:
+        return mint_token(
+            subject=f"sa:suite-promote-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=True,
+            **claims,
+        )
+
+    scope = {"org": org, "namespace": ns}
+    published = _post(
+        control_plane_url,
+        token("admin"),
+        "knowledge.suites.publish",
+        {
+            **scope,
+            "suite": suite,
+            "expected_revision": 0,
+            "memory_keys": [],
+            "memory_key_prefixes": ["policy/"],
+            "cases": [
+                {
+                    "case_id": "refund-window",
+                    "kind": "expect",
+                    "prompt": "How long does a refund take?",
+                    "expectation": "At most 14 days.",
+                }
+            ],
+            "required": True,
+        },
+    )
+    assert published.status_code == 200, published.text
+    row = {**scope, "agent": "a", "user_id": "u-1", "memory_key": source}
+    wrote = _post(control_plane_url, token("writer"), "memory.set", {**row, "value": text})
+    assert wrote.status_code == 200, wrote.text
+    promotion = {**row, "target_key": target}
+
+    def _held(asked_with: str) -> dict[str, Any]:
+        refused = _post(control_plane_url, asked_with, "memory.promote", promotion)
+        assert refused.status_code == 409, refused.text
+        detail: dict[str, Any] = refused.json()["detail"]
+        assert detail["code"] == "CHECKS_REQUIRED" and detail["held_total"] == 1, detail
+        return detail
+
+    sha = _held(token("admin"))["held"][0]["content_sha256"]
+    # One case failed for this text: the state and the count a narrowed token must not read.
+    recorded = _post(
+        control_plane_url,
+        token("admin"),
+        "knowledge.suites.submit_results",
+        {
+            **scope,
+            "suite": suite,
+            "revision": 1,
+            "memory_key": target,
+            "content_sha256": sha,
+            "outcomes": [{"case_id": "refund-window", "candidate": "fail"}],
+            "config": {"model": "scripted"},
+        },
+    )
+    assert recorded.status_code == 200, recorded.text
+
+    # Positive control: an administrator of the whole namespace reads both.
+    whole = _held(token("admin"))
+    seen = whole["held"][0]
+    assert (seen["memory_key"], seen["state"], seen["failed"]) == (target, "failed", 1), seen
+    assert "failed" in whole["message"]
+
+    narrowed = token("admin", read_scope="own_user", read_user_id="u-1")
+    refused = _post(control_plane_url, narrowed, "memory.promote", promotion)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text
+    for told in (suite, "failed", sha, "CHECKS_REQUIRED"):
+        assert told not in refused.text

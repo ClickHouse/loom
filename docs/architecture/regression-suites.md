@@ -383,8 +383,48 @@ writer that asked to revise a fact would otherwise be answered as if it had. Exp
 Revise of a covered key gain one precondition; Contract, Reinforce and Refuse are not
 held.
 
-A promotion to shared memory is not checked: `memory.promote` copies a served row into
-the shared layer and writes no memory row.
+### A shared row
+
+A promotion copies a served row's text into the shared layer under a target key, which
+may be another key than the source's, and writes no memory row, so it does not pass the
+commit boundary. Every live row of `loom.shared` and every shared vector is written
+under the permit of one admission, `server/memory/store/refusals.py::source_publication`:
+`memory.promote`, the promotion a review of a definition draft ends in, the promotion of
+a review candidate with supporters, and the repair of a shared row's vector. The check
+is made there, once for all four:
+
+- **What is asked.** The pair of the target key and the hash of the source's value, the
+  hash the publication permit binds and a runner records results under, read from the
+  suites of the namespace that will serve the row through the reader the commit asks
+  (`suite_gate.read_pairs`). The rule for one pair is the pure
+  `server/memory/domain/suite_gate.py::verdict`, which `held` also decides a memory row
+  by, so the two routes cannot differ.
+- **Before the fence.** The check runs before the admission takes the fence of the
+  source key. A refusal therefore leaves no fence, no uncertain mark and no insert:
+  another write of the source key is not delayed, and the same promotion can be sent
+  again at once. A check inside the two functions that write the shared row would run
+  with the fence already marked uncertain, at two call sites.
+- **The same content passes.** Only when the check would refuse, the live shared row of
+  the target key is read with sequential consistency. A row that is not tombstoned and
+  holds the same content publishes no new content and passes, under any state of the
+  suite and under a failed read: a vector repair republishes what the shared row holds
+  and never stops for a suite.
+- **The refusal.** 409 `CHECKS_REQUIRED` with one entry, the target key and the hash,
+  so `held_total` is 1; 503 when the suites did not answer and the content is not
+  already shared. A source graded `high` is refused before the check, so the hash is
+  always served. A review of a definition draft clears its writer fence's uncertain
+  mark on the refusal, writes no decision and leaves the draft pending.
+  `memory.promote` refuses a token narrowed below the namespace before the suites are
+  read.
+- **What is not held.** A demotion writes a tombstone through another admission.
+- **The cost.** One selections statement a promotion, one counts statement only when a
+  required suite covers the target key, and one point read of `loom.shared` only when
+  the check would refuse.
+  `pytest tests/integration/test_required_suite_shared_rows.py -k budgets -s` promotes
+  five rows in each of four cases. On a machine that ran other work the median
+  promotion took 234 ms with a reader that reads nothing, 230 ms with no suite, 278 ms
+  under a required suite that does not cover the target key and 285 ms under one that
+  covers it with passing results, under the ClickHouse authority.
 
 ### A batch write
 
@@ -439,6 +479,52 @@ A summary key the model made up under a covered prefix is refused at the commit;
 cluster's sources stay as they were and the pass goes on. A person's or a pipeline's
 batch Expand or Revise of a covered key waits for results, entry by entry. A restatement
 inside a batch, which reinforces, is not held.
+
+### A rollback and a snapshot restore
+
+`namespace.rollback` and `namespace.restore` write thousands of rows in batches, each
+batch through the commit. With the commit's check alone, a held key in the last batch
+would leave every earlier batch written and the namespace in neither its state before
+nor the state asked for. Both read everything they would write before their first write
+to check it against the blacklist, and the suite's check is made in that pass, so each
+writes everything or nothing as far as the suites stand at that read.
+
+- **A rollback** (`server/memory/app/namespace_rollback.py::held_by_suite`) reads which
+  keys the required suites cover once. With no required suite, or a plan that reinstates
+  nothing, it reads nothing more. Otherwise it reads the historical rows and the heads
+  of the covered keys only, 500 at a time, builds for each the row the apply writes
+  (`_reinstate_row`, which both passes call, so the check hashes what the apply would
+  write) and asks `held_now` with those heads. The answer is in the plan's order. The
+  dry run serves it as `held` (at most 50) and `held_total`; an apply with any held key
+  raises the 409 before the first write and writes no audit row, since that row records
+  what was written. The request carried no value, so the hash of a row graded `high` is
+  not served. Suites that cannot be read answer 503 on the dry run too: a plan that
+  cannot say what is held is not answered.
+- **A restore** (`server/memory/app/snapshot_rows.py::refuse_held`) asks `held_now` for
+  the payload's rows as the last step of the payload's validation, after the erased
+  memories were left out and the blacklist was checked, and before the target's
+  namespace row, its reactivation and its grants. A refused restore changes nothing and
+  records no `snapshot_id`, so the same payload restores once results exist. The payload
+  carried every value, so the hash of a `high` row is served. There is no branch for a
+  namespace the restore creates: one read finds no suite there, and a soft-deleted
+  target, which keeps its suites, is checked like a live one.
+- **The commit stays the backstop.** A requirement published after that read refuses the
+  batch that holds the covered key with the same 409. The batches before it stay and
+  the operation is safe to send again. A rollback's audit row then records what was
+  written with `completed: false`; its next plan lists the held key and, since a plan
+  compares versions, names the keys already rolled back again, which serve the text
+  asked for and are not held. A restore sent again writes the rows of the earlier
+  batches as new versions of the same text and stops at the held key until results
+  exist.
+- **The cost.** A namespace with no required suite pays one statement more on each
+  operation. With one, a rollback adds the version and head reads of the covered keys
+  and one selections and one counts statement a slice of 500; a restore adds one
+  selections statement, the counts of its covered keys and the heads of the rows it
+  would hold.
+
+A rollback is a Revise of each reinstated key and a Contract of each removed one; a
+restore is an Expand or a Revise of each row. Only the Expand and the Revise of new
+served text are held.
 
 A requirement is lowered by turning it off, or by removing a key, a prefix or a case
 from a required suite. Each of those, and turning it on, writes

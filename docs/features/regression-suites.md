@@ -515,8 +515,10 @@ Every other write of new text under a covered key meets the same condition: `mem
 without `proposed`, `memory.pin` with a new value, `memory.update`,
 `memory.update_by_id`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`,
 `memory.move`, a draft approved in the review queue, and any other operation that stores
-a memory row. A write whose text has no satisfied checks at the suite's current revision
-answers 409 `CHECKS_REQUIRED` and stores nothing:
+a memory row. A promotion to shared memory (`memory.promote`, and a promotion made from
+the review queue) meets it for the key the shared row is served under, which may be
+another key than the source's. A write whose text has no satisfied checks at the suite's
+current revision answers 409 `CHECKS_REQUIRED` and stores nothing:
 
 ```json
 {
@@ -547,14 +549,22 @@ narrowed to one user or session reads `state` as `""` and no counts. For a row g
 `""`. After a copy or a move, read the row the request named with `memory.get_by_id` for
 it. After a restore the key holds no live row: read `memory.history` of the key and take
 the `content_sha256` of its newest version. A write that stores no new text is never
-held: a delete, a pin of the same value, a tag, a lock, an expiry. `memory.bulk_set`,
-an import, `namespace.rollback` and `namespace.restore` answer the 409 for the whole
-call when one of their rows is held. When the suites cannot be read, a write of new text
-answers 503 `BACKEND_UNAVAILABLE` and a write that stores none still goes through.
+held: a delete, a pin of the same value, a tag, a lock, an expiry. `namespace.rollback`
+and `namespace.restore` check everything they would write before their first write: one
+held key answers the 409 for the whole call and nothing is written, and a rollback's dry
+run lists the held keys
+([rolling a namespace back](memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback)).
+When the suites cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`
+and a write that stores none still goes through.
+
+A refused promotion names the key the shared row would be served under and the hash of
+the source's text, and leaves no shared row and no shared vector. Record passing results
+under that hash and send the same promotion again; a definition draft refused in the
+review queue stays pending and is approved again the same way. A promotion of the text
+the shared row already holds is not held, and neither is a demotion.
 
 What a required suite does not hold:
 
-- A promotion to shared memory (`memory.promote`).
 - A write under a key outside the suite's selection. Select by a prefix that puts the
   topic first in the key, such as `metric/net_revenue/`, so a new key for the topic is
   covered.

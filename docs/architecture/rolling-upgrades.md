@@ -2334,8 +2334,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      Where both builds hold it, a direct write of a covered key (`memory.set`, an
      update, a restore, a copy, a move) is refused on a replica of N and written
      unchecked on a replica of N-1, as N-1 documents; the acceptance check holds on
-     both. A suite required before the upgrade holds direct writes after it with no act
-     by its administrator: a writer that revised a covered key directly is refused
+     both. The same holds for a shared row: a promotion to shared memory under a
+     covered key is refused on a replica of a build that checks it and written
+     unchecked on a replica of one that does not. A suite required before the upgrade
+     holds direct writes and promotions after it with no act by its administrator: a
+     writer that revised a covered key directly is refused
      once N serves, until results are recorded for its text. N stores nothing new and
      N-1 reads nothing of it, so a rollback needs no repair: N-1 writes a covered key
      unchecked again. `tests/unit/test_suite_write_gate.py` checks the admission at

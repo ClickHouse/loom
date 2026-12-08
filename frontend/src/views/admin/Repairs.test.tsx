@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/maintenance";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { toast } from "../../components/Toast";
+import { toast, toastError } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { RepairsPanel } from "./Repairs";
 
@@ -160,6 +160,94 @@ describe("RepairsPanel", () => {
     expect(first[2]).toBe(true);
     expect(second[2]).toBe(false);
     expect(first[1]).toBe(new Date("2000-01-02T03:04").toISOString());
+  });
+
+  it("a rollback whose plan holds keys lists them and asks for no confirmation", async () => {
+    const plan = {
+      reinstate: 60,
+      remove: 0,
+      truncated: false,
+      held: [
+        {
+          memory_key: "metric/net_revenue/definition",
+          suite: "finance",
+          revision: 3,
+          state: "missing",
+          content_sha256: "390a6187",
+        },
+        // A memory graded high names no hash, and a narrowed token reads no state.
+        { memory_key: "metric/net_revenue/scope", suite: "finance", revision: 3, state: "", content_sha256: "" },
+      ],
+      held_total: 51,
+    };
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce(plan);
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Not rolled back: a required regression suite holds 51 of these memories. Record passing results for each content hash on the suite's page, or lift its requirement, then roll back again.",
+    );
+    expect(alert).toHaveTextContent(
+      "metric/net_revenue/definition: suite finance, revision 3, missing, content hash 390a6187",
+    );
+    expect(alert).toHaveTextContent("metric/net_revenue/scope: suite finance, revision 3and 49 more");
+    // The preview alone: no confirmation, no apply, no toast.
+    expect(api.rollbackNamespace).toHaveBeenCalledTimes(1);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    // Another time is another plan: the alert goes, and a plan that holds nothing is confirmed.
+    await userEvent.clear(screen.getByLabelText("As of"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-03T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(api.rollbackNamespace).toHaveBeenCalledTimes(3));
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("the alert of a held plan goes when the next preview holds nothing", async () => {
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({
+      reinstate: 1,
+      remove: 0,
+      truncated: false,
+      held: [{ memory_key: "metric/net_revenue/definition", suite: "finance", revision: 3 }],
+      held_total: 1,
+    });
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    const rollBack = screen.getByRole("button", { name: "Roll back" });
+    await userEvent.click(rollBack);
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds 1 of these memories");
+    await userEvent.click(rollBack);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rolled back: 3 reinstated, 1 removed", "ok"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("a plan from a server without the held fields is confirmed as before", async () => {
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rolled back: 3 reinstated, 1 removed", "ok"));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "3 memories go back to their version then and 1 created since are deleted.",
+      }),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("a restore a required suite refuses says so and reports nothing restored", async () => {
+    const refusal = Object.assign(new Error("'metric/net_revenue/definition' is held by required regression suite"), {
+      code: "CHECKS_REQUIRED",
+      status: 409,
+    });
+    vi.mocked(api.restoreNamespace).mockRejectedValueOnce(refusal);
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Repair failed", refusal));
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("restores a snapshot file into this namespace", async () => {

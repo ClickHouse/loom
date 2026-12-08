@@ -131,18 +131,23 @@ async def promote_candidate(
             raise
         uncertain(False)
     uncertain(True)
-    result = await promote.handle_memory_promote(
-        MemoryPromoteInput(
-            org=org,
-            namespace=namespace,
-            agent="-",
-            memory_key=key,
-            approved_sha256=served_content_sha256(value),
-            rationale=reason,
-        ),
-        reviewed_candidate_id=str(row["candidate_id"]),
-    )
-
+    try:
+        result = await promote.handle_memory_promote(
+            MemoryPromoteInput(
+                org=org,
+                namespace=namespace,
+                agent="-",
+                memory_key=key,
+                approved_sha256=served_content_sha256(value),
+                rationale=reason,
+            ),
+            reviewed_candidate_id=str(row["candidate_id"]),
+        )
+    except ChecksRequiredError:
+        # A required suite refuses the shared row before its fence and any insert: the
+        # draft stays pending and the writer fence is released now.
+        uncertain(False)
+        raise
     uncertain(False)
 
     from server.memory.app.provenance import writer_actor

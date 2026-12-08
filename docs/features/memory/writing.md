@@ -477,8 +477,9 @@ keys of the call are decided. The check is the last of an acceptance's refusals,
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
 5xx and decides nothing. A direct write of new text to the key and a draft approved in
 the review queue meet the same condition at their commit
-([the checks, in order](#the-checks-in-order)); a promotion to shared memory is not
-checked, and neither is a write under a key outside the suite's selection.
+([the checks, in order](#the-checks-in-order)), and a promotion to shared memory meets
+it for the key its shared row is served under; a write under a key outside the suite's
+selection is not checked.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.

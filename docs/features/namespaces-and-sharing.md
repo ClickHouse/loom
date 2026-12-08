@@ -127,12 +127,18 @@ For repository agents that share reviewed team rules, see the [repository sharin
 Inside a namespace every writer's rows are visible to every reader by default
 (`agent="*"`). Crossing a boundary is always a copy with lineage, never a shared row:
 
-| Operation              | Role                 | Does                                                                                                                                                                      |
-| ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                      |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the target is re-embedded by its own embedder.                        |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                            |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                      |
+| ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below. |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                      |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the target is re-embedded by its own embedder.                                                                                                        |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                            |
+
+Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
+`CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
+served under (`target_key`, else the source's key). The refusal names that key and the content hash to record results
+under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
+holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
 
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a signed-in
 caller: with `LOOM_AUTH_REQUIRED=true` and a token that reads the source and writes the target. The stock single-user

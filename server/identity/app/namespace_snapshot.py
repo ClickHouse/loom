@@ -178,6 +178,9 @@ async def _restore_payload(
         )
     )
     await blacklist_guard.enforce_rows(rows)
+    # Last: a refused restore leaves the target's namespace row, its grants and its
+    # memory as they were, and writes no audit row, so the same snapshot restores later.
+    await memory_snapshot.refuse_held(rows, ch=get_client())
     return rows, erased
 
 

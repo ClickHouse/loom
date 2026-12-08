@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  type ChecksHeld,
   REEMBED_LIMIT,
   SWEEP_LIMIT,
   expireAdapterFacts,
@@ -16,7 +17,7 @@ import { saveJson } from "../../lib/download";
 import { listTimeTitle } from "../../lib/format";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
-import { Panel, SectionHeading, Unavailable } from "../../components/ui";
+import { Alert, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { DateTimeField } from "../../flows/TaskDialogFrame";
 
 /**
@@ -30,6 +31,8 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const [busy, setBusy] = useState(false);
   const [adapter, setAdapter] = useState("");
   const [asOf, setAsOf] = useState("");
+  // What the last rollback preview said a required regression suite holds; null when none.
+  const [held, setHeld] = useState<{ entries: ChecksHeld[]; total: number } | null>(null);
   const restoreInput = useRef<HTMLInputElement>(null);
 
   const run = async (work: () => Promise<void>) => {
@@ -107,8 +110,12 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   const rollback = () =>
     run(async () => {
       const at = new Date(asOf).toISOString();
+      setHeld(null);
       const preview = await rollbackNamespace(identity, at, true);
       if (preview.reinstate + preview.remove === 0) return toast("Every memory already stands as it did then.", "info");
+      // The apply would be refused whole: the panel says which memories, and asks nothing.
+      const total = preview.held_total ?? 0;
+      if (total > 0) return setHeld({ entries: preview.held ?? [], total });
       const more = preview.truncated ? " (the first 5,000 keys)" : "";
       const ok = await confirmAction({
         title: `Roll ${identity.namespace} back to ${asOf.replace("T", " ")}?`,
@@ -191,7 +198,16 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       <Panel>
         <SectionHeading label="Roll back" level={2} caption="Every memory back to how it stood at a time." />
         <div className="mt-2 flex flex-wrap items-end gap-2">
-          <DateTimeField id="repair-as-of" label="As of" value={asOf} onChange={setAsOf} disabled={!!unavailable} />
+          <DateTimeField
+            id="repair-as-of"
+            label="As of"
+            value={asOf}
+            onChange={(v) => {
+              setAsOf(v);
+              setHeld(null);
+            }}
+            disabled={!!unavailable}
+          />
           <Unavailable reason={unavailable}>
             <Button
               type="danger"
@@ -203,6 +219,29 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
             </Button>
           </Unavailable>
         </div>
+        {held && (
+          <Alert
+            role="alert"
+            state="danger"
+            className="mt-3"
+            text={
+              <div className="space-y-1">
+                <p className="m-0">
+                  Not rolled back: a required regression suite holds {held.total} of these memories. Record passing
+                  results for each content hash on the suite's page, or lift its requirement, then roll back again.
+                </p>
+                <ul className="m-0 list-none space-y-0.5 p-0">
+                  {held.entries.map((h) => (
+                    <li key={`${h.memory_key} ${h.content_sha256 ?? ""}`} className="break-all">
+                      {heldLine(h)}
+                    </li>
+                  ))}
+                  {held.total > held.entries.length && <li>and {held.total - held.entries.length} more</li>}
+                </ul>
+              </div>
+            }
+          />
+        )}
       </Panel>
       <Panel>
         <SectionHeading label="Snapshot" level={2} caption="The namespace's memories, types and grants as one file." />
@@ -265,6 +304,14 @@ function restoreWarning(payload: unknown, here: { org: string; namespace: string
     return `${taken} It is a snapshot of ${name}: its memories are written here, and its members get the grants they had there.`;
   }
   return `${taken} Its memories replace their current versions here, deleted ones come back, and its grants are active again, including any revoked since.`;
+}
+
+/** One held memory: its key, the suite and revision that hold it, the state of its checks
+ *  when the caller may read it, and the hash to record results under when it is served. */
+function heldLine(h: ChecksHeld): string {
+  const state = h.state ? `, ${h.state}` : "";
+  const hash = h.content_sha256 ? `, content hash ${h.content_sha256}` : "";
+  return `${h.memory_key}: suite ${h.suite}, revision ${h.revision}${state}${hash}`;
 }
 
 /** A mirror failure reads `mirror:<n> keys: <ErrorType>`; the toast shows the type. */
