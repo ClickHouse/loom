@@ -14,7 +14,7 @@ import { GuideDialog } from "../flows/GuideDialog";
 import {
   COLLECTION_PREFIX,
   NAMESPACE_NAME,
-  WILDCARD_NAMESPACE,
+  claimStanding,
   isCollectionName,
   isPersonalCollection,
   withdrawWords,
@@ -228,7 +228,9 @@ export function Browse() {
         // A member's request waits beside the role they hold; anyone else's row is the request
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
-        toast(r.role !== asked ? `You keep your ${r.role} access; your ${line}` : `Your ${line}`, "ok");
+        // A claim no grant caps may give more than the role held.
+        const kept = claimStanding(whoami, ns).uncapped ? "current" : r.role;
+        toast(r.role !== asked ? `You keep your ${kept} access; your ${line}` : `Your ${line}`, "ok");
       } else if (r.joined) {
         toast(`Joined ${ns} as ${role}`, "ok");
       } else {
@@ -361,10 +363,7 @@ export function Browse() {
       !(await confirmAction({
         title: `Withdraw your request on ${ns}?`,
         // The role map holds roles held only, so a row whose request is all the caller has is absent.
-        message: withdrawWords({
-          held: myRole.has(ns),
-          claimed: !hasPlatformAdminClaim(whoami) && !!whoami?.namespaces?.includes(ns),
-        }),
+        message: withdrawWords({ held: myRole.has(ns), claimed: claimStanding(whoami, ns).claimed }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -1022,9 +1021,8 @@ function JoinDialog({
   onConfirm: (role: JoinRole) => void;
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
-  const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
-  const named = useStore((s) => s.whoami?.namespaces);
-  const capped = currentRole === "jwt" && !platform;
+  const whoami = useStore((s) => s.whoami);
+  const capped = currentRole === "jwt" && !hasPlatformAdminClaim(whoami);
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
@@ -1034,10 +1032,9 @@ function JoinDialog({
   // Only the roles above the one held: asking for one held changes nothing.
   const visibleRoles = holdsGrant ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
-  // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
-  // neither reaches a restricted namespace, which this page cannot tell: the alert says
-  // nothing of their access.
-  const uncapped = platform || (!!named?.includes(WILDCARD_NAMESPACE) && !named.includes(target.ns));
+  // A claim no grant caps may give more than nothing, which this page cannot tell: the alert
+  // says nothing of its holder's access.
+  const { uncapped } = claimStanding(whoami, target.ns);
   const willPend = (r: JoinRole) => {
     // An elevation above the role held needs an admin's approval.
     if (holdsGrant && RANK[r] > RANK[currentRole]) return true;

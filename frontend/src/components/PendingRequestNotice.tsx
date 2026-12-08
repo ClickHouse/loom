@@ -7,8 +7,7 @@ import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime, sentenceCase } from "../lib/format";
-import { WILDCARD_NAMESPACE, roleWord, withdrawWords } from "../lib/namespace";
-import { hasPlatformAdminClaim } from "../lib/role";
+import { claimStanding, roleWord, withdrawWords } from "../lib/namespace";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/waitingRequests";
 
@@ -25,8 +24,7 @@ export function PendingRequestNotice({
 }) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
-  const named = useStore((s) => s.whoami?.namespaces);
+  const whoami = useStore((s) => s.whoami);
 
   if (dismissed) return null;
 
@@ -35,11 +33,11 @@ export function PendingRequestNotice({
   const admin = word("admin");
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
-  const claimed = !!named?.includes(entry.namespace);
-  // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
-  // neither reaches a restricted namespace, which this row cannot tell: the notice says
-  // nothing of their access.
-  const uncapped = platform || (!claimed && !!named?.includes(WILDCARD_NAMESPACE));
+  const { claimed, uncapped } = claimStanding(whoami, entry.namespace);
+  // A claim no grant caps may give more than a grant, or than nothing; and a repository may be
+  // readable by every principal of its org, which this row cannot tell. The notice then says
+  // only what the request leaves held, or nothing of access.
+  const silent = uncapped || entry.kind === "code";
   const admins = entry.pending_admins || [];
   const since = entry.pending_since || entry.joined_at;
 
@@ -47,7 +45,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: withdrawWords({ held, claimed: !platform && claimed, kind: entry.kind }),
+        message: withdrawWords({ held, claimed, kind: entry.kind }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -78,8 +76,8 @@ export function PendingRequestNotice({
               Your <strong>{requested}</strong> request on <span className="font-mono">{entry.namespace}</span> is
               awaiting approval.{" "}
               {held
-                ? `You keep your ${word(entry.role)} access meanwhile.`
-                : uncapped
+                ? `You keep your ${uncapped ? "current" : word(entry.role)} access meanwhile.`
+                : silent
                   ? null
                   : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
             </p>

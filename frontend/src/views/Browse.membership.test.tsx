@@ -250,6 +250,34 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
     await user.click(screen.getByRole("button", { name: `Request ${pick.toLowerCase()}` }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
   });
+
+  it.each([
+    ["a platform admin", { roles: ["platform_admin"] }],
+    ["a token whose `*` claim does not name the namespace", { roles: ["writer"], namespaces: ["*"] }],
+  ])("tells %s who holds a grant that they keep their current access, which may exceed it", async (_, claims) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
+    listMine.mockResolvedValue([{ ...entry("active"), role: "writer" }]);
+    joinNamespace.mockResolvedValueOnce({
+      joined: true,
+      namespace: "alpha",
+      role: "writer",
+      status: "pending",
+      requested_role: "admin",
+      pending_admins: ["ann"],
+      joined_at: "",
+    });
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Request upgrade" }));
+    await user.click(await screen.findByRole("radio", { name: "Admin" }));
+    await user.click(screen.getByRole("button", { name: "Request admin" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "You keep your current access; your admin request on alpha is awaiting approval from ann.",
+        "ok",
+      ),
+    );
+  });
 });
 
 describe("Namespaces in your org: a token's claim and a request are no grant", () => {

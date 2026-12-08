@@ -100,8 +100,23 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["alerts"],
     ],
-    // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
-    // neither reaches a restricted namespace: the notice says nothing of their access.
+    // No grant caps platform authority, nor a `*` claim that does not name the namespace, and
+    // what either gives there the notice cannot see: it says nothing of their access.
+    [
+      "a platform admin member's request says they keep their current access, which may exceed the role",
+      pending,
+      "You keep your current access meanwhile.",
+      "Keeps your current access; the request just leaves the admin queue.",
+      ["alerts"],
+      ["platform_admin"],
+    ],
+    [
+      "a member's request beside a `*` claim says they keep their current access",
+      pending,
+      "You keep your current access meanwhile.",
+      "Keeps your current access; the request just leaves the admin queue.",
+      ["*"],
+    ],
     [
       "a platform admin's request beside the token's claim says nothing of their access",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
@@ -139,7 +154,8 @@ describe("PendingRequestBanner", () => {
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
   });
 
-  it("names a repository's request with no grant beside it in its words", async () => {
+  it("names a repository's request with no grant beside it in its words, and says nothing of access", async () => {
+    // An org-readable repository admits every principal of its org, which this row cannot tell.
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: [] } });
     // `namespace.list_mine` names the approvers only of a member's request, never of this one.
     vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", status: "pending", pending_role: undefined }]);
@@ -147,9 +163,8 @@ describe("PendingRequestBanner", () => {
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
     await settle();
-    expect(await screen.findByText(/request on/)).toHaveTextContent(
-      "Your reader request on alerts is awaiting approval. The request itself gives no access until a maintainer approves it.",
-    );
+    const line = await screen.findByText(/request on/);
+    expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe("Your reader request on alerts is awaiting approval.");
     expect(screen.queryByText(/who can approve/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Withdraw request" }));
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(

@@ -1,5 +1,6 @@
-import type { MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { parseChTime } from "./format";
+import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
 /**
@@ -49,6 +50,18 @@ export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : ro
 
 /** A role as a namespace of `kind` names it, as the server's `role_word` does. */
 export const roleWord = (kind: string | undefined, role: string) => (kind === "code" ? repoRoleWord(role) : role);
+
+/** How the caller's token stands to a grant row on `ns`, as the server's `authz.claim_cap`
+ *  caps a claim. `claimed`: the token names `ns`, so a row there caps the claim (platform
+ *  authority aside). `uncapped`: platform authority, or a `*` claim that does not name `ns`,
+ *  which no row caps; what either reaches there the dashboard cannot see (a platform admin
+ *  reads a restricted repository, a `*` claim no restricted namespace). */
+export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
+  const platform = hasPlatformAdminClaim(whoami);
+  const named = whoami?.namespaces ?? [];
+  const names = named.includes(ns);
+  return { claimed: !platform && names, uncapped: platform || (!names && named.includes(WILDCARD_NAMESPACE)) };
+}
 
 /** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
  *  only the request. A token that names the namespace stays capped by the withdrawn row. A
