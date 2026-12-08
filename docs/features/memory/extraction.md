@@ -261,9 +261,77 @@ is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, start
 `cat`, `tail`, `head`, `less`, `more`, `grep`, `rg`, `wc`, `ls`, `git`, `sed -n`, `echo`,
 `cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
 background command's output). The braces of a group are no command of their own:
-`{ cat a.log; } 2>&1 | tail -5` only shows text. A summary shown any other way
-(`python -c`, a script that prints a log) is read as a run, and the record then lists a
-pass that may have been seen before the last change.
+`{ cat a.log; } 2>&1 | tail -5` only shows text.
+
+The command may stand on one line or several. A line that a backslash continues is one
+with the next, and the text of a here-document is no part of it. Comment lines are taken
+out before anything reads the command: one is no part of it, names no runner and is not
+listed. A line that starts with `#` after a line that a backslash continues is left: the
+shell reads it as the end of that line. Of a comment line that holds the cut of a command
+too long to be kept whole, the text before the cut is taken out and what follows is left:
+the kept end of the command may be the run. A line of quoted text or of a here-document
+that starts with `#` is read as a comment line. Where no line is the end word of a
+here-document, the lines after its sign are parts of the command too: they may hold a run
+(`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
+
+A part that waits for a background run to end is read like one that shows text: one that
+starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
+loop or a condition may stand before a part that shows text or waits: `until`, `while`,
+`do`, `if`, `then`, `else`, `elif` and `!`. So may a time limit (`timeout 60`). A script
+handed to a shell is read as the command's own parts, the shell named by its path or not
+(`bash -c '...'`, `/bin/sh -c '...'`). Quoted text whose closing quote does not end its
+word is not read as the script (`bash -c 'cd '\''my repo'\'' && ./run'`). A part that
+starts with `for ... in`, `done` or `fi` runs nothing, whatever follows on it. Nor does a
+`do`, `then`, `else` or `{` that ends its line. `until grep -q ok t.log; do sleep 5; done`
+and `while kill -0 $PID; do sleep 5; done` run no test.
+
+A comment after `do`, `then` or `else` on its line (`do # poll`), an option of `timeout`
+(`timeout -k 5 110`) and a subshell around the loop (`(until ...; done; tail t.log)`) are
+not read: a loop written with one is read as a run. So is one whose `|` or `;` follows a
+backslash outside quoted text: it ends its part like any other (`grep -E passed\|failed`).
+A substitution inside a part that shows text or waits is not read:
+`for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is no run, as
+`echo "$(./run_tests.sh)"` is none.
+
+A summary shown any other way (`python -c`, a script that prints a log, a loop built of
+other commands) is read as a run, and the record then lists a pass that may have been seen
+before the last change. A command that names a runner is a run whatever its parts start
+with: `echo "$(pytest -q)"` runs the tests, and a loop that waits on the runner's name
+(`pgrep -f pytest`) is listed too.
+
+A run made with the change stashed is not a run of it: between `git stash` and
+`git stash pop` the tests run on the tree without the change. The last `git stash` command
+before a runner decides. It is read in a script handed to a shell as well, and in quoted
+text that holds the run, where the command names no runner outside it
+(`echo "$(git stash; pytest -q; git stash pop)"`). `pop`, `apply` and `branch` bring the
+change back, and `list`, `show`, `drop`, `clear`, `create`, `store`, `export` and `import`
+leave the tree as it is. Any other is read as putting the change away, including a stash
+of a part of it (`--keep-index`, a path). The words of a comment after a command on its
+line are no stash command (`cd repo  # git stash was dropped`).
+
+A command whose every runner follows a stash that put the change away lists no command and
+is no run. One with a runner on the change and another off it
+(`pytest -q; git stash; pytest -q`, or a runner on each side of a `git stash pop`) has no
+verdict, like a run whose result was not seen. Neither has one with a part that does more
+than show text after the stash is brought back, which may be a run of the change that
+names no runner (`git stash; pytest -q; git stash pop; bin/test core`). Such a part before
+the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is no run.
+
+A command that names no runner may have run its tests before or after any of its stash
+commands, so it has no verdict where one of them puts the change away. Nor has a command
+too long to be kept whole that keeps such a stash: it may be the words of a comment whose
+start was cut, or be brought back in the part that was cut. Where the runner stands only
+in quoted text, a `;` or `|` in quoted text after the stash is brought back ends a part
+too, so `echo "restored; ok"` there leaves the command without a verdict. A session whose
+last run has no verdict gets no record: that run takes the place of a pass before it,
+where a command that is no run leaves the pass as the last run.
+
+Where the client reports the changed files, `git stash pop` writes them again: a pass seen
+before that command is then before the last change, and only a run after the pop bears a
+record out. Only the command that runs the tests is read, without the text of a
+here-document. A stash made by an earlier tool call is not followed. Neither is a
+`git checkout`, `git restore` or `git reset` that takes the change out of the tree, so a
+run after one is listed.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
@@ -276,7 +344,8 @@ pytest b`). A session gets no record, and its extraction prompt is the one above
 unchanged, when:
 
 - it changed nothing but tests, ran no test after its last change, its last test run
-  failed, or it sent no observations;
+  failed or has no verdict (as with a run on the change and another off it, above), or
+  it sent no observations;
 - the summary of its last run is not in the stored output. The plugins store the last
   800 characters of what a command printed, from a line start, and the server the start
   and the end of a longer output a client sends whole. A runner that prints more than
@@ -294,7 +363,7 @@ unchanged, when:
   neither does `export X=1; bin/test a` or
   `source venv/bin/activate; bin/test a | tail -30`. With `&&` in place of `;` the last
   two get one. Quoted text is not read, except the script that `sh -c` or `bash -lc` is
-  handed;
+  handed, and a script that one hands to a shell in turn, three deep;
 - its runner prints no closing summary for the run (`go test` prints one line per
   package).
 

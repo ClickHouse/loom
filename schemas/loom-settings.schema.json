@@ -2546,7 +2546,7 @@
         "code_symbol_uses_hub_fan_in": {
           "default": 200,
           "type": "integer",
-          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites. 0 = never."
+          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. 0 = never."
         },
         "code_test_gate_run_templates": {
           "default": "",

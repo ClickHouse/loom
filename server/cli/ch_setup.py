@@ -447,17 +447,19 @@ def _write_analyst() -> None:
     except Exception as e:  # insights.query is optional; the rest of setup stands
         if unfinished(e):
             raise  # `_dispatch` prints it
-        line = error_line(e)
         if isinstance(e, SetupRefused):
-            advice = ""  # a refusal Loom wrote names its own next step
+            # Loom's own refusal, whole (error_line's cut is for a driver's text); it
+            # names its own next step.
+            line, advice = str(e), ""
         else:
+            line = error_line(e)
             # Prefer a specific native fix before the guarded administrative command.
             _, fix = shown_cause(e)
             advice = (
                 f"; {fix}"
                 if fix
-                else "; run `loom ch-setup --apply-analyst-sql` with existing "
-                "access-management credentials"
+                else "; run `loom ch-setup --apply-analyst-sql` with LOOM_CH_USER and "
+                "LOOM_CH_PASSWORD set to a user with access management"
             )
         print(f"· loom_analyst (insights.query): not written ({line}){advice}")
         return
@@ -475,7 +477,8 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
     if args.print_analyst_sql:
         print(
             "✗ Analyst SQL requires live writer-policy observations; run "
-            "`loom ch-setup --apply-analyst-sql` with existing access-management credentials.",
+            "`loom ch-setup --apply-analyst-sql` in a server's environment with LOOM_CH_USER and "
+            "LOOM_CH_PASSWORD set to a user with access management.",
             file=sys.stderr,
         )
         return 2
@@ -487,7 +490,7 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
                 raise  # `_dispatch` prints it
             from server.insights.app.analysis import SetupRefused, shown_cause
 
-            cause = error_line(error) if isinstance(error, SetupRefused) else shown_cause(error)[0]
+            cause = str(error) if isinstance(error, SetupRefused) else shown_cause(error)[0]
             print(f"✗ {cause}", file=sys.stderr)
             return 2
         print("✓ loom_analyst (insights.query): written")
@@ -546,8 +549,11 @@ def register_ch_setup_cli(sub: Any) -> None:
         "--apply-analyst-sql",
         action="store_true",
         help=(
-            "Apply only the analyst user with configured access-management credentials, "
-            "after live policy, writer and private-event checks. Does not prepare the reader."
+            "Apply only the analyst user, after live policy, writer and private-event checks. "
+            "Run it in a server's environment, whose insights.query caps it writes and whose "
+            "LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and "
+            "LOOM_CH_PASSWORD set to a user with access management. Does not prepare the "
+            "reader."
         ),
     )
     p.set_defaults(func=_cmd_ch_setup)

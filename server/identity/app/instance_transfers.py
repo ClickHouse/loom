@@ -46,7 +46,7 @@ from server.settings import settings
 BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
-TRANSFERS_MIGRATION = 155  # tests/unit/test_instance_transfers.py ties it to the file
+TRANSFERS_MIGRATION = 156  # tests/unit/test_instance_transfers.py ties it to the file
 
 
 def lease_name(transfer_id: str) -> str:

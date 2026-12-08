@@ -751,6 +751,28 @@ async def delete_group_members_by_namespace(
     )
 
 
+async def delete_chunk_vector_state_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The state of the namespace's document vector index: its method, its reset
+    requests and its build row (names, a method word, counters and a cursor that is a
+    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
+    once, so no process reads the method of an erased namespace after the step."""
+    ch = ch or _default_client()
+    one = isinstance(namespace, str)
+    where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
+    params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
+    )
+    n = int(row["n"]) if row else 0
+    if n:
+        await erasure_mutations.run_lightweight_delete(
+            "loom.chunk_vector_state", where=where, params=params, ch=ch
+        )
+    return n
+
+
 async def delete_memory_drops_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

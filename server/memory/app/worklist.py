@@ -1,70 +1,169 @@
-"""A namespace's worklist: the live rows that wait for a person's decision, by kind,
-most served key first.
+"""A namespace's worklist: what waits for a person's decision, by kind.
 
-Three statements make one answer: the ranking read, the listed rows' own usage totals,
-and, when no listed row was served, one probe for whether the namespace recorded any
-served read in the window. A failed statement fails the call: a list ordered without its
-counts would be a wrong answer. Nothing is written.
+A kind of live memory rows is read by the ranking statement, the most served key first.
+Three statements make that part of the answer: the ranking read, the listed rows' own
+usage totals, and, when no ranked row was served, one probe for whether the namespace
+recorded any served read in the window. A failed statement fails the call: a list ordered
+without its counts would be a wrong answer. A kind that is not a memory row is read by
+its lister, beside the statements; a lister that fails makes its own kind unavailable
+and the others answer. A kind above the caller's role is not read at all. Nothing is
+written.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
 
 from server.core.datetimes import naive_utc_now
+from server.core.errors import LoomServerError
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.domain.worklist import KINDS, Listed, Waiting
+from server.memory.domain.worklist import (
+    KINDS,
+    Caller,
+    Counted,
+    Entry,
+    Kind,
+    Listed,
+    NotListed,
+    Waiting,
+    may_list,
+)
 from server.memory.store import served, usage
 from server.memory.store import worklist as store
 from server.memory.store.lifecycle import served_rows
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
+
+# What a lister answers for `(org, namespace, limit, caller)`: the kind's whole count,
+# whether its read stopped at a scan cap, and at most `limit` entries in the kind's own
+# order. A `limit` of 0 counts only.
+Lister = Callable[[str, str, int, Caller], Awaitable[tuple[int, bool, list[Entry]]]]
+
+# Kind name → the lister of a kind that is not a memory row. A lister of another plane
+# lives in that plane's `app` package and is named here.
+LISTERS: dict[str, Lister] = {}
 
 
-async def waiting(
-    org: str, namespace: str, window_days: int, limit: int, scope: ReadFilters
-) -> Waiting:
-    """At most `limit` waiting rows of each kind, in kind order, with each kind's whole
-    count. The window is `window_days` UTC days, today included."""
-    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
-    # too, whatever the ClickHouse server's own zone.
-    since = naive_utc_now().date() - timedelta(days=window_days)
-    ranked = await store.ranked(org, namespace, since, limit, scope=scope)
-    totals = {k.kind: 0 for k in KINDS}
-    for r in ranked:
-        totals[str(r["kind"])] = int(r["total"])
+async def _rows(
+    org: str,
+    namespace: str,
+    since: date,
+    limit: int,
+    scope: ReadFilters,
+    listed: frozenset[str],
+) -> tuple[dict[str, int], list[Listed], bool]:
+    """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
+    under the limit, and whether the namespace recorded a served read in the window."""
+    # The statement has no count-only form: each kind's first row carries the kind's
+    # whole count, so one row a kind answers the totals.
+    ranked = await store.ranked(org, namespace, since, limit if listed else 1, scope=scope)
+    totals = {str(r["kind"]): int(r["total"]) for r in ranked}
     # After the limit: a row whose head the Postgres authority no longer serves at this
     # version leaves the list and stays in its kind's count.
-    listed = await served_rows(ranked)
-    totals_by_id = await usage.used_harm_totals(org, namespace, [str(r["id"]) for r in listed])
-    # A served count on any ranked row shows the namespace records served reads; with
-    # none, the probe tells an unserved list from a namespace that records nothing.
+    kept = await served_rows([r for r in ranked if r["kind"] in listed])
+    totals_by_id = await usage.used_harm_totals(org, namespace, [str(r["id"]) for r in kept])
+    # A served count on any ranked row, listed or not, shows the namespace records served
+    # reads; with none, the probe tells an unserved list from a namespace that records
+    # nothing.
     recorded = any(int(r["served_count"]) > 0 for r in ranked) or await served.any_served(
         org, namespace, since
     )
     items: list[Listed] = []
-    for k in KINDS:
-        for r in listed:
-            if r["kind"] != k.kind:
-                continue
-            used, harm = totals_by_id.get(str(r["id"]), (0, 0))
-            items.append(
-                Listed(
-                    kind=k.kind,
-                    memory_key=str(r["memory_key"]),
-                    memory_id=str(r["id"]),
-                    version=int(r["version"]),
-                    agent=str(r["agent"]),
-                    user_id=str(r["user_id"]),
-                    session_id=str(r["session_id"]),
-                    source_class=str(r["source_class"]),
-                    sensitivity=str(r["sensitivity"]),
-                    updated_at=r["updated_at"],
-                    verified_by=str(r["verified_by"]),
-                    verified_at=r["verified_at"],
-                    served_count=int(r["served_count"]),
-                    served_agents=int(r["served_agents"]),
-                    last_served_at=r["last_served_at"],
-                    used_count=used,
-                    harm_count=harm,
-                )
+    for r in kept:
+        used, harm = totals_by_id.get(str(r["id"]), (0, 0))
+        items.append(
+            Listed(
+                kind=str(r["kind"]),
+                memory_key=str(r["memory_key"]),
+                memory_id=str(r["id"]),
+                version=int(r["version"]),
+                agent=str(r["agent"]),
+                user_id=str(r["user_id"]),
+                session_id=str(r["session_id"]),
+                source_class=str(r["source_class"]),
+                sensitivity=str(r["sensitivity"]),
+                updated_at=r["updated_at"],
+                verified_by=str(r["verified_by"]),
+                verified_at=r["verified_at"],
+                served_count=int(r["served_count"]),
+                served_agents=int(r["served_agents"]),
+                last_served_at=r["last_served_at"],
+                used_count=used,
+                harm_count=harm,
             )
-    return Waiting(totals=totals, items=items, served_recorded=recorded)
+        )
+    return totals, items, recorded
+
+
+async def _entries(
+    kind: Kind, org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]] | NotListed:
+    """One lister's answer, or the kind as unavailable when its read fails."""
+    try:
+        return await LISTERS[kind.kind](org, namespace, limit, caller)
+    except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
+        log.warning("worklist kind %s could not be read: %s", kind.kind, type(e).__name__)
+        code = e.code if isinstance(e, LoomServerError) else LoomServerError.code
+        # The answer names the kind and the code in `not_listed`; the note says the answer
+        # is smaller than the whole.
+        degradations.partial("namespace.worklist", "kind_unavailable", kind.kind)
+        return NotListed(kind.kind, "unavailable", kind.listing_role, code)
+
+
+async def waiting(
+    org: str,
+    namespace: str,
+    window_days: int,
+    limit: int,
+    scope: ReadFilters,
+    *,
+    caller: Caller,
+    kinds: list[str] | None,
+) -> Waiting:
+    """Each kind the caller may list with its whole count, and at most `limit` rows or
+    entries of each kind `kinds` names (every kind when it is None), in kind order. The
+    window is `window_days` UTC days, today included."""
+    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
+    # too, whatever the ClickHouse server's own zone.
+    since = naive_utc_now().date() - timedelta(days=window_days)
+    known = {k.kind for k in KINDS}
+    readable = [k for k in KINDS if may_list(k, caller)]
+    named = {k.kind for k in readable} if kinds is None else set(kinds)
+    listers = [k for k in readable if not k.row]
+    rows = frozenset(k.kind for k in readable if k.row and k.kind in named)
+    (totals, items, recorded), answers = await asyncio.gather(
+        _rows(org, namespace, since, limit, scope, rows),
+        asyncio.gather(
+            *(_entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in listers)
+        ),
+    )
+    read = dict(zip((k.kind for k in listers), answers, strict=True))
+    counted: list[Counted] = []
+    entries: list[Entry] = []
+    not_listed: list[NotListed] = []
+    for k in KINDS:
+        answer = read.get(k.kind)
+        if k not in readable:
+            not_listed.append(NotListed(k.kind, "role", k.listing_role, ""))
+        elif k.row:
+            counted.append(Counted(k, totals.get(k.kind, 0), False))
+        elif isinstance(answer, NotListed):
+            not_listed.append(answer)
+        elif answer is not None:
+            counted.append(Counted(k, answer[0], answer[1]))
+            entries.extend(answer[2])
+    order = {k.kind: n for n, k in enumerate(KINDS)}
+    return Waiting(
+        kinds=counted,
+        # The statement orders by served reads across kinds; the sort is stable, so a
+        # kind keeps the statement's order.
+        items=sorted(items, key=lambda item: order[item.kind]),
+        entries=entries,
+        not_listed=not_listed,
+        unknown_kinds=list(dict.fromkeys(n for n in kinds or () if n not in known)),
+        served_recorded=recorded,
+    )

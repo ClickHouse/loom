@@ -4584,3 +4584,109 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             r = ask(token, op, **body)
             assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
+
+
+def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespaces_suite(
+    control_plane_url: str,
+) -> None:
+    """A write a required suite refuses names only the suite of the write's namespace,
+    and tells a token narrowed to one user neither the state of the suite's checks nor
+    their counts. Fails when the refusal of a narrowed writer carries the state or a
+    count, or when any refusal names a suite of another namespace that covers the key."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("leak-suite-hold")
+    ns, other = "held", "elsewhere"
+    own_suite, other_suite = f"own-{uuid.uuid4().hex[:10]}", f"other-{uuid.uuid4().hex[:10]}"
+    key, text = "policy/refunds", f"Refunds are paid within 14 days {_canary()}."
+    case = {
+        "case_id": "refund-window",
+        "kind": "expect",
+        "prompt": "How long does a refund take?",
+        "expectation": "At most 14 days.",
+    }
+
+    def token(namespace: str, role: str, **claims: Any) -> str:
+        return mint_token(
+            subject=f"sa:suite-hold-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[namespace],
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=True,
+            **claims,
+        )
+
+    for namespace, suite in ((ns, own_suite), (other, other_suite)):
+        published = _post(
+            control_plane_url,
+            token(namespace, "admin"),
+            "knowledge.suites.publish",
+            {
+                "org": org,
+                "namespace": namespace,
+                "suite": suite,
+                "expected_revision": 0,
+                "memory_keys": [],
+                "memory_key_prefixes": ["policy/"],
+                "cases": [case],
+                "required": True,
+            },
+        )
+        assert published.status_code == 200, published.text
+        assert published.json()["required"] is True, published.text
+
+    body = {
+        "org": org,
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "u-1",
+        "memory_key": key,
+        "value": text,
+    }
+    whole = _post(control_plane_url, token(ns, "writer"), "memory.set", body)
+    assert whole.status_code == 409, whole.text
+    hold = whole.json()["detail"]
+    assert hold["code"] == "CHECKS_REQUIRED" and hold["held_total"] == 1, hold
+    # One case failed for this text: the state and the count a narrowed token must not read.
+    recorded = _post(
+        control_plane_url,
+        token(ns, "admin"),
+        "knowledge.suites.submit_results",
+        {
+            "org": org,
+            "namespace": ns,
+            "suite": own_suite,
+            "revision": 1,
+            "memory_key": key,
+            "content_sha256": hold["held"][0]["content_sha256"],
+            "outcomes": [{"case_id": "refund-window", "candidate": "fail"}],
+            "config": {"model": "scripted"},
+        },
+    )
+    assert recorded.status_code == 200, recorded.text
+
+    # Positive control: a writer of the whole namespace reads the state and the count.
+    whole = _post(control_plane_url, token(ns, "writer"), "memory.set", body)
+    assert whole.status_code == 409, whole.text
+    seen = whole.json()["detail"]["held"][0]
+    assert (seen["suite"], seen["state"], seen["failed"]) == (own_suite, "failed", 1), seen
+    assert "failed" in whole.json()["detail"]["message"]
+    assert other_suite not in whole.text
+
+    narrowed = token(ns, "writer", read_scope="own_user", read_user_id="u-1")
+    refused = _post(control_plane_url, narrowed, "memory.set", body)
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "CHECKS_REQUIRED" and detail["held_total"] == 1, detail
+    assert detail["held"] == [
+        {
+            "memory_key": key,
+            "suite": own_suite,
+            "revision": 1,
+            "state": "",
+            "content_sha256": seen["content_sha256"],
+        }
+    ]
+    assert f"'{own_suite}' (revision 1):" in detail["message"]
+    assert "failed" not in refused.text and other_suite not in refused.text

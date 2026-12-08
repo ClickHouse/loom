@@ -201,7 +201,8 @@ def test_the_journal_files() -> None:
         "152_chunk_doc_len.sql",
         "153_namespace_reminder_inbox.sql",
         "154_chunk_vectors.sql",
-        "155_instance_transfers.sql",
+        "155_chunk_vector_state.sql",
+        "156_instance_transfers.sql",
     ]
 
 
