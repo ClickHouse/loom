@@ -12239,7 +12239,7 @@ class CorrectionStoredCost(TypedDict, total=False):
     input_tokens: NotRequired[int]
     output_tokens: NotRequired[int]
     model: NotRequired[str]
-    source: Required[str]
+    source: Required[Literal["reported", "metered"]]
 
 
 class KnowledgeCorrectionsCheckpointInput(TypedDict, total=False):

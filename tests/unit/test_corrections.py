@@ -35,6 +35,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_corrections import (
+    CorrectionCostSourceWire,
     CorrectionResultWire,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCheckpointInput,
@@ -958,6 +959,7 @@ def test_a_server_job_s_stage_is_metered_and_no_request_field_says_so(store: _St
         corrections_app.checkpoint_correction(body, caller, cost_source=rules.COST_METERED)
     )
     assert out.correction.stages[0].cost.source == "metered"
+    assert typing.get_args(CorrectionCostSourceWire) == (rules.COST_REPORTED, rules.COST_METERED)
     assert (
         "source"
         not in KnowledgeCorrectionsCheckpointInput.model_fields["cost"].annotation.model_fields
@@ -983,6 +985,41 @@ def test_spend_above_the_limit_closes_the_correction_in_the_stage_s_version(
     other = _open(inputs=["run:r8"]).correction.correction_id
     assert _stage(other, "free").correction.state == "open"
     assert _stage(other, "paid", cost={"usd": 0.001}).correction.result == "budget_exhausted"
+
+
+def test_spend_at_the_limit_keeps_the_correction_open(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    cid = _open(inputs=[RUN], limits={"max_usd": 0.3}).correction.correction_id
+    # Three times 0.1 sums to the double above 0.3: the limit itself is not past it.
+    for name in ("one", "two", "three"):
+        assert _stage(cid, name, cost={"usd": 0.1}).correction.state == "open"
+    assert store.rows[cid]["cost_usd"] > 0.3
+    closed = _stage(cid, "four", cost={"usd": 0.01}).correction
+    assert (closed.state, closed.result, len(closed.stages)) == ("closed", "budget_exhausted", 4)
+
+
+def test_an_input_document_is_read_at_its_address_whole(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    whole = "document:docs/a.md@7"
+    # No document is at the address without its ending.
+    store.missing.add("document:docs/a.md")
+    cid = _open(inputs=[whole]).correction.correction_id
+    # A stage's reference of that form names revision 3 of the address before it.
+    store.revisions["document:docs/b.md"] = 4
+    _stage(cid, inspected=["document:docs/b.md@3"])
+    for subject, role in (("alice", Role.WRITER), ("erin", Role.ADMIN)):
+        _as(monkeypatch, subject, role)
+        served = _get(cid).correction
+        assert [(i.ref, i.revision, i.changed_since) for i in served.inputs] == [(whole, 3, False)]
+        assert [(i.ref, i.changed_since) for i in served.stages[0].inspected] == [
+            ("document:docs/b.md@3", True)
+        ]
+    _as(monkeypatch, "alice")
+    assert _open(inputs=[whole]).correction.inputs[0].changed_since is False
 
 
 def test_the_results_are_distinct_and_final(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1308,6 +1345,39 @@ def test_the_revisions_now_are_read_once_a_kind(monkeypatch: pytest.MonkeyPatch)
     ]
     admin = asyncio.run(report_refs.revisions_now(scope, refs[:3], admin=True, person=None))
     assert admin == {"report:r1": 2, "report:r2": 5, "report:r3": None}
+
+
+def test_a_failed_revision_read_stops_the_reads_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import reports as reports_store
+
+    stopped: list[str] = []
+
+    async def latest_many(org: str, namespace: str, report_ids: list[str], **_: Any) -> Any:
+        raise ConnectionError("the store did not answer")
+
+    async def read(scope: Any, ref: str, **_: Any) -> RefRead | None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(ref)
+            raise
+        return None
+
+    monkeypatch.setattr(reports_store, "latest_many", latest_many)
+    monkeypatch.setattr(report_refs, "_read", read)
+
+    async def failed() -> list[str]:
+        refs = ["report:r1", "run:r1", "run:r2"]
+        with pytest.raises(ConnectionError):
+            await report_refs.revisions_now(
+                {"org": ORG, "namespace": NS}, refs, admin=False, person="alice"
+            )
+        # Read before the loop closes, which would stop them itself.
+        return sorted(stopped)
+
+    assert asyncio.run(failed()) == ["run:r1", "run:r2"]
 
 
 def test_the_correction_modules_import_no_model_client() -> None:

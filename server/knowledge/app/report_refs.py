@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, NamedTuple
 
+from server.core.background import gather_or_cancel
 from server.knowledge.app import gaps
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.store import documents as documents_store
@@ -101,7 +102,8 @@ async def revisions_now(
     kind with none), None where `read_each` would find nothing for them. The reports are
     read in one statement, the memory rows in one and the documents in one, and a run, a
     gap and a reflection one read each, with at most `READS_AT_ONCE` reads open. A
-    document reference names its address without a revision."""
+    document reference is read as the address after `document:`, whole. A read that
+    fails stops the others before its error leaves."""
     org, namespace = scope["org"], scope["namespace"]
     idents: dict[str, list[str]] = {}
     for ref in dict.fromkeys(refs):
@@ -111,8 +113,11 @@ async def revisions_now(
 
     async def reports(ids: list[str]) -> dict[str, int]:
         rows = await reports_store.latest_many(org, namespace, ids)
-        mine = [r for r in rows if admin or (bool(person) and r["reporter"] == person)]
-        return {f"report:{r['report_id']}": int(r["version"]) for r in mine}
+        return {
+            f"report:{r['report_id']}": int(r["version"])
+            for r in rows
+            if _reads_report(r, admin=admin, person=person)
+        }
 
     async def memories(ids: list[str]) -> dict[str, int]:
         from server.memory.app.handlers import live_versions_by_ids
@@ -141,7 +146,7 @@ async def revisions_now(
         for ident in found
     ]
     now: dict[str, int | None] = dict.fromkeys(refs)
-    for found_now in await asyncio.gather(*reads):
+    for found_now in await gather_or_cancel(*reads):
         now.update(found_now)
     return now
 
@@ -222,15 +227,18 @@ async def _read(
     return None
 
 
+def _reads_report(row: dict[str, Any], *, admin: bool, person: str | None) -> bool:
+    """Whether the caller reads the report `row`: its filer or an admin. A caller no
+    person stands behind is no report's filer: with auth off the caller reads as an
+    admin."""
+    return admin or (bool(person) and row["reporter"] == person)
+
+
 async def _read_report(
     org: str, namespace: str, report_id: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
-    """A report for its filer or an admin. A caller no person stands behind is no
-    report's filer: with auth off the caller reads as an admin."""
+    """A report as its filer or an admin reads it."""
     row = await reports_store.latest(org, namespace, report_id)
-    if row is None:
-        return None
-    mine = bool(person) and row["reporter"] == person
-    if not (mine or admin):
+    if row is None or not _reads_report(row, admin=admin, person=person):
         return None
     return RefRead(int(row["version"]), "", row["reporter"])

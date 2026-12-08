@@ -74,7 +74,9 @@ The opener and the namespace's admins read a correction. Anyone else gets
 input and each reference a stage inspected as it was stored. For any other reader each
 reference is read again under that reader's token, and one the reader cannot read now is
 served with its `kind`, and a stage's with its `state`, alone: `ref` empty, `revision` 0
-and `sha256` empty. A token narrowed to one user's rows reaches no op of the family.
+and `sha256` empty. A stage's `outputs` are served as the host gave them to every reader
+of the correction: Loom reads none of them, so one says nothing about whether a record
+exists. A token narrowed to one user's rows reaches no op of the family.
 
 `revision_text` carries `revision` as a decimal string: a memory version is above 2^53,
 which a JavaScript number rounds.
@@ -159,10 +161,12 @@ stages' `cost.usd`.
 
 When `cost_usd` is above `limits.max_usd`, the version that stores the stage also closes
 the correction: `state` `closed`, `result` `budget_exhausted` and the reason "Reported
-spend is above the limit of this correction; open the next attempt with a limit." The
-limit defaults to 0, so a correction opened without `max_usd` closes at the first stage
-that reports spend: model-backed work is opt-in by setting the bound. Recording a
-correction calls no model, and Loom adds none to any write or read.
+spend is above the limit of this correction; open the next attempt with a limit." Spend
+up to the limit itself keeps the correction open: a sum that differs from the limit only
+by the rounding of binary fractions, as three stages of 0.1 against 0.3 do, is at the
+limit. The limit defaults to 0, so a correction opened without `max_usd` closes at the
+first stage that reports spend: model-backed work is opt-in by setting the bound.
+Recording a correction calls no model, and Loom adds none to any write or read.
 
 ### `changed_since`
 
@@ -177,10 +181,13 @@ record has another revision now than the one kept, read under the reader's token
 
 A revision moves on every write of a record, including one that leaves its text as it
 was, such as a rechunk of a document or a pin of a fact. `true` therefore says that the
-record was written again; compare the content to learn whether it differs. A memory
-row's revision is read from ClickHouse under either storage authority, so under the
-Postgres memory authority `changed_since` can trail a write by the publish delay. It is
-a hint to look, never a gate.
+record was written again; compare the content to learn whether it differs.
+
+A memory row's revision is read from ClickHouse under either storage authority. Under
+the Postgres memory authority ClickHouse holds a version only after the publish delay,
+so for that moment `changed_since` reads `false` after a write, `true` for a row a stage
+read at a version ClickHouse does not hold yet, and `null` for a row it does not hold at
+all. It is a hint to look, never a gate.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,
@@ -341,12 +348,9 @@ an erasure.
 
 - A namespace erasure deletes every version of the namespace's corrections
   (`corrections.delete`).
-- A user erasure deletes every version of a correction that rests on the user: those
-  with one of the user's spellings in `people` or as `user_id`. A correction that came
-  to rest on the user through a stage loses that stage's version and every later one. A
-  version stored before the stage names neither the user nor their record, and stays
-  where no merge has folded it into a later one: the correction then reads as it was
-  before that stage. On a correction the user
+- A user erasure deletes every version of a correction that rests on the user in any
+  version: one of the user's spellings in `people` or as `user_id`. A correction that
+  came to rest on the user through a stage is deleted whole. On a correction the user
   only decided, it clears `decided_by`, `decision_reason` and that version's `actor`, and
   the `reason` of a cancelled correction, which is the canceller's words. A closed
   correction's `reason` is its opener's and stays.

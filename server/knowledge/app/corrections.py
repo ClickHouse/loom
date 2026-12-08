@@ -297,25 +297,27 @@ async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
     """The correction as `caller`, who reads it, is served it. Every distinct reference
     of the inputs and the stages is read once under the caller's token, grouped by kind,
     for `changed_since`. The opener is served each reference as stored; an admin is
-    served one that read finds nothing for with its kind and state alone."""
+    served one that read finds nothing for with its kind and state alone. An input is
+    read as it is stored, a document's address whole; only a stage's reference names a
+    document's revision after its address."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
     stages: list[dict[str, Any]] = json.loads(row["stages"])
-    cited = [*inputs, *(i for stage in stages for i in stage["inspected"])]
+    inspected = [i for stage in stages for i in stage["inspected"]]
     now = await report_refs.revisions_now(
         row,
-        sorted({rules.read_ref(i["ref"])[0] for i in cited}),
+        sorted({i["ref"] for i in inputs} | {rules.read_ref(i["ref"])[0] for i in inspected}),
         admin=caller.admin,
         person=caller.person,
     )
     own = _opened(row, caller)
 
-    def shown(entry: dict[str, Any]) -> dict[str, Any]:
+    def read(entry: dict[str, Any]) -> dict[str, Any]:
         return rules.shown(entry, now[rules.read_ref(entry["ref"])[0]], own=own)
 
     return _served(
         row,
-        [shown(i) for i in inputs],
-        [{**stage, "inspected": [shown(i) for i in stage["inspected"]]} for stage in stages],
+        [rules.shown(i, now[i["ref"]], own=own) for i in inputs],
+        [{**stage, "inspected": [read(i) for i in stage["inspected"]]} for stage in stages],
     )
 
 

@@ -26358,6 +26358,15 @@ pub struct CorrectionExternal {
     pub verified: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionStoredCostSource {
+    #[serde(rename = "reported")]
+    Reported,
+    #[serde(rename = "metered")]
+    Metered,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CorrectionStoredCost {
@@ -26369,7 +26378,7 @@ pub struct CorrectionStoredCost {
     pub output_tokens: Integer,
     #[serde(default = "default_correction_stored_cost_model")]
     pub model: String,
-    pub source: String,
+    pub source: CorrectionStoredCostSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

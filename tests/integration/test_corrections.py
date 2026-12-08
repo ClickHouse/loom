@@ -43,6 +43,7 @@ from server.erasure.store import steps_ledgers  # noqa: E402
 from server.knowledge.api.models_corrections import (  # noqa: E402
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCheckpointInput,
+    KnowledgeCorrectionsCloseInput,
     KnowledgeCorrectionsGetInput,
     KnowledgeCorrectionsOpenInput,
 )
@@ -1607,7 +1608,7 @@ async def test_get_at_the_reference_bound_issues_a_fixed_number_of_reads(team: _
     served = got.json()["correction"]
     assert len(served["inputs"]) == 10
     assert sum(len(s["inspected"]) for s in served["stages"]) == 50
-    await get_client().execute("SYSTEM FLUSH LOGS")
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
     logged = await get_client().query_all(
         "SELECT arrayJoin(tables) AS read, count() AS statements FROM system.query_log"
         " WHERE type = 'QueryFinish' AND event_date >= yesterday()"
@@ -1643,12 +1644,19 @@ async def test_erasing_the_filer_of_an_inspected_report_removes_the_correction(
     )
     row = await corrections_store.latest(org, NS, inspected)
     assert row is not None and row["people"] == ["alice", "bob"]
+    await corrections_app.handle_knowledge_corrections_close(
+        KnowledgeCorrectionsCloseInput(
+            org=org,
+            namespace=NS,
+            correction_id=inspected,
+            result="evidence_unavailable",
+            reason=WORDS,
+        )
+    )
     await steps_ledgers.delete_corrections_by_user(org, ["bob"])
     left = await _versions(org, NS)
-    # Every version from the stage on is gone. The version stored before it holds nothing
-    # of bob and stays unless a merge has folded it into the stage's.
-    assert {r["correction_id"] for r in left} <= {untouched, inspected}
-    assert untouched in {r["correction_id"] for r in left}
-    assert all((r["version"], r["stages"]) == (1, "[]") for r in left)
+    # The version stored before the stage names nothing of bob and goes with the rest:
+    # a closed correction never reads as open again.
+    assert {r["correction_id"] for r in left} == {untouched}
     kept = json.dumps(left, default=str)
     assert "bob" not in kept and report.partition(":")[2] not in kept

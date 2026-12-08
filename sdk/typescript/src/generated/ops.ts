@@ -4040,13 +4040,13 @@ export interface CorrectionLimits {
 }
 
 export interface CorrectionInput {
-  /** The reference as it was opened; empty when you cannot read the input now. */
+  /** The reference as it was given; empty when you cannot read the record now. */
   ref: string;
   kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
-  /** The report or memory version, or the document revision, read at the open; 0 for a kind with no revision. */
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
   revision?: number;
   revision_text?: string;
-  /** The content_sha256 read at the open, where the kind has one. */
+  /** The content_sha256 that was read, where the kind has one. */
   sha256?: string;
   /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
   changed_since?: boolean | null;
@@ -4065,13 +4065,13 @@ export interface CorrectionStage {
 }
 
 export interface CorrectionInspected {
-  /** The reference as it was opened; empty when you cannot read the input now. */
+  /** The reference as it was given; empty when you cannot read the record now. */
   ref: string;
   kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
-  /** The report or memory version, or the document revision, read at the open; 0 for a kind with no revision. */
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
   revision?: number;
   revision_text?: string;
-  /** The content_sha256 read at the open, where the kind has one. */
+  /** The content_sha256 that was read, where the kind has one. */
   sha256?: string;
   /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
   changed_since?: boolean | null;
@@ -4095,7 +4095,7 @@ export interface CorrectionStoredCost {
   output_tokens?: number;
   model?: string;
   /** Who measured the cost: reported, by the host that recorded the stage, or metered, by a server job that made the model call itself. */
-  source: string;
+  source: "reported" | "metered";
 }
 
 export interface KnowledgeCorrectionsCancelOutput {

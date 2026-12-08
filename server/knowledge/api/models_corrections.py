@@ -27,6 +27,7 @@ CorrectionOutcomeWire = Literal["completed", "skipped", "failed"]
 CorrectionResultWire = Literal["no_correction_needed", "evidence_unavailable", "budget_exhausted"]
 CorrectionRefStateWire = Literal["read", "missing", "unreadable"]
 CorrectionExternalStateWire = Literal["read", "unavailable", "no_access"]
+CorrectionCostSourceWire = Literal["reported", "metered"]
 
 _INPUTS_HELP = (
     "References only, never copied text: report:<report_id>, memory:<memory_id>,"
@@ -79,19 +80,19 @@ class KnowledgeCorrectionsOpenInput(BaseModel):
 
 class CorrectionInput(BaseModel):
     ref: str = Field(
-        description="The reference as it was opened; empty when you cannot read the input now."
+        description="The reference as it was given; empty when you cannot read the record now."
     )
     kind: CorrectionRefKindWire
     revision: int = Field(
         default=0,
-        description="The report or memory version, or the document revision, read at the"
-        " open; 0 for a kind with no revision.",
+        description="The report or memory version, or the document revision, that was read;"
+        " 0 for a kind with no revision.",
     )
     # The same number as a decimal string, exact for a JavaScript caller (a memory version
     # is above 2^53, which JSON.parse rounds). Set from `revision`.
     revision_text: str = ""
     sha256: str = Field(
-        default="", description="The content_sha256 read at the open, where the kind has one."
+        default="", description="The content_sha256 that was read, where the kind has one."
     )
     changed_since: bool | None = Field(
         default=None,
@@ -138,7 +139,7 @@ class CorrectionStageCost(BaseModel):
 
 
 class CorrectionStoredCost(CorrectionStageCost):
-    source: str = Field(
+    source: CorrectionCostSourceWire = Field(
         description="Who measured the cost: reported, by the host that recorded the stage,"
         " or metered, by a server job that made the model call itself."
     )

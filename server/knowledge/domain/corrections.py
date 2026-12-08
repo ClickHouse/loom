@@ -306,11 +306,13 @@ def takes_stage(row: dict[str, Any], asked: dict[str, Any]) -> bool:
 def with_stage(row: dict[str, Any], stage: dict[str, Any]) -> dict[str, Any]:
     """The columns that change when `stage` is appended: the stages and `cost_usd`, the
     sum of every stage's `cost.usd`. Spend above the correction's `max_usd` closes it in
-    the same version as `budget_exhausted`."""
+    the same version as `budget_exhausted`. A sum that differs from the limit only by
+    the rounding of binary fractions is at the limit, not above it."""
     stages = [*json.loads(row["stages"]), stage]
     spent = math.fsum(s["cost"]["usd"] for s in stages)
     changed: dict[str, Any] = {"stages": json.dumps(stages), "cost_usd": spent}
-    if spent > json.loads(row["limits"])["max_usd"]:
+    limit = json.loads(row["limits"])["max_usd"]
+    if spent > limit and not math.isclose(spent, limit):
         changed |= {"state": "closed", "result": "budget_exhausted", "reason": BUDGET_REASON}
     return changed
 

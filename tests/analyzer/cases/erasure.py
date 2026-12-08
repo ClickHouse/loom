@@ -44,6 +44,9 @@ _ROWS = rows_by_substring(
             {"namespace": "n", "memory_key": "k"}
         ],
         "AS sha FROM loom.document_blobs": [{"namespace": "n", "sha": "a" * 64}],
+        "SELECT DISTINCT namespace, correction_id FROM loom.corrections": [
+            {"namespace": "n", "correction_id": "cor-" + "a" * 20 + "-01"}
+        ],
         "SELECT DISTINCT candidate_id FROM loom.learnings_queue": [{"candidate_id": _ID}],
         "SELECT * FROM loom.learnings_queue FINAL": [
             {"candidate_id": _ID, "status": "pending", "proposed_value": "r", "version": 1}
