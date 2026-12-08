@@ -311,7 +311,7 @@ export const OUT_OF_SCOPE_MAINTAINER = "Sign in again — a fresh login names th
 /** What a retirement of an index the deployment's configuration lists adds: it stays
  *  retired, and the entry is the operator's to remove. */
 export const CONFIGURED_NOTE =
-  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, admin grants it passed to the repository's other branches are revoked, and an operator should remove its entry there.";
+  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, and an operator should remove its entry there.";
 
 /** The confirmation of a retirement; `again` names what adding back re-indexes. */
 export function retireMessage(

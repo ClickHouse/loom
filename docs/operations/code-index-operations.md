@@ -1376,15 +1376,16 @@ has a gold question set; it is never run in CI, whose embedder is fake
   own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
-  entries go inactive, and a resumable namespace erasure saga purges selected index
-  tables plus search traces and outcomes. The inactive registry row remains. The index
-  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
-  and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is retired the same
-  way and stays retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove
-  the entry there. With self-service off it is refused with `REPO_FROM_CONFIG`. **Retire
-  every branch…** (`code.repo.remove_all`) retires each branch its confirmation names
-  that the maintainer administers, and lists any it could not. With
+  entries go inactive, and a resumable namespace erasure saga purges everything in the
+  namespace: the index tables, search traces and outcomes, and any memories and
+  documents stored there. The inactive registry row remains. The index purge excludes
+  `code_answers`; a separate step deletes the namespace's cached answers and any answer
+  in another code namespace that quoted its memories. The bare mirror is deleted when no
+  other branch uses it. An operator-configured entry is retired the same way and stays
+  retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove the entry
+  there. With self-service off it is refused with `REPO_FROM_CONFIG`. **Retire every
+  branch…** (`code.repo.remove_all`) retires each branch its confirmation names that the
+  maintainer administers, and lists any it could not. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
   or the SDK) are still served; the other replicas then sweep their copy of the mirror

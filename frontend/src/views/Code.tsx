@@ -151,6 +151,29 @@ const RegisterTrackerSourceDialog = lazy(() =>
 
 const short = (sha: string) => (sha || "").slice(0, 12);
 
+/** Repositories whose retirement is running, by org/repo. A retirement can run for
+ *  minutes, and a second one would race it; the list and a repository page unmount each
+ *  other, so the set outlives both. */
+const retiringRepos = new Set<string>();
+
+/** Whether `repo` is being retired already, saying so when it is. */
+function retiringAlready(org: string, repo: string): boolean {
+  if (!retiringRepos.has(`${org}/${repo}`)) return false;
+  toast(`${repo} is being removed already`, "error");
+  return true;
+}
+
+/** Runs `retire` as the one retirement of `repo` while it runs. */
+async function retireRepoOnce(org: string, repo: string, retire: () => Promise<void>): Promise<void> {
+  if (retiringAlready(org, repo)) return;
+  retiringRepos.add(`${org}/${repo}`);
+  try {
+    await retire();
+  } finally {
+    retiringRepos.delete(`${org}/${repo}`);
+  }
+}
+
 function Mono({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return <span className={`font-mono text-xs ${className}`}>{children}</span>;
 }
@@ -533,39 +556,31 @@ function RepositoriesHome({
       toastError(`Couldn't retire ${b.namespace}`, e);
     }
   };
-  // A repository's retirement can run for minutes: a second one while it runs would race it.
-  const removing = useRef(new Set<string>());
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches);
     const anchor = mine[0];
-    if (!anchor) return;
-    const key = `${anchor.org}/${anchor.repo}`;
-    if (removing.current.has(key)) {
-      toast(`${anchor.repo} is being removed already`, "error");
-      return;
-    }
+    if (!anchor || retiringAlready(anchor.org, anchor.repo)) return;
     const ok = await confirmAction({
       title: `Remove ${anchor.repo}?`,
       message: retireAllMessage(anchor.repo, mine),
       confirmLabel: mine.length === 1 ? "Retire index" : `Retire ${mine.length} indexes`,
       danger: true,
     });
-    if (!ok || removing.current.has(key)) return;
-    removing.current.add(key);
-    try {
-      const out = await removeCodeRepoAll(
-        anchor.org,
-        anchor.namespace,
-        anchor.repo,
-        mine.map((b) => b.namespace),
-      );
-      toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-      onChanged();
-    } catch (e) {
-      toastError(`Couldn't remove ${anchor.repo}`, e);
-    } finally {
-      removing.current.delete(key);
-    }
+    if (!ok) return;
+    await retireRepoOnce(anchor.org, anchor.repo, async () => {
+      try {
+        const out = await removeCodeRepoAll(
+          anchor.org,
+          anchor.namespace,
+          anchor.repo,
+          mine.map((b) => b.namespace),
+        );
+        toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+        onChanged();
+      } catch (e) {
+        toastError(`Couldn't remove ${anchor.repo}`, e);
+      }
+    });
   };
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
@@ -3753,6 +3768,7 @@ export function AccessTab({
                 iconLeft="trash"
                 disabled={!manageReason && busy !== null}
                 onClick={async () => {
+                  if (retiringAlready(id.org, repoRow.repo)) return;
                   const ok = await confirmAction({
                     title: `Remove ${repoRow.repo}?`,
                     message: retireAllMessage(repoRow.repo, retirable),
@@ -3761,22 +3777,23 @@ export function AccessTab({
                   });
                   if (!ok) return;
                   setBusy("retire");
-                  try {
-                    const out = await removeCodeRepoAll(
-                      id.org,
-                      id.namespace,
-                      repoRow.repo,
-                      retirable.map((b) => b.namespace),
-                    );
-                    toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-                    // The page leaves only an index that is gone; otherwise it re-reads its siblings.
-                    if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();
-                    else if (out.removed.length > 0) onChanged?.();
-                  } catch (err) {
-                    toastError(`Couldn't remove ${repoRow.repo}`, err);
-                  } finally {
-                    setBusy(null);
-                  }
+                  await retireRepoOnce(id.org, repoRow.repo, async () => {
+                    try {
+                      const out = await removeCodeRepoAll(
+                        id.org,
+                        id.namespace,
+                        repoRow.repo,
+                        retirable.map((b) => b.namespace),
+                      );
+                      toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+                      // The page leaves only an index that is gone; otherwise it re-reads its siblings.
+                      if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();
+                      else if (out.removed.length > 0) onChanged?.();
+                    } catch (err) {
+                      toastError(`Couldn't remove ${repoRow.repo}`, err);
+                    }
+                  });
+                  setBusy(null);
                 }}
               >
                 Retire every branch…
