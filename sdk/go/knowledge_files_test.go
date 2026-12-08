@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -740,6 +741,75 @@ func TestKnowledgeFileFailedDialHasNoAutomaticRetry(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || !e.Retryable || calls.Load() != 1 {
 		t.Fatalf("failed dial: %v calls=%d", err, calls.Load())
+	}
+}
+
+func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: context.DeadlineExceeded}
+	for _, test := range []struct {
+		name       string
+		requestErr error
+		readErr    error
+		cancel     bool
+		tooLarge   bool
+		retryable  bool
+	}{
+		{name: "truncated-body", readErr: io.ErrUnexpectedEOF, retryable: true},
+		{name: "body-timeout", readErr: timeout, retryable: true},
+		{name: "connection-lost", requestErr: io.EOF, retryable: true},
+		{name: "request-timeout", requestErr: timeout, retryable: true},
+		{name: "cancelled-body", readErr: context.Canceled, cancel: true},
+		{name: "cancelled-request", requestErr: timeout, cancel: true},
+		{name: "size-limit", tooLarge: true},
+		{name: "permanent-request-error", requestErr: errors.New("invalid transport configuration")},
+	} {
+		for _, pathAPI := range []bool{false, true} {
+			name := "bytes"
+			if pathAPI {
+				name = "path"
+			}
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var calls atomic.Int32
+				httpClient := &http.Client{Transport: fileRoundTripper(func(r *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					if test.cancel {
+						cancel()
+					}
+					if test.requestErr != nil {
+						return nil, test.requestErr
+					}
+					resp := &http.Response{StatusCode: 200, Header: make(http.Header),
+						Body: io.NopCloser(iotest.ErrReader(test.readErr)), ContentLength: -1}
+					if test.tooLarge {
+						resp.ContentLength = defaultFileMaxBytes + 1
+					}
+					return resp, nil
+				})}
+				client := New(Config{HTTPClient: httpClient, Org: "org", Namespace: "docs", DisablePacing: true})
+				path := uploadTestFile(t, "saved.pdf", []byte("old"))
+				var err error
+				if pathAPI {
+					err = client.Knowledge.Download(ctx, "repo://manual.pdf", path)
+					data, readErr := os.ReadFile(path)
+					if readErr != nil || string(data) != "old" {
+						t.Fatalf("destination changed: %q err=%v", data, readErr)
+					}
+					assertNoDownloadTemps(t, filepath.Dir(path))
+				} else {
+					var data []byte
+					data, err = client.Knowledge.DownloadBytes(ctx, "repo://manual.pdf")
+					if data != nil {
+						t.Fatalf("failed download returned bytes: %q", data)
+					}
+				}
+				var e *Error
+				if !errors.As(err, &e) || e.Retryable != test.retryable || calls.Load() != 1 {
+					t.Fatalf("download: %v retryable=%v calls=%d", err, e, calls.Load())
+				}
+			})
+		}
 	}
 }
 
