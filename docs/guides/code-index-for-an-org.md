@@ -98,8 +98,8 @@ memory tag to the same line). The sentences are the Claude Code plugin's.
 - An index a session cannot read is not listed, and the session prints the "not indexed"
   line, so it does not confirm that the index exists, when:
   - the caller is of another org;
-  - its directory row is missing, deleted or unread (such as an operator's entry before its
-    first ingest pass);
+  - its directory row is missing, deleted or unread (such as an operator's entry before
+    `loom code init` writes its row);
   - the caller has no grant or request there and its join policy is `closed` (a token whose
     own role is `admin` still sees a standard one);
   - the caller has no grant or request there and it is restricted, unless its policy is
