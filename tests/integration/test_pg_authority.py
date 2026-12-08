@@ -1180,27 +1180,13 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     )
 
 
-async def _forget(row: dict[str, Any]) -> None:
-    """Record `row`'s value as refused, under the locks memory.delete takes."""
-    from server.core import pg
-    from server.memory.store import refusals
-
-    async with pg.transaction() as conn:
-        await refusals.lock_postgres(conn, [row], forgetting=True)
-        await refusals.record_postgres(conn, [row])
-
-
 @pytest.mark.usefixtures("process_ch")
 async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
     call: Any, pg_conn: Any, pg_authority: str, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A commit waiting for its namespace's generation row has already read the erasure
-    evidence and the refusal policy, so commits to the namespace queue behind each other
-    without those reads. A memory.delete of another key of the user with the same value
-    waits for the commit, so the check cannot miss the value it refuses, and a later
-    commit of the value is refused. Only the `pg_locks` read fails when the reads run
-    under the generation lock: the delete waits for the commit and refuses the value
-    either way."""
+    """A commit blocked on its namespace's generation row already holds its reads of the
+    refusals and the erasure evidence; a memory.delete of the same value waits for that
+    commit, and a later commit of the value is refused."""
     import asyncpg
 
     from server.core import pg
@@ -1256,6 +1242,7 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
         assert tasks[1].result().status_code == 200, tasks[1].result().text
         with pytest.raises(ValidationError) as refused:
             await commit({**copy, "version": rows.next_version()})
+        assert refused.value.extra["reason"] == "forgotten"
     finally:
         if open_tx:
             await tx.rollback()
@@ -1264,7 +1251,78 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
         await asyncio.gather(*tasks, return_exceptions=True)
         await watcher.close()
         await pg.close_pool()
-    assert refused.value.extra["reason"] == "forgotten"
+
+
+@pytest.mark.parametrize("first", ["erasure", "forget"])
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_locks(
+    call: Any,
+    pg_conn: Any,
+    pg_authority: str,
+    org: str,
+    first: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit that reaches its refusal locks while an erasure or a forget holds them
+    waits, then reads what that transaction wrote: the erased memory answers 404 and the
+    forgotten value is refused."""
+    import asyncpg
+
+    from server.core import pg
+    from server.core.errors import ValidationError
+    from server.memory.store import pg_memory, refusals, rows
+    from server.memory.store.pg_publish import audit_row_for
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 60_000)  # waits on purpose
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the safe opens at 7"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    row = {**head, "version": rows.next_version()}
+    watcher = await asyncpg.connect(pg_authority)
+    tx = pg_conn.transaction()
+    await tx.start()
+    open_tx = True
+    commit = None
+    try:
+        if first == "erasure":
+            await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
+            await pg_conn.execute(
+                "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+                org,
+                ns,
+                uuid.UUID(str(head["memory_id"])),
+            )
+        else:
+            await refusals.lock_postgres(pg_conn, [head], forgetting=True)
+            await refusals.record_postgres(pg_conn, [head])
+        commit = asyncio.create_task(
+            pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
+        )
+        await eventually(
+            lambda: watcher.fetchval(
+                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                pg_conn.get_server_pid(),
+            ),
+            description=f"the commit waits for the {first}",
+        )
+        open_tx = False
+        await tx.commit()
+        if first == "erasure":
+            with pytest.raises(pg_memory.MemoryErased):
+                await asyncio.wait_for(commit, timeout=30)
+        else:
+            with pytest.raises(ValidationError) as refused:
+                await asyncio.wait_for(commit, timeout=30)
+            assert refused.value.extra["reason"] == "forgotten"
+    finally:
+        if open_tx:
+            await tx.rollback()
+        if commit is not None:
+            commit.cancel()
+            await asyncio.gather(commit, return_exceptions=True)
+        await watcher.close()
+        await pg.close_pool()
 
 
 @pytest.mark.usefixtures("process_ch")
@@ -1274,7 +1332,7 @@ async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
     """A write of a memory erased since its read is a 404 (MemoryErased), its value
     refused or not: the erasure check runs before the refusal check."""
     from server.core import pg
-    from server.memory.store import pg_memory, rows
+    from server.memory.store import pg_memory, refusals, rows
     from server.memory.store.pg_publish import audit_row_for
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -1288,7 +1346,8 @@ async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
     )
     row = {**head, "version": rows.next_version()}
     try:
-        await _forget(head)
+        async with pg.transaction() as conn:
+            await refusals.record_postgres(conn, [head])
         with pytest.raises(pg_memory.MemoryErased):
             await pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
     finally:
@@ -4914,7 +4973,7 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """A redaction takes the namespace's generation first, as a commit does: while a
+    """A redaction takes the namespace's generation before anything else: while a
     commit holds it, the redaction waits, so no commit lands between its statements."""
     from datetime import UTC, datetime
 

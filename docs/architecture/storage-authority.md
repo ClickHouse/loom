@@ -1053,16 +1053,16 @@ that wait, which with the default settings reaches about 80 s past the lease of 
 publisher that held a delivery of the key, the 30 s delivery lease included when the
 delivery worker held it.
 
-A redaction takes the namespace's generation lock first, as a commit does, so no commit
-lands between its statements, and acts on the key of the version it names (a namespace
-restored from another, or into itself under another agent, keeps the memory's id under
-other keys and fresh versions). It checks the key's live head again inside its
-transaction, under the head's row lock, with the locks it checks: a head written or
-restored since answers 503. A write that rechecks the head it read treats a redaction
-since as a moved head: `memory.set`, `memory.bulk_set` and `memory.clear` start over
-from the scrubbed head, and `memory.update_by_id` answers 503 `ADMISSION_CONTENDED`, its
-retry reading the scrubbed head. A scrubbed head keeps its content hash, and search does
-not serve it until it is written again; a new value written over it is not redacted.
+A redaction takes the namespace's generation lock before anything else (it takes no
+refusal lock), so no commit lands between its statements, and acts on the key of the
+version it names (a namespace restored from another, or into itself under another agent,
+keeps the memory's id under other keys and fresh versions). It checks the key's live head
+again inside its transaction, under the head's row lock, with the locks it checks: a head
+written or restored since answers 503. A write that rechecks the head it read treats a
+redaction since as a moved head: `memory.set`, `memory.bulk_set` and `memory.clear` start
+over from the scrubbed head, and `memory.update_by_id` answers 503 `ADMISSION_CONTENDED`,
+its retry reading the scrubbed head. A scrubbed head keeps its content hash, and search
+does not serve it until it is written again; a new value written over it is not redacted.
 
 A delete, a restore and every copy writer copy the head they read, so the versions of
 the key right after the redacted one carry its text until the key holds other text (a

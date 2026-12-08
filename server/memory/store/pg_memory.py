@@ -760,9 +760,9 @@ async def commit_versions(
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
-        # Before the generation lock: erasures and forgets write what these read under the
-        # refusal locks taken above, or under an open erasure ledger row, which the
-        # refusal check answers 503 for (storage-authority.md, The write path, step 4).
+        # No generation lock needed: erasures and forgets write what these read while
+        # holding the same refusal locks exclusively; an erasure that records refusals
+        # without them has an open ledger row, which the refusal check answers 503 for.
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
@@ -2499,8 +2499,9 @@ async def redact(
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)  # the namespace's commits queue behind this one
-        # The namespace's generation first, as a commit takes it, so no commit lands
-        # between the statements below; then the heads in key order.
+        # The namespace's generation before anything else (a redaction takes no refusal
+        # lock), so no commit lands between the statements below; then the heads in key
+        # order.
         await conn.execute(
             "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
             org,
