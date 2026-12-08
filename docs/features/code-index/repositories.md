@@ -169,9 +169,8 @@ Rules:
   `REPO_NAMESPACE_SHARED`. The code plane writes a `code` row only for a name with no
   directory row, so a namespace registered for something else first is refused. Rows
   written under a name that had no directory row of its own are not told apart.
-  Retiring the entry of
-  `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
-  refused with `DEFAULT_NAMESPACE_REFUSED`.
+  Retiring the entry of `LOOM_CODE_NAMESPACE` also ends that default: a code call that
+  names no namespace is refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller
   administers, in one call: `namespace` is any branch's index and `confirm` is the
   repository's name. ADMIN is checked on each branch's namespace; a branch the caller
