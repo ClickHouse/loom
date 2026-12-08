@@ -22,6 +22,7 @@ const listGrants = vi.fn();
 const approveGrant = vi.fn();
 const revokeGrant = vi.fn();
 const removeCodeRepo = vi.fn();
+const removeCodeRepoAll = vi.fn();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -30,6 +31,7 @@ vi.mock("../api", async (importOriginal) => {
     approveGrant: (...a: unknown[]) => approveGrant(...a),
     revokeGrant: (...a: unknown[]) => revokeGrant(...a),
     removeCodeRepo: (...a: unknown[]) => removeCodeRepo(...a),
+    removeCodeRepoAll: (...a: unknown[]) => removeCodeRepoAll(...a),
     getNamespace: async () => ({ namespace: "code-app", join_policy: "approval" }),
   };
 });
@@ -52,7 +54,12 @@ beforeEach(() => {
     ],
   });
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  removeCodeRepo.mockReset();
+  removeCodeRepoAll.mockReset();
+  confirmAction.mockClear();
+});
 
 describe("AccessTab rows", () => {
   it("draws a request's wait and a reader's grant time with ListTime", async () => {
@@ -99,8 +106,30 @@ describe("AccessTab's Retire for a maintainer", () => {
     fireEvent.click(retire);
     await vi.waitFor(() => expect(removeCodeRepo).toHaveBeenCalledWith("dev", "code-app"));
     expect(confirmAction.mock.calls[0][0].message).toContain("an operator should remove its entry there");
-    removeCodeRepo.mockReset();
-    confirmAction.mockClear();
+  });
+});
+
+describe("AccessTab's Retire every branch", () => {
+  it("retires the branches the caller maintains in one call, naming each in the confirmation", async () => {
+    removeCodeRepoAll.mockResolvedValue({ org: "dev", repo: "acme/app", removed: [{}, {}], refused: [] });
+    const row = (namespace: string, branch: string, my_role: string) =>
+      ({ org: "dev", namespace, repo: "acme/app", branch, source: "registry", my_role }) as never;
+    const repo = row("code-app", "main", "admin");
+    const siblings = [repo, row("code-app-1-2", "1.2", "admin"), row("code-app-1-1", "1.1", "viewer")];
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} siblings={siblings} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    fireEvent.click(screen.getByRole("button", { name: "Retire every branch…" }));
+    await vi.waitFor(() => expect(removeCodeRepoAll).toHaveBeenCalledWith("dev", "code-app", "acme/app"));
+    const message = confirmAction.mock.calls[0][0].message;
+    expect(message).toContain("code-app (main), code-app-1-2 (1.2).");
+    expect(message).not.toContain("code-app-1-1");
+  });
+
+  it("is not offered when the caller maintains this branch alone", async () => {
+    const repo = { org: "dev", namespace: "code-app", repo: "acme/app", branch: "main", source: "registry" } as never;
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} siblings={[repo]} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.queryByRole("button", { name: "Retire every branch…" })).toBeNull();
   });
 });
 

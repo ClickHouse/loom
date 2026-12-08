@@ -70,7 +70,7 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
     if (org, ns) in page_namespaces():
         raise SystemExit(
             f"{org}/{ns} was added or retired on the Repositories page: an operator "
-            "entry for this name, if any, is skipped; remove it from LOOM_CODE_REPOS_JSON "
+            "entry for this name, if any, is skipped; remove it from the configuration "
             "or list it under another namespace"
         )
     repos = configured_repos()

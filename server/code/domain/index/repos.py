@@ -397,8 +397,9 @@ def require_registry_read() -> None:
 def default_code_namespace(org: str) -> str:
     """The deployment's code namespace (`code_namespace`), the default of a code call
     in `org` that names none. ValidationError when a member added that namespace from
-    the page: its operator entry is skipped (`_with_registry`), so the default never
-    lands on the member's branch. RegistryUnread while that is not known yet."""
+    the page or a maintainer retired it there: its operator entry is skipped
+    (`_with_registry`), so the default never lands on the member's branch or on a retired
+    index. RegistryUnread while that is not known yet."""
     ns = str(settings.code_namespace)
     if not ns:
         return ""
@@ -466,8 +467,8 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
                 _skipped_logged.add(c.label)
                 logger.warning(
                     "code repo %s skipped: its namespace was added or retired on the "
-                    "Repositories page; remove the entry from LOOM_CODE_REPOS_JSON, or "
-                    "list it under another namespace",
+                    "Repositories page; remove the entry from the deployment "
+                    "configuration, or list it under another namespace",
                     c.label,
                 )
             continue

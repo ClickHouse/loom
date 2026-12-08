@@ -74,6 +74,7 @@ import {
   addCodeRepo,
   addCodeBranch,
   removeCodeRepo,
+  removeCodeRepoAll,
   setCodeRepoAccess,
   setCodeRepoSource,
   type CodeRepoSummary,
@@ -106,6 +107,8 @@ import {
   branchOrder,
   buildCards,
   CONFIGURED_NOTE,
+  retireAllMessage,
+  retireAllSummary,
   retireMessage,
   type CodeFacet,
 } from "../lib/repositoryCard";
@@ -529,6 +532,25 @@ function RepositoriesHome({
       toastError(`Couldn't retire ${b.namespace}`, e);
     }
   };
+  const removeRepository = async (g: CodeFacet) => {
+    const mine = g.branches.filter((b) => b.my_role === "admin");
+    const anchor = mine[0];
+    if (!anchor) return;
+    const ok = await confirmAction({
+      title: `Remove ${g.repo}?`,
+      message: retireAllMessage(g.repo, mine),
+      confirmLabel: mine.length === 1 ? "Retire index" : `Retire ${mine.length} indexes`,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const out = await removeCodeRepoAll(anchor.org, anchor.namespace, g.repo);
+      toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+      onChanged();
+    } catch (e) {
+      toastError(`Couldn't remove ${g.repo}`, e);
+    }
+  };
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
@@ -570,7 +592,17 @@ function RepositoriesHome({
   // The cards call the latest render's handlers through objects that keep their identity
   // while the data they carry is unchanged, so a memoised card renders again only when its
   // own fields change.
-  const now = { onOpen, onChanged, actions, record, refreshBranch, removeBranch, setAccess, bindSource };
+  const now = {
+    onOpen,
+    onChanged,
+    actions,
+    record,
+    refreshBranch,
+    removeBranch,
+    removeRepository,
+    setAccess,
+    bindSource,
+  };
   const handlers = useRef(now);
   handlers.current = now;
 
@@ -588,6 +620,7 @@ function RepositoriesHome({
       onRefresh: (b) => void handlers.current.refreshBranch(b),
       onReindex: setReindexing,
       onRemove: (b) => void handlers.current.removeBranch(b),
+      onRemoveAll: (g) => void handlers.current.removeRepository(g),
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
@@ -3098,6 +3131,8 @@ export function AccessTab({
 
   const me = whoami?.subject;
   const myGrant = grants?.find((g) => g.subject === me);
+  // The branches a "Retire every branch" retires: this one and the others the caller maintains.
+  const retirable = siblings.filter((b) => b.namespace === id.namespace || b.my_role === "admin");
   // A restricted repository's gate refuses a maintainer's token that does not name it, or
   // whose claim is below admin, and an admin claim with no direct grant (`restrictedMisses`).
   const repoName = repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : id.namespace;
@@ -3689,6 +3724,37 @@ export function AccessTab({
               Retire…
             </Button>
           </Unavailable>
+          {retirable.length > 1 && (
+            <Unavailable reason={manageReason} tip="Irreversible; a confirmation follows">
+              <Button
+                type="danger"
+                htmlType="button"
+                iconLeft="trash"
+                disabled={!manageReason && busy !== null}
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: `Remove ${repoRow.repo}?`,
+                    message: retireAllMessage(repoRow.repo, retirable),
+                    confirmLabel: `Retire ${retirable.length} indexes`,
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  setBusy("retire");
+                  try {
+                    const out = await removeCodeRepoAll(id.org, id.namespace, repoRow.repo);
+                    toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+                    onRetired?.();
+                  } catch (err) {
+                    toastError(`Couldn't remove ${repoRow.repo}`, err);
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                Retire every branch…
+              </Button>
+            </Unavailable>
+          )}
         </section>
       )}
 

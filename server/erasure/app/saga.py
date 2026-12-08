@@ -202,7 +202,8 @@ async def begin_erasure(
     `in_progress` checkpoint and the `erasure.started` audit row. Returns what
     `run_saga` needs. Authorization is the caller's — `erasure.request`
     checks admin on the target first; `code.repo.remove` has
-    already passed the transport's ADMIN gate on the namespace it retires."""
+    already passed the transport's ADMIN gate on the namespace it retires, and
+    `code.repo.remove_all` checks ADMIN on each branch's namespace."""
     # A CLI process configured for another deployment's Postgres is refused here,
     # before the ledger row a recovery worker would later run.
     await pg.verify_deployment()

@@ -1363,6 +1363,25 @@ Retire a repository index.
 | `mirror_removed` | `bool` | True when the bare mirror was deleted because no other branch of the repository uses it. |
 | `sources_deactivated` | `list[str]` | The document sources registered on the namespace (knowledge.source.add), now inactive with their credentials cleared. |
 
+## `code.repo.remove_all`
+
+Retire a repository: every branch of it the caller administers, in one call.
+
+`POST /v1/code.repo.remove_all` · MCP `loom_code_repo_remove_all` · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `confirm` | `str` | `''` | Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `repo` | `str` | The retired repository's owner/name. |
+| `removed` | `list[CodeRepoRemoveOutput]` | One entry per retired branch, as `code.repo.remove` answers it. |
+| `refused` | `list[CodeRepoRemoveRefused]` | The branches the caller administers that were not retired, with why; retry them. |
+
 ## `code.repo.set_access`
 
 A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`).

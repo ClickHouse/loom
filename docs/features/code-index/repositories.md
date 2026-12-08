@@ -158,13 +158,29 @@ Rules:
 - `code.repo.remove` retires the registry rows and purges every `code_*` row of the
   namespace through a resumable erasure saga. The mirror is deleted when no other branch
   uses it.
-- An admin of an operator-configured entry retires it the same way. The retirement is a
-  removed page row for the namespace in `loom.code_repos`, so every replica stops
-  listing, indexing and serving the entry while `LOOM_CODE_REPOS_JSON` still lists it,
-  and logs once that it skips the entry. An operator then removes the entry from the
-  configuration. Adding the repository again from the page re-indexes it from scratch.
-  With self-service off no registry is read, so the call is refused with
-  `REPO_FROM_CONFIG`.
+- An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
+  retires it the same way. The retirement is a removed page row for the namespace in
+  `loom.code_repos`, so every replica stops listing, indexing and serving the entry
+  while the configuration still lists it, and logs once that it skips the entry. An
+  operator then removes the entry from the configuration. Retiring the entry of
+  `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
+  refused with `DEFAULT_NAMESPACE_REFUSED`.
+- `code.repo.remove_all` retires a repository with every branch of it the caller
+  administers, in one call: `namespace` is any branch's index and `confirm` is the
+  repository's name. ADMIN is checked on each branch's namespace; a branch the caller
+  does not administer is left alone and not named, and a role that cannot be verified
+  refuses the call before anything is retired. A branch that cannot be retired is
+  listed in `refused` with the code `code.repo.remove` would answer, and the others are
+  retired. The dashboard offers it as **Remove repository…** in the repository's menu and
+  **Retire every branch…** on the Access tab; its confirmation names every namespace.
+- Adding the repository again from the page re-indexes it from scratch under the
+  namespace the page derives for the repository and branch. When that is the retired
+  namespace, the retirement ends there; an entry retired under another name stays
+  skipped until it leaves the configuration.
+- With self-service off no registry is read: `code.repo.remove` refuses an operator
+  entry with `REPO_FROM_CONFIG`, and an entry retired earlier is listed and indexed
+  again. Remove a retired entry from the configuration before switching self-service
+  off.
 - `LOOM_CODE_SELF_SERVICE_ENABLED=false` removes the feature (`SELF_SERVICE_OFF`).
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,
   `code.repo.add` and `code.repo.add_branch` to platform admins, beyond the role each op

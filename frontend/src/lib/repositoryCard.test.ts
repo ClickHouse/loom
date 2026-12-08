@@ -6,6 +6,8 @@ import {
   buildRecordFacet,
   maintainsOutOfScope,
   primaryAction,
+  retireAllMessage,
+  retireAllSummary,
   retireMessage,
   verbForState,
 } from "./repositoryCard";
@@ -287,5 +289,31 @@ describe("retireMessage", () => {
     expect(configured).toContain("adding the repository again re-indexes from scratch");
     expect(configured).toContain("The deployment config still lists this index");
     expect(configured).toContain("an operator should remove its entry there");
+  });
+});
+
+describe("retireAllMessage and retireAllSummary", () => {
+  it("names every branch's namespace, and the configured ones' operator step", () => {
+    const branches = [
+      { namespace: "code-w", branch: "main", source: "registry" },
+      { namespace: "code-w-1-2", branch: "1.2", source: "config" },
+    ] as const;
+    const text = retireAllMessage("acme/w", branches);
+    expect(text).toContain("Every branch of acme/w you maintain is retired now: code-w (main), code-w-1-2 (1.2).");
+    expect(text).toContain("an operator should remove their entries there");
+    expect(retireAllMessage("acme/w", [branches[0]])).not.toContain("deployment config");
+  });
+
+  it("reports what was retired, then each branch that was not", () => {
+    expect(retireAllSummary({ repo: "acme/w", removed: [{ namespace: "code-w" }], refused: [] })).toBe(
+      "Retired 1 branch of acme/w · their rows are purging in the background",
+    );
+    expect(
+      retireAllSummary({
+        repo: "acme/w",
+        removed: [{ namespace: "code-w" }, { namespace: "code-w-2" }],
+        refused: [{ namespace: "code-w-1-2", code: "REPO_FROM_CONFIG" }],
+      }),
+    ).toBe("Retired 2 branches of acme/w · not retired: code-w-1-2 (REPO_FROM_CONFIG)");
   });
 });

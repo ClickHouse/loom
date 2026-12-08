@@ -25,8 +25,11 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoAddOutput,
     CodeRepoRemoteBranchesOutput,
+    CodeRepoRemoveAllInput,
+    CodeRepoRemoveAllOutput,
     CodeRepoRemoveInput,
     CodeRepoRemoveOutput,
+    CodeRepoRemoveRefused,
     CodeRepoSetAccessOutput,
     CodeRepoSetSourceOutput,
 )
@@ -516,19 +519,10 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
-    index. An operator entry is retired by a removed `page` row for its namespace, which every
-    replica reads as an entry not to list (`reg.retire_operator_entry`); without the registry
-    (self-service off) nothing would keep it retired, so it is refused. The rows leave through
-    an erasure saga: a detached `namespace_list` purge over the one namespace, loom-only,
-    checkpointed, resumed by erasure_recovery if the process dies, and proven by the residue
-    census."""
+    index. Every entry is retired, whichever way it was added (`_retire_branch`)."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
-    from server.code.app.index import retire
-    from server.code.domain.index.repos import configured_repos, repo_for_namespace
-    from server.core.ch import get_client
-    from server.erasure.app.namespace_purge import erase_namespaces_detached
-    from server.identity.api.models import NamespaceDeleteInput
+    from server.code.domain.index.repos import repo_for_namespace
 
     _require_same_org(input.org)
     if input.confirm.strip() != input.namespace:
@@ -540,55 +534,120 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    from_config = cfg.source != "registry"
-    if from_config and not settings.code_self_service_enabled:
+    refusal = _retire_refusal(cfg)
+    if refusal is not None:
+        raise refusal
+    return await _retire_branch(cfg)
+
+
+async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
+    """A maintainer retires a repository with every branch of it they administer, in one
+    call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
+    `confirm` must equal the repository's name. ADMIN is checked again on each branch's
+    namespace: a branch the caller lacks it on is left alone and not named, as for a
+    missing one, and an unverifiable check refuses the whole call before anything is
+    retired. A branch that cannot be retired is reported in `refused`; the others are
+    retired all the same. The named branch goes last, so a retry still has its anchor."""
+    from server.auth import authz
+    from server.code.domain.index.repos import repo_for_namespace, repo_members
+    from server.operations.base import Role
+
+    _require_same_org(input.org)
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    if input.confirm.strip() != cfg.repo:
         raise ValidationError(
-            f"{input.namespace} comes from the deployment's configuration and self-service "
-            "is off, so no retirement would hold; remove the entry from LOOM_CODE_REPOS_JSON",
+            f"type the repository ({cfg.repo}) in `confirm` to retire every branch of it",
+            code="CONFIRM_REQUIRED",
+        )
+    mine: list[Any] = []
+    for branch in repo_members(input.org, cfg.repo):
+        reach = await authz.row_reach(input.org, branch.namespace, Role.ADMIN)
+        if reach is None:
+            raise BackendUnavailableError("admin access to every branch could not be verified")
+        if reach:
+            mine.append(branch)
+    mine.sort(key=lambda b: b.namespace == input.namespace)
+    out = CodeRepoRemoveAllOutput(org=input.org, repo=cfg.repo)
+    for branch in mine:
+        refusal = _retire_refusal(branch)
+        try:
+            if refusal is not None:
+                raise refusal
+            out.removed.append(await _retire_branch(branch))
+        except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
+            logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
+            detail = e.to_detail() if isinstance(e, LoomServerError) else {}
+            out.refused.append(
+                CodeRepoRemoveRefused(
+                    namespace=branch.namespace,
+                    branch=branch.git_branch,
+                    code=str(detail.get("code") or "INTERNAL_ERROR"),
+                    message=str(detail.get("message") or "the retirement failed; retry"),
+                )
+            )
+    return out
+
+
+def _retire_refusal(cfg: Any) -> ValidationError | None:
+    """Why `cfg` cannot be retired, or None. An operator entry's retirement is a registry
+    row (`reg.retire_operator_entry`); with self-service off no registry is read, so
+    nothing would keep it retired."""
+    if cfg.source != "registry" and not settings.code_self_service_enabled:
+        return ValidationError(
+            f"{cfg.namespace} comes from the deployment's configuration and self-service "
+            "is off, so no retirement would hold; remove the entry from the configuration",
             code="REPO_FROM_CONFIG",
         )
+    return None
+
+
+async def _retire_branch(cfg: Any) -> CodeRepoRemoveOutput:
+    """Retire one entry. A page entry's registry row goes inactive; an operator entry gets
+    a removed `page` row for its namespace, which every replica reads as an entry not to
+    list. The rows leave through an erasure saga: a detached `namespace_list` purge over
+    the one namespace, loom-only, checkpointed, resumed by erasure_recovery if the process
+    dies, and proven by the residue census."""
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import configured_repos
+    from server.core.ch import get_client
+    from server.erasure.app.namespace_purge import erase_namespaces_detached
+    from server.identity.api.models import NamespaceDeleteInput
+    from server.identity.app.namespace import handle_namespace_delete
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
+    org, namespace = cfg.org, cfg.namespace
+    requester = current_caller()[0] or "code.repo.remove"
     ch = get_client()
     # set_access's account claim: it cannot write the row back to life; busy refuses.
-    async with (
-        sources_lease(input.org, input.namespace),
-        account_change(input.org, input.namespace),
-    ):
+    async with sources_lease(org, namespace), account_change(org, namespace):
         # First, so a failed clear stops the removal while it can be retried.
-        await _empty_tracker_links(input.org, input.namespace, detail="repository removed")
+        await _empty_tracker_links(org, namespace, detail="repository removed")
         # Sources before the registry row, so a failure in between leaves the repository
         # registered to retry.
-        sources_off = await deactivate_namespace_sources(input.org, input.namespace)
-        if from_config:
-            retired_by = current_caller()[0] or "code.repo.remove"
-            await reg.retire_operator_entry(cfg, retired_by=retired_by, ch=ch)
+        sources_off = await deactivate_namespace_sources(org, namespace)
+        if cfg.source == "registry":
+            registry_off = await retire.deactivate_registry_row(ch, org, namespace)
+        else:
+            await reg.retire_operator_entry(cfg, retired_by=requester, ch=ch)
             logger.warning(
-                "code repo %s retired; the deployment config still lists it: remove the "
-                "entry from LOOM_CODE_REPOS_JSON",
+                "code repo %s retired; the deployment configuration still lists it: "
+                "remove the entry there",
                 cfg.label,
             )
             registry_off = True
-        else:
-            registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
-    from server.identity.app.namespace import handle_namespace_delete
-
-    directory = await handle_namespace_delete(
-        NamespaceDeleteInput(org=input.org, namespace=input.namespace)
-    )
+    directory = await handle_namespace_delete(NamespaceDeleteInput(org=org, namespace=namespace))
     tables = await retire.code_tables_keyed_by_namespace(ch)
     erasure_id = await erase_namespaces_detached(
-        input.org,
-        [input.namespace],
-        requester=current_caller()[0] or "code.repo.remove",
-        purge=True,
-        external=False,
+        org, [namespace], requester=requester, purge=True, external=False
     )
     mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())
     return CodeRepoRemoveOutput(
-        org=input.org,
-        namespace=input.namespace,
+        org=org,
+        namespace=namespace,
         repo=cfg.repo,
         branch=cfg.git_branch,
         registry_deactivated=registry_off,

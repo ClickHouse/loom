@@ -2147,6 +2147,25 @@ type CodeRepoRemoteBranchesOutput struct {
 	Query         *string              `json:"query,omitempty"`
 }
 
+// CodeRepoRemoveAllInput is the request to code.repo.remove_all.
+type CodeRepoRemoveAllInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Confirm   *string `json:"confirm,omitempty"`
+}
+
+// CodeRepoRemoveAllOutput is the response from code.repo.remove_all.
+type CodeRepoRemoveAllOutput struct {
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Org         string                       `json:"org"`
+	Repo        string                       `json:"repo"`
+	Removed     *[]ModelCodeRepoRemoveOutput `json:"removed,omitempty"`
+	Refused     *[]CodeRepoRemoveRefused     `json:"refused,omitempty"`
+}
+
 // CodeRepoRemoveInput is the request to code.repo.remove.
 type CodeRepoRemoveInput struct {
 	Org       string  `json:"org"`
@@ -2170,6 +2189,14 @@ type CodeRepoRemoveOutput struct {
 	ErasureID            *string            `json:"erasure_id,omitempty"`
 	MirrorRemoved        *bool              `json:"mirror_removed,omitempty"`
 	SourcesDeactivated   *[]string          `json:"sources_deactivated,omitempty"`
+}
+
+// CodeRepoRemoveRefused is a model used by Loom operations.
+type CodeRepoRemoveRefused struct {
+	Namespace string `json:"namespace"`
+	Branch    string `json:"branch"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
 }
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
@@ -10972,6 +10999,20 @@ type MineEntry struct {
 	JoinedAt      Optional[string] `json:"joined_at,omitempty"`
 	IsNew         *bool            `json:"is_new,omitempty"`
 	Inherited     *bool            `json:"inherited,omitempty"`
+}
+
+// ModelCodeRepoRemoveOutput is a model used by Loom operations.
+type ModelCodeRepoRemoveOutput struct {
+	Org                  string    `json:"org"`
+	Namespace            string    `json:"namespace"`
+	Repo                 string    `json:"repo"`
+	Branch               string    `json:"branch"`
+	RegistryDeactivated  bool      `json:"registry_deactivated"`
+	DirectoryDeactivated bool      `json:"directory_deactivated"`
+	PurgedTables         int64     `json:"purged_tables"`
+	ErasureID            *string   `json:"erasure_id,omitempty"`
+	MirrorRemoved        *bool     `json:"mirror_removed,omitempty"`
+	SourcesDeactivated   *[]string `json:"sources_deactivated,omitempty"`
 }
 
 // ModelMemoryGetOutput is a model used by Loom operations.

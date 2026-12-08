@@ -359,8 +359,10 @@ export interface CodeActions {
   onRefresh?: (b: CodeRepoSummary) => void;
   /** A maintainer moves a branch's watermark back to a commit (`code.reindex`). */
   onReindex?: (b: CodeRepoSummary) => void;
-  /** A maintainer retires a branch added from the dashboard (`code.repo.remove`). */
+  /** A maintainer retires a branch, however it was added (`code.repo.remove`). */
   onRemove?: (b: CodeRepoSummary) => void;
+  /** A maintainer retires every branch of the repository they maintain (`code.repo.remove_all`). */
+  onRemoveAll?: (facet: CodeFacet) => void;
   /** A maintainer sets the repository's access (every branch it maintains). */
   onSetAccess?: (
     facet: CodeFacet,
@@ -724,6 +726,9 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
     if (c.joined.length > 1)
       all.push({ label: `Leave all ${c.joined.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
+    const removeAll = code.onRemoveAll;
+    if (removeAll && c.branches.some((b) => b.my_role === "admin"))
+      all.push({ label: "Remove repository…", onSelect: () => removeAll(c) });
     if (!c.maintained && c.pendingCount === 0 && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {

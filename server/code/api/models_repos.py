@@ -373,6 +373,37 @@ class CodeRepoRemoveOutput(BaseModel):
     sources_deactivated: list[str] = Field(default_factory=list)
 
 
+class CodeRepoRemoveAllInput(BaseModel):
+    """Retire a repository: every branch of it the caller administers, in one call.
+    `namespace` is any branch's index (the ADMIN gate is checked on it, then on each
+    branch); `confirm` must equal the repository's name as `code.repos` lists it. A branch
+    the caller does not administer is left alone and not named."""
+
+    org: str
+    namespace: str
+    # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
+    confirm: str = ""
+
+
+class CodeRepoRemoveRefused(BaseModel):
+    # The branch's index that was not retired.
+    namespace: str
+    branch: str
+    # The error code a single `code.repo.remove` would have answered (REPO_FROM_CONFIG, ...).
+    code: str
+    message: str
+
+
+class CodeRepoRemoveAllOutput(BaseModel):
+    org: str
+    # The retired repository's owner/name.
+    repo: str
+    # One entry per retired branch, as `code.repo.remove` answers it.
+    removed: list[CodeRepoRemoveOutput] = Field(default_factory=list)
+    # The branches the caller administers that were not retired, with why; retry them.
+    refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
+
+
 class CodeRepoAddOutput(BaseModel):
     org: str
     namespace: str

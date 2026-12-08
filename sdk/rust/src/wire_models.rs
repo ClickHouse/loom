@@ -1921,6 +1921,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("code.repo.remove", true, false, &["namespace", "org"], &[]),
     (
+        "code.repo.remove_all",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "code.repo.set_access",
         true,
         false,
@@ -14666,6 +14673,104 @@ impl CodeRepoRemoveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeRepoRemoveOutput>, crate::CallFailure> {
         client.call("code.repo.remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveAllOutputCodeRepoRemoveOutput {
+    pub org: String,
+    pub namespace: String,
+    pub repo: String,
+    pub branch: String,
+    pub registry_deactivated: bool,
+    pub directory_deactivated: bool,
+    pub purged_tables: Integer,
+    #[serde(default = "default_code_repo_remove_all_output_code_repo_remove_output_erasure_id")]
+    pub erasure_id: String,
+    #[serde(
+        default = "default_code_repo_remove_all_output_code_repo_remove_output_mirror_removed"
+    )]
+    pub mirror_removed: bool,
+    #[serde(
+        default = "default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated"
+    )]
+    pub sources_deactivated: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveRefused {
+    pub namespace: String,
+    pub branch: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveAllOutput {
+    pub org: String,
+    pub repo: String,
+    #[serde(default = "default_code_repo_remove_all_output_removed")]
+    pub removed: Vec<CodeRepoRemoveAllOutputCodeRepoRemoveOutput>,
+    #[serde(default = "default_code_repo_remove_all_output_refused")]
+    pub refused: Vec<CodeRepoRemoveRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveAllInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm: Option<String>,
+}
+impl Default for CodeRepoRemoveAllInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeRepoRemoveAllInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            confirm: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoRemoveAllOutput>, crate::CallFailure> {
+        client.call("code.repo.remove_all", &self, options).await
     }
 }
 
@@ -74457,6 +74562,23 @@ fn default_code_repo_remove_output_mirror_removed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_code_repo_remove_output_sources_deactivated() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_erasure_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_mirror_removed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated() -> Vec<String>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_all_output_removed() -> Vec<CodeRepoRemoveAllOutputCodeRepoRemoveOutput>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_all_output_refused() -> Vec<CodeRepoRemoveRefused> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {

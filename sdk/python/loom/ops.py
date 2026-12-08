@@ -90,6 +90,7 @@ OpName = Literal[
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_source",
     "code.repos",
@@ -538,6 +539,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_source",
     "code.repos",
@@ -1500,6 +1502,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "stable",
         30000,
+        True,
+        False,
+    ),
+    "code.repo.remove_all": OpSpec(
+        "code.repo.remove_all",
+        "CodeRepoRemoveAllInput",
+        "CodeRepoRemoveAllBody",
+        "CodeRepoRemoveAllOutput",
+        True,
+        "admin",
+        "stable",
+        120000,
         True,
         False,
     ),
@@ -8634,6 +8648,36 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
     erasure_id: NotRequired[str]
     mirror_removed: NotRequired[bool]
     sources_deactivated: NotRequired[list[str]]
+
+
+class CodeRepoRemoveAllInput(TypedDict, total=False):
+    "Retire a repository: every branch of it the caller administers, in one call."
+
+    org: Required[str]
+    namespace: Required[str]
+    confirm: NotRequired[str]
+
+
+class CodeRepoRemoveAllBody(TypedDict, total=False):
+    "Retire a repository: every branch of it the caller administers, in one call."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    confirm: NotRequired[str]
+
+
+class CodeRepoRemoveAllOutput(TypedDict, total=False):
+    org: Required[str]
+    repo: Required[str]
+    removed: NotRequired[list["CodeRepoRemoveOutput"]]
+    refused: NotRequired[list["CodeRepoRemoveRefused"]]
+
+
+class CodeRepoRemoveRefused(TypedDict, total=False):
+    namespace: Required[str]
+    branch: Required[str]
+    code: Required[str]
+    message: Required[str]
 
 
 class CodeRepoSetAccessInput(TypedDict, total=False):

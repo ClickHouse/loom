@@ -321,3 +321,27 @@ export function retireMessage(
   const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, its rows are purged by an erasure that runs in the background (Audit log → Erasures), and the mirror goes if no other branch uses it. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
   return r.source === "registry" ? base : `${base} ${CONFIGURED_NOTE}`;
 }
+
+type RetiredBranch = Pick<CodeRepoSummary, "namespace" | "branch" | "source">;
+
+/** The confirmation of a repository's retirement: it names every branch's namespace. */
+export function retireAllMessage(repo: string, branches: readonly RetiredBranch[]): string {
+  const names = branches.map((b) => `${b.namespace} (${b.branch})`).join(", ");
+  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, their rows are purged by erasures that run in the background (Audit log → Erasures), and the mirror goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
+  const configured = branches.some((b) => b.source !== "registry");
+  return configured
+    ? `${base} The deployment config still lists some of them: they stay retired, and an operator should remove their entries there.`
+    : base;
+}
+
+/** The toast after a repository's retirement: what was retired, then each branch that was not. */
+export function retireAllSummary(out: {
+  repo: string;
+  removed: readonly { namespace: string }[];
+  refused: readonly { namespace: string; code: string }[];
+}): string {
+  const n = out.removed.length;
+  const done = `Retired ${n} ${n === 1 ? "branch" : "branches"} of ${out.repo}`;
+  if (out.refused.length === 0) return `${done} · their rows are purging in the background`;
+  return `${done} · not retired: ${out.refused.map((r) => `${r.namespace} (${r.code})`).join(", ")}`;
+}

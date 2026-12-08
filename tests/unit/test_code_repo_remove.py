@@ -17,7 +17,7 @@ import server.code.app.repo_admin as admin
 import server.code.domain.index.repos as repos
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.code.api.models_repos import CodeRepoRemoveInput
+from server.code.api.models_repos import CodeRepoRemoveAllInput, CodeRepoRemoveInput
 from server.code.app.index import retire
 from server.core.errors import ValidationError
 from server.operations.base import Role
@@ -678,7 +678,236 @@ async def test_a_retired_operator_entry_is_not_listed_while_the_config_lists_it(
     try:
         with caplog.at_level("WARNING", logger="loom.code_index.repos"):
             assert [c.namespace for c in repos.configured_repos()] == ["code-py"]
-        assert "remove the entry from LOOM_CODE_REPOS_JSON" in caplog.text
+        assert "remove the entry from the deployment configuration" in caplog.text
         assert repos.repo_for_namespace(ORG, "code-go") is None
     finally:
         reg.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_an_add_under_the_retired_namespace_lists_the_page_entry(monkeypatch) -> None:
+    """The page's add writes the retired namespace's row active again: the registry
+    entry is listed there, and the configured entry stays skipped."""
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-go", "repo": "acme/go"}]'
+    )
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "jwt_secret", "unit")
+    reg.reset_for_tests()
+    added = {
+        "org": ORG,
+        "namespace": reg.namespace_for("acme/go", "main"),
+        "repo": "acme/go",
+        "git_branch": "main",
+        "row_kind": "page",
+        "active": True,
+        "github_token_enc": "",
+    }
+    assert added["namespace"] == "code-go"
+
+    class _Rows:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [added]
+
+    assert await reg.read_registry(_Rows()) is True
+    try:
+        [entry] = repos.configured_repos()
+        assert (entry.namespace, entry.source) == ("code-go", "registry")
+    finally:
+        reg.reset_for_tests()
+
+
+def test_with_self_service_off_a_retired_entry_is_listed_again(monkeypatch) -> None:
+    """No registry is read with self-service off, so the retirement row is not either:
+    the docs tell the operator to remove a retired entry before switching it off."""
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-go", "repo": "acme/go"}]'
+    )
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    reg.reset_for_tests()
+    try:
+        repos.set_registry_repos([], frozenset({(ORG, "code-go")}))
+        assert repos.configured_repos() == []
+        monkeypatch.setattr(settings, "code_self_service_enabled", False)
+        assert [c.namespace for c in repos.configured_repos()] == ["code-go"]
+    finally:
+        reg.reset_for_tests()
+
+
+def _widgets(namespace: str, branch: str) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "repo": "acme/widgets",
+        "git_remote": "",
+        "git_branch": branch,
+        "path_prefixes": [],
+        "exclude": [],
+        "classification": "standard",
+        "join_policy": "open",
+        "github_token_enc": "",
+        "row_kind": "page",
+    }
+
+
+@pytest.fixture
+def widgets(plane, monkeypatch):
+    """acme/widgets with three branches: two added from the page and one the
+    configuration lists. `allowed` is where the caller holds ADMIN."""
+    from server.auth import authz
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        '[{"namespace": "code-clickhouse", "repo": "ClickHouse/ClickHouse"},'
+        ' {"namespace": "code-widgets-26-1", "repo": "acme/widgets", "git_branch": "26.1"}]',
+    )
+    rows = [_widgets("code-widgets", "main"), _widgets("code-widgets-1-2", "1.2")]
+
+    async def _refresh(*, force: bool = False, ch: Any = None):
+        repos.set_registry_repos([reg.row_to_config(r) for r in rows], frozenset())
+        return repos.registry_repos()
+
+    monkeypatch.setattr(reg, "refresh_db_repos", _refresh)
+    plane.allowed = {"code-widgets", "code-widgets-1-2", "code-widgets-26-1"}
+
+    async def _reach(org: str, ns: str, role: Any = None) -> bool | None:
+        assert org == ORG and role == Role.ADMIN
+        return None if "?" in plane.allowed else ns in plane.allowed
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    return plane
+
+
+def _erased(plane) -> list[str]:
+    return [json.loads(req.scope_value)["namespaces"][0] for req in plane.sagas]
+
+
+@pytest.mark.asyncio
+async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> None:
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
+    )
+    assert out.repo == "acme/widgets" and out.refused == []
+    # The page's branch order (release branches newest first), the named branch last,
+    # so a retry still finds the repository by it.
+    assert [r.namespace for r in out.removed] == [
+        "code-widgets-26-1",
+        "code-widgets-1-2",
+        "code-widgets",
+    ]
+    assert _erased(widgets) == [r.namespace for r in out.removed]
+    [retired] = [r for t, rows in widgets.inserted if t == "loom.code_repos" for r in rows]
+    assert (retired["namespace"], retired["row_kind"], retired["active"]) == (
+        "code-widgets-26-1",
+        "page",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_remove_all_needs_the_repository_name(widgets) -> None:
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remove_all(
+            CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    assert ei.value.to_detail()["code"] == "CONFIRM_REQUIRED"
+    assert widgets.sagas == [] and widgets.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_remove_all_leaves_a_branch_the_caller_does_not_administer_unnamed(
+    widgets,
+) -> None:
+    widgets.allowed = {"code-widgets", "code-widgets-26-1"}
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
+    )
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    # Answered as missing: neither retired nor reported.
+    assert out.refused == [] and "code-widgets-1-2" not in out.model_dump_json()
+    assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_remove_all_refuses_before_any_write_when_a_role_cannot_be_verified(
+    widgets,
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    widgets.allowed = {"?"}
+    with pytest.raises(BackendUnavailableError):
+        await admin.handle_code_repo_remove_all(
+            CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
+        )
+    assert widgets.sagas == [] and widgets.inserted == [] and widgets.executed == []
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_a_branch_it_could_not_retire(widgets, monkeypatch) -> None:
+    import server.knowledge.app.sources as knowledge_sources
+
+    real = knowledge_sources.deactivate_namespace_sources
+
+    async def _sources(org: str, namespace: str) -> list[str]:
+        if namespace == "code-widgets-1-2":
+            raise RuntimeError("statement text with a server address")
+        return await real(org, namespace)
+
+    monkeypatch.setattr(knowledge_sources, "deactivate_namespace_sources", _sources)
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
+    )
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    [refused] = out.refused
+    assert (refused.namespace, refused.branch, refused.code) == (
+        "code-widgets-1-2",
+        "1.2",
+        "INTERNAL_ERROR",
+    )
+    assert "server address" not in refused.message  # an internal error's text stays in the log
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_a_configured_branch_with_self_service_off(
+    widgets, monkeypatch
+) -> None:
+    from server.settings import settings
+
+    # No registry is read, so the page's branches are not listed at all.
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets-26-1", confirm="acme/widgets")
+    )
+    assert out.removed == []
+    assert [(r.namespace, r.code) for r in out.refused] == [
+        ("code-widgets-26-1", "REPO_FROM_CONFIG")
+    ]
+    assert "code-widgets-26-1" not in _erased(widgets)
+
+
+@pytest.mark.asyncio
+async def test_a_retired_configured_branch_stays_retired_across_a_restart(plane) -> None:
+    """The row the removal writes is what a process that starts later reads: the entry
+    the configuration still lists is not listed again."""
+    await admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
+    )
+    [row] = [r for t, rows in plane.inserted if t == "loom.code_repos" for r in rows]
+
+    class _Store:  # loom.code_repos after the restart: the removal's row
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "WHERE active OR row_kind = 'page'" in sql
+            return [row]
+
+    reg.reset_for_tests()  # a new process: nothing read yet
+    with pytest.raises(repos.RegistryUnread):
+        repos.configured_repos()
+    assert await reg.read_registry(_Store()) is True
+    assert repos.repo_for_namespace(ORG, "code-clickhouse") is None
+    assert [c.namespace for c in repos.configured_repos()] == []

@@ -147,8 +147,8 @@ export async function remoteBranches(
 
 /** A maintainer retires a repository index they added; `confirm` must equal the
  *  namespace. The rows leave through an erasure saga — `erasure_id` follows it under
- *  Audit log → Erasures; the mirror goes when no other branch uses it. Operator-configured
- *  entries are refused. */
+ *  Audit log → Erasures; the mirror goes when no other branch uses it. An operator-configured
+ *  entry stays retired while the deployment's configuration lists it. */
 export interface CodeRepoRemoveResult {
   org: string;
   namespace: string;
@@ -162,6 +162,29 @@ export interface CodeRepoRemoveResult {
 }
 export async function removeCodeRepo(org: string, namespace: string): Promise<CodeRepoRemoveResult> {
   return post<CodeRepoRemoveResult>("/v1/code.repo.remove", { org, namespace, confirm: namespace });
+}
+
+/** A branch `code.repo.remove_all` did not retire, with the code a single removal answers. */
+export interface CodeRepoRemoveRefused {
+  namespace: string;
+  branch: string;
+  code: string;
+  message: string;
+}
+export interface CodeRepoRemoveAllResult {
+  org: string;
+  repo: string;
+  removed: CodeRepoRemoveResult[];
+  refused: CodeRepoRemoveRefused[];
+}
+/** A maintainer retires every branch of a repository they administer, in one call;
+ *  `namespace` is any of its branches and `repo` confirms the repository. */
+export async function removeCodeRepoAll(
+  org: string,
+  namespace: string,
+  repo: string,
+): Promise<CodeRepoRemoveAllResult> {
+  return post<CodeRepoRemoveAllResult>("/v1/code.repo.remove_all", { org, namespace, confirm: repo });
 }
 
 /** A maintainer sets a repository's access — classification and join policy. Opening a

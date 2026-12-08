@@ -468,6 +468,15 @@ class CodeOps:
             "_ops.CodeRepoRemoveOutput", await self._agent.call("code.repo.remove", body, **options)
         )
 
+    async def repo_remove_all(
+        self, body: _ops.CodeRepoRemoveAllBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoRemoveAllOutput:
+        """`code.repo.remove_all`."""
+        return cast(
+            "_ops.CodeRepoRemoveAllOutput",
+            await self._agent.call("code.repo.remove_all", body, **options),
+        )
+
     async def repo_set_access(
         self, body: _ops.CodeRepoSetAccessBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetAccessOutput:

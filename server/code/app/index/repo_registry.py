@@ -299,8 +299,9 @@ async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | N
     """Record that a maintainer retired the operator entry `cfg`: a removed `page` row for
     its namespace, which replaces an access row there. Every build reads that row as a
     namespace the page owns and lists no operator entry for it (`repos._with_registry`),
-    so no replica indexes or serves the entry while LOOM_CODE_REPOS_JSON still lists it.
-    An add of the repository from the page writes the row active again."""
+    so no replica indexes or serves the entry while the configuration still lists it. An
+    add from the page whose derived namespace (`namespace_for`) is this one writes the row
+    active again."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -353,7 +354,8 @@ async def registered_namespaces(org: str) -> frozenset[str]:
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     """`cfg`'s registry row read now, when active; None for an operator entry with no
     active row. NOT_A_REPO for a branch added from the page whose row is gone or
-    inactive, and for an operator entry whose namespace holds a member's row."""
+    inactive, and for an operator entry whose namespace holds a page row: a member's
+    branch, or the entry's own retirement."""
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads
     from server.core.errors import ValidationError
@@ -362,7 +364,8 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
         raise ValidationError(
-            f"a member added {cfg.namespace} from the page; list the entry under another namespace",
+            f"{cfg.namespace} was added or retired on the Repositories page; remove the "
+            "entry from the deployment configuration, or list it under another namespace",
             code="NOT_A_REPO",
         )
     if current and current.get("active"):

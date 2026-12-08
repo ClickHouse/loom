@@ -2356,8 +2356,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator entry
      is listed for. So N-1 neither indexes nor serves the retired entry, and logs that a
      member added the namespace from the page. N-1's `code.repo.remove` refuses an
-     operator entry with `REPO_FROM_CONFIG`: send the call again through N. No gate
+     operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
+     `code.repo.remove_all`: send either call again through N. No gate
      holds the rollout, and a rollback keeps the entry retired.
+     `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
