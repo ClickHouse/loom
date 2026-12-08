@@ -159,13 +159,17 @@ export interface ProjectionFailure {
 
 export const FAILURE_LIST_LIMIT = 100;
 
+/** The projection failure ops take an optional namespace: with none picked they read and
+ *  retry the org's, so a blank one is left out rather than sent. */
+const namespaceIfPicked = (id: Scope) => (id.namespace ? { namespace: id.namespace } : {});
+
 export async function listProjectionFailures(
   id: Scope,
   opts: RequestOpts = {},
 ): Promise<{ rows: ProjectionFailure[] }> {
   return post(
     "/v1/ops.projection_failures.list",
-    { org: id.org, namespace: id.namespace, limit: FAILURE_LIST_LIMIT },
+    { org: id.org, ...namespaceIfPicked(id), limit: FAILURE_LIST_LIMIT },
     opts.signal,
   );
 }
@@ -189,7 +193,7 @@ export const RETRY_LIMIT = 50;
 export async function retryProjectionFailures(
   id: Scope,
 ): Promise<{ results: ProjectionRetry[]; retried: number; resolved: number; abandoned: number }> {
-  return post("/v1/ops.projection_failures.retry", { org: id.org, namespace: id.namespace, limit: RETRY_LIMIT });
+  return post("/v1/ops.projection_failures.retry", { org: id.org, ...namespaceIfPicked(id), limit: RETRY_LIMIT });
 }
 
 export async function resolveProjectionFailures(org: string, ids: string[]): Promise<{ resolved: number }> {

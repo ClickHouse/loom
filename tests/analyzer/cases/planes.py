@@ -806,6 +806,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
     await C.allowlist_list(ORG, NS, ch=ch)
+    await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
+    await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
+    await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
@@ -1288,7 +1291,6 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.pending_to_decide(
         ORG,
         ["alice", "alice@x.io"],
-        without_admin=True,
         claim=[NS],
         after=(1_700_000_000, NS, "bob"),
         ch=ch,

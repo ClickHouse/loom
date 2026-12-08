@@ -17,7 +17,7 @@ import {
 } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
-import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { ApiError } from "../../lib/errors";
@@ -67,16 +67,21 @@ export function ErasuresPanel() {
   const [details, setDetails] = useState<string | null>(null);
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
-  const eraseScopes: ScopeKind[] = [
-    ...(role === "admin" && hasWriterClaim(whoami) ? ["namespace" as const] : []),
-    ...orgWide,
-  ];
-  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? ["namespace" as const] : []), ...orgWide];
+  // With no namespace picked there is no namespace to name: only the org-wide scope is left.
+  const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
+  const eraseScopes: ScopeKind[] = [...(role === "admin" && hasWriterClaim(whoami) ? here : []), ...orgWide];
+  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on the token's flat claim alone, erasure on admin here and a writer claim.
   // Before whoami is read neither is known, and export never turns on a namespace role.
   const exportReason =
-    exportScopes.length > 0 ? null : !whoami ? ACCESS_LOADING : "Exporting data needs a token with an admin claim.";
+    exportScopes.length > 0
+      ? null
+      : !whoami
+        ? ACCESS_LOADING
+        : hasAdminClaim(whoami)
+          ? NO_NAMESPACE_PICKED
+          : "Exporting data needs a token with an admin claim.";
   // erasure.request names no namespace to the transport, which refuses a token scoped per
   // namespace outright (`_check_scoped_without_target`): its line is the flat claim's, never
   // the server-decides one roleGap gives such a token.
@@ -86,6 +91,8 @@ export function ErasuresPanel() {
     if (eraseScopes.length > 0) return null;
     if (!whoami) return ACCESS_LOADING;
     if (rolesUnseen(whoami)) return writerClaim;
+    // Picking a namespace helps only a token that may erase: admin there is what is left.
+    if (!ns) return hasWriterClaim(whoami) ? NO_NAMESPACE_PICKED : writerClaim;
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;
     if (role === "admin") return writerClaim;
@@ -150,6 +157,8 @@ export function ErasuresPanel() {
       {body}
       {dialog && (
         <ScopeDialog
+          // Its scope is chosen from the namespace's: another namespace, or none, starts it over.
+          key={identity.namespace}
           mode={dialog}
           scopes={dialog === "request" ? eraseScopes : exportScopes}
           onClose={(changed) => {
@@ -259,7 +268,7 @@ function ScopeDialog({
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   const scope: ErasureScope = { scope_type: kind, scope_value: kind === "namespace" ? namespace : user };
   const ready = scope.scope_value !== "" && !userError && !busy;
-  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user}`;
+  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user} across the org`;
   const erase = mode === "request";
   // Only a user's erasure purges; a namespace's tombstones whatever is asked.
   const purges = erase && kind === "user_id" && purge;
@@ -335,13 +344,18 @@ function ScopeDialog({
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
             />
           )}
-          {kind === "namespace" ? (
+          {/* A single scope is still said: one user's spans the org. */}
+          {(scopes.length === 1 || kind === "namespace") && (
             <MetaList>
-              <MetaRow label="Namespace">
-                <span className="font-mono">{namespace}</span>
-              </MetaRow>
+              {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
+              {kind === "namespace" && (
+                <MetaRow label="Namespace">
+                  <span className="font-mono">{namespace}</span>
+                </MetaRow>
+              )}
             </MetaList>
-          ) : (
+          )}
+          {kind === "user_id" && (
             <TextField
               id="erasure-user-id"
               label="User id"

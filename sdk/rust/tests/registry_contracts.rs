@@ -1298,6 +1298,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:skipped_blacklisted"
     );
     assert_eq!(
+        encoded["skipped_checks_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_set:skipped_checks_required"
+    );
+    assert_eq!(
         encoded["merged"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.bulk_set:merged"
@@ -1369,6 +1374,11 @@ fn memory_append_batch() {
         encoded["skipped_blacklisted"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.append_batch:skipped_blacklisted"
+    );
+    assert_eq!(
+        encoded["skipped_checks_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.append_batch:skipped_checks_required"
     );
     assert_eq!(
         encoded["merged"],
@@ -3087,6 +3097,11 @@ fn memory_consolidate() {
         encoded["clusters_refused_lossy"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.consolidate:clusters_refused_lossy"
+    );
+    assert_eq!(
+        encoded["clusters_checks_required"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate:clusters_checks_required"
     );
     assert_eq!(
         encoded["skipped_in_flight"],
@@ -5326,6 +5341,11 @@ fn knowledge_corrections_apply() {
         encoded["outcomes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.corrections.apply:outcomes"
+    );
+    assert_eq!(
+        encoded["reports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.apply:reports"
     );
 }
 #[test]

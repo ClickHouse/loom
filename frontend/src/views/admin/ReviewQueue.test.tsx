@@ -1710,6 +1710,33 @@ describe("ReviewQueue", () => {
     expect(table).not.toHaveTextContent("↔");
   });
 
+  it("shows which exceptions apply to any text", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValue({
+      rows: [
+        { ...exception("k/bound", "k/z"), bound: true },
+        { ...exception("k/by-key", "k/z"), bound: false },
+        exception("k/older-server", "k/z"), // a server that sends no `bound`
+      ],
+    });
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT));
+    const table = await screen.findByRole("table", { name: "Allowed exceptions" }, WAIT);
+    await within(table).findByText("k/bound", {}, WAIT);
+    expect(within(table).getByRole("columnheader", { name: "Applies to" })).toBeTruthy();
+    const [, bound, byKey, older] = within(table).getAllByRole("row");
+    expect(bound).toHaveTextContent("Only the text it was allowed for");
+    expect(byKey).toHaveTextContent("Any text");
+    expect(older).toHaveTextContent("Any text");
+    expect(byKey).not.toHaveTextContent("Only the text");
+    expect(
+      screen.getByText(
+        "An exception for any text stays until it is removed. Removing an exception makes the next write of either memory be checked again.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("keeps every decision in view below admin, unavailable with why, and sends none", async () => {
     vi.mocked(resolveConflict).mockClear();
     vi.mocked(reviewLearning).mockClear();

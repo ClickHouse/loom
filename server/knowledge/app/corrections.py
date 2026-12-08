@@ -48,6 +48,7 @@ from server.knowledge.api.models_corrections import (
     CorrectionListItem,
     CorrectionOutcome,
     CorrectionPlanItemServed,
+    CorrectionReportLine,
     CorrectionStage,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
@@ -116,8 +117,15 @@ def _refusal(
 
 
 def served_outcomes(row: dict[str, Any]) -> list[CorrectionOutcome]:
-    """The outcomes an accept stored on `row`, as the wire serves them."""
-    return [CorrectionOutcome(**outcome) for outcome in json.loads(row["outcomes"])]
+    """The items' outcomes an accept stored on `row`, as the wire serves them."""
+    held = plan_rules.item_outcomes(json.loads(row["outcomes"]))
+    return [CorrectionOutcome(**outcome) for outcome in held]
+
+
+def served_reports(row: dict[str, Any]) -> list[CorrectionReportLine]:
+    """The reports' lines an accept stored on `row`, as the wire serves them."""
+    held = plan_rules.report_lines(json.loads(row["outcomes"]))
+    return [CorrectionReportLine(**line) for line in held]
 
 
 def _served(
@@ -162,6 +170,7 @@ def _served(
         plan_items=int(row["plan_items"]),
         applied_items=int(row["applied_items"]),
         outcomes=served_outcomes(row),
+        reports=served_reports(row),
         opened_at=row["opened_at"],
         updated_at=row["updated_at"],
     )

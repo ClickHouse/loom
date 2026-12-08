@@ -4,6 +4,7 @@ and replacing or disabling it ends the tokens it holds."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -247,10 +248,221 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
     assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
 
 
+@pytest.mark.parametrize("failing", [None, "cutoff", "release", "cancelled"])
+def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
+    world, monkeypatch, failing: str | None
+) -> None:
+    """The org a create takes the bot from gets an `auth.machine_moved` row, and the org it
+    is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
+    rows, so neither names the other org or tells one org the other's bot. Once the save has
+    returned the rows are written whatever comes after it: the cutoff waiting on another
+    revocation, the change's bound expiring as a claim is released, or the request cancelled
+    then. The resend that failure asks for finds the bot moved already, with no move left to
+    record. The old tokens are cut off first, never left waiting behind the audit's inserts,
+    and the rows go in before the wait for every replica's clock, which a stop may cut."""
+    asyncio.run(
+        account_admin.create_bot(
+            {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
+        )
+    )
+    audited: list[tuple[str, str, dict[str, Any]]] = []
+    order: list[str] = []
+    cut_off = revocation.cut_off
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        audited.append((event_type, kw["org"], kw["subject"]))
+        order.append(event_type)
+        return ""
+
+    async def cutting_off(subject: str, **kw: Any) -> None:
+        order.append("cutoff")
+        await cut_off(subject, **kw)
+
+    async def waiting(cutoff: Any) -> None:
+        order.append("wait")
+
+    async def admit(org: str) -> None:
+        return None
+
+    async def create() -> None:
+        orgs = await account_admin.admit_bot_move("triage", "acme", admit)
+        await account_admin.create_bot(
+            _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
+        )
+
+    async def busy(subject: str, **kw: Any) -> None:
+        order.append("cutoff")
+        raise GrantBusyError("another revocation of this subject is running; retry shortly")
+
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    monkeypatch.setattr(revocation, "cut_off", busy if failing == "cutoff" else cutting_off)
+    monkeypatch.setattr(revocation, "wait_out", waiting)
+    if failing == "release":
+        _release_outlives_the_bound(world, monkeypatch)
+    if failing == "cancelled":
+        releasing = _bot_claim_released_slowly(monkeypatch)
+
+        async def cancelled_as_its_claim_is_released() -> bool:
+            task = asyncio.create_task(create())
+            await releasing.wait()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return task.cancelled()
+
+        assert asyncio.run(cancelled_as_its_claim_is_released())
+    elif failing:
+        with pytest.raises(account_admin.SaveUnfinished):
+            asyncio.run(create())
+    else:
+        asyncio.run(create())
+    assert [(e, org) for e, org, _ in audited] == [
+        ("auth.machine_created", "acme"),
+        ("auth.machine_moved", "beta"),
+    ]
+    assert audited[0][2]["moved"] is True and "beta" not in repr(audited[0][2])
+    assert audited[1][2] == {"name": "triage", "moved": True}
+    rows = ["auth.machine_created", "auth.machine_moved"]
+    expected = {None: ["cutoff", *rows, "wait"], "cutoff": ["cutoff", *rows]}
+    assert order == expected.get(failing, rows)
+
+
+def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
+    """The cutoff a replace takes once its bot is saved can find another revocation of the
+    bot's subject running: that is no refusal of the create, whose bot stands, so it is
+    raised as an unfinished save carrying the busy claim, never as the claim itself."""
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+
+    async def busy(subject: str, **kw: Any) -> None:
+        raise GrantBusyError("another revocation of this subject is running; retry shortly")
+
+    monkeypatch.setattr(revocation, "cut_off", busy)
+    with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
+        asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert isinstance(unfinished.value.__cause__, GrantBusyError)
+    assert unfinished.value.replaced
+    assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+
+
+def _trust_bot() -> machines.Machine:
+    return account_admin.bot_from(
+        name="deploy",
+        org="acme",
+        namespace_roles=["triage=writer"],
+        issuer="https://sts.example",
+        audience="loom",
+        claims=["repository=acme/app"],
+    )
+
+
+def _bot_claim_released_slowly(monkeypatch) -> asyncio.Event:
+    """Claims as the unit fakes take them, the bot's taking 5 s to release; the event
+    returned is set once that release has begun."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims, releasing = MemoryClaims(), asyncio.Event()
+
+    async def take(name: str, **kw: Any) -> Any:
+        claim = await claims.take(name, **kw)
+        if claim is not None and name.startswith("bot:"):
+
+            async def release() -> None:
+                releasing.set()
+                await asyncio.sleep(5)
+                claims.held.discard(name)
+
+            claim.release = release
+        return claim
+
+    monkeypatch.setattr(grant_claims, "take", take)
+    return releasing
+
+
+def _release_outlives_the_bound(world, monkeypatch) -> None:
+    """The save returns, then the bot's claim takes longer to release than is left of the
+    bound (`_bounded`) of the namespace's claim, taken before it, which cuts the change off.
+    A release itself never raises (`Lease.release`): its time is what can run out."""
+    from server.auth import grant_claims
+
+    _bot_claim_released_slowly(monkeypatch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
+
+
+def _save_outlives_its_claim(world, monkeypatch) -> None:
+    """The save lands, then runs past the change's bound (`_bounded`), which cuts it off."""
+    from server.auth import grant_claims
+
+    async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        world["bots"][m["name"]] = {**m, "active": active}
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
+    monkeypatch.setattr(machines, "save", slow)
+
+
+def _save_raises(world, monkeypatch) -> None:
+    async def lost(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        world["bots"][m["name"]] = {**m, "active": active}  # it landed; its answer did not
+        raise RuntimeError("ClickHouse away after the insert")
+
+    monkeypatch.setattr(machines, "save", lost)
+
+
+@pytest.mark.parametrize(
+    ("fail", "cause", "returned"),
+    [
+        (_save_raises, "ClickHouse away after the insert", False),
+        (_save_outlives_its_claim, "did not finish in time", False),
+        (_release_outlives_the_bound, "did not finish in time", True),
+    ],
+)
+@pytest.mark.parametrize("existed", [False, True])
+def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
+    world, monkeypatch, fail: Any, cause: str, returned: bool, existed: bool
+) -> None:
+    """The save itself, the bound on the change cutting it off once it landed, and the
+    bound running out as the bot's claim is released after it: each leaves a bot that may
+    be saved, never a failure that reads as a refusal. Only a bot that existed has old
+    tokens left to cut off, and only a save that returned is audited as made."""
+    if existed:
+        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    before = len(world["audited"])
+    fail(world, monkeypatch)
+    with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
+        asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert cause in str(unfinished.value.__cause__)
+    assert unfinished.value.replaced is existed
+    assert ("old tokens not yet cut off" in str(unfinished.value)) is existed
+    assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+    made = [e for e, _ in world["audited"][before:]]
+    assert made == (["auth.machine_created"] if returned else [])
+
+
+def test_a_failure_under_the_claims_before_the_save_is_raised_as_itself(world, monkeypatch) -> None:
+    """A read under the bot's claim that fails before the save (the other trusts, for one
+    that takes CI tokens) saved nothing: it is raised as it is, which its caller answers as
+    a refusal that hands out no key."""
+    from server.core.errors import BackendUnavailableError
+
+    async def unread() -> list[dict[str, Any]]:
+        raise BackendUnavailableError("ClickHouse away", operation="machines.listed")
+
+    monkeypatch.setattr(machines, "listed", unread)
+    with pytest.raises(BackendUnavailableError, match="ClickHouse away"):
+        asyncio.run(account_admin.create_bot(_trust_bot(), by="ops", replace=False))
+    assert world["bots"] == {}
+
+
 def _agent_trust(**changed: Any) -> dict[str, Any]:
     return {
         "name": "fleet",
         "org": "acme",
+        "issuer": "https://issuer.example",
+        "audience": "loom",
+        "jwks_uri": "",
+        "claims": {"tenant_id": "t1"},
+        "max_token_s": 3600,
         "agent_claim": "sub",
         "active": True,
         "max_agents": 5,
@@ -377,15 +589,6 @@ def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monk
     monkeypatch.setattr(revocation, "CLOCK_SKEW_S", 0)  # and a short one
     asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
     assert read_during_save[0] < world["cutoff"].timestamp()
-
-
-def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None:
-    async def down(event_type: str, **kw: Any) -> str:
-        raise RuntimeError("ClickHouse away")
-
-    monkeypatch.setattr(account_admin.audit, "emit", down)
-    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
-    assert "triage" in world["bots"]
 
 
 def _cutoff_read_at(monkeypatch) -> float:
