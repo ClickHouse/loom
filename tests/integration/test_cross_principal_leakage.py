@@ -354,6 +354,11 @@ class _Seed:
         self.read_key = ""
         # A memory under stewardship that was never reviewed: its key holds a nonce.
         self.review_key = ""
+        # A name two namespace-wide definitions of namespace A disagree on, folded as a
+        # dispute names it: it holds a nonce.
+        self.dispute_name = ""
+        # A skill of namespace A with an open draft: its name holds a nonce.
+        self.draft_skill = ""
         self.policy_id = ""
         # A session brief canary.
         self.brief_key = ""
@@ -791,6 +796,30 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
         r = _post(
             control_plane_url, tok_a, op, {"org": org, "namespace": s.ns_a, "agent": "a", **fields}
         )
+        assert r.status_code == 200, r.text
+    # The worklist names a disputed name and a skill draft: two namespace-wide
+    # definitions of one name that holds a nonce, with different bodies, and a skill
+    # whose name holds a nonce, saved and never decided.
+    n_dn, n_sk = _canary(), _canary()
+    s.nonces += [n_dn, n_sk]
+    s.dispute_name, s.draft_skill = f"metric {n_dn}", f"notes-{n_sk}"
+    definition = {"agent": "-", "memory_type": "definition"}
+    skill_md = f"---\nname: {s.draft_skill}\ndescription: How a release is cut.\n---\n\nTag it.\n"
+    for op, fields in (
+        *(
+            (
+                "memory.set",
+                {
+                    **definition,
+                    "memory_key": f"definition/{n_dn}-{days}",
+                    "value": {"term": f"Metric {n_dn}", "body": f"Counted over {days} days."},
+                },
+            )
+            for days in (30, 90)
+        ),
+        ("skill.save", {"files": [{"path": "SKILL.md", "text": skill_md}]}),
+    ):
+        r = _post(control_plane_url, tok_a, op, {"org": org, "namespace": s.ns_a, **fields})
         assert r.status_code == 200, r.text
     # Erasure plane: a namespace erasure of the empty throwaway namespace C
     # whose requester is a nonce. erasure.request needs an admin GRANT on the
@@ -3124,10 +3153,11 @@ def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, see
     assert r.status_code == 200 and seed.leaked(r.text), f"{r.status_code} {r.text[:300]}"
 
 
-def test_positive_control_tenant_a_finds_its_review_in_the_worklist(
+def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     control_plane_url, seed, tokens
 ) -> None:
-    """The review canary is real: tenant A reads the key of its never-reviewed item
+    """The worklist's canaries are real: tenant A reads the key of its never-reviewed
+    item, the name its two definitions disagree on and the name of its skill draft
     among the worklist's entries, with the body the walk sends as B."""
     from server.operations.registry import ALL_OPERATIONS
 
@@ -3138,7 +3168,12 @@ def test_positive_control_tenant_a_finds_its_review_in_the_worklist(
     assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
     waiting = {(e["kind"], e["target_key"], e["state"]) for e in r.json()["entries"]}
     assert ("review", seed.review_key, "never_reviewed") in waiting, r.text[:600]
-    assert seed.leaked(r.text)
+    assert ("definition_dispute", seed.dispute_name, "suspected") in waiting, r.text[:600]
+    assert ("skill_draft", seed.draft_skill, "draft") in waiting, r.text[:600]
+    # Each of the three names carries its own nonce, which the walk looks for.
+    named = {seed.review_key, seed.dispute_name, seed.draft_skill}
+    found = seed.leaked(r.text)
+    assert all(any(nonce in name for nonce in found) for name in named), found
 
 
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(

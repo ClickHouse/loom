@@ -93,6 +93,18 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of a link to one disputed name loses the name (boot rebuilds the
+  // address from the view's own keys), the link another view makes to it drops it, or the
+  // name rides into another page's address.
+  it("the review queue keeps term in its address", () => {
+    setLocation("/admin/review_queue?tab=definitions&term=active+user&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=definitions&term=active+user");
+    expect(navigationHref("admin:review_queue", { tab: "definitions", term: "churn" })).toBe(
+      "/admin/review_queue?tab=definitions&term=churn",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -576,6 +588,21 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
     const left = new URLSearchParams(window.location.search);
     for (const key of ["target_kind", "target_key", "target_agent"]) expect(left.get(key)).toBeNull();
+    expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when another namespace's Definitions tab stays filtered to a name of the
+  // namespace left: it would say of the other namespace that no definitions of it differ.
+  it("a switch takes a disputed name out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=definitions&term=active+user");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect(left.get("term")).toBeNull();
+    expect(left.get("tab")).toBe("definitions");
     expect(left.get("namespace")).toBe("other");
   });
 

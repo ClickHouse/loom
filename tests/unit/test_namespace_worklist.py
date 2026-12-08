@@ -12,12 +12,13 @@ import inspect
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
 
 from server.auth import agents
+from server.core.ch import sequential_reads_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
@@ -25,14 +26,23 @@ from server.identity.api.models_worklist import (
     NamespaceWorklistOutput,
     WorklistItem,
 )
-from server.identity.app import namespace_validate, namespace_worklist
+from server.identity.app import namespace_validate, namespace_worklist, skill_worklist
+from server.identity.app import skills as skills_app
+from server.identity.store import skills as skills_store
+from server.memory.api.models_lifecycle import (
+    DefinitionClaim,
+    DefinitionDispute,
+    MemoryDefinitionsDisputesOutput,
+)
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
+from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import trust
+from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.worklist import (
     KINDS,
     LISTING_ROLES,
@@ -196,6 +206,59 @@ def under_stewardship(monkeypatch: pytest.MonkeyPatch) -> list[StewardshipItem]:
     return items
 
 
+class _DisputeRead:
+    """The namespace's dispute read as `memory.definitions.disputes` makes it: what a
+    test sets, or `error` raised. `sequential` holds whether each call read its own
+    writes."""
+
+    def __init__(self) -> None:
+        self.disputes: list[DefinitionDispute] = []
+        self.capped = False
+        self.unread_names: list[str] = []
+        self.error: Exception | None = None
+        self.sequential: list[bool] = []
+
+    async def __call__(
+        self, org: str, namespace: str, only: str | None
+    ) -> MemoryDefinitionsDisputesOutput:
+        # The whole namespace at every call: no name narrows the worklist's read.
+        assert (org, namespace, only) == ("o", "n", None)
+        self.sequential.append(sequential_reads_var.get())
+        if self.error is not None:
+            raise self.error
+        return MemoryDefinitionsDisputesOutput(
+            disputes=self.disputes,
+            compared=2 * len(self.disputes),
+            skipped=0,
+            capped=self.capped,
+            unread_names=self.unread_names,
+        )
+
+
+@pytest.fixture(autouse=True)
+def disputed(monkeypatch: pytest.MonkeyPatch) -> _DisputeRead:
+    """The namespace's disputed names: none until a test adds one."""
+    read = _DisputeRead()
+    monkeypatch.setattr(disputes_app, "disputes", read)
+    return read
+
+
+@pytest.fixture(autouse=True)
+def skill_acts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The acts on the namespace's skills as the store answers them: none until a test
+    adds one."""
+    acts: list[dict[str, Any]] = []
+
+    async def namespace_acts(org: str, namespaces: list[str]) -> list[dict[str, Any]]:
+        # The addressed namespace alone, read after the caller's own save.
+        assert (org, namespaces) == ("o", ["n"])
+        assert sequential_reads_var.get()
+        return sorted(acts, key=lambda r: (r["name"], r["seq"]))
+
+    monkeypatch.setattr(skills_store, "namespace_acts", namespace_acts)
+    return acts
+
+
 ASSIGNED = datetime(2026, 1, 1, 9, tzinfo=UTC)
 REVIEWED = datetime(2026, 2, 1, 9, tzinfo=UTC)
 RAN_OUT = datetime(2026, 5, 2, 9, tzinfo=UTC)
@@ -239,6 +302,8 @@ def test_every_state_before_due_is_listed_and_due_and_current_are_not(
 ) -> None:
     """Fails when a state before `due` is missing, or when `due`, `current` or an item
     whose stewardship ended is listed or counted."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     under_stewardship.extend(_steward_item(f"k/{s}", s) for s in stewardship_rules.STATES)
     under_stewardship.append(_steward_item("k/ended", None, review_every_days=0))
     _ch([]).install(monkeypatch)
@@ -309,6 +374,8 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
 ) -> None:
     """Fails when an entry is served with the time of the read as the time it waits
     since: an overdue item whose review names no end has no such time."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     under_stewardship.extend(
         [
             _steward_item("never", "never_reviewed"),
@@ -318,7 +385,13 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
     _ch([_row("conflict", 1)]).install(monkeypatch)
     out = _run()
     assert out.entries == []
-    assert [k.kind for k in out.kinds] == ["conflict", "stale_verification", "proposal"]
+    assert [k.kind for k in out.kinds] == [
+        "conflict",
+        "definition_dispute",
+        "stale_verification",
+        "proposal",
+        "skill_draft",
+    ]
     assert [n.model_dump() for n in out.not_listed] == [
         {
             "kind": "review",
@@ -386,6 +459,8 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
 ) -> None:
     """Fails when the call fails, when another kind is lost, or when the kind answers a
     count for a namespace whose items were not all read."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
 
     async def attention(org: str, namespace: str, now: datetime) -> stewardship_app.Attention:
         if isinstance(failure, Exception):
@@ -400,8 +475,10 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         noted = degradations.current()
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
+        ("definition_dispute", 0),
         ("stale_verification", 0),
         ("proposal", 1),
+        ("skill_draft", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -411,7 +488,325 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
     assert noted == ["namespace.worklist: kind_unavailable (review)"]
 
 
+# The version of a definition written at `AT`, in the nanoseconds a memory version holds.
+WRITTEN = int((AT - datetime(1970, 1, 1)).total_seconds()) * 10**9
+# What a claim holds that an entry never repeats.
+CLAIM_TEXT = ("definition/held-", "claim-id-", "sha-of-", "Written Term ", "Alias Of ", "Body of ")
+
+
+def _claim(n: int, version: int = WRITTEN) -> DefinitionClaim:
+    return DefinitionClaim(
+        memory_key=f"definition/held-{n}",
+        memory_id=f"claim-id-{n}",
+        version=version,
+        content_sha256=f"sha-of-{n}",
+        term=f"Written Term {n}",
+        aliases=[f"Alias Of {n}"],
+        body=f"Body of {n}",
+        applies_to={"team": f"team-{n}"},
+    )
+
+
+def _dispute(*names: str, state: str = "suspected", versions: tuple[int, ...] = ()) -> Any:
+    """A dispute as the read serves it. Built without validation, so a state a later
+    build adds can be served."""
+    claims = [_claim(n, v) for n, v in enumerate(versions or (WRITTEN, WRITTEN))]
+    return DefinitionDispute.model_construct(
+        names=list(names), claims=claims, state=state, exceptions=[]
+    )
+
+
+def _dispute_kind(out: NamespaceWorklistOutput) -> Any:
+    return next(k for k in out.kinds if k.kind == "definition_dispute")
+
+
+def test_every_dispute_state_is_listed_except_the_two_that_let_both_stand(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
+) -> None:
+    """Fails when `alternatives` or `allowed` is listed, or when any other state, one
+    added later included, is dropped."""
+    assert BOTH_STAND == {ALTERNATIVES, ALLOWED}
+    states = [*get_args(State), "confirmed"]
+    disputed.disputes = [_dispute(f"name-{s}", state=s) for s in states]
+    _ch([]).install(monkeypatch)
+    out = _run()
+    waiting = [s for s in states if s not in ("alternatives", "allowed")]
+    assert "suspected" in waiting and "confirmed" in waiting
+    assert [(e.kind, e.target_key, e.state) for e in out.entries] == [
+        ("definition_dispute", f"name-{s}", s) for s in waiting
+    ]
+    kind = _dispute_kind(out)
+    assert (kind.total, kind.truncated, kind.capped) == (len(waiting), False, False)
+    # The caller's own revision is compared: the read is made after its writes.
+    assert disputed.sequential == [True]
+
+
+@pytest.mark.parametrize(
+    ("capped", "unread"),
+    [(True, []), (False, ["metric"])],
+    ids=("definitions past the cap", "names whose text was not read"),
+)
+def test_a_capped_dispute_read_marks_the_kind_capped(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead, capped: bool, unread: list[str]
+) -> None:
+    """Fails when a read that did not compare every definition answers an exact total."""
+    disputed.disputes = [_dispute("churn")]
+    _ch([]).install(monkeypatch)
+    assert _dispute_kind(_run()).capped is False
+    disputed.capped, disputed.unread_names = capped, unread
+    kind = _dispute_kind(_run())
+    assert (kind.total, kind.capped) == (1, True)
+    # A count-only call reads the same and answers the same floor.
+    out = _run(kinds=[])
+    assert (_dispute_kind(out).total, _dispute_kind(out).capped, out.entries) == (1, True, [])
+
+
+def test_a_dispute_entry_names_the_names_and_state_and_holds_no_claim(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
+) -> None:
+    """Fails when the entry's JSON holds a claim's key, id, hash, body, alias or term
+    as written, or when `ref` is not empty."""
+    disputed.disputes = [_dispute("arr", "revenue")]
+    _ch([]).install(monkeypatch)
+    (entry,) = _run().entries
+    assert entry.model_dump() == {
+        "kind": "definition_dispute",
+        "target_kind": "definition",
+        "target_key": "arr",
+        "agent": "-",
+        "ref": "",
+        "revision": None,
+        "state": "suspected",
+        "label": "arr, revenue",
+        "waiting_since": AT,
+    }
+    served = entry.model_dump_json()
+    assert not [text for text in (*CLAIM_TEXT, "team-") if text in served]
+
+
+def test_a_dispute_label_is_cut_at_120_characters(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
+) -> None:
+    names = [f"name-{n:02d}-{'x' * 20}" for n in range(6)]
+    whole = ", ".join(names)
+    assert len(whole) > 120
+    exact = "y" * 120
+    disputed.disputes = [_dispute(*names), _dispute(exact)]
+    _ch([]).install(monkeypatch)
+    cut, kept = _run().entries
+    assert (len(cut.label), cut.label) == (120, whole[:119] + "…")
+    # The address is the first name whole, whatever the label shows.
+    assert cut.target_key == names[0]
+    assert kept.label == exact
+
+
+def test_a_dispute_waits_since_its_newest_definition_was_written(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
+) -> None:
+    hour = 3600 * 10**9
+    disputed.disputes = [_dispute("churn", versions=(WRITTEN, WRITTEN + 2 * hour, WRITTEN + hour))]
+    _ch([]).install(monkeypatch)
+    (entry,) = _run().entries
+    assert entry.waiting_since == AT + timedelta(hours=2)
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (BackendUnavailableError("the store is away"), "BACKEND_UNAVAILABLE"),
+        (RuntimeError("text of a definition"), "INTERNAL_ERROR"),
+    ],
+    ids=("a refused read", "a failed read"),
+)
+def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answer(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead, failure: Exception, code: str
+) -> None:
+    """Fails when the call fails, when another kind is lost, or when an unread namespace
+    is served as holding no disputed name."""
+    _as(monkeypatch, "admin")
+    disputed.error = failure
+    _ch([_row("conflict", 1, total=4)]).install(monkeypatch)
+    with degradations.scoped():
+        out = _run()
+        noted = degradations.current()
+    assert [(k.kind, k.total) for k in out.kinds] == [
+        ("conflict", 4),
+        ("stale_verification", 0),
+        ("review", 0),
+        ("proposal", 0),
+        ("skill_draft", 0),
+    ]
+    assert [n.model_dump() for n in out.not_listed] == [
+        {
+            "kind": "definition_dispute",
+            "cause": "unavailable",
+            "listing_role": "viewer",
+            "code": code,
+        }
+    ]
+    assert out.entries == []
+    assert noted == ["namespace.worklist: kind_unavailable (definition_dispute)"]
+
+
+SAVED = datetime(2026, 3, 1, 9)
+
+
+def _act(
+    name: str, seq: int, act: str, revision: int, *, days: int = 0, sha: str | None = None
+) -> dict[str, Any]:
+    """One act on a skill of the namespace, as the listing's read answers it."""
+    return {
+        "namespace": "n",
+        "name": name,
+        "seq": seq,
+        "act": act,
+        "revision": revision,
+        "content_sha256": f"sha-{name}-{revision}" if sha is None else sha,
+        "description": f"Description of {name}",
+        "listed": 1,
+        "actor": "human:author@example.com",
+        "source_class": "asserted",
+        "at": SAVED + timedelta(days=days),
+    }
+
+
+def _skill_kind(out: NamespaceWorklistOutput) -> Any:
+    return next(k for k in out.kinds if k.kind == "skill_draft")
+
+
+def test_the_skill_lister_lists_what_a_writer_lists_with_an_open_draft(
+    monkeypatch: pytest.MonkeyPatch, skill_acts: list[dict[str, Any]]
+) -> None:
+    """Fails when a skill whose latest revision is published, rejected or superseded, or
+    a deleted skill, is an entry, or when the lister folds the acts by a rule other than
+    the listing's."""
+    skill_acts.extend(
+        [
+            # The latest revision is a draft, over a published one.
+            _act("drafted", 1, "save", 1),
+            _act("drafted", 2, "publish", 1),
+            _act("drafted", 3, "save", 2, days=1),
+            _act("published", 1, "save", 1),
+            _act("published", 2, "publish", 1),
+            _act("rejected", 1, "save", 1),
+            _act("rejected", 2, "reject", 1),
+            # Revision 1 is superseded and revision 2 is served: no draft.
+            _act("superseded", 1, "save", 1),
+            _act("superseded", 2, "publish", 1),
+            _act("superseded", 3, "save", 2),
+            _act("superseded", 4, "publish", 2),
+            # Every revision is void.
+            _act("deleted", 1, "save", 1),
+            _act("deleted", 2, "delete", 1, sha=""),
+        ]
+    )
+    asked: list[tuple[str, str, bool]] = []
+
+    def listed_row(namespace: str, name: str, rows: Any, *, writer: bool) -> Any:
+        asked.append((namespace, name, writer))
+        return skills_app.listed_row(namespace, name, rows, writer=writer)
+
+    monkeypatch.setattr(skill_worklist, "listed_row", listed_row)
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    out = _run()
+    assert [(e.target_key, e.revision) for e in out.entries] == [("drafted", 2)]
+    kind = _skill_kind(out)
+    assert (kind.total, kind.truncated, kind.capped) == (1, False, False)
+    # Each skill is taken as a writer of the addressed namespace lists it.
+    assert sorted(asked) == [
+        ("n", name, True) for name in ("deleted", "drafted", "published", "rejected", "superseded")
+    ]
+    # The listing's rule decides alone: a skill it does not list is no entry.
+    monkeypatch.setattr(skill_worklist, "listed_row", lambda *a, **kw: None)
+    out = _run()
+    assert (_skill_kind(out).total, out.entries) == (0, [])
+
+
+def test_a_skill_draft_entry_carries_no_file_text_description_author_or_hash(
+    monkeypatch: pytest.MonkeyPatch, skill_acts: list[dict[str, Any]]
+) -> None:
+    skill_acts.extend([_act("deploy-notes", 1, "save", 1), _act("deploy-notes", 2, "save", 2)])
+    _as(monkeypatch, "admin")
+    _ch([]).install(monkeypatch)
+    (entry,) = _run().entries
+    assert entry.model_dump() == {
+        "kind": "skill_draft",
+        "target_kind": "skill",
+        "target_key": "deploy-notes",
+        "agent": "-",
+        "ref": "deploy-notes",
+        "revision": 2,
+        "state": "draft",
+        "label": "deploy-notes",
+        "waiting_since": SAVED,
+    }
+    served = entry.model_dump_json()
+    assert not [t for t in ("Description of", "author@example.com", "sha-") if t in served]
+
+
+def test_skill_drafts_are_listed_oldest_first_then_by_name(
+    monkeypatch: pytest.MonkeyPatch, skill_acts: list[dict[str, Any]]
+) -> None:
+    skill_acts.extend(
+        [
+            _act("b-newest", 1, "save", 1, days=5),
+            _act("d-same-day", 1, "save", 1, days=2),
+            _act("c-same-day", 1, "save", 1, days=2),
+            # The draft's own save time decides, not the skill's first save.
+            _act("a-oldest-skill", 1, "save", 1, days=0),
+            _act("a-oldest-skill", 2, "publish", 1, days=0),
+            _act("a-oldest-skill", 3, "save", 2, days=3),
+            _act("e-oldest-draft", 1, "save", 1, days=1),
+        ]
+    )
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    order = ["e-oldest-draft", "c-same-day", "d-same-day", "a-oldest-skill", "b-newest"]
+    out = _run()
+    assert [e.target_key for e in out.entries] == order
+    assert [e.waiting_since for e in out.entries] == [
+        SAVED + timedelta(days=d) for d in (1, 2, 2, 3, 5)
+    ]
+    # Under the limit the oldest are the ones listed, and the count stays whole.
+    out = _run(limit=2)
+    assert [e.target_key for e in out.entries] == order[:2]
+    assert (_skill_kind(out).total, _skill_kind(out).truncated) == (5, True)
+    # Counted only, no entry is built.
+    out = _run(kinds=[])
+    assert (_skill_kind(out).total, out.entries) == (5, [])
+
+
+def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the skill read runs for a caller below writer, or when a viewer learns
+    a draft or a count."""
+    reads: list[str] = []
+
+    async def namespace_acts(org: str, namespaces: list[str]) -> list[dict[str, Any]]:
+        reads.append(org)
+        return [_act("deploy-notes", 1, "save", 1)]
+
+    monkeypatch.setattr(skills_store, "namespace_acts", namespace_acts)
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "viewer")
+    for asked in (None, ["skill_draft"], []):
+        out = _run(kinds=asked)
+        assert all(k.kind != "skill_draft" for k in out.kinds)
+        assert [n.model_dump() for n in out.not_listed] == [
+            {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""}
+        ]
+        assert out.entries == []
+    assert reads == []
+    for role in ("writer", "admin"):
+        _as(monkeypatch, role)
+        out = _run()
+        assert ([e.target_key for e in out.entries], out.not_listed) == (["deploy-notes"], [])
+    assert len(reads) == 2
+
+
 def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     table = [k.kind for k in KINDS]
     assert set(table) <= set(FIXED_ORDER)
     assert table == [name for name in FIXED_ORDER if name in table]
@@ -428,14 +823,21 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # The kinds of memory rows are listed to every reader of the namespace.
     assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 3
     # A kind that is not a memory row has its lister.
-    assert {k.kind for k in KINDS if not k.row} == set(worklist_app.LISTERS) == {"review"}
-    review = next(k for k in KINDS if k.kind == "review")
-    assert (review.listing_role, review.settle_op, review.settle_role, review.rule_version) == (
-        "viewer",
-        "stewardship.review",
-        "writer",
-        1,
-    )
+    listed = {
+        k.kind: (k.listing_role, k.settle_op, k.settle_role, k.rule_version)
+        for k in KINDS
+        if not k.row
+    }
+    assert set(listed) == set(worklist_app.LISTERS)
+    assert listed == {
+        # A writer revises a disputed definition; an admin's record that both apply is in
+        # the reason's words.
+        "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
+        "review": ("viewer", "stewardship.review", "writer", 1),
+        # A draft is its writers' to read and an admin's to decide.
+        "skill_draft": ("writer", "skill.decide", "admin", 1),
+    }
+    assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -611,6 +1013,8 @@ def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
 
 
 def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     ch = _ch([_row("conflict", 1), _row("proposal", 2)]).install(monkeypatch)
     out = _run(kinds=["later_kind", "conflict", "later_kind", "other"])
     assert out.unknown_kinds == ["later_kind", "other"]
@@ -621,9 +1025,11 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
     assert (out.items, out.unknown_kinds) == ([], ["later_kind"])
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 1),
+        ("definition_dispute", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("proposal", 1),
+        ("skill_draft", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
 
@@ -724,6 +1130,8 @@ def test_the_callers_role_is_the_highest_the_gate_admits(
 def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     # The statement orders by served reads across kinds, so the kinds arrive mixed.
     verified = {"verified_by": "human:alice", "verified_at": AT}
     ranked = [
@@ -739,7 +1147,14 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     out = _run()
     table = [k.kind for k in KINDS]
     assert [k.kind for k in out.kinds] == table
-    assert table == ["conflict", "stale_verification", "review", "proposal"]
+    assert table == [
+        "conflict",
+        "definition_dispute",
+        "stale_verification",
+        "review",
+        "proposal",
+        "skill_draft",
+    ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),
         ("conflict", _id(4)),
@@ -820,6 +1235,8 @@ def test_truncated_is_total_over_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_served_probe_runs_only_when_every_listed_count_is_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
     ch = _ch([_row("conflict", 1), _row("proposal", 2, served=3)]).install(monkeypatch)
     assert _run().served_recorded is True
     assert ch.statements(PROBE) == []

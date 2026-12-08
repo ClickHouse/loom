@@ -17,11 +17,14 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 
+from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
+from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import stewardship
+from server.memory.app import definition_disputes, stewardship
+from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     KINDS,
@@ -37,6 +40,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import served, usage
 from server.memory.store import worklist as store
 from server.memory.store.lifecycle import served_rows
+from server.memory.store.rows import version_time
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -93,9 +97,52 @@ async def _reviews(
     return len(waits), False, entries
 
 
+# The longest label of a disputed name's entry, in characters.
+_DISPUTE_LABEL_CHARS = 120
+
+
+async def _definition_disputes(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The names whose current definitions disagree with nothing recorded that lets them
+    both stand, in the order `memory.definitions.disputes` keeps. The read is the op's
+    own, whole at every call, and a read that left definitions or names uncompared makes
+    the count a floor. An entry names the dispute's names and its state, and waits since
+    its newest definition was written; it holds nothing of a definition."""
+    # The caller's own revision is compared, as the op compares it.
+    with own_write_reads():
+        read = await definition_disputes.disputes(org, namespace, None)
+    waits = [d for d in read.disputes if d.state not in BOTH_STAND]
+    entries = []
+    for d in waits[:limit]:
+        label = ", ".join(d.names)
+        if len(label) > _DISPUTE_LABEL_CHARS:
+            label = label[: _DISPUTE_LABEL_CHARS - 1] + "…"
+        entries.append(
+            Entry(
+                kind="definition_dispute",
+                target_kind="definition",
+                # Any name of a dispute is what the dispute read takes as `term`.
+                target_key=d.names[0],
+                agent="-",
+                # No definition of the dispute is preferred, so no memory id is named.
+                ref="",
+                revision=None,
+                state=d.state,
+                label=label,
+                waiting_since=version_time(max(c.version for c in d.claims)),
+            )
+        )
+    return len(waits), read.capped or bool(read.unread_names), entries
+
+
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
-LISTERS: dict[str, Lister] = {"review": _reviews}
+LISTERS: dict[str, Lister] = {
+    "definition_dispute": _definition_disputes,
+    "review": _reviews,
+    "skill_draft": waiting_drafts,
+}
 
 
 async def _rows(
