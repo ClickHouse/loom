@@ -15,13 +15,16 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hook
 
 /** The script names hooks.json wires under `event`, for `tool` when it names
  *  one, and of those the ones the host starts for `input` when it is given. */
-function wired(event, tool, input, keep = () => true) {
-  return manifest.hooks[event]
-    .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
-    .flatMap((g) => g.hooks)
-    .filter(keep)
-    .filter((h) => input === undefined || hostStarts(h, tool, input))
-    .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
+function wired(event, tool, input) {
+  return (
+    manifest.hooks[event]
+      .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      // With no input, the handlers every call starts: one with an `if` starts
+      // for the commands its rule takes.
+      .filter((h) => (input === undefined ? !h.if : hostStarts(h, tool, input)))
+      .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1])
+  );
 }
 
 const TOOLS = [
@@ -40,15 +43,14 @@ const TOOLS = [
   "mcp__other__tool",
 ];
 
-test("the host starts at most one process per event, and per tool call before and after it", () => {
+test("for every call the host starts at most one process per event, and per tool before and after it", () => {
   // Hooks of one event run side by side, each a node process the host waits
   // for: a second one costs a session a process start whatever it does.
   for (const event of Object.keys(manifest.hooks)) {
     const perTool = /ToolUse/.test(event);
     for (const tool of perTool ? TOOLS : [undefined]) {
-      // A handler with an `if` starts for the commands its rule takes: the
-      // next test counts those.
-      const always = wired(event, tool, undefined, (h) => !h.if);
+      // A handler with an `if` is counted by the next test.
+      const always = wired(event, tool);
       assert.ok(always.length <= 1, `${event} ${tool || ""}: ${always}`);
     }
   }
@@ -90,6 +92,8 @@ test("before a shell command the host starts a process only for one that runs gh
   ]) {
     assert.deepEqual(before(command), ["loom-code-shunt"], command);
   }
+  // A command that does both starts both.
+  assert.deepEqual(before("gh pr checks; python -m pytest tests/test_app.py"), ["loom-code-shunt", "loom-test-limit"]);
   // The Read and Grep tools start it for every call: no `if` narrows them.
   assert.deepEqual(wired("PreToolUse", "Read", { file_path: "/repo/src/app.py" }), ["loom-code-shunt"]);
   assert.deepEqual(wired("PreToolUse", "Grep", { pattern: "x", path: "/repo" }), ["loom-code-shunt"]);

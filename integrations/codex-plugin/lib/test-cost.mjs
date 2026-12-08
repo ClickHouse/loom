@@ -43,7 +43,7 @@
 // ignores (`measured`).
 
 import path from "node:path";
-import { git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
+import { envNumber, git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
 import { heldRow, rowPost } from "./repo-row.mjs";
 import { fileRun, isFile, runsWhole } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
@@ -315,24 +315,29 @@ const neededSeconds = (seconds) => Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 
  * given one when each of these holds:
  *
  *   - the session read its repository's row at a bug report (`costLine`), in
- *     the checkout `cwd` is in, and the line named a timeout: the whole run
- *     needs more than the default and no more than a call can ask for;
+ *     the checkout `cwd` is in, and the row's whole run needs a timeout the
+ *     line names: more than 120 s and no more than 600 s;
  *   - the command starts a pytest run of the row's file with no selection
  *     (`runsWhole`), in the foreground;
- *   - the call asks for less than the run needs, or for nothing.
+ *   - the call has less than the run needs: its own `timeout`, or with none
+ *     the session's default (`BASH_DEFAULT_TIMEOUT_MS`, else 120 s), so a
+ *     call is never given a shorter timeout than it had;
+ *   - a call can ask for that much (`BASH_MAX_TIMEOUT_MS`, else 600 s).
  *
- * The timeout is the one the line named. A run that names more files, or
+ * The timeout is the one the line names. A run that names more files, or
  * stands after another command, may still outlast it: the call is then
- * moved to the background as it would have been, later.
+ * moved to the background at that timeout.
  */
-export function callLimit(sessionId, input, cwd) {
+export function callLimit(sessionId, input, cwd, env = process.env) {
   const held = readSessionState(ROW, sessionId);
   const row = held.row;
-  if (!row?.path || pathUnder(held.root, cwd) === null || input?.run_in_background) return 0;
-  const seconds = row.seconds >= MIN_WHOLE_SECONDS ? neededSeconds(row.seconds) : 0;
-  if (seconds <= CALL_TIMEOUT_SECONDS || seconds > MAX_CALL_TIMEOUT_SECONDS) return 0;
-  const asked = Number(input?.timeout) || 0;
-  return asked < seconds * 1000 && runsWhole(input?.command, row.path) ? seconds * 1000 : 0;
+  if (!row?.path || pathUnder(held.root, cwd) === null || input.run_in_background) return 0;
+  const needed = neededSeconds(row.seconds) * 1000;
+  const most = envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  if (!(needed > CALL_TIMEOUT_SECONDS * 1000 && needed <= Math.min(most, MAX_CALL_TIMEOUT_SECONDS * 1000))) return 0;
+  const has =
+    Number(input.timeout) || envNumber("BASH_DEFAULT_TIMEOUT_MS", CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  return has < needed && runsWhole(input.command, row.path) ? needed : 0;
 }
 
 /** The line a prompt carries. It is made of the claim's parts and never of

@@ -1632,7 +1632,10 @@ export function fileRun(command, output = "") {
  *  and the run may name other files too: the answer says what the command
  *  starts, not whose output it shows. */
 export function runsWhole(command, file) {
-  const text = String(command || "").replace(/\\\n/g, "");
+  // `2>&1` is dropped first, as `fileRun` drops it: its `&` would end the run's words.
+  const text = String(command || "")
+    .replace(/\\\n/g, "")
+    .replace(/\d?>&\d/g, " ");
   return [...text.matchAll(PYTEST)].some((run) => {
     const words = (run[1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
     return (

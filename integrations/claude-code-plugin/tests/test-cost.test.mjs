@@ -2206,6 +2206,7 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `sed -i s/a/b/ src/app.py; python -m mypy --no-incremental /tmp/t.py; python -m pytest -q /work/app/${FILE}`,
     `python - <<'E'\nprint("edit")\nE\npython -m pytest -x "${FILE}" > /tmp/out.txt 2>&1`,
     `timeout 500 .venv/bin/pytest -q ${FILE}`,
+    `python -m pytest -q 2>&1 ${FILE} | tail -3`,
   ]) {
     assert.equal(runsWhole(command, FILE), true, command);
   }
@@ -2214,6 +2215,7 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `python -m pytest ${FILE}::test_case -q`,
     `python -m pytest ${FILE} --lf`,
     `python -m pytest -qk parse ${FILE}`,
+    `python -m pytest ${FILE} 2>&1 -k parse`,
     `python -m pytest tests/test_app.py -q`,
     `python -m pytest tests/other/${FILE.split("/").pop()}`,
     `echo "pytest ${FILE}"`,
@@ -2237,7 +2239,7 @@ test("a call that runs the row's file whole is given the timeout the line names,
       repo: REPO,
       row: { path: FILE, tests: 8000, seconds },
     });
-  const limit = (input, at = cwd) => withTmpdir(tmp, () => callLimit(SESSION, input, at));
+  const limit = (input, at = cwd, env = {}) => withTmpdir(tmp, () => callLimit(SESSION, input, at, env));
   // No row read: nothing is changed.
   assert.equal(limit({ command: WHOLE_COMMAND }), 0);
   held(140);
@@ -2261,12 +2263,21 @@ test("a call that runs the row's file whole is given the timeout the line names,
   // Another checkout's session folder, and another session.
   assert.equal(limit({ command: WHOLE_COMMAND }, tmp), 0);
   assert.equal(
-    withTmpdir(tmp, () => callLimit("another-session", { command: WHOLE_COMMAND }, cwd)),
+    withTmpdir(tmp, () => callLimit("another-session", { command: WHOLE_COMMAND }, cwd, {})),
     0,
   );
+  // A call with no timeout has the session's default: where that covers the run the call
+  // is left alone, so no call is given less than it had. A shorter default is raised.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "210000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "5000" }), 210000);
+  // A session whose calls cannot ask for that much.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_MAX_TIMEOUT_MS: "180000" }), 0);
   // A whole run the default timeout covers, and one no call can wait for.
-  held(70);
+  held(80);
   assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(81);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 130000);
   held(500);
   assert.equal(limit({ command: WHOLE_COMMAND }), 0);
   held(400);
