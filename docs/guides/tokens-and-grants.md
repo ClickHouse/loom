@@ -346,33 +346,33 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   repository brings its bound restricted tracker record, read-only. A list without `*`
   reads exactly those, in that order (the read priority), each at the role given there,
   never above the person's grant.
-- **Where it saves.** A call that names no namespace lands, for a `*` token (or an
-  `admin/token.mint` token whose `namespaces` start with one), in the namespace named
-  before `*` when it is a memory namespace it may write (a collection there is a 422);
-  otherwise it follows the namespace the person works in on the dashboard, as their own
-  sign-in does, except that a collection picked there is skipped for the next memory
-  namespace it may write, and a platform admin's pick of a namespace no live claim or
-  active grant names is not saved server-side
-  ([dashboard limits](../features/dashboard.md#limits)). A list token saves where the mint
-  recorded it, in the token itself: `saves_to`, a memory
-  namespace of the list it may write (anything else, such as a repository, a collection or
-  a namespace it only reads, is a 422 naming it), else the first such namespace in the
-  list's order, else nowhere by default: a call names where it saves (with no write role
-  it only reads). So a token can search a shared namespace first and save to another.
-  Switching namespace on the dashboard never moves it. If the token may no longer write
-  there, a call lands in the first memory namespace of its list it may write (never a
-  collection), then, to read, in the recorded one or the first namespace of
-  its list it may read, a collection only while it cannot write there; never in the
-  person's dashboard pick. `saves_to` goes with a list only (`*` takes the namespace
-  before it), and `loom token create --saves-to` sends whichever form the token takes.
-  `loom mint-token --saves-to` signs the same claim under the same rules, checked against
-  the namespaces and roles of that mint: it refuses, with the same message and without
-  signing, a namespace the token does not list, only reads or that takes no memory, and
-  one beside `*`. It reads the org's namespace directory for the kinds and refuses when
-  that read fails; omitted, it signs no claim. A token minted from a list token saves
-  where its parent does when it may write there. `service_accounts.create` answers with
-  the namespace (`saves_to`); `admin/token.mint` answers the namespace the token names for
-  its saves while it may write there, "" otherwise.
+- **Where it saves.** A call that names no namespace lands, for a `*` token (or
+  an `admin/token.mint` token whose `namespaces` start with one), in the namespace
+  named before `*` when it is a memory namespace it may write (a collection there is
+  a 422); otherwise it follows the namespace the person works in on the dashboard,
+  as their own sign-in does, except that a collection picked there is skipped
+  for the next memory namespace it may write, and a platform admin's pick of a
+  namespace no live claim or active grant names is not saved server-side ([dashboard
+  limits](../features/dashboard.md#limits)). A list token saves where the mint recorded
+  it, in the token itself: `saves_to`, a memory namespace of the list it may write
+  (anything else, such as a repository, a collection or a namespace it only reads, is
+  a 422 naming it), else the first such namespace in the list's order, else nowhere by
+  default: a call names where it saves (with no write role it only reads). So a token
+  can search a shared namespace first and save to another. Switching namespace on the
+  dashboard never moves it. If the token may no longer write there, a call lands in the
+  first memory namespace of its list it may write (never a collection), then, to read,
+  in the recorded one or the first namespace of its list it may read, a collection only
+  while it cannot write there; never in the person's dashboard pick. `saves_to` goes with
+  a list only (`*` takes the namespace before it), and `loom token create --saves-to`
+  sends whichever form the token takes. `loom mint-token --saves-to` signs the same
+  claim under the same rules, checked against the namespaces and roles of that mint: it
+  refuses, with the same message and without signing, a namespace the token does not list,
+  only reads or that takes no memory, and one beside `*`. It reads the org's namespace
+  directory for the kinds and refuses when that read fails; omitted, it signs no claim.
+  A token minted from a list token saves where its parent does when it may write there.
+  `service_accounts.create` answers with the namespace (`saves_to`); `admin/token.mint`
+  answers the namespace the token names for its saves while it may write there, ""
+  otherwise.
 
 On the dashboard, _Everything you belong to_ reads no collection: a `*` claim names none,
 and a delegated token reads a collection only when its claim lists it. _Only what you
