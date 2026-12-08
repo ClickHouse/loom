@@ -243,9 +243,9 @@ signature change and the body's contracts need no `code.callers` or
 `code.symbol` call. `callers` is the compact block `uses_brief` gives
 `code.symbol` (`count`, `files`, at most eight `top` sites, `truncated`,
 `epistemic`) without the call sites in test paths, which `examples` serves. A
-hub, with a fan-in at or above `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` or more call
-sites than one read takes, answers `{count_floor, skipped: "hub", epistemic}`
-instead; `code.callers` lists them. `callees` lists at most eight functions the
+hub, with more production call sites than one read takes, answers
+`{count_floor, skipped: "hub", epistemic}` instead, its floor counting the
+production sites read; `code.callers` lists them. `callees` lists at most eight functions the
 repository defines that the body calls, in call order, each with its `name`,
 `signature` and the call site's `path` and `line`; `callees_truncated` says the
 body calls more. A recursive call is listed in `callers`, as a call site into

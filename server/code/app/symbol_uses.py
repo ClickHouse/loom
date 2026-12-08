@@ -37,7 +37,6 @@ from server.code.app.candidates import (
 )
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
-from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
 from server.observability import degradations
 from server.settings import settings
@@ -82,19 +81,13 @@ def single_declaration(rows: list[dict[str, Any]]) -> bool:
     return len(tiers) == len(set(tiers))
 
 
-def hub_fan_in(
-    stats: dict[str, dict[str, Any]], symbol_ids: list[str], *, production_only: bool = False
-) -> int:
+def hub_fan_in(stats: dict[str, dict[str, Any]], symbol_ids: list[str]) -> int:
     """The largest fan-in the stats table knows for these ids (0 when it has
-    none): `fan_in_name` covers the ids that share the qualified name;
-    `production_only` counts `fan_in_nontest`, the call sites outside test,
-    example and vendor paths."""
+    none): `fan_in_name` covers the ids that share the qualified name."""
     best = 0
     for sid in symbol_ids:
         row = stats.get(sid)
-        if row and production_only:
-            best = max(best, int(row.get("fan_in_nontest") or 0))
-        elif row:
+        if row:
             best = max(best, int(row.get("fan_in_name") or row.get("fan_in_calls") or 0))
     return best
 
@@ -298,25 +291,25 @@ async def uses_brief(
     grep, handed in by the handler). Returns (block, stats) — the stats are
     handed on so the definitions' `fan_in` field does not read the table
     twice. Never raises: a read that did not answer yields the noted block.
-    `production_only` leaves out the call sites in test paths: the fan-in gate counts
-    the production call sites the stats table knows, and the sites are filtered after
-    the cap check, so a capped read is still a hub whose floor counts the production
-    sites it read."""
+    `production_only` leaves out the call sites in test paths, in both reads before
+    their limit, and skips the stats gate, whose fan-in counts other paths: a read
+    capped among the production sites is the hub."""
     from server.code.app import fan_in as code_fan_in
     from server.code.app.symbol.resolve import walk_ids
 
     # every id a walk from the row seeds: a joined row's both tiers (`tier_ids`)
     ids = list(dict.fromkeys(sid for r in rows if r.get("symbol_id") for sid in walk_ids(r)))
     stats: dict[str, dict[str, Any]] = {}
-    try:
-        stats = await code_fan_in.stats_for(repo, org, ns, ids)
-    except Exception as e:  # noqa: BLE001 — the gate falls back to the read cap
-        degradations.partial("code_index", "fan_in_dropped", e)
-        logger.debug("code.symbol uses fan-in gate skipped: %s", e)
-    threshold = int(settings.code_symbol_uses_hub_fan_in)
-    fan_in = hub_fan_in(stats, ids, production_only=production_only)
-    if threshold and fan_in >= threshold:
-        return hub_block(fan_in), stats
+    if not production_only:
+        try:
+            stats = await code_fan_in.stats_for(repo, org, ns, ids)
+        except Exception as e:  # noqa: BLE001 — the gate falls back to the read cap
+            degradations.partial("code_index", "fan_in_dropped", e)
+            logger.debug("code.symbol uses fan-in gate skipped: %s", e)
+        threshold = int(settings.code_symbol_uses_hub_fan_in)
+        fan_in = hub_fan_in(stats, ids)
+        if threshold and fan_in >= threshold:
+            return hub_block(fan_in), stats
     if mention_leg is not None and is_type(rows):
         try:
             lines, truncated, skipped = await mention_leg(repo, org, ns, rows)
@@ -328,27 +321,22 @@ async def uses_brief(
             return unread_block(skipped), stats
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
+    only: dict[str, Any] = {"production_only": True} if production_only else {}
     try:
         edges, misses = await asyncio.gather(
-            repo.edges_for_symbols(org, ns, ids, direction="callers", limit=READ_CAP),
-            repo.live_call_misses_for_names(org, ns, names, limit=READ_CAP) if names else _none(),
+            repo.edges_for_symbols(org, ns, ids, direction="callers", limit=READ_CAP, **only),
+            repo.live_call_misses_for_names(org, ns, names, limit=READ_CAP, **only)
+            if names
+            else _none(),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("code_index", "uses_leg_dropped", e)
         logger.debug("code.symbol uses leg failed: %s", e)
         return unread_block(), stats
-    capped = len(edges) >= READ_CAP or len(misses) >= READ_CAP
-    if production_only:
-        edges, misses = _production(edges), _production(misses)
-    if capped:
+    if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
     return build_block(edges, misses, rows, floor=floor), stats
-
-
-def _production(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # the paths `examples` reads its test call sites from (`edges_for_symbols(tests_only)`)
-    return [r for r in rows if not is_test_path(str(r.get("path") or ""))]
 
 
 async def _none() -> list[dict[str, Any]]:

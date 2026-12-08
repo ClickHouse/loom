@@ -4,10 +4,12 @@ functions it calls with their signatures (`callees`)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.code_edit_fakes import GET_IN_X, EditRepo, code_plane_on, edit_row, run_edit_context
@@ -52,22 +54,18 @@ class CallsRepo(EditRepo):
         edges: list[dict[str, Any]],
         *,
         fan_in: int = 0,
-        test_fan_in: int = 0,
         fail: str = "",
     ) -> None:
         super().__init__(rows)
         self.edges = edges
         self.fan_in = fan_in
-        self.test_fan_in = test_fan_in
         self.fail = fail
         self.callee_reads: list[list[str]] = []
 
     async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, Any]:
         if not self.fan_in:
             return {}
-        # `fan_in_nontest` counts the production sites: all but the tests' share
-        row = {"fan_in_name": self.fan_in, "fan_in_nontest": self.fan_in - self.test_fan_in}
-        return {sid: row for sid in ids}
+        return {sid: {"fan_in_name": self.fan_in} for sid in ids}
 
     async def edges_for_symbols(
         self, org: str, ns: str, ids: list[str], *, direction: str, **kw: Any
@@ -80,7 +78,9 @@ class CallsRepo(EditRepo):
         rows = [e for e in self.edges if e["to_symbol_id"] in ids]
         if kw.get("tests_only"):
             rows = [e for e in rows if e["path"].startswith("tests/")]
-        return rows
+        if kw.get("production_only"):  # the store's filter, before the limit
+            rows = [e for e in rows if not re.search(TEST_PATH_PATTERN, e["path"])]
+        return rows[: kw.get("limit", 200)]
 
     async def live_call_misses_for_names(
         self, org: str, ns: str, names: list[str], **_kw: Any
@@ -115,20 +115,41 @@ def test_a_definition_carries_its_production_callers_and_own_callees():
     assert "callers" in wire and "callees_truncated" not in wire
 
 
+def _callers_of_get(paths: list[str]) -> list[dict[str, Any]]:
+    return [
+        _edge(f"c{i}", f"pkg.c::caller{i}", "get-x", "pkg.a.x::Reader::get", path, 3)
+        for i, path in enumerate(paths)
+    ]
+
+
 def test_a_hub_answers_the_hub_marker(monkeypatch):
+    from server.code.app import symbol_uses
+
     monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 5)
-    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fan_in=40, test_fan_in=1)
+    prod = _callers_of_get([f"pkg/m{i}.py" for i in range(symbol_uses.READ_CAP)])
+    tests = _callers_of_get([f"tests/t{i}.py" for i in range(100)])
+    repo = CallsRepo([GET_IN_X, PARSE], [*prod, *tests, *OUT_OF_GET], fan_in=40)
     (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
-    # the floor counts production call sites only
-    assert unit.callers == {"count_floor": 39, "skipped": "hub", "epistemic": "lower_bound"}
+    # a read capped among the production sites; the floor counts the sites it read
+    assert unit.callers == {
+        "count_floor": symbol_uses.READ_CAP,
+        "skipped": "hub",
+        "epistemic": "lower_bound",
+    }
     assert [c["name"] for c in unit.callees] == ["pkg.a.p::parse"]
 
 
 def test_a_name_called_mostly_from_tests_is_no_production_hub(monkeypatch):
+    from server.code.app import symbol_uses
+
     monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 5)
-    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fan_in=40, test_fan_in=38)
+    layouts = ["tests/t{}.py", "spec/s{}_spec.rb", "MyLib.Tests/Foo{}Tests.cs"]
+    tests = _callers_of_get([layouts[i % 3].format(i) for i in range(symbol_uses.READ_CAP + 100)])
+    # the stats table's fan-in counts all of them: the production answer does not use it
+    repo = CallsRepo([GET_IN_X, PARSE], [*tests, *INTO_GET, *OUT_OF_GET], fan_in=700)
     (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
     assert "skipped" not in unit.callers and unit.callers["count"] == 2
+    assert {s["path"] for s in unit.callers["top"]} == {"pkg/a/x.py", "pkg/app.py"}
 
 
 @pytest.mark.parametrize("fail", ["callers", "callees"])
@@ -331,23 +352,6 @@ def test_a_slow_callee_read_keeps_the_callers(monkeypatch):
     assert any("enrichment_skipped" in n for n in notes), notes
 
 
-@pytest.mark.asyncio
-async def test_a_capped_read_stays_a_hub_and_its_floor_counts_production_sites():
-    from server.code.app import symbol_uses
-
-    prod = [
-        _edge(f"m{i}", f"pkg.app::main{i}", "get-x", "pkg.a.x::Reader::get", f"pkg/m{i}.py", 3)
-        for i in range(symbol_uses.READ_CAP - 100)
-    ]
-    tests = [
-        _edge(f"t{i}", f"tests.t::test{i}", "get-x", "pkg.a.x::Reader::get", f"tests/t{i}.py", 3)
-        for i in range(100)
-    ]
-    repo = CallsRepo([GET_IN_X], [*prod, *tests])
-    block, _ = await symbol_uses.uses_brief(repo, "o", "n", [GET_IN_X], production_only=True)
-    assert block["skipped"] == "hub" and block["count_floor"] == len(prod)
-
-
 def test_a_callers_read_that_failed_leaves_the_key_off_the_wire():
     repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fail="callers")
     (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
@@ -427,11 +431,11 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
 
     class Slow(_TwoTierRepo):
         async def edges_for_symbols(self, org, ns, ids, **kw):
-            await asyncio.sleep(0.25)  # most of the bound
+            await asyncio.sleep(0.5)  # most of the bound
             return await super().edges_for_symbols(org, ns, ids, **kw)
 
         async def parser_definitions(self, org, ns, **kw):
-            await asyncio.sleep(1)
+            await asyncio.sleep(2)
             return []
 
         async def symbol_stats(self, org, ns, ids):
@@ -440,11 +444,11 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
         async def live_call_misses_for_names(self, org, ns, names, **kw):
             return []
 
-    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.3)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.6)
     started = time.monotonic()
     with degradations.scoped():
         out = await edit_calls(Slow(), "o", "n", GET_HEAD)
-    # a slow callee read and a slow signature read share the one bound: about 0.3 s,
-    # where a bound of its own for the signature fill would take about 0.55 s
-    assert time.monotonic() - started < 0.45
+    # a slow callee read and a slow signature read share the one bound: about 0.6 s,
+    # where a bound of its own for the signature fill would take about 1.1 s
+    assert time.monotonic() - started < 0.85
     assert [c["signature"] for c in out["callees"]] == [""]
