@@ -104,7 +104,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 
 | Method and path | Needs | What it is |
 | --- | --- | --- |
-| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window. |
+| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
 | `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot: its namespaces and roles, key or issuer, and limits. |
