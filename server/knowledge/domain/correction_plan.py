@@ -120,8 +120,9 @@ def check_items(items: Sequence[Mapping[str, Any]], max_citations: int) -> None:
             for ref in item[field]:
                 try:
                     check_ref(ref, f"item {name!r}: {field} reference")
-                except CorrectionRefused as e:
-                    raise CorrectionRefused(str(e), item=name) from None
+                except CorrectionRefused as refused:
+                    refused.item = name
+                    raise
     if sum(len(item["citations"]) for item in items) > max_citations:
         raise CorrectionRefused(
             f"a plan holds at most {max_citations} citations", reason="too_many_citations"
