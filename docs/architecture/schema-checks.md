@@ -140,12 +140,12 @@ A build without the table has no erasure step for it and answers the operation a
 unknown one. So `knowledge.schema_checks.set` refuses while any live replica's schema
 version is below the table's migration, or no heartbeat has been read (`require_fleet`,
 `SCHEMA_CHECKS_MIGRATION`), and no row exists before every replica can erase it
-([rolling upgrades](rolling-upgrades.md), rule 134). After a rollback, an erasure the
+([rolling upgrades](rolling-upgrades.md), rule 135). After a rollback, an erasure the
 older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 
 A build without the `query_log` column registers every source for drafting, so a
-registration for schema checks only waits for the fleet in the same way (rule 135).
+registration for schema checks only waits for the fleet in the same way (rule 136).
 
 ## Alternatives considered
 
@@ -189,4 +189,4 @@ registration for schema checks only waits for the fleet in the same way (rule 13
 
 - [Definition drafts](definition-drafts.md) — the registration a check names.
 - [Stewardship](stewardship.md) — the head readers and the targets they refuse.
-- [Rolling upgrades](rolling-upgrades.md) — rules 134 and 135.
+- [Rolling upgrades](rolling-upgrades.md) — rules 135 and 136.

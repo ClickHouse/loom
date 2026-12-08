@@ -332,6 +332,40 @@ async def test_a_refused_row_is_sent_again_commit_by_commit(
     assert cleared == {("o", "n", 2): _FULL, ("o", "n", 3): AUDIT_ROW | SEARCH_DOC}
 
 
+async def test_a_stub_goes_only_after_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The embedding worker fills a stub (`embedding_dim = 0`) by the head ClickHouse holds:
+    a stub whose row ClickHouse refused is not sent, stays owed and is handed to the
+    delivery worker, while one whose row landed is sent and settled. A vector in the same
+    refused flush is sent with it and settled."""
+    batch = _Batching(monkeypatch)
+    batch.refuse_memory = {"bad"}
+    send_documents = pg_batch.inserts.insert_embedding_rows
+    # Each document send: how many memory sends came before it, and its keys.
+    sent: list[tuple[int, list[str]]] = []
+
+    async def documents(rows: Any, *, ch: Any) -> Any:
+        sent.append((len(batch.tried), [r["memory_key"] for r in rows]))
+        return await send_documents(rows, ch=ch)
+
+    monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", documents)
+
+    async def submit(key: str, seq: int) -> None:
+        stub = {**_row("o", "n", key), "embedding_dim": 0}
+        await pg_batch.submit(batch.committed(key, seq), documents=[stub], ch=batch.ch)
+
+    done = await asyncio.gather(
+        batch.submit("v", 1), submit("good", 2), submit("bad", 3), return_exceptions=True
+    )
+    assert done[:2] == [None, None] and isinstance(done[2], pg_lease.PublicationPending)
+    assert batch.tried[0] == ["v", "good", "bad"]
+    assert sent == [(1, ["v"]), (3, ["good"])]
+    cleared = {seq: 0 for seq, _ in batch.landed}
+    for seq, d in batch.landed:
+        cleared[seq] |= d
+    assert cleared == {("o", "n", 1): _FULL, ("o", "n", 2): _FULL, ("o", "n", 3): AUDIT_ROW}
+    assert ("o", "n", 3) in batch.handed_over
+
+
 async def test_a_commit_that_lands_alone_answers_before_the_other_resends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

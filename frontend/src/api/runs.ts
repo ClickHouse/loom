@@ -142,6 +142,9 @@ export async function getRun(id: { org: string; namespace: string }, runId: stri
 /** One item a run was served or its agent reported. `state` is a string the server derives:
  *  the section's label map is the only place the dashboard spells one. */
 export interface RunRelianceItem {
+  // The namespace that holds the item: the run's, or one the read named. Absent from a
+  // server a release behind, where every item is the run's.
+  namespace?: string;
   kind: string; // "memory" or "document"
   key: string;
   state: string;
@@ -155,14 +158,24 @@ export interface RunRelianceResponse {
   found: boolean;
   items: RunRelianceItem[];
   truncated: boolean;
+  // Holds `namespaces` when the server read the run's namespace alone.
+  ignored_args?: string[];
 }
 
-/** What a run was served, at which revisions, and what its agent reported relying on. */
+/** What a run was served, at which revisions, and what its agent reported relying on, in
+ *  the run's namespace and in the other `namespaces` named. The server refuses the read
+ *  (403) when the caller may not read one of them. */
 export async function getRunReliance(
   id: { org: string; namespace: string },
   runId: string,
+  namespaces: readonly string[],
 ): Promise<RunRelianceResponse> {
-  return post<RunRelianceResponse>("/v1/run.reliance", { org: id.org, namespace: id.namespace, run_id: runId });
+  return post<RunRelianceResponse>("/v1/run.reliance", {
+    org: id.org,
+    namespace: id.namespace,
+    run_id: runId,
+    ...(namespaces.length > 0 ? { namespaces } : {}),
+  });
 }
 
 /** A proposal an owner's `auto` policy rejected on a grade. No policy accepts one, so `decision` is `reject`. */

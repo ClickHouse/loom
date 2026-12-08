@@ -51,8 +51,14 @@ H2 = "b" * 64
 T1 = T0 + timedelta(seconds=30)
 
 
-def _served(key: str, seen: list[tuple[str, int]], kind: str = MEMORY, at: datetime = T0) -> Served:
-    return Served(kind, key, seen, at)
+def _served(
+    key: str,
+    seen: list[tuple[str, int]],
+    kind: str = MEMORY,
+    at: datetime = T0,
+    namespace: str = "n",
+) -> Served:
+    return Served(namespace, kind, key, seen, at)
 
 
 # ------------------------------------------------------------------ the function
@@ -73,7 +79,7 @@ def test_each_state_follows_the_record_and_the_report() -> None:
         Reported("no-record", version=V1, sha256=H1),
     ]
 
-    out = {(i.kind, i.key): i for i in reliance(served, reported)}
+    out = {(i.kind, i.key): i for i in reliance(served, reported, "n")}
 
     # A run that retrieves an item and does not report it.
     assert out[(MEMORY, "served-only")].state == "returned"
@@ -96,7 +102,7 @@ def test_each_state_follows_the_record_and_the_report() -> None:
 
 
 def test_a_key_only_report_of_a_served_item_reads_reported_beside_its_revisions() -> None:
-    [item] = reliance([_served("k", [(H1, V1), (H2, V2)], at=T1)], [Reported("k")])
+    [item] = reliance([_served("k", [(H1, V1), (H2, V2)], at=T1)], [Reported("k")], "n")
 
     assert item.state == "reported"
     assert item.revisions == (Revision(H2, (V2,)), Revision(H1, (V1,)))
@@ -105,13 +111,13 @@ def test_a_key_only_report_of_a_served_item_reads_reported_beside_its_revisions(
 
 def test_a_zero_version_or_an_empty_hash_never_matches_a_report() -> None:
     # The record holds the item with no revision; the report names none either.
-    [unrevised] = reliance([_served("k", [("", 0)])], [Reported("k", version=0, sha256="")])
+    [unrevised] = reliance([_served("k", [("", 0)])], [Reported("k", version=0, sha256="")], "n")
     assert unrevised.state == "reported"
     # A hash recorded with no version is not matched by a zero version.
-    [hashed] = reliance([_served("k", [(H1, 0)])], [Reported("k", version=0)])
+    [hashed] = reliance([_served("k", [(H1, 0)])], [Reported("k", version=0)], "n")
     assert hashed.state == "reported"
     # A version recorded with no hash is not matched by an empty hash.
-    [versioned] = reliance([_served("k", [("", V1)])], [Reported("k", sha256="")])
+    [versioned] = reliance([_served("k", [("", V1)])], [Reported("k", sha256="")], "n")
     assert versioned.state == "reported"
 
 
@@ -138,7 +144,7 @@ def test_a_hash_with_no_version_is_a_revision_with_no_versions() -> None:
 
 def test_a_served_item_with_no_version_or_hash_lists_no_revision_and_keeps_its_time() -> None:
     assert revisions_of([("", 0)]) == ()
-    [item] = reliance([_served("k", [("", 0)], at=T1)], [])
+    [item] = reliance([_served("k", [("", 0)], at=T1)], [], "n")
     assert item.state == "returned" and item.revisions == () and item.last_served == T1
 
 
@@ -146,7 +152,7 @@ def test_every_reported_key_is_an_item_and_reported_items_lead() -> None:
     served = [_served("s1", [(H1, V1)]), _served("r2", [(H1, V1)]), _served("s2", [(H1, V1)])]
     reported = [Reported("r1"), Reported("r2"), Reported("r1", version=V1)]
 
-    out = reliance(served, reported)
+    out = reliance(served, reported, "n")
 
     # One item per reported key in the order reported, then the rest in the order given.
     assert [(i.key, i.state) for i in out] == [
@@ -158,12 +164,66 @@ def test_every_reported_key_is_an_item_and_reported_items_lead() -> None:
 
 
 def test_a_report_matches_a_memory_item_only() -> None:
-    out = reliance([_served("docs://guide", [("", 3)], kind=DOCUMENT)], [Reported("docs://guide")])
+    out = reliance(
+        [_served("docs://guide", [("", 3)], kind=DOCUMENT)], [Reported("docs://guide")], "n"
+    )
 
     assert [(i.kind, i.key, i.state) for i in out] == [
         (MEMORY, "docs://guide", "not_recorded"),
         (DOCUMENT, "docs://guide", "returned"),
     ]
+
+
+def test_an_item_of_another_namespace_is_returned_only() -> None:
+    """A report names keys of the run's own namespace. Matched by key alone, a report of
+    `k` would mark another namespace's `k` as relied on."""
+    served = [
+        _served("k", [(H2, V2)], namespace="team", at=T1),
+        _served("k", [(H1, V1)]),
+        _served("elsewhere", [(H1, V1)], namespace="team"),
+    ]
+
+    out = reliance(served, [Reported("k", version=V2), Reported("elsewhere")], "n")
+
+    assert [(i.namespace, i.key, i.state) for i in out] == [
+        # The run's own item: the reported version is the other namespace's, not its own.
+        ("n", "k", "reported"),
+        ("n", "elsewhere", "not_recorded"),
+        ("team", "k", "returned"),
+        ("team", "elsewhere", "returned"),
+    ]
+
+
+def test_items_carry_their_namespace() -> None:
+    """Two namespaces' items with one key are two items, each with its own revisions, and
+    a reported key with no record is an item of the run's namespace."""
+    served = [
+        _served("docs://guide", [("", 3)], kind=DOCUMENT, namespace="team", at=T1),
+        _served("docs://guide", [("", 2)], kind=DOCUMENT),
+    ]
+
+    out = reliance(served, [Reported("never-read")], "n")
+
+    assert [(i.namespace, i.kind, i.key, i.state, i.revisions) for i in out] == [
+        ("n", MEMORY, "never-read", "not_recorded", ()),
+        ("team", DOCUMENT, "docs://guide", "returned", (Revision("", (3,)),)),
+        ("n", DOCUMENT, "docs://guide", "returned", (Revision("", (2,)),)),
+    ]
+
+
+def test_an_answer_with_no_namespace_on_an_item_decodes() -> None:
+    """A build one release behind sends no `namespace` on an item. The field is not
+    required on the wire, so a client that decodes the answer strictly still reads it,
+    and the item is the run's. Fails when the wire model requires the field."""
+    from server.tasks.api.models_run import RunRelianceItem, RunRelianceOutput
+
+    assert "namespace" not in RunRelianceItem.model_json_schema().get("required", [])
+    item = {"kind": "memory", "key": "k", "state": "returned"}
+    answer = RunRelianceOutput.model_validate({"found": True, "items": [item]})
+    assert answer.items[0].namespace == ""
+    rust = (ROOT / "sdk" / "rust" / "src" / "wire_models.rs").read_text()
+    model = rust.split("pub struct RunRelianceItem {")[1].split("}")[0]
+    assert '#[serde(default = "default_run_reliance_item_namespace")]' in model
 
 
 # ------------------------------------------------------- the handler and the read
@@ -178,16 +238,41 @@ def env():
         yield fake, h
 
 
-def _receipts(key: str, seen: list[tuple[str, int]], kind: str = MEMORY, at: datetime = T0) -> dict:
-    return {"kind": kind, "item_key": key, "last_served": at, "seen": seen}
+def _receipts(
+    key: str,
+    seen: list[tuple[str, int]],
+    kind: str = MEMORY,
+    at: datetime = T0,
+    namespace: str = "n",
+) -> dict:
+    return {"namespace": namespace, "kind": kind, "item_key": key, "last_served": at, "seen": seen}
 
 
 def _reliance(
-    h: Any, run_id: str = "r1", org: str = "o", namespace: str = "n"
+    h: Any,
+    run_id: str = "r1",
+    org: str = "o",
+    namespace: str = "n",
+    namespaces: tuple[str, ...] = (),
 ) -> RunRelianceOutput:
     return asyncio.run(
-        h.handle_run_reliance(RunRelianceInput(org=org, namespace=namespace, run_id=run_id))
+        h.handle_run_reliance(
+            RunRelianceInput(
+                org=org, namespace=namespace, run_id=run_id, namespaces=list(namespaces)
+            )
+        )
     )
+
+
+def _readable(h: Any, *names: str) -> Any:
+    """The handler with every one of `names` readable: the check is the knowledge
+    plane's, tested there."""
+
+    async def readable(org: str, namespace: str, named: list[str]) -> list[str]:
+        assert set(named) <= set(names), named
+        return [namespace, *dict.fromkeys(n for n in named if n != namespace)]
+
+    return patch.object(h, "readable_namespaces", readable)
 
 
 # `-` is the label of a read made outside a run; `run.begin` never stores a row under it.
@@ -212,11 +297,15 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
     assert "FROM loom.agent_runs FINAL" in run_sql
     assert run_params == {"org": "o", "ns": "n", "rid": "r1"}
     assert kind == "all" and "FROM loom.read_receipts" in sql and "FINAL" not in sql
-    assert "org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}" in sql
+    assert "WHERE org = {org:String} AND namespace IN {nss:Array(String)}\n" in sql
+    assert "AND (namespace = {ns:String} OR (ts >= " in sql and "AND run_id = {rid:String}\n" in sql
     assert params == {
         "org": "o",
         "ns": "n",
+        "nss": ["n"],
         "rid": "r1",
+        "opened": T0,
+        "closed": params["closed"],
         "reported": ["k1", "k2"],
         "memory": MEMORY,
         "pairs": runs_store.RECEIPT_PAIRS + 1,
@@ -363,7 +452,8 @@ def test_versions_are_decimal_strings(env) -> None:
     assert document.revisions[0].versions == ["3"]
 
 
-def test_a_failed_receipt_read_fails_the_op(env) -> None:
+@pytest.mark.parametrize("named", [(), ("team",)], ids=["the_runs_namespace", "a_named_one"])
+def test_a_failed_receipt_read_fails_the_call(env, named: tuple[str, ...]) -> None:
     fake, h = env
     fake.one.append(_run_row(memories_used=["k1"]))
 
@@ -372,9 +462,61 @@ def test_a_failed_receipt_read_fails_the_op(env) -> None:
 
     fake.query_all = failing
 
-    # No partial answer: a failed read never prints a report as having no record.
-    with pytest.raises(RuntimeError, match="read deadline"):
-        _reliance(h)
+    # No partial answer: a failed read never prints a report as having no record, or a
+    # run as having read nothing in a named namespace.
+    with _readable(h, "team"), pytest.raises(RuntimeError, match="read deadline"):
+        _reliance(h, namespaces=named)
+
+
+def test_the_named_namespaces_are_checked_before_the_run_row_is_read(env) -> None:
+    """A refusal does not depend on whether the run exists: a check made after the row
+    read would answer `found: false` for a missing run and refuse for a stored one."""
+    from server.core.errors import AuthInsufficientError
+
+    fake, h = env
+
+    async def refusing(org: str, namespace: str, names: list[str]) -> list[str]:
+        raise AuthInsufficientError("viewer on o/secret is required")
+
+    with patch.object(h, "readable_namespaces", refusing), pytest.raises(AuthInsufficientError):
+        _reliance(h, "zz", namespaces=("secret",))
+
+    assert fake.calls == []
+
+
+def test_the_read_binds_the_checked_namespaces_and_each_item_names_its_own(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(org="o", namespace="n", run_id="r1", memories_used=["k1"]))
+    fake.all.append(
+        [
+            _receipts("k1", [(H1, V1)]),
+            _receipts("k1", [(H2, V2)], namespace="team"),
+            _receipts("docs://guide", [("", 3)], kind=DOCUMENT, namespace="kb"),
+        ]
+    )
+
+    with _readable(h, "team", "kb", "n"):
+        out = _reliance(h, namespaces=("team", "n", "kb", "team"))
+
+    params = fake.calls[-1][2]
+    # The run's namespace once, then each other name once, in the order named.
+    assert (params["ns"], params["nss"]) == ("n", ["n", "team", "kb"])
+    assert [(i.namespace, i.kind, i.key, i.state) for i in out.items] == [
+        ("n", MEMORY, "k1", "reported"),
+        ("team", MEMORY, "k1", "returned"),
+        ("kb", DOCUMENT, "docs://guide", "returned"),
+    ]
+
+
+def test_a_missing_run_is_not_found_whatever_was_named(env) -> None:
+    fake, h = env
+
+    with _readable(h, "team"):
+        out = _reliance(h, "zz", namespaces=("team",))
+
+    assert out.found is False and out.items == []
+    # The run row alone was read: no receipt of a named namespace.
+    assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
 def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> None:
@@ -401,21 +543,31 @@ def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> Non
 
 
 @pytest.mark.parametrize(
-    ("metadata", "narrow"),
+    ("metadata", "named", "narrow"),
     [
-        ('{"k": 1}', "one run id for each run"),
+        ('{"k": 1}', (), "one run id for each run"),
         (
             json.dumps({"session_run": SESSION_RUN}),
+            (),
             "close the run, and open the next one in a new MCP session",
         ),
+        ('{"k": 1}', ("team",), "fewer namespaces, or one run id for each run"),
+        (
+            json.dumps({"session_run": SESSION_RUN}),
+            ("team",),
+            "fewer namespaces, or close the run, and open the next one in a new MCP session",
+        ),
+        # Naming the run's own namespace reads no other: the hint names none.
+        ('{"k": 1}', ("n",), "one run id for each run"),
     ],
-    ids=["own_id", "session_run"],
+    ids=["own_id", "session_run", "named", "named_session_run", "own_namespace_named"],
 )
 def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
-    env, metadata: str, narrow: str
+    env, metadata: str, named: tuple[str, ...], narrow: str
 ) -> None:
     """A run opened in an MCP session has an id of its own, and its read grows with the
-    receipts of the session's run: the refusal names what bounds those, not a run id."""
+    receipts of the session's run: the refusal names what bounds those, not a run id. A
+    read that names other namespaces grows with them too."""
     fake, h = env
     fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
     over = RuntimeError(
@@ -431,8 +583,8 @@ def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
 
     fake.query_all = capped
 
-    with pytest.raises(ValidationError) as refused:
-        _reliance(h)
+    with _readable(h, "team", "n"), pytest.raises(ValidationError) as refused:
+        _reliance(h, namespaces=named)
     assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
@@ -467,8 +619,23 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
 
     _, sql, params = fake.calls[-1]
     assert "AND run_id = {rid:String}\n" in sql
-    assert " IN " not in sql and "ts >=" not in sql and "ts <=" not in sql
-    assert set(params) == {"org", "ns", "rid", "reported", "memory", "pairs", "lim"}
+    # The one window left is another namespace's: nothing bounds the run's own label in
+    # the namespace that holds its row.
+    assert "run_id IN" not in sql and sql.count("ts >=") == sql.count("ts <=") == 1
+    assert "(namespace = {ns:String} OR (ts >= " in sql
+    assert set(params) == {
+        "org",
+        "ns",
+        "nss",
+        "rid",
+        "opened",
+        "closed",
+        "reported",
+        "memory",
+        "pairs",
+        "lim",
+    }
+    assert params["nss"] == [params["ns"]]
 
 
 def test_the_session_label_is_read_in_the_addressed_namespace_inside_the_runs_window(env) -> None:
@@ -490,11 +657,9 @@ def test_the_session_label_is_read_in_the_addressed_namespace_inside_the_runs_wi
     _reliance(h, "r1", org="o", namespace="n")
 
     _, sql, params = fake.calls[-1]
-    assert (
-        "WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND run_id IN ({rid:String}, {session:String})"
-    ) in sql
-    assert (params["org"], params["ns"], params["rid"]) == ("o", "n", "r1")
+    assert "WHERE org = {org:String} AND namespace IN {nss:Array(String)}\n" in sql
+    assert "AND run_id IN ({rid:String}, {session:String}) AND (run_id = {rid:String} OR (" in sql
+    assert (params["org"], params["ns"], params["nss"], params["rid"]) == ("o", "n", ["n"], "r1")
     assert (params["session"], params["opened"], params["closed"]) == (SESSION_RUN, T0, closed)
 
 
@@ -541,6 +706,73 @@ def _keys_listed(ch: KeptCH) -> list[str]:
 
     with patch.object(h, "get_client", return_value=ch):
         return [item.key for item in _reliance(h, "r1").items]
+
+
+def _places_listed(ch: KeptCH, *named: str) -> list[tuple[str, str]]:
+    """The (namespace, key) of each item `run.reliance` lists for run `r1` of `o/n` when
+    the call names `named`, in the answer's order."""
+    from server.tasks.app import run as h
+
+    with patch.object(h, "get_client", return_value=ch), _readable(h, *named):
+        items = _reliance(h, "r1", namespaces=named).items
+    return [(item.namespace, item.key) for item in items]
+
+
+@needs_clickhouse
+def test_a_named_namespaces_receipts_are_listed_inside_the_runs_window_only(
+    tmp_path: Path,
+) -> None:
+    """A label is a client's value. In the namespace that holds the run's row it has no
+    time bound; in a named one it takes the receipts stamped while the run was open, the
+    opening and the closing second included, under the run's own label and under the
+    session's. A namespace the call does not name is not read, whatever its receipts."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _ledger_row(opened, {"session_run": SESSION_RUN}),
+        _receipt(opened, -60, "own_before_the_begin", "r1"),
+        _receipt(opened, -1, "team_the_second_before", "r1", namespace="team"),
+        _receipt(opened, 0, "team_the_opening_second", "r1", namespace="team"),
+        _receipt(opened, 2, "team_by_the_session", SESSION_RUN, namespace="team"),
+        _receipt(opened, 5, "team_the_closing_second", "r1", namespace="team"),
+        _receipt(opened, 6, "team_the_second_after", "r1", namespace="team"),
+        _receipt(opened, 6, "team_session_after", SESSION_RUN, namespace="team"),
+        _receipt(opened, 3, "team_another_label", "r2", namespace="team"),
+        _receipt(opened, 3, "not_named", "r1", namespace="other"),
+    )
+
+    assert _places_listed(ch, "team") == [
+        ("team", "team_the_closing_second"),
+        ("team", "team_by_the_session"),
+        ("team", "team_the_opening_second"),
+        ("n", "own_before_the_begin"),
+    ]
+    # With nothing named the run's namespace alone is read.
+    assert _places_listed(ch) == [("n", "own_before_the_begin")]
+
+
+@needs_clickhouse
+def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_reported_items(
+    tmp_path: Path,
+) -> None:
+    """The statement puts the reported items of the run's namespace first, so its limit
+    never cuts one. A sort by key alone would put a named namespace's item of the same
+    key among them, ahead of the run's own when it was read later."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _receipt(opened, 1, "k", "r1"),
+        _receipt(opened, 4, "k", "r1", namespace="team"),
+        _receipt(opened, 3, "newer", "r1"),
+    )
+    window = (opened, opened + timedelta(seconds=5))
+
+    served, cut = asyncio.run(
+        runs_store.receipted_items(ch, "o", "n", "r1", ["k"], window=window, others=["team"])
+    )
+
+    assert cut is False
+    assert [(i.namespace, i.key) for i in served] == [("n", "k"), ("team", "k"), ("n", "newer")]
 
 
 @needs_clickhouse
@@ -642,9 +874,8 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     window = (opened, opened + timedelta(seconds=5))
 
     def read(run_id: str, session_run: str = "") -> dict[str, Served]:
-        session = (session_run, *window) if session_run else None
         served, cut = asyncio.run(
-            runs_store.receipted_items(ch, "o", "n", run_id, [], session=session)
+            runs_store.receipted_items(ch, "o", "n", run_id, [], window=window, session=session_run)
         )
         assert cut is False
         return {item.key: item for item in served}

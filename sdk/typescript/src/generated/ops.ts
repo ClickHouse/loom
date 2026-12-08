@@ -11925,9 +11925,11 @@ export interface RunRelianceInput {
   org: string;
   namespace: string;
   run_id: string;
+  namespaces?: string[];
 }
 
 export interface RunRelianceItem {
+  namespace?: string;
   kind: string;
   key: string;
   state: "returned" | "reported" | "reported_and_served" | "not_recorded";
@@ -11962,6 +11964,43 @@ export interface RunRetractCreditOutput {
   events_written?: number;
   more?: boolean;
   dry_run?: boolean;
+}
+
+export interface RunRevisionRunsInput {
+  org: string;
+  namespace: string;
+  kind?: "memory" | "document" | "skill";
+  key: string;
+  since?: string | null;
+  until?: string | null;
+  limit?: number;
+}
+
+export interface RunRevisionRunsRevision {
+  versions?: string[];
+  written_at?: string | null;
+  comparable: boolean;
+  revision_recorded: boolean;
+  first_served_at: string;
+  last_served_at: string;
+  receipts: number;
+  unlabelled_receipts: number;
+  runs: number;
+  session_runs: number;
+  readers: number;
+  statement: string;
+}
+
+export interface RunRevisionRunsOutput {
+  found: boolean;
+  kind: string;
+  key: string;
+  since: string;
+  until: string;
+  revisions?: RunRevisionRunsRevision[];
+  revisions_total?: number | null;
+  truncated?: boolean;
+  statement: string;
 }
 
 export interface SearchQueryInput {
@@ -13856,6 +13895,7 @@ export type OpName =
   | "run.list"
   | "run.reliance"
   | "run.retract_credit"
+  | "run.revision_runs"
   | "search.query"
   | "session.brief_delete"
   | "session.brief_get"
@@ -14306,6 +14346,7 @@ export interface OpMap {
   "run.list": { input: RunListInput; output: RunListOutput };
   "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
+  "run.revision_runs": { input: RunRevisionRunsInput; output: RunRevisionRunsOutput };
   "search.query": { input: SearchQueryInput; output: SearchQueryOutput };
   "session.brief_delete": { input: SessionBriefDeleteInput; output: SessionBriefDeleteOutput };
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
@@ -14756,6 +14797,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -14829,4 +14871,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 447;
+export const GENERATED_OP_COUNT = 448;
