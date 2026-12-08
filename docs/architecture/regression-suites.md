@@ -416,7 +416,13 @@ is made there, once for all four:
   mark on the refusal, writes no decision and leaves the draft pending.
   `memory.promote` refuses a token narrowed below the namespace before the suites are
   read.
-- **What is not held.** A demotion writes a tombstone through another admission.
+- **What is not held.** A demotion writes a tombstone through another admission. A
+  demotion of an ordinary shared key takes no fence the promotion waits on, so the two
+  are unordered, with or without a required suite: a demotion that lands while a
+  promotion of the text the shared row holds is being admitted leaves that text
+  shared, where the same two calls one after the other are refused. The key then
+  serves the text it served before, never text that was not shared under it. A
+  definition is not affected: its promotion and its demotion run under one claim.
 - **The cost.** One selections statement a promotion, one counts statement only when a
   required suite covers the target key, and one point read of `loom.shared` only when
   the check would refuse.
