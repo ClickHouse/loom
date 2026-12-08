@@ -999,8 +999,8 @@ class MemoryListOutput(BaseModel):
 
     # The matching rows in the requested order; empty on an `unchanged` poll.
     entries: list[_MemoryListEntry]
-    # true when `limit` entries were listed and more follow, or, on a list at another
-    # time, when the page ended before the end of the scope
+    # true when more rows matched than `limit`, or, on a list at another time, when the
+    # page ended before the end of the scope
     truncated: bool
     # Rows this page read from `offset` before the authority dropped any: the next page's
     # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.

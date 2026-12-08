@@ -111,6 +111,7 @@ describe("Memories at another time", () => {
     vi.mocked(listMemories)
       .mockResolvedValueOnce(page([], { truncated: true, next_cursor: "c-2" }))
       .mockResolvedValueOnce(page([], { truncated: true, next_cursor: "c-3" }))
+      .mockResolvedValueOnce(page([entry("y/row")], { truncated: true, next_cursor: "c-4" }))
       .mockResolvedValueOnce(page([entry("z/last")]));
     at("?as_of=2029-06-01");
     render(<Recent />);
@@ -125,9 +126,16 @@ describe("Memories at another time", () => {
     expect(vi.mocked(listMemories).mock.calls[1]?.[2]).toMatchObject({ cursor: "c-2" });
     expect(screen.getByText(/^No memory among the keys read last was held then\./)).toBeInTheDocument();
 
+    // A page that lists a row takes the line away while a further page is still offered.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("y/row");
+    expect(vi.mocked(listMemories).mock.calls[2]?.[2]).toMatchObject({ cursor: "c-3" });
+    expect(screen.queryByText(/among the keys read/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     await screen.findByText("z/last");
-    expect(vi.mocked(listMemories).mock.calls[2]?.[2]).toMatchObject({ cursor: "c-3" });
+    expect(vi.mocked(listMemories).mock.calls[3]?.[2]).toMatchObject({ cursor: "c-4" });
     expect(screen.queryByText(/among the keys read/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
