@@ -390,11 +390,10 @@ async def insert_versions_over_heads(
     documents ClickHouse holds at their row's version are settled, and the delivery
     worker builds one it did not. `documents`, under Postgres: every documented row's
     search document, sent after the rows in the publish's flush, which settles it; no
-    settle read runs. `sources`: the
-    revisions the rows copy (`Admission.sources`), with `live_sources` each still its
-    key's live head. `on_commit` is called once the rows are in, before
-    holder cleanup or publication can fail. A commit whose
-    publication is pending is done."""
+    settle read runs. `sources`: the revisions the rows copy (`Admission.sources`), with
+    `live_sources` each still its key's live head. `on_commit` is called once the rows
+    are in, before holder cleanup or publication can fail. A commit whose publication is
+    pending is done."""
     if not pg.enabled() or not rows:
         return await _insert_clickhouse_copies(
             rows,

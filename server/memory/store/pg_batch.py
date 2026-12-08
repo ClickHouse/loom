@@ -438,7 +438,8 @@ async def _publish(group: list[_Entry]) -> None:
     rows = [r for e in group if not e.rows_sent for r in e.committed.rows]
     docs = [d for e in group for d in served.get(id(e), {}).values()]
     # The embedding worker fills a stub by the head ClickHouse holds, so an entry with one
-    # sends its documents only in a send that landed its rows; else on its resend.
+    # sends its documents only in a send that landed its rows: else not in this send, but
+    # on a resend once its row lands, or by the delivery worker.
     stubbed = {
         id(e)
         for e in group
