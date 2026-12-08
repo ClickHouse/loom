@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
-import { getSavedNamespace, hasToken, isAuthDisabled, isProxyMode, listMine, setSavedNamespace } from "../api";
+import {
+  getSavedNamespace,
+  hasToken,
+  isAuthDisabled,
+  isProxyMode,
+  keepSavedNamespace,
+  listMine,
+  postDefaultNamespace,
+  setSavedNamespace,
+} from "../api";
 import { sameIdentity } from "./boot";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
@@ -775,18 +784,20 @@ export const useStore = create<AppState>((set, get) => ({
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
  *  person's agent calls that name no namespace. A platform admin's pick becomes that default
- *  only once a fresh list_mine shows a claim or active grant naming it, while it is still the
- *  pick, so platform reach alone never moves those calls. A namespace the person has just
+ *  only once a fresh list_mine has an active row for it, while it is still the pick, so
+ *  platform reach alone never moves those calls. list_mine lists each live claim as a token
+ *  row, so a claim that outlived its grant does not count. A namespace the person has just
  *  created, accepted or opened from their own tracker list is theirs: those callers save it
  *  with `setSavedNamespace`. */
 export function savePick(ns: string): void {
   const { whoami, identity } = useStore.getState();
-  if (!hasPlatformAdminClaim(whoami)) return setSavedNamespace(ns);
-  setSavedNamespace(ns, true);
+  // Auth-off mode saves no pick (`setSavedNamespace`), so it asks nothing.
+  if (!hasPlatformAdminClaim(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
+  keepSavedNamespace(ns);
   if (!identity) return;
   listMine(identity.org).then(
     (rows) => {
-      if (getSavedNamespace() === ns && canReadNamespace(ns, whoami?.namespaces ?? [], rows)) setSavedNamespace(ns);
+      if (getSavedNamespace() === ns && canReadNamespace(ns, [], rows)) postDefaultNamespace(ns);
     },
     () => {}, // fail-quiet: the pick stays in this browser
   );

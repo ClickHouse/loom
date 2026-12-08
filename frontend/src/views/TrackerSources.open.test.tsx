@@ -16,9 +16,10 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setSavedNamespace: vi.fn(),
   forgetSavedNamespace: vi.fn(),
+  postDefaultNamespace: vi.fn(),
   listMine: vi.fn(async () => []),
 }));
-import { forgetSavedNamespace, setSavedNamespace } from "../api";
+import { forgetSavedNamespace, postDefaultNamespace, setSavedNamespace } from "../api";
 
 const ns: TrackerSourceNamespace = {
   namespace: "tracker-clickhouse",
@@ -37,8 +38,9 @@ describe("opening a tracker source", () => {
     toast.mockReset();
     vi.mocked(setSavedNamespace).mockClear();
     vi.mocked(forgetSavedNamespace).mockClear();
+    vi.mocked(postDefaultNamespace).mockClear();
     localStorage.clear();
-    useStore.setState({ linkOpened: null });
+    useStore.setState({ linkOpened: null, whoami: null, myNamespaces: null });
     history.replaceState(null, "", "/repositories?repo=loom");
     useStore.setState({ identity: { org: "dev", namespace: "code-loom", agent: "loom-ui" }, view: "code" });
   });
@@ -108,7 +110,6 @@ describe("opening a tracker source", () => {
   it("Back saves a platform admin's pick that only the role opens in the browser only", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: ["PLATFORM_ADMIN"] },
-      myNamespaces: [],
     });
     localStorage.setItem("loom_namespace_v1", "code-loom");
     const first = renderHook(() => useRecordActions("dev", async () => {}));
@@ -119,10 +120,12 @@ describe("opening a tracker source", () => {
       await new Promise((r) => window.addEventListener("popstate", r, { once: true }));
     });
     renderHook(() => useRecordActions("dev", async () => {}));
-    // The fresh list_mine names no grant on it, so nothing more is saved.
+    // Open saved the tracker namespace; Back saves code-loom here, and the fresh list_mine
+    // names no grant on it, so it is no server default.
     await act(async () => {});
-    expect(vi.mocked(setSavedNamespace).mock.calls).toEqual([["tracker-clickhouse"], ["code-loom", true]]);
-    useStore.setState({ whoami: null, myNamespaces: null });
+    expect(vi.mocked(setSavedNamespace).mock.calls).toEqual([["tracker-clickhouse"]]);
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("code-loom");
+    expect(postDefaultNamespace).not.toHaveBeenCalled();
   });
 
   it("with no saved pick, Back saves the namespace Open left, or forgets the pick when a link opened it", async () => {

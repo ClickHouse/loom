@@ -733,12 +733,7 @@ describe("a link's namespace", () => {
   it("keeps and opens nothing namespace.get found once whoami lost the role while it was asked", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
     serve(MINE, ["PLATFORM_ADMIN"], {
-      // Another tab signs the same person in without the role before the answer lands.
-      "group-b-shared": () => {
-        const w = useStore.getState().whoami;
-        if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
-        return { found: true, active: true, kind: "memory", visibility: "private" };
-      },
+      "group-b-shared": losingTheRole({ found: true, active: true, kind: "memory", visibility: "private" }),
     });
     render(<App />);
     await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);

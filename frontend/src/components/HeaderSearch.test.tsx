@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
@@ -50,6 +50,8 @@ vi.mock("../lib/sharedReads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/sharedReads")>();
   return { ...actual, sharedMine: vi.fn(async () => []) };
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   inspect.mockReset();
@@ -179,6 +181,9 @@ describe("HeaderSearch", () => {
   });
 
   it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+    const listed = [
+      { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
+    ] as never[];
     const posted: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -188,9 +193,6 @@ describe("HeaderSearch", () => {
         return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
     );
-    const listed = [
-      { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
-    ] as never[];
     vi.mocked(sharedMine).mockResolvedValueOnce(listed);
     useStore.setState({
       whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
@@ -223,7 +225,6 @@ describe("HeaderSearch", () => {
     await jumpTo("coffee-team");
     expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-team");
     await waitFor(() => expect(posted.some((url) => url.includes("me/set-default-namespace"))).toBe(true));
-    vi.unstubAllGlobals();
   });
 
   it("offers no collection as a namespace to jump to", async () => {

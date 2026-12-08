@@ -5,8 +5,8 @@ import { installApi, NAMESPACE } from "./fixtures";
 // A link names its namespace (`?namespace=`). One the account can read opens for the tab,
 // and the saved pick stays; one it cannot read opens a page that says so, axe-clean, with
 // the picker in the header; Continue opens the page on the namespace the picker shows.
-// The denied account holds no platform admin role (`viewer`): that role's links read
-// namespace.get first (App.boot.test.tsx).
+// The denied account holds no platform admin role (`viewer`). That role's links read
+// namespace.get first: the last test, and App.boot.test.tsx.
 
 const JOINED = {
   namespace: "group-a-shared",
@@ -62,4 +62,28 @@ test("sidebar navigation drops the denied namespace's task reference", async ({ 
       url.pathname === "/tasks" && url.searchParams.get("namespace") === NAMESPACE && !url.searchParams.has("task"),
   );
   await expect(page.locator("main h1").first()).toHaveText("Tasks");
+});
+
+test("a platform admin's link opens a namespace only namespace.get finds, and names an unknown one, axe-clean", async ({
+  page,
+}) => {
+  await installApi(page, { mine: [OWN] });
+  await page.route("**/v1/namespace.get", async (route) => {
+    const asked = JSON.parse(route.request().postData() || "{}").namespace;
+    await route.fulfill({
+      json:
+        asked === "group-b-shared"
+          ? { found: true, active: true, kind: "memory", visibility: "private", description: "" }
+          : { found: false },
+    });
+  });
+  await page.goto("/memories?namespace=group-b-shared");
+  await expect(page.getByRole("button", { name: "Namespace: group-b-shared" })).toBeVisible();
+  await expect(page.locator("main h1").first()).toHaveText("Memories");
+  await page.goto("/memories?namespace=nowhere");
+  await expect(page.getByRole("heading", { level: 1, name: "No access to nowhere" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Loom finds no namespace by this name that your role reaches" }),
+  ).toBeVisible();
+  expect(await violations(page)).toEqual([]);
 });

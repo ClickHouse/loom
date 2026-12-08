@@ -574,17 +574,26 @@ describe("a navigation leaves a place for Back to restore", () => {
 });
 
 describe("savePick: a pick only platform reach opens stays in the browser", () => {
-  const row = (namespace: string, status = "active") => ({ namespace, role: "writer", status, kind: "memory" });
-  const as = (roles: string[]) => ({ authenticated: true, subject: "ada", org: "dev", namespaces: ["own"], roles });
-  // list_mine answers `listed`; each me/set-default-namespace body is recorded.
-  const serve = (listed: unknown[]) => {
+  const row = (namespace: string, status = "active", role = "writer") => ({ namespace, role, status, kind: "memory" });
+  const as = (roles: string[]) => ({
+    authenticated: true,
+    subject: "ada",
+    org: "dev",
+    namespaces: ["own", "outlived"],
+    roles,
+  });
+  // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
+  const serve = (listed: unknown[] | "failing") => {
     const posted: string[] = [];
     let reads = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes("namespace.list_mine")) reads++;
+        if (url.includes("namespace.list_mine")) {
+          reads++;
+          if (listed === "failing") return new Response("{}", { status: 500 });
+        }
         if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
         return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
@@ -592,6 +601,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     return { posted, reads: () => reads };
   };
   const settle = () => new Promise((r) => setTimeout(r, 0));
+  const here = { org: "dev", namespace: "own", agent: "loom-ui" };
   afterEach(() => {
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -600,7 +610,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
 
   it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
     const seen = serve([]);
-    useStore.setState({ whoami: as(["ADMIN"]) as never, identity: { org: "dev", namespace: "own", agent: "loom-ui" } });
+    useStore.setState({ whoami: as(["ADMIN"]) as never, identity: here });
     savePick("unlisted");
     await settle();
     expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([
@@ -610,15 +620,16 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     ]);
   });
 
-  it("saves a platform admin's pick server-side only where a fresh list_mine or a claim names it", async () => {
-    const seen = serve([row("joined"), row("waiting", "pending")]);
+  it("saves a platform admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
+    // "own" is a live claim (a token row); "outlived" a claim whose grant went, so list_mine omits it.
+    const seen = serve([row("own", "active", "jwt"), row("joined"), row("waiting", "pending")]);
     useStore.setState({
       whoami: as(["PLATFORM_ADMIN"]) as never,
-      identity: { org: "dev", namespace: "own", agent: "loom-ui" },
+      identity: here,
       // Read at boot: the grant on "left" has since been left or revoked.
       myNamespaces: [row("left")] as never,
     });
-    for (const ns of ["own", "joined", "waiting", "unlisted", "left"]) {
+    for (const ns of ["own", "joined", "waiting", "unlisted", "left", "outlived"]) {
       savePick(ns);
       await settle();
       expect(localStorage.getItem("loom_namespace_v1")).toBe(ns);
@@ -629,5 +640,13 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     savePick("unlisted");
     await settle();
     expect(seen.posted).toEqual(["own", "joined"]);
+  });
+
+  it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
+    const seen = serve("failing");
+    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+    savePick("own");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
   });
 });
