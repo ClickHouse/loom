@@ -103,7 +103,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 ## `knowledge.corrections.cancel`
 
-End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+End an open correction, or reject the change plan of a closed one, with a reason.
 
 `POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -152,8 +152,9 @@ End an open correction you opened with a result.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
-| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted']` | required |  |
+| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted', 'awaiting_review']` | required |  |
 | `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `plan` | `list[CorrectionPlanItem] \| None` | `None` | With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

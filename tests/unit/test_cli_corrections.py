@@ -1,10 +1,13 @@
 """`loom corrections` (the Python SDK's command): `list` prints a namespace's corrections,
-`show` prints one with its inputs and review calls, and `cancel` ends an open one.
+`show` prints one with its inputs, its change plan and review calls, and `cancel` ends
+an open one or rejects a plan.
 
 These tests fail when a cancel is sent without `--apply` or sends anything but the id,
 the namespace and the reason, when the listing loses the `interrupted` mark, the applied
 count or the next cursor, when `show` prints an unreadable input's reference or drops a
-revision or a review call, and when a refusal exits 0 or hides the server's message.
+revision or a review call, when a plan's diff, a citation's verdict or the plan hash is
+missing, when a withheld document is named or a passage is printed outside `--json`, and
+when a refusal exits 0 or hides the server's message.
 """
 
 from __future__ import annotations
@@ -120,10 +123,14 @@ class _Server:
         else:
             assert op == "knowledge.corrections.cancel", op
             asked = KnowledgeCorrectionsCancelInput.model_validate(body)
-            cancelled = {**(self.correction or _correction()), "state": "cancelled"}
-            answer = KnowledgeCorrectionsCancelOutput(
-                correction=Correction(**{**cancelled, "reason": asked.reason.strip()})
+            held = self.correction or _correction()
+            # A closed correction with a plan keeps its state and reason: its plan is rejected.
+            ended = (
+                {"plan_state": "rejected", "decided_by": "mia"}
+                if held["state"] == "closed"
+                else {"state": "cancelled", "reason": asked.reason.strip()}
             )
+            answer = KnowledgeCorrectionsCancelOutput(correction=Correction(**{**held, **ended}))
         return httpx.Response(200, json=answer.model_dump(mode="json"))
 
 
@@ -384,3 +391,129 @@ def test_show_prints_one_line_a_stage_with_its_cost_and_source(
     ]
     code, out, _ = _run(capsys, "show", CID, "--json")
     assert code == 0 and json.loads(out)["correction"]["stages"][1]["cost"]["source"] == "metered"
+
+
+HASH = "ab" * 32
+PASSAGE = "Every seat on the standard plan costs twelve dollars a month, billed yearly."
+
+
+def _planned(**more: Any) -> dict[str, Any]:
+    """A correction closed with a plan of two changes: a revise with a found and a
+    withheld citation, and an add of a structured value that rests on a report."""
+    target = {"memory_id": "m-1", "version": 1765000000000000001, "content_sha256": "c" * 64}
+    target |= {"memory_key": "pricing/plan", "agent": "cli"}
+    counts = {"found": 1, "not_in_cited_revision": 0, "unchecked": 1}
+    revise = {
+        "item": "price",
+        "action": "revise",
+        "target": target,
+        "proposed": "The plan is $12 a month.\nSeats are billed yearly.",
+        "existing": {
+            "value": "The plan is $10 a month.\nSeats are billed yearly.",
+            "version": 1765000000000000001,
+            "content_sha256": "c" * 64,
+        },
+        "target_changed": False,
+        "citations": [
+            {
+                "namespace": "team",
+                "key": "docs/handbook.md",
+                "version": 4,
+                "verdict": "found",
+                "passage": PASSAGE,
+                "quote_spans": [[32, 59]],
+            },
+            {"verdict": "unchecked", "reason": "unreadable"},
+        ],
+        "verdict_counts": counts,
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "conflicting": [{"ref": None, "kind": "memory", "readable": False}],
+        "resolves": ["r1"],
+        "readers": "namespace",
+    }
+    add = {
+        "item": "refunds",
+        "action": "add",
+        "target": {"memory_key": "pricing/refunds", "agent": "cli", "user_id": "u1"},
+        "proposed": {"window_days": 30, "by": "card"},
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "readers": "user",
+    }
+    fields = {
+        "state": "closed",
+        "result": "awaiting_review",
+        "reason": "The handbook has the new price.",
+        "plan": [revise, add],
+        "plan_sha256": HASH,
+        "plan_state": "awaiting_review",
+        "plan_items": 2,
+    }
+    return _correction(**{**fields, **more})
+
+
+def test_show_prints_the_diff_the_verdicts_and_the_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_planned()))
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[lines.index("  plan") : lines.index("  review calls")] == [
+        "  plan",
+        "    price  revise  pricing/plan  version 1765000000000000001  readers: namespace",
+        "      --- existing",
+        "      +++ proposed",
+        "      @@ -1,2 +1,2 @@",
+        "      -The plan is $10 a month.",
+        "      +The plan is $12 a month.",
+        "       Seats are billed yearly.",
+        "      citations     1 found, 0 not_in_cited_revision, 1 unchecked",
+        "        docs/handbook.md@4  found",
+        "        a document not named to you  unchecked [unreadable]",
+        "      supports      report:r1",
+        "      conflicting   a memory you cannot read",
+        "      resolves      r1",
+        "    refunds  add  pricing/refunds  a new key  readers: user",
+        "      --- existing",
+        "      +++ proposed",
+        "      @@ -0,0 +1,4 @@",
+        "      +{",
+        '      +  "by": "card",',
+        '      +  "window_days": 30',
+        "      +}",
+        "      supports      report:r1",
+        "      conflicting   -",
+        "      resolves      -",
+        "  plan state      awaiting_review 0/2",
+        f"  Plan hash: {HASH}",
+    ]
+    # A row the reader cannot read, a row that moved, and who rejected the plan.
+    hidden = _planned(plan_state="rejected", decided_by="mia")
+    hidden["plan"][0] |= {"existing": None, "target_changed": None}
+    hidden["plan"][1]["target_changed"] = True
+    server.correction = hidden
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0
+    assert "      the row is not readable by you\n      --- existing" in out
+    assert "      the row has changed since the plan was written" in out
+    assert "  plan state      rejected 0/2" in out and "  rejected by     mia\n" in out
+
+
+def test_a_passage_is_printed_only_as_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server(correction=_planned()))
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and PASSAGE not in out and "twelve dollars" not in out
+    code, out, _ = _run(capsys, "show", CID, "--json")
+    found = json.loads(out)["correction"]["plan"][0]["citations"][0]
+    assert code == 0 and (found["passage"], found["quote_spans"]) == (PASSAGE, [[32, 59]])
+
+
+def test_cancel_prints_rejected_for_a_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_planned()))
+    code, out, err = _run(capsys, "cancel", CID, "--reason", "The handbook is old.", "--apply")
+    assert (code, err, out) == (0, "", f"rejected: {CID}\n")
+    assert server.calls[0][1]["reason"] == "The handbook is old."
