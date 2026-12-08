@@ -236,6 +236,40 @@ async def test_a_reinstated_text_keeps_its_live_vectors_resolver_mark(
     assert marks == {"owed": OWED_MARK, "judged": JUDGED_MARK, "changed": None}
 
 
+async def test_the_marks_read_answers_by_the_live_private_row_of_the_model() -> None:
+    """`conflict_marks` reads sequentially and answers each key by its live private row of
+    the embedder's model, the row the stub replaces, with the stored hash as text: the
+    native client returns it as bytes. A shared row or another model's row is no answer."""
+    from server.memory.store.conflict_resolver import JUDGED_MARK, OWED_MARK
+    from server.memory.store.rows import IDENTITY_COLUMNS
+
+    key = ("test", "personal", "cursor", "-", "-", "k")
+    text = sha256_value("a value")
+    statements: list[str] = []
+
+    def _vector(scope: str, model: str, mark: datetime) -> dict[str, Any]:
+        return dict(zip(IDENTITY_COLUMNS, key, strict=True)) | {
+            "scope": scope,
+            "embedding_model": model,
+            "content_sha256": text.encode(),
+            "conflict_checked_at": mark,
+        }
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            statements.append(" ".join(sql.split()))
+            return [
+                _vector("private", "m", OWED_MARK),
+                _vector("shared", "m", JUDGED_MARK),
+                _vector("private", "other", JUDGED_MARK),
+            ]
+
+    marks = await store.conflict_marks([key], model="m", ch=_CH())  # type: ignore[arg-type]
+    assert marks == {key: (text, OWED_MARK)}
+    [sql] = statements
+    assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+
+
 # The mirror's columns, less those a stub fills itself: its excerpt, time and `verified`.
 _MIRRORED = tuple(
     dict.fromkeys(

@@ -26,12 +26,13 @@ _INSERT_BATCH = 500
 
 
 async def wait_published(org: str, namespace: str) -> None:
-    """Under Postgres, until ClickHouse holds every memory row the namespace committed
-    (503 PROJECTION_BEHIND past the wait): a write answers at its commit, and the plan
-    reads ClickHouse's history."""
+    """Under Postgres, until ClickHouse holds every memory row and search document the
+    namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at its
+    commit, the plan reads ClickHouse's history, and a reinstated stub takes its
+    resolver mark from the vector row it replaces (`store.conflict_marks`)."""
     from server.memory.app.search import pg_validation
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(org, [namespace], owed=pg_memory.SEARCHED)
 
 
 async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:

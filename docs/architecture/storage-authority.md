@@ -528,7 +528,9 @@ copy that writes a live row's search document (a rollback, a restore, an Undo) w
 under its commit's lease and owes it until then, so the delivery worker builds one the
 lease or a failure cut off. A rollback sends a reinstated live row's stub with the
 publish, after the row in the flush that settles it: the embedding worker judges a stub
-by ClickHouse's head, which holds the old version until the row lands. A period digest's
+by ClickHouse's head, which holds the old version until the row lands. It first waits at
+the barrier for the namespace's rows and search documents, since the stub takes the
+resolver mark of the vector row it replaces. A period digest's
 row, which rechecks no head, writes its document the same way
 (`lifecycle.insert_documented_versions`), and links its lineage only when the row and its
 document reached ClickHouse at its commit, where a user erasure reaches the lineage

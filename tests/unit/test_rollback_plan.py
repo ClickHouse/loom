@@ -307,7 +307,8 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a write answers at its commit: the plan's first read of ClickHouse's
-    history waits until it holds the memory rows the namespace committed."""
+    history waits until it holds the memory rows and search documents the namespace
+    committed."""
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app import namespace_rollback as handler
     from server.memory.app import namespace_rollback as memory_rollback
@@ -331,4 +332,4 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
         await handler.handle_namespace_rollback(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC))
         )
-    assert order == [f"admit ['n'] owed={pg_memory.MEMORY_ROW}", "earliest"]
+    assert order == [f"admit ['n'] owed={pg_memory.SEARCHED}", "earliest"]

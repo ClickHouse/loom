@@ -480,9 +480,12 @@ async def conflict_marks(
     ch = ch or _default_client()
     marks: dict[IdentityKey, tuple[str, datetime | None]] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):
+        # Sequential: the stub written from this replaces the row it reads, so a replica
+        # that lacks a row written moments ago would hand the stub an older row's mark.
         rows = await _live_rows_for_keys(
             ch,
             keys[start : start + _HEAD_READ_BATCH],
+            sequential=True,
             columns=(
                 *IDENTITY_COLUMNS,
                 "scope",
