@@ -166,7 +166,8 @@ _MEMBER_REFUSAL = (
     r"acts for a member of this repository, but its claim does not reach it\. A token "
     r"whose namespaces name the repository \(and whose write claim, if it has one, holds "
     r"it\) writes there: a member's own team rows at viewer, and more where the grant it is "
-    r"checked against \(for a delegated token, its creator's\) allows more\.$"
+    r"checked against \(for a delegated token, its creator's\) and, on a scoped or delegated "
+    r"token, its own role there allow more\.$"
 )
 
 

@@ -521,7 +521,7 @@ admin of any of its namespaces already relies on, and returns no record. They de
 restricted namespace of the source by these rules but one: the token need not name the
 namespace, since the registrant's token is minted before the namespace exists. So a
 primary token and a delegated `*` claim admit there, while a scoped token's role map and
-a delegated token's namespace list must still hold the namespace and a write claim
+a delegated token's namespace list must still hold the namespace. A write claim
 (`ns_write`) that leaves it out refuses (`write_ceiling`), and a trusted caller acting for a
 person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
 namespace the source registered as restricted counts as one until its directory row is

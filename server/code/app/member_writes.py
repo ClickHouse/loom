@@ -79,9 +79,8 @@ async def authorize_op(
     refuses, the agent that owns the namespace is admitted to an owner's op
     (`agents.owns`), or the member rule admits the call and the request is marked so
     its handler refuses another principal's row. A member whose token's claim leaves the
-    repository out is told which token writes there, at any grant: the ordinary refusal's
-    remedies, a writer token or a join, need a grant at the op's role, and the join is
-    made."""
+    repository out gets `_claim_refusal`, whatever their grant: the ordinary refusal's
+    remedies are a writer grant or a join, which the member already has."""
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
@@ -108,7 +107,7 @@ def _claim_refusal(op_name: str, where: str) -> str:
         "claim does not reach it. A token whose namespaces name the repository (and whose "
         "write claim, if it has one, holds it) writes there: a member's own team rows at "
         "viewer, and more where the grant it is checked against (for a delegated token, "
-        "its creator's) allows more."
+        "its creator's) and, on a scoped or delegated token, its own role there allow more."
     )
 
 
