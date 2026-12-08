@@ -659,6 +659,16 @@ build's erasure has no step for the table
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
 newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+Before rolling back to a build without knowledge reports, delete the rows of
+`loom.knowledge_reports`
+(`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
+then again once the first replica of the previous build serves, for the rows written in
+between: that build's erasure has no step for the table
+([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
+Before rolling back to a build without corrections, do the same for `loom.corrections`,
+or accept no erasure request until the newer build serves again: an erasure the previous
+build completes leaves the table
+([corrections](../architecture/corrections.md#rolling-upgrades), rule 122).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
