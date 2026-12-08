@@ -467,7 +467,7 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
         return "kept"
 
     monkeypatch.setattr(mixed_version, "sql", sql)
-    monkeypatch.setattr(mixed_version.time, "sleep", lambda _s: steps.append("sleep"))
+    monkeypatch.setattr(mixed_version.time, "sleep", lambda s: steps.append(f"sleep {s:g}"))
     scenario = object.__new__(mixed_version.Scenario)
     scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
     scenario.builds = {"N": None}  # type: ignore[dict-item]
@@ -476,4 +476,4 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
     scenario.unknown_column_survives({"N": "id"})
     assert scenario.failures == []
     drop = "ALTER TABLE loom.memory DROP COLUMN gate_probe"
-    assert steps[-3:] == ["sleep", drop, "acks"], steps
+    assert steps[-3:] == ["sleep 1", drop, "acks"], steps
