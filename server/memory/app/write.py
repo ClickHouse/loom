@@ -167,8 +167,9 @@ async def handle_memory_set(
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
     silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx is a `rejected` refusal, and anything else — including the
-    non-HTTPException failures a ClickHouse outage actually raises — is `error`.
+    unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
+    anything else — including the non-HTTPException failures a ClickHouse outage
+    actually raises — is `error`.
     """
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)

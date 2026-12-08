@@ -266,13 +266,18 @@ class ChecksRequiredError(LoomServerError):
     results for each hash with `knowledge.suites.submit_results`; the same write then
     succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
-    read the row with `memory.get_by_id` for its hash. Resending the write alone changes
+    read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
+    key's newest version with `memory.history`. Resending the write alone changes
     nothing."""
 
     code = "CHECKS_REQUIRED"
     status_code = 409
     # The entries `detail.held` serves; the error keeps every one in `held`.
     WIRE_MAX = 50
+    # The read the message names for the hash of a `high` row the request did not carry.
+    # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
+    LIVE_ROW_READ = "the row with memory.get_by_id"
+    DELETED_ROW_READ = "the key's newest version with memory.history"
 
     def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
         super().__init__("")
@@ -281,6 +286,7 @@ class ChecksRequiredError(LoomServerError):
         self.held = list(held)
         self.narrowed = narrowed
         self.value_carried = False
+        self.hash_read = self.LIVE_ROW_READ
         self._render()
 
     def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
@@ -290,17 +296,24 @@ class ChecksRequiredError(LoomServerError):
         self._render()
         return self
 
+    def mark_hash_read(self, read: str) -> ChecksRequiredError:
+        """Name the read that serves the hash of a held `high` row, as the message
+        words it (`LIVE_ROW_READ` unless told). Returns the error, to raise."""
+        self.hash_read = read
+        self._render()
+        return self
+
     def _render(self) -> None:
         wire = [
             entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
         self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
-        self.message = _checks_required_message(wire) if wire else ""
+        self.message = _checks_required_message(wire, self.hash_read)
         self.args = (self.message,)
 
 
-def _checks_required_message(wire: list[dict[str, Any]]) -> str:
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
     first = wire[0]
     state = f", {first['state']}" if first["state"] else ""
     if first["content_sha256"]:
@@ -311,9 +324,9 @@ def _checks_required_message(wire: list[dict[str, Any]]) -> str:
         )
     else:
         act = (
-            "read the row with memory.get_by_id for its content hash; an administrator "
-            "of the namespace records passing results for it with "
-            "knowledge.suites.submit_results, then send the same write again"
+            f"read {hash_read} for its content hash; an administrator of the namespace "
+            "records passing results for it with knowledge.suites.submit_results, then "
+            "send the same write again"
         )
     more = len(wire) - 1
     rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""

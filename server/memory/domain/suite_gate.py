@@ -13,11 +13,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.hashing import served_row_value, sha256_value
-from server.memory.domain.proposal_review import _field, _key
+from server.memory.domain.proposal_review import row_field, row_identity
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # (org, namespace, memory_key, content hash): one content of one key.
 Pair = tuple[str, str, str, str]
-_SERVED = frozenset({"active", "conflicted"})
 _SATISFIED = "satisfied"
 
 
@@ -90,9 +90,9 @@ def served(row: Any) -> bool:
     """Whether a reader of the key is served this row's content."""
     return (
         row is not None
-        and _field(row, "status") in _SERVED
-        and _field(row, "tombstoned_at") is None
-        and _field(row, "redacted_at") is None
+        and row_field(row, "status") in SERVED_STATUSES
+        and row_field(row, "tombstoned_at") is None
+        and row_field(row, "redacted_at") is None
     )
 
 
@@ -107,9 +107,9 @@ def newest(rows: Sequence[Any]) -> list[Any]:
     may carry a key twice, and only its highest version becomes the head."""
     last: dict[tuple[str, ...], Any] = {}
     for row in rows:
-        key = _key(row)
-        if key not in last or int(_field(row, "version") or 0) >= int(
-            _field(last[key], "version") or 0
+        key = row_identity(row)
+        if key not in last or int(row_field(row, "version") or 0) >= int(
+            row_field(last[key], "version") or 0
         ):
             last[key] = row
     return list(last.values())
@@ -117,9 +117,9 @@ def newest(rows: Sequence[Any]) -> list[Any]:
 
 def _pair(row: Any) -> Pair:
     return (
-        str(_field(row, "org")),
-        str(_field(row, "namespace")),
-        str(_field(row, "memory_key")),
+        str(row_field(row, "org")),
+        str(row_field(row, "namespace")),
+        str(row_field(row, "memory_key")),
         served_hash(row),
     )
 
@@ -136,14 +136,14 @@ def held(
     candidate's pair is missing from the answer. `current` holds the heads read for the
     rows' identity keys. A row that serves what its key serves now is never a candidate,
     whatever the answer holds: a pin, a tag or a lock writes no new content."""
-    heads = {_key(head): head for head in current.values() if head is not None}
+    heads = {row_identity(head): head for head in current.values() if head is not None}
     out: list[Held] = []
     unanswered = False
     for row in rows:
         if not served(row):
             continue
         pair = _pair(row)
-        head = heads.get(_key(row))
+        head = heads.get(row_identity(row))
         if served(head) and served_hash(head) == pair[3]:
             continue
         if pair not in answer.answered:
@@ -162,8 +162,8 @@ def held(
                 failed=check.failed,
                 unavailable=check.unavailable,
                 content_sha256=pair[3],
-                high=str(_field(row, "sensitivity") or "") == "high",
-                identity=_key(row),
+                high=str(row_field(row, "sensitivity") or "") == "high",
+                identity=row_identity(row),
             )
         )
     return out, unanswered

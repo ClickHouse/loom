@@ -5,12 +5,14 @@ checks for that text; a write that serves no new text is never held."""
 from __future__ import annotations
 
 import ast
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
@@ -53,7 +55,7 @@ def _answer(*rows: Any, state: str | None = "missing", narrowed: bool = False) -
     return SuiteAnswer(frozenset(asked), checks, narrowed)
 
 
-def _held(key: str = "deploy_window", *, high: bool = False, state: str = "failing") -> Held:
+def _held(key: str = "deploy_window", *, high: bool = False, state: str = "failed") -> Held:
     return Held(
         memory_key=key,
         suite=_SUITE,
@@ -111,7 +113,7 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
     or refused on an answer that names no pair: none writes new served text."""
     head = _row(value=_OLD)
     same = _next(head, **over)
-    admit([same], _heads(head), suite=_answer(same, state="failing"))
+    admit([same], _heads(head), suite=_answer(same, state="failed"))
     admit([same], _heads(head), suite=SuiteAnswer())
 
 
@@ -147,21 +149,28 @@ async def test_an_unwired_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.suite_gate
 async def test_a_read_that_raises_refuses_new_content_and_writes_a_pin(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a failed read of the suites lets new served text through, or fails a
-    write that holds none."""
+    """Fails when a failed read of the suites lets new served text through, fails a
+    write that holds none, or is logged without the code of what failed."""
     head = _row(value=_OLD)
     _reads(monkeypatch, head)
 
     async def _down(*_a: Any) -> SuiteAnswer:
-        raise RuntimeError("clickhouse is unreachable")
+        raise DatabaseError("Code: 159. DB::Exception: Timeout exceeded: Tue and Thu only")
 
     monkeypatch.setattr(gate_read, "_reader", _down)
     ch = _CH()
-    with pytest.raises(BackendUnavailableError):
+    with (
+        caplog.at_level(logging.WARNING, logger="loom.memory.suite_gate"),
+        pytest.raises(BackendUnavailableError),
+    ):
         await store.insert_memory_versions([_next(head, value=_NEW)], ch=ch)
     assert ch.rows == []
+    # The log names what failed, and never the error's text, which may quote a value.
+    assert [r.getMessage() for r in caplog.records] == [
+        "required-suite read failed for o/ns: DatabaseError code 159"
+    ]
     pin = _next(head, pinned=1)
     await store.insert_memory_versions([pin], ch=ch)
     assert ch.rows == [pin]
@@ -289,7 +298,7 @@ async def test_the_suite_read_is_sequential(monkeypatch: pytest.MonkeyPatch) -> 
         seen.update(sequential=sequential_reads_active(), required_only=kw.get("required_only"))
         return {
             ("deploy_window", "a" * 64): suite_checks.Checks(
-                _SUITE, _REVISION, "failing", 1, 2, 0, True
+                _SUITE, _REVISION, "failed", 1, 2, 0, True
             )
         }
 
@@ -300,7 +309,7 @@ async def test_the_suite_read_is_sequential(monkeypatch: pytest.MonkeyPatch) -> 
     assert not sequential_reads_active()
     assert answer.answered == {("o", "ns", k, sha) for k, sha in asked}
     assert answer.checks == {
-        ("o", "ns", "deploy_window", "a" * 64): Check(_SUITE, _REVISION, "failing", 1, 2, 0)
+        ("o", "ns", "deploy_window", "a" * 64): Check(_SUITE, _REVISION, "failed", 1, 2, 0)
     }
     assert answer.narrowed is False
 
@@ -404,7 +413,7 @@ def test_a_narrowed_token_gets_no_state_and_no_counts() -> None:
         }
     ]
     assert f"(revision {_REVISION})" in detail["message"]
-    assert "failing" not in detail["message"]
+    assert "failed" not in detail["message"]
 
 
 def test_a_high_row_the_request_did_not_carry_names_no_hash() -> None:
@@ -450,12 +459,49 @@ async def test_a_move_of_a_high_row_names_no_hash(monkeypatch: pytest.MonkeyPatc
     assert refused.value.to_detail()["held"][0]["content_sha256"] == ""
 
 
+async def test_a_restore_of_a_high_row_names_the_read_that_serves_a_deleted_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a held restore of a `high` row points its writer at `memory.get_by_id`,
+    which answers nothing for a key with no live row, or serves the hash to a request
+    that named a key and not its value."""
+    from server.memory.api.models_crud import MemoryRestoreInput
+    from server.memory.app import restore
+
+    head = _row(sensitivity="high")
+
+    async def _refused(*_a: Any, **_k: Any) -> Any:
+        raise ChecksRequiredError([_held(high=True)])
+
+    async def _mirror() -> None:
+        raise AssertionError("a refused restore mirrors nothing")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _refused)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await restore._insert_restore(
+            MemoryRestoreInput(org="o", namespace="ns", agent="a", memory_key="deploy_window"),
+            _next(head),
+            head,
+            ch=None,
+            what="the restore",
+            mirror=_mirror,
+            policy={},
+        )
+    detail = refused.value.to_detail()
+    assert detail["held"][0]["content_sha256"] == ""
+    assert (
+        "read the key's newest version with memory.history for its content hash"
+        in detail["message"]
+    )
+    assert "memory.get_by_id" not in detail["message"]
+
+
 def test_the_message_names_the_key_the_suite_the_hash_and_who_acts() -> None:
     """Fails when the one sentence a writer reads stops naming what to do next."""
     one = ChecksRequiredError([_held()])
     assert one.message == (
         "'deploy_window' is held by required regression suite 'deploys' (revision 3, "
-        "failing): an administrator of the namespace records passing results for content "
+        "failed): an administrator of the namespace records passing results for content "
         f"hash {'c' * 64} with knowledge.suites.submit_results, then send the same write "
         "again."
     )

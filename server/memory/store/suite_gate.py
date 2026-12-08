@@ -8,6 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
+from server.core.error_summary import error_summary
 from server.memory.domain import suite_gate
 from server.memory.domain.suite_gate import SuiteAnswer
 
@@ -36,7 +37,7 @@ async def read_pairs(org: str, namespace: str, pairs: Sequence[tuple[str, str]])
     try:
         return await _reader(org, namespace, pairs)
     except Exception as e:  # noqa: BLE001 — a failed suite read must refuse new content, not fail a pin
-        log.warning("required-suite read failed for %s/%s: %s", org, namespace, type(e).__name__)
+        log.warning("required-suite read failed for %s/%s: %s", org, namespace, error_summary(e))
         return SuiteAnswer()
 
 

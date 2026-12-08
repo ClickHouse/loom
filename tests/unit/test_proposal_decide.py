@@ -509,7 +509,7 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
                 memory_key="held",
                 suite="deploys",
                 revision=4,
-                state="failing",
+                state="failed",
                 passed=1,
                 failed=2,
                 unavailable=0,
@@ -531,7 +531,7 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
     assert inserts == [["held", "free"], ["free"]]
     assert written == [rows[1]] and decided == [heads[1]]
     assert (out[0].decided, out[0].status, out[0].code) == (False, "proposed", "checks_required")
-    assert out[0].reason == triage.checks_reason("deploys", 4, "failing", 2, 0)
+    assert out[0].reason == triage.checks_reason("deploys", 4, "failed", 2, 0)
     assert out[0].memory_id == str(heads[0].memory_id)
     assert out[1].decided and out[1].status == "active"
 

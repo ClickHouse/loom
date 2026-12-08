@@ -181,6 +181,38 @@ def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     _serves(queue, TEXT)
 
 
+def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
+    queue: _Queue,
+) -> None:
+    """Fails when the refusal of a restore of a retired `high` row serves the hash to a
+    request that carried no value, or names a read that has no hash for the key: it holds
+    no live row, so its history alone serves the version the restore brings back. The
+    writer follows the refusal to the end."""
+    assert _set(queue, KEY, TEXT, sensitivity="high").status_code == 200
+    memory_id = _serves(queue, TEXT)["memory_id"]
+    asyncio.run(_retire(queue.org, KEY))
+    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+    queue.publish(required=True)
+
+    restore = {"agent": AGENT, "memory_key": KEY}
+    detail = _held(queue.post("memory.restore", restore, "writer"))
+    assert detail["held"][0]["content_sha256"] == ""
+    assert sha256_value(TEXT) not in detail["message"]
+    assert (
+        "read the key's newest version with memory.history for its content hash"
+        in detail["message"]
+    )
+    # The read by id has nothing for a key with no live row.
+    assert queue.call("memory.get_by_id", {"memory_id": memory_id}, "writer")["found"] is False
+    newest = queue.call("memory.history", restore, "writer")["rows"][0]
+    assert newest["tombstoned_at"] is not None, newest
+    assert newest["content_sha256"] == sha256_value(TEXT)
+
+    queue.record(newest["content_sha256"])
+    assert queue.call("memory.restore", restore, "writer")["restored"] is True
+    _serves(queue, TEXT)
+
+
 def test_a_copy_and_a_move_onto_a_covered_key_are_refused_and_change_nothing(
     queue: _Queue,
 ) -> None:
@@ -580,15 +612,24 @@ async def test_writers_race_a_requirement_published_midway(
         f"were refused, {len(let_through)} of {len(in_flight)} covered writes that began "
         f"before it were written"
     )
-    stored = await connected.query_all(
-        "SELECT DISTINCT memory_key FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": NS},
-    )
-    if not pg.enabled():
+    # The keys the authority holds: a write that answered is committed there.
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            heads = await conn.fetch(
+                "SELECT memory_key FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+                org,
+                NS,
+            )
+        keys = {str(h["memory_key"]) for h in heads}
+    else:
+        stored = await connected.query_all(
+            "SELECT DISTINCT memory_key FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": NS},
+        )
         keys = {str(r["memory_key"]) for r in stored}
-        assert keys == {key for key, _, _, written in sent if written}
-        assert not keys & refused
+    assert keys == {key for key, _, _, written in sent if written}
+    assert not keys & refused
 
     def _free(n: int) -> MemorySetInput:
         return MemorySetInput(

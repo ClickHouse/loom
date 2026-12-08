@@ -544,8 +544,10 @@ answers 409 `CHECKS_REQUIRED` and stores nothing:
 hash to send to `knowledge.suites.submit_results`; a client never computes it. A token
 narrowed to one user or session reads `state` as `""` and no counts. For a row graded
 `high` whose value the request did not carry (a restore, a copy, a move) the hash is
-`""`: read the row with `memory.get_by_id` for it. A write that stores no new text is
-never held: a delete, a pin of the same value, a tag, a lock, an expiry. `memory.bulk_set`,
+`""`. After a copy or a move, read the row the request named with `memory.get_by_id` for
+it. After a restore the key holds no live row: read `memory.history` of the key and take
+the `content_sha256` of its newest version. A write that stores no new text is never
+held: a delete, a pin of the same value, a tag, a lock, an expiry. `memory.bulk_set`,
 an import, `namespace.rollback` and `namespace.restore` answer the 409 for the whole
 call when one of their rows is held. When the suites cannot be read, a write of new text
 answers 503 `BACKEND_UNAVAILABLE` and a write that stores none still goes through.
