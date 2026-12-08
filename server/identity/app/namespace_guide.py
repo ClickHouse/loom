@@ -84,7 +84,10 @@ async def _guide_at(
     )
     if row is None:
         return NamespaceGuideGetOutput(found=False, coverage=block)
-    current = int(row["revision"]) == newest
+    # No revision after the time asked: the one read is the guide still. A revision
+    # stamped by that time may land between the two statements, so the newest number
+    # alone does not say a later one exists.
+    current = int(row["revision"]) == newest or not int(span["later"])
     return _output(row).model_copy(
         update={
             "since": "current" if current else "changed",

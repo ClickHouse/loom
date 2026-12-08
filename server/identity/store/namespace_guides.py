@@ -68,12 +68,13 @@ async def span(
 ) -> dict[str, Any]:
     """Where the guide's revisions lie around the millisecond `k_ms`, with no text:
     `first` (when the oldest was written), `newest` (the highest number, 0 for a
-    namespace with none), `next_after` (when the first one after `k_ms` was written,
-    which means nothing unless one exists) and `same_ms` (how many are stamped in
-    `k_ms` itself)."""
+    namespace with none), `later` (how many were written after `k_ms`), `next_after`
+    (when the first of those was written, which means nothing when `later` is 0) and
+    `same_ms` (how many are stamped in `k_ms` itself)."""
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT min(updated_at) AS first, max(revision) AS newest, "
+        "countIf(updated_at > {k:DateTime64(3)}) AS later, "
         "minIf(updated_at, updated_at > {k:DateTime64(3)}) AS next_after, "
         "countIf(updated_at = {k:DateTime64(3)}) AS same_ms "
         "FROM loom.namespace_guides "

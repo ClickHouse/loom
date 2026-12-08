@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -87,6 +87,42 @@ def _get(revision: int = 0) -> Any:
 def test_a_namespace_without_a_guide_reads_revision_zero(guides: _Guides) -> None:
     out = _get()
     assert (out.found, out.revision, out.content) == (False, 0, "")
+
+
+def test_a_revision_landing_between_the_two_reads_at_a_time_is_no_later_revision(
+    guides: _Guides, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read at a time selects the revision, then counts the revisions around the time.
+    A revision stamped by the time asked that lands between the two statements raises
+    the newest number and is no revision after the time: the one read is answered as
+    the guide still, with no time it stopped at. Fails when `since` is decided by the
+    newest number alone, which answers `changed` at the empty aggregate's time."""
+    _set("Deploy on Tuesdays.", 0)
+    [row] = guides.rows
+
+    async def at_time(org: str, namespace: str, k_ms: datetime) -> dict[str, Any]:
+        return row
+
+    async def span(org: str, namespace: str, k_ms: datetime) -> dict[str, Any]:
+        # What the aggregate answers once revision 2 is stored: none is after the time.
+        return {
+            "first": AT,
+            "newest": 2,
+            "later": 0,
+            "next_after": datetime(1970, 1, 1),
+            "same_ms": 0,
+        }
+
+    async def fenced(org: str, namespace: str, oldest: datetime) -> bool:
+        return False
+
+    monkeypatch.setattr(guide_app.repo, "at_time", at_time)
+    monkeypatch.setattr(guide_app.repo, "span", span)
+    monkeypatch.setattr(guide_app.past_reads, "fenced", fenced)
+    asked = AT.replace(tzinfo=UTC) + timedelta(minutes=1)
+    body = NamespaceGuideGetInput(org="o", namespace="ns", known_as_of=asked)
+    out = asyncio.run(guide_app.handle_namespace_guide_get(body))
+    assert (out.found, out.revision, out.since, out.superseded_at) == (True, 1, "current", None)
 
 
 def test_each_save_from_the_current_revision_writes_the_next(guides: _Guides) -> None:

@@ -159,8 +159,12 @@ export function PastTimeControl({
   const kinds = stated?.kinds ?? [];
   // A search says what in its answer is today's.
   const todays = coverage?.todays ?? [];
-  const earliest = (stated?.kinds ?? shown?.kinds ?? []).find((kind) => kind.kind === "memory")?.retained_from ?? null;
-  const beforeHistory = gaps.some((gap) => gap.reason === "before_retained_history");
+  // The gap names the kind whose history starts after the time asked: memory on a page
+  // of memory, the one kind read on a page of a skill or a guide.
+  const early = gaps.filter((gap) => gap.reason === "before_retained_history").map((gap) => gap.kind);
+  const beforeHistory = early.length > 0;
+  const earliest =
+    (stated?.kinds ?? shown?.kinds ?? []).find((kind) => early.includes(kind.kind))?.retained_from ?? null;
   return (
     <div className="space-y-2">
       <form
