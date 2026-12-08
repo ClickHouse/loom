@@ -732,13 +732,20 @@ describe("a link's namespace", () => {
     }
   });
 
-  it("passes over an ordinary account's saved pick no claim or grant reaches, asking namespace.get nothing", async () => {
-    localStorage.setItem("loom_namespace_v1", "group-b-shared");
-    serve(MINE, ["ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
-    render(<App />);
-    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === NS));
-    expect(useStore.getState().identity?.namespace).toBe(NS);
-    expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
+  it("passes over an ordinary account's saved pick no claim or grant reaches, loading no reach module", async () => {
+    const reachAtBoot = vi.fn(async () => false);
+    vi.doMock("./lib/platformReach", () => ({ reachAtBoot }));
+    try {
+      localStorage.setItem("loom_namespace_v1", "group-b-shared");
+      serve(MINE, ["ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+      render(<App />);
+      await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === NS));
+      expect(useStore.getState().identity?.namespace).toBe(NS);
+      expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
+      expect(reachAtBoot).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("./lib/platformReach");
+    }
   });
 
   it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
