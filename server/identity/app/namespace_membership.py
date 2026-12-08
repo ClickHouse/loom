@@ -51,7 +51,9 @@ async def handle_namespace_join(
     to `approval`. A collection and a repository `writer` join are refused. A new request
     emails the namespace's admins (`invites.tell_admins`). On a namespace with no admin it
     waits on the org's admins (`grants.pending_for_me`), and one on a restricted namespace
-    with no admin, which no org authority reaches, is refused.
+    with no admin, which no org authority reaches, is refused. The caller's grant or
+    request is the row stored under any of their spellings (`_held_spelling`), which the
+    join writes over.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -60,7 +62,9 @@ async def handle_namespace_join(
 
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
-    caller = _registry.resolve_subject(input.subject)
+    caller = await _held_spelling(
+        input.org, input.namespace, _registry.resolve_subject(input.subject)
+    )
     async with grant_change(input.org, input.namespace, caller):
         out, filed_kind = await _join(input, caller)
     if filed_kind is not None:
@@ -74,6 +78,20 @@ async def handle_namespace_join(
             admins=out.pending_admins,
         )
     return out
+
+
+async def _held_spelling(org: str, namespace: str, subject: str) -> str:
+    """The subject the join reads and writes the caller's row on `namespace` under: the
+    one their live grant or request is stored under, their own spelling first, else
+    another of theirs (`subject_aliases`, the spellings `code.repos` reads their standing
+    under) matched in any case, as the gate matches it; `subject` when none holds one. So
+    the join finds the grant the listing showed them, and a person keeps one row."""
+    from server.auth.aliases import subject_aliases
+    from server.identity.store import grants as grants_repo
+
+    spellings = await subject_aliases(org, subject)
+    stored = await grants_repo.stored_spellings(org, namespace, spellings)
+    return subject if subject in stored or not stored else stored[0]
 
 
 async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOutput, str | None]:

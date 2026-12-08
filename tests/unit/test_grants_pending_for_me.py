@@ -42,7 +42,7 @@ _TEAM = _request("team", "carol", datetime(2026, 9, 18, 11), has_admin=True)
 
 class _Store:
     """`pending_to_decide` over `rows` as the statement answers it: the requests in the
-    caller's own namespaces and, with `without_admin`, the others within `claim`, newest
+    caller's own namespaces and the others `claim` reaches (None: all of them), newest
     first, a window at a time. Records each call."""
 
     def __init__(self, rows: list[PendingGrant]) -> None:
@@ -60,21 +60,14 @@ class _Store:
         org: str,
         subjects: list[str],
         *,
-        without_admin: bool,
-        claim: list[str],
+        claim: list[str] | None,
         after: tuple[int, str, str] | None = None,
         limit: int = 500,
         ch: Any = None,
     ) -> tuple[list[PendingGrant], tuple[int, str, str] | None]:
-        self.calls.append(
-            {"subjects": subjects, "without_admin": without_admin, "claim": claim, "after": after}
-        )
+        self.calls.append({"subjects": subjects, "claim": claim, "after": after})
         listed = sorted(
-            (
-                r
-                for r in self.rows
-                if r.has_admin or (without_admin and (not claim or r.namespace in claim))
-            ),
+            (r for r in self.rows if r.has_admin or claim is None or r.namespace in claim),
             key=self._key,
             reverse=True,
         )
@@ -182,9 +175,7 @@ async def test_pending_for_me_reads_one_statement_scoped_by_the_callers_aliases(
         monkeypatch, _token(subject="alice", roles=(Role.ADMIN,)), [join, elevation], admitted=set()
     )
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert store.calls == [
-        {"subjects": ["alice", "alice@x"], "without_admin": False, "claim": [], "after": None}
-    ]
+    assert store.calls == [{"subjects": ["alice", "alice@x"], "claim": [], "after": None}]
     assert checked == []
     rows = {r.namespace: r for r in out.rows}
     # a join request: role IS the request
@@ -407,27 +398,28 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
     assert [(r.namespace, r.subject) for r in out.rows] == [("team", "carol")]
     *windows, own = store.calls
     assert len(windows) == grants_mod._MAX_WINDOWS
-    assert all(c["without_admin"] for c in windows)
-    assert (own["without_admin"], own["after"]) == (False, _Store._key(refused[0]))
+    assert all(c["claim"] is None for c in windows)
+    assert (own["claim"], own["after"]) == ([], _Store._key(refused[0]))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("auth", "without_admin", "claim"),
+    ("auth", "claim"),
     [
         # An org admin reads the namespaces with no admin within the names its claim gives,
         # its writable set first, as the gate's can_write does; all of them for `*`.
-        (_token(namespaces=("a", "b")), True, ["a", "b"]),
-        (_token(namespaces=("a",), write_namespaces=("b",)), True, ["b"]),
-        (_token(), True, []),
+        (_token(namespaces=("a", "b")), ["a", "b"]),
+        (_token(namespaces=("a",), write_namespaces=("b",)), ["b"]),
+        (_token(), None),
         # A platform admin's own authority reaches past its claim, in any org, except the
         # `write_namespaces` the gate holds it to: those names in its own org, and no
         # namespace of another org.
-        (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), True, []),
-        (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), True, ["b"]),
-        (_token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), False, []),
-        # A third-party client's sign-in session carries no platform authority to the gate:
-        # its claim's names in its own org, none in another.
+        (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), None),
+        (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), ["b"]),
+        (_token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), []),
+        # A third-party client's sign-in session does not wield platform_admin, which
+        # counts as writer there: no org authority, in its own org or another. Loom's own
+        # sign-in session wields it.
         (
             _token(
                 namespaces=("a",),
@@ -435,8 +427,7 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=False,
             ),
-            True,
-            ["a"],
+            [],
         ),
         (
             _token(
@@ -446,7 +437,6 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=False,
             ),
-            False,
             [],
         ),
         (
@@ -457,34 +447,36 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=True,
             ),
-            True,
-            [],
+            None,
         ),
         # A claim of no namespace admits nothing; a namespace admin everywhere by claim is
         # not an org admin; a scoped token carries no org authority, whatever its roles.
-        (_token(namespaces=()), False, []),
-        (_token(roles=(Role.ADMIN,)), False, []),
-        (_token(ns_roles=(("team", "admin"),)), False, []),
+        (_token(namespaces=()), []),
+        (_token(roles=(Role.ADMIN,)), []),
+        (_token(ns_roles=(("team", "admin"),)), []),
     ],
 )
 async def test_the_statement_reads_what_the_claim_leaves_the_gate_to_admit(
-    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, without_admin: bool, claim: list[str]
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, claim: list[str] | None
 ) -> None:
+    """`claim` is the namespaces with no admin the statement reads: None for every one,
+    [] for none."""
     store, _ = _wire(monkeypatch, auth, [_TEAM], admitted=set())
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [(c["without_admin"], c["claim"]) for c in store.calls] == [(without_admin, claim)]
+    assert [c["claim"] for c in store.calls] == [claim]
     assert [(r.namespace, r.has_admin) for r in out.rows] == [("team", True)]
 
 
 @pytest.mark.asyncio
 async def test_the_statement_on_clickhouse_local() -> None:
     """The one pass on real SQL. `boss` administers `own`, so its requests (a join and an
-    elevation) carry `has_admin`. With `without_admin` it adds the requests on namespaces
-    with no live admin (`orphan`'s admin grant is revoked), within the claim, never on a
-    directory row that is restricted, inactive or missing, never boss's own request, and
-    never on a namespace someone else administers; a namespace boss administers is read
-    with no directory row (`bare`). A full window's cursor starts the next after its last
-    row, requests in the same second ordered by namespace, then subject."""
+    elevation) carry `has_admin`. A claim of None adds the requests on namespaces with no
+    live admin (`orphan`'s admin grant is revoked), a claim of names those within it and
+    a claim of [] none, never on a directory row that is restricted, inactive or missing,
+    never boss's own request, and never on a namespace someone else administers; a
+    namespace boss administers is read with no directory row (`bare`). A full window's
+    cursor starts the next after its last row, requests in the same second ordered by
+    namespace, then subject."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -532,24 +524,22 @@ async def test_the_statement_on_clickhouse_local() -> None:
         ),
     )
 
-    async def read(without_admin: bool, claim: list[str]) -> list[tuple[str, str, bool]]:
-        rows, cursor = await grants_repo.pending_to_decide(
-            ORG, ["boss"], without_admin=without_admin, claim=claim, ch=ch
-        )
+    async def read(claim: list[str] | None) -> list[tuple[str, str, bool]]:
+        rows, cursor = await grants_repo.pending_to_decide(ORG, ["boss"], claim=claim, ch=ch)
         assert cursor is None
         return [(r.namespace, r.subject, r.has_admin) for r in rows]
 
     own = [("own", "hal", True), ("own", "req", True), ("bare", "jo", True)]
     noon = [("other", "kim", False), ("orphan", "ivy", False), ("orphan", "bob", False)]
-    assert await read(False, []) == own
-    assert await read(True, []) == [*noon, ("other", "fay", False), *own]
-    assert await read(True, ["orphan"]) == [*noon[1:], *own]
+    assert await read([]) == own
+    assert await read(None) == [*noon, ("other", "fay", False), *own]
+    assert await read(["orphan"]) == [*noon[1:], *own]
 
     paged: list[tuple[str, str]] = []
     after: grants_repo.PendingCursor | None = None
     for _ in range(10):
         rows, after = await grants_repo.pending_to_decide(
-            ORG, ["boss"], without_admin=True, claim=[], after=after, limit=1, ch=ch
+            ORG, ["boss"], claim=None, after=after, limit=1, ch=ch
         )
         paged += [(r.namespace, r.subject) for r in rows]
         if after is None:

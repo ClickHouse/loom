@@ -118,10 +118,9 @@ On an `open` namespace a `viewer` join is active at once and a `writer` or `admi
 pending until an admin approves it; on `approval` every join is pending; `closed` refuses
 joins. A restricted namespace (by its directory row or, for a repository, its config)
 admits nobody at once: unless its rule is `closed`, a join for more than a caller holds
-there is pending, as on `approval`,
-and to a caller with no grant or request there `namespace.join` answers as for an absent
-name, except on a repository whose rule resolves to `approval`, where their join is
-pending too.
+there is pending, as on `approval`, and to a caller with no grant or request there
+`namespace.join` answers as for an absent name, except on a repository whose rule resolves
+to `approval`, where their join is pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
@@ -134,8 +133,9 @@ tenancy and the restricted serving kill switch. This does not extend to writes o
 restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
-`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
-caller cannot read, and each admitted request is audited. The step-by-step setup is in
+`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace
+exists. Fan-outs, context packs and rollups skip restricted namespaces the caller cannot
+read, and each admitted request is audited. The step-by-step setup is in
 [Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## Roles
