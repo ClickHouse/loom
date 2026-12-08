@@ -6,6 +6,7 @@ import {
   navigationHref,
   pathnameView,
   pathToView,
+  reachOnly,
   setViewParam,
   useIdentity,
   useStore,
@@ -569,5 +570,37 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().bootIdentity({ org: "dev", namespace: "joined", agent: "loom-ui" });
     useStore.getState().bootView("memories");
     expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "k", inspectedAgent: "bot" });
+  });
+});
+
+describe("reachOnly: a pick only platform reach opens stays in the browser", () => {
+  const row = (namespace: string, status = "active") =>
+    ({ namespace, role: "writer", status, kind: "memory", visibility: "private", description: "" }) as never;
+  const reached = {
+    namespace: "group-b",
+    role: "jwt",
+    kind: "memory",
+    visibility: "private",
+    description: "",
+  } as never;
+  const as = (roles: string[], namespaces = ["own"]) =>
+    ({ authenticated: true, subject: "ada", org: "dev", namespaces, roles }) as never;
+
+  it("is true for a platform admin's namespace no claim or active grant names, and false otherwise", () => {
+    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]), reachedNamespaces: [reached] });
+    useStore.setState({ myNamespaces: [row("joined"), row("waiting", "pending"), reached] });
+    expect(["own", "joined", "waiting", "group-b", "unlisted"].map(reachOnly)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    // When the membership read failed, only a claim keeps the server default.
+    useStore.setState({ myNamespaces: null });
+    expect(["own", "joined"].map(reachOnly)).toEqual([false, true]);
+    // Without the role every pick is saved server-side, as before.
+    useStore.setState({ whoami: as(["ADMIN"]), myNamespaces: [row("joined")], reachedNamespaces: [] });
+    expect(["own", "unlisted"].map(reachOnly)).toEqual([false, false]);
   });
 });

@@ -1228,9 +1228,10 @@ routes serve the dashboard; they are not an integration surface.
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
-  saved. A namespace only the platform admin role opens is saved in the browser alone:
-  the server-side default stays, so the person's agent calls that name no namespace keep
-  their own.
+  saved. A platform admin's pick of a namespace no claim or active grant names is saved
+  in the browser alone: the server-side default, which steers the person's agent calls
+  that name no namespace, keeps the last pick saved there. A namespace joined in the same
+  tab counts as such until the page reloads.
 - A token whose namespaces claim is `*` reads namespaces the picker does not list; without
   the platform admin role, a link to one of those opens the page that says the account has
   no access. A platform admin's link reads `namespace.get` first (above).

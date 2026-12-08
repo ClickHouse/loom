@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
 import { hasToken, isAuthDisabled, isProxyMode } from "../api";
 import { sameIdentity } from "./boot";
-import { NAMESPACE_NAME, isCollectionName, withReached } from "./namespace";
+import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -489,7 +489,7 @@ export interface AppState {
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
   addReachedNamespace: (row: MyNamespaceEntry) => void;
-  setReachRefused: (namespace: string | null) => void;
+  setReachRefused: (namespace: string) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
   /** Boot's identity, provisional or settled: not a switch, so the URL's object stays, and
@@ -773,10 +773,15 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 }));
 
-/** A namespace only platform reach opened (`reachedNamespaces`): a pick of it is saved in
- *  this browser only (`setSavedNamespace`'s `browserOnly`). */
-export const isReachedNamespace = (ns: string): boolean =>
-  useStore.getState().reachedNamespaces.some((r) => r.namespace === ns);
+/** A platform admin's namespace that no claim or active grant names, which only platform reach
+ *  opens: a pick of it is saved in this browser only (`setSavedNamespace`'s `browserOnly`). The
+ *  tab's membership rows decide, so one joined since they were read counts until the next read. */
+export function reachOnly(ns: string): boolean {
+  const { whoami, myNamespaces, reachedNamespaces } = useStore.getState();
+  if (!hasPlatformAdminClaim(whoami)) return false;
+  const grants = myNamespaces && myNamespaces.filter((m) => !reachedNamespaces.includes(m));
+  return !canReadNamespace(ns, whoami?.namespaces ?? [], grants);
+}
 
 /**
  * The caller's identity, for components App renders only once identity is set

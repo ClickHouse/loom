@@ -104,6 +104,24 @@ describe("opening a tracker source", () => {
     ]);
   });
 
+  it("Back saves a platform admin's pick that only the role opens in the browser only", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: ["PLATFORM_ADMIN"] },
+      myNamespaces: [],
+    });
+    localStorage.setItem("loom_namespace_v1", "code-loom");
+    const first = renderHook(() => useRecordActions("dev", async () => {}));
+    act(() => first.result.current.open(ns));
+    first.unmount();
+    await act(async () => {
+      history.back();
+      await new Promise((r) => window.addEventListener("popstate", r, { once: true }));
+    });
+    renderHook(() => useRecordActions("dev", async () => {}));
+    expect(vi.mocked(setSavedNamespace).mock.calls).toEqual([["tracker-clickhouse"], ["code-loom", true]]);
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
   it("with no saved pick, Back saves the namespace Open left, or forgets the pick when a link opened it", async () => {
     const backFromBoard = async () => {
       const first = renderHook(() => useRecordActions("dev", async () => {}));

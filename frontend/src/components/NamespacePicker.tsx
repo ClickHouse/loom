@@ -5,7 +5,7 @@ import { Popover } from "@clickhouse/click-ui/Popover";
 import { markNamespaceSeen, setSavedNamespace, isAuthDisabled } from "../api";
 import type { PickerDialogOpen } from "./NamespacePickerList";
 import { invalidateShared } from "../lib/sharedReads";
-import { isReachedNamespace, useStore } from "../lib/state";
+import { reachOnly, useStore } from "../lib/state";
 import { WILDCARD_NAMESPACE } from "../lib/namespace";
 import { Loading } from "./ui";
 import { PopoverTrigger } from "./ui/Menu";
@@ -106,7 +106,7 @@ function NamespacePickerMenu() {
         .catch(() => {});
     }
     setIdentity({ ...identity, namespace: ns });
-    setSavedNamespace(ns, isReachedNamespace(ns));
+    setSavedNamespace(ns, reachOnly(ns));
     setOpen(false);
   };
 

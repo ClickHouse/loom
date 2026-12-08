@@ -65,6 +65,7 @@ beforeEach(() => {
     inspect,
     inspectProfile,
     whoami: null,
+    myNamespaces: null,
     reachedNamespaces: [],
   });
 });
@@ -186,11 +187,14 @@ describe("HeaderSearch", () => {
         return new Response("{}", { headers: { "Content-Type": "application/json" } });
       }),
     );
-    vi.mocked(sharedMine).mockResolvedValueOnce([
+    const listed = [
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
-    ] as never);
+    ] as never[];
+    vi.mocked(sharedMine).mockResolvedValueOnce(listed);
+    // Boot stores the same list_mine rows the palette reads.
     useStore.setState({
       whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      myNamespaces: listed,
       reachedNamespaces: [
         {
           namespace: "coffee-ops",

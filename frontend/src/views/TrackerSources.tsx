@@ -18,7 +18,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@clickhouse/click-ui/Icon";
-import { isReachedNamespace, useStore } from "../lib/state";
+import { reachOnly, useStore } from "../lib/state";
 import { patchEntry } from "../lib/place";
 import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
@@ -149,7 +149,7 @@ export function useRecordActions(org: string, refresh: () => Promise<void>): Rec
     if (!now || now.namespace === left) return;
     setIdentity({ ...now, namespace: left });
     if (typeof state?.loomSavedLeft === "string")
-      setSavedNamespace(state.loomSavedLeft, isReachedNamespace(state.loomSavedLeft));
+      setSavedNamespace(state.loomSavedLeft, reachOnly(state.loomSavedLeft));
     else {
       // A link opened the namespace Back returns to: it is the link's again, so the next
       // round from here saves it no more than this one did.

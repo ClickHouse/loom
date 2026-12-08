@@ -24,7 +24,7 @@ import {
 import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
-import { isReachedNamespace, useStore } from "../lib/state";
+import { reachOnly, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { displayAgent, sentenceCase } from "../lib/format";
 import { Loading, TagList } from "./ui";
@@ -392,7 +392,7 @@ export function HeaderSearch({
     const next = { ...identity, namespace: ns };
     switchingTo.current = next;
     setIdentity(next);
-    setSavedNamespace(ns, isReachedNamespace(ns));
+    setSavedNamespace(ns, reachOnly(ns));
     setOpen(false);
     setQ("");
   };

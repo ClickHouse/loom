@@ -668,6 +668,28 @@ describe("a link's namespace", () => {
     expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
   });
 
+  it("saves a platform admin's picker pick of a namespace only the role opens in the browser only", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], {
+      "group-b-shared": { found: true, active: true, kind: "memory", visibility: "private" },
+    });
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
+    const pick = async (from: string, to: string) => {
+      fireEvent.click(screen.getByRole("button", { name: `Namespace: ${from}` }));
+      await until(() => document.querySelector(`[data-nav="ns:${to}"]`) !== null);
+      fireEvent.click(document.querySelector(`[data-nav="ns:${to}"]`) as Element);
+      await until(() => useStore.getState().identity?.namespace === to);
+    };
+    // A namespace the account's own grant names is the server default too.
+    await pick("group-b-shared", NS);
+    await until(savedDefault);
+    calls = [];
+    await pick(NS, "group-b-shared");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("group-b-shared");
+    expect(savedDefault()).toBe(false);
+  });
+
   it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
     localStorage.setItem("loom_namespace_v1", "group-c-shared");
     serve(
