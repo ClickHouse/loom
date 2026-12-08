@@ -458,20 +458,19 @@ async def _symbols_section(
     open PR's diff is its head's, which the index rows are not at, so nothing folds.
     `kinds` is `_path_kinds`. A read the section rests on that raised (the function rows,
     the caller counts, the commits the rows are at) is a cause and in `failed`, read off
-    the `failed` it is handed; the fold's own read and the fan-in stats read, which decides
-    the hubs, only keep the brief unstored."""
+    the `failed` it is handed; the fold's own read only keeps the brief unstored."""
     rows = [_symbol_row(t) for t in touched[:MAX_SYMBOL_ROWS]]
     ids: dict[tuple[str, str], list[str]] = {}
-    shown_failed: list[str] = []  # no verdict rests on these reads
     if rows and repo is not None:
         try:
-            ids = await _decorate_callers(rows, inp, repo, fn_rows, shown_failed)
+            ids = await _decorate_callers(rows, inp, repo, fn_rows)
         except Exception as e:  # noqa: BLE001 — the rows stay uncounted; the section names it
             degradations.partial("code_index", "caller_counts_unread", e)
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
             failed.append(failure_cause("caller_counts", e))
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
+    shown_failed: list[str] = []  # the fold's read: no verdict rests on it
     kept, collapsed = (
         (rows, {})
         if inp.open
@@ -746,7 +745,6 @@ async def _decorate_callers(
     inp: BriefInputs,
     repo: Any,
     fn_rows: list[dict[str, Any]],
-    unstored: list[str],
 ) -> dict[tuple[str, str], list[str]]:
     """The tier ids per (path, qualified_name) of the definitions the index holds in the
     touched paths (the compiler tier's first; its row carries the parser's id too when the
@@ -754,8 +752,7 @@ async def _decorate_callers(
     the touched rows' hop-1 call sites in both tiers and the weekly fan-in stats when they
     are on, for every id of the key so a name's count reaches the row through any of its
     overloads. Returns that id map, for every definition read: a touched row's counts were
-    read for its key's ids. A failed stats read is named in `unstored`: without it no row is
-    a hub, so the history is read in hop-1 order."""
+    read for its key's ids."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], list[str]] = {}
@@ -773,10 +770,10 @@ async def _decorate_callers(
     if wanted:
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
-        except Exception as e:  # noqa: BLE001 — the rows stay without fan-in and no hub
+        # without the stats no row is a hub; the note keeps the brief unstored
+        except Exception as e:  # noqa: BLE001 — the rows stay without fan-in
             degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
-            unstored.append(failure_cause("symbol_stats", e))
     for r in rows:
         sid = (ids.get((r["path"], r["qualified_name"])) or [""])[0]
         c = counts.get(sid) or {}
@@ -1187,10 +1184,10 @@ def _rank_history(
     history: dict[str, Any], blame: dict[str, Any], hubs: set[tuple[str, str]]
 ) -> None:
     """Order the history section by what the PR changed. A regression PR that last touched
-    lines this PR deletes or replaces in the row's file carries `lines_blamed` (the lines the blame
-    section blames on it in that file, summed over its ranges) and comes first in its row,
-    and a row with one comes first in the section. A hub (`_hubs`) is marked `hub`; one
-    whose record traces no issue and shares no blamed line comes last, as its fixes are
+    lines this PR deletes or replaces in the row's file carries `lines_blamed` (the lines
+    the blame section blames on it in that file, summed over its ranges) and comes first in
+    its row, and a row with one comes first in the section. A hub (`_hubs`) is marked `hub`;
+    one whose record traces no issue and shares no blamed line comes last, as its fixes are
     mostly its callers'."""
     blamed: dict[tuple[str, int], int] = {}
     for b in blame.get("rows") or []:

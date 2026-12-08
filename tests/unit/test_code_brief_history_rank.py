@@ -1,6 +1,6 @@
-"""The review brief's history section is ordered by what the PR changed: a regression PR
-that last touched the lines it deletes or replaces first, and a hub's record, whose fixes are mostly its
-callers', last (`review_brief_build._rank_history`)."""
+"""The review brief's history section is ordered by what the PR changed. First: a
+regression PR that last touched the lines the PR deletes or replaces. Last: a hub's record,
+whose fixes are mostly its callers' (`review_brief_build._rank_history`)."""
 
 from __future__ import annotations
 
