@@ -1675,7 +1675,6 @@ async def _memory_get_by_id_at(
     import uuid
 
     from server.memory.app.id_namespace import namespace_for_id
-    from server.memory.store import past_time as past_time_store
 
     def missing() -> MemoryGetByIdOutput:
         blank = past_time.unresolved(instants)
@@ -1687,11 +1686,12 @@ async def _memory_get_by_id_at(
     except ValueError:
         return missing()
     namespace = await namespace_for_id(input.org, memory_id, strong=False)
+    live = namespace is not None
     if namespace is None:
         namespace = await _history_namespace_of_id(input.org, memory_id)
     if namespace is None:
         return missing()
-    key = await past_time_store.key_of_id(input.org, namespace, memory_id, scope=request_scope())
+    key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
         return missing()
     read = await past_time.read_keys(
@@ -1702,6 +1702,7 @@ async def _memory_get_by_id_at(
         instants,
         stated_dates_only=input.stated_dates_only,
         widen=False,
+        admitted=True,
     )
     answer = read.answers[key[3]]
     row = answer.row

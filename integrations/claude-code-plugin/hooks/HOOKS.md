@@ -281,12 +281,16 @@ record: the run and its usage counters.
 
 ## What a prompt gets
 
-Two lookups can answer a prompt before the model reads it. Each sends the
-first 2,000 characters of the prompt, secrets redacted, to the server and
-adds what comes back to the request; the code pointers' search also sends a
-prompt of more lines or characters with its lines, to 20,000 characters. Three install options decide which run;
-a variable of the same meaning outranks its option, and a wiring with no
-install option (Codex, a hand-wired client) sets the variable.
+Two lookups can answer a prompt before the model reads it. Memory recall
+sends the first 2,000 characters of the prompt and the code pointers'
+search the first 2,000 characters of its search text (the request on one
+line, without the heading lines of a filled-in form and the sentences that
+only instruct the agent), secrets redacted, to the server, and each adds
+what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters.
+Three install options decide which run; a variable of the same meaning
+outranks its option, and a wiring with no install option (Codex, a
+hand-wired client) sets the variable.
 
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -858,16 +862,19 @@ in.
   is no prompt: it starts no search and no recall.
   A request of more lines or characters goes beside the query with its
   lines, headings included, redacted the same way and cut at 20,000
-  characters (`report`): the index reads the definitions a request names from that text, the innermost
-  frames of a pasted Python traceback, which are printed last and one to a
-  line, and the names spelled as code. A server that does not know the field
-  reads the query alone and names the field in `ignored_args`. Under either
-  gate each unit of the answer is held to the
-  place test on its own, and only the units that pass, the answer's places to
-  edit, are sent, one pointer per place, because the model re-reads the
-  pointers on every later request: a unit that is not a place is not carried
-  by one that is, and an answer with no place sends nothing (`places` in
-  lib/prompt-pack.mjs). In
+  characters (`report`): the index reads the definitions a request names
+  from that text, the innermost frames of a pasted Python traceback, which
+  are printed last and one to a line, and the names spelled as code, except
+  a class, struct or Java record, or a member function named after one, that
+  a long request with a pasted block writes without an owner
+  ([what a prompt gets](../../../docs/features/integrations/claude-code.md#what-a-prompt-gets)).
+  A server that does not know the field reads the query alone and names the
+  field in `ignored_args`. Under either gate each unit of the answer is held
+  to the place test on its own, and only the units that pass, the answer's
+  places to edit, are sent, one pointer per place, because the model
+  re-reads the pointers on every later request: a unit that is not a place
+  is not carried by one that is, and an answer with no place sends nothing
+  (`places` in lib/prompt-pack.mjs). In
   Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
   is a place when it is a definition (a function or method, a class, a named
   symbol); the file's leading comments and imports and its module-level code

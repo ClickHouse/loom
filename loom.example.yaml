@@ -77,8 +77,9 @@ settings:
   # [restart]
   # ch_pool_maxsize: 64
 
-  # Keeper holders a fenced writer acquires or releases at once (1–256), capped by a
-  # bounded HTTP connection pool. [restart]
+  # Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP
+  # connection pool; when none is held, they are taken in one insert and released in one
+  # delete. [restart]
   # ch_write_fence_concurrency: 16
 
   # Memory rows per ClickHouse namespace-restore insert (1–1000). Smaller batches leave
@@ -900,14 +901,14 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
-  # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`:
-  # one ASCII address (quote a display name with `,` or `;`), else refused at load.
-  # Empty sends none. [restart]
+  # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
+  # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+  # [restart]
   # mail_from: ""
 
-  # Seconds one email's whole send may take, at most 30; past it the email is reported
-  # not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s
-  # request. [restart]
+  # Seconds one email's whole send may take, from when it is queued, at most 30; past it
+  # the email is reported not sent (an invitation's link is shown to pass on, a join
+  # request waits in the dashboard), inside the dashboard's 60 s request. [restart]
   # smtp_timeout_seconds: 10.0
 
   # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
@@ -2065,8 +2066,10 @@ settings:
   # Long-question trim: past this many lexemes the question is treated as an issue body
   # (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words
   # embed, a test or documentation word asks for tests or docs only among the first 16
-  # lexemes, and the functions_first kind prior ranks functions first). Under the cap
-  # nothing changes. 0 = off. [restart]
+  # lexemes, the functions_first kind prior ranks functions first, and a name that a
+  # report with a pasted block writes without an owner places no class, struct or Java
+  # record and no member function named after one). Under the cap nothing changes. 0 =
+  # off. [restart]
   # code_search_query_max_tokens: 48
 
   # Search an issue body (a question past code_search_query_max_tokens) by its prose,
