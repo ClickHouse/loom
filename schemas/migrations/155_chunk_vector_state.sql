@@ -11,8 +11,9 @@
 -- `written_at` is the row's version: the newest row of a slot wins (ReplacingMergeTree,
 -- read FINAL). A reset takes the later of the clock of the ClickHouse replica that runs
 -- its insert and one millisecond after the slot's newest row, so the resets of a
--- namespace order as they were written. Rows of two slots written on two replicas
--- order by those replicas' clocks.
+-- namespace order as they were written where that statement's sequentially consistent
+-- read sees every acknowledged insert (ClickHouse Cloud and a single server). Rows of
+-- two slots written on two replicas order by those replicas' clocks.
 --
 -- The rows hold namespace names, a method word, counters and a cursor that is a copy
 -- of a loom.chunks key: no chunk text and no vector. A namespace erasure deletes them.
