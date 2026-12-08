@@ -489,7 +489,7 @@ describe("boot order", () => {
     expect(grantsRead(read, "lab")).toBe(false);
   });
 
-  it("keeps a waiting list it cannot read, and decides nothing", async () => {
+  it("keeps a waiting list it cannot read", async () => {
     window.history.replaceState(null, "", "/");
     localStorage.setItem(pendingKey("alice", ORG), "{");
     bootWith([member("lab", "writer")], {}, []);

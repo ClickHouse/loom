@@ -450,7 +450,7 @@ export default function App() {
         // one whoami gives; under another (a session whoami names no subject for) it is read now.
         const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
         const joinsEarly = early?.org === effectiveOrg;
-        const listedBefore = earlyKey === PENDING_KEY ? earlyWaiting : readWaiting(PENDING_KEY);
+        const waitingBefore = earlyKey === PENDING_KEY ? earlyWaiting : readWaiting(PENDING_KEY);
         // A deep link whose namespace the token's own claims already settle paints its
         // shell and starts its reads now, before the membership list answers; the answer
         // below replaces the namespace only when it differs (a joined namespace the
@@ -537,10 +537,10 @@ export default function App() {
         // the request waited before it was rejected or withdrawn: the line says only where the
         // person stands. Without that list, or with the waiting list unreadable, nothing is
         // decided, and the list is kept.
-        const listed = membershipRead ? readWaiting(PENDING_KEY) : null;
-        if (listed) {
+        const waitingNow = membershipRead ? readWaiting(PENDING_KEY) : null;
+        if (waitingNow) {
           try {
-            const { waiting, ended } = settleWaiting(listedBefore, listed, mine);
+            const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
             // Written before the granters are read: a join, withdraw or leave made meanwhile
             // edits this list, and a later write would undo it.
             localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
