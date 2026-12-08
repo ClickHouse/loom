@@ -39,6 +39,14 @@ def test_a_regression_pr_that_last_touched_the_changed_lines_ranks_first():
     assert last["hub"] is True and "hub" not in first
 
 
+def test_a_row_with_a_blamed_pr_moves_ahead_of_a_row_the_counts_put_first():
+    counted = _row("DB::f", "src/f.cpp", [31, 32], caused=1)
+    blamed = _row("DB::g", "src/g.cpp", [41])
+    history = {"rows": [counted, blamed]}
+    review_brief_build._rank_history(history, _blame("src/g.cpp", {41: 2}), set())
+    assert [r["qualified_name"] for r in history["rows"]] == ["DB::g", "DB::f"]
+
+
 def test_a_hub_that_traces_an_issue_keeps_its_place():
     hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11], caused=1)
     other = _row("DB::f", "src/f.cpp", [31])
