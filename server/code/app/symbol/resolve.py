@@ -110,13 +110,7 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    return definitions_at_line(await definitions_at_head(repo, org, ns, [path]), line)
-
-
-def definitions_at_line(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
-    """The definitions a `path:line` names: the innermost one containing the line, then
-    the one around it."""
-    return definitions_at_lines(rows, [line])[line]
+    return _containing(await definitions_at_head(repo, org, ns, [path]), line)[:2]
 
 
 def _span(row: dict[str, Any]) -> tuple[int, int]:
@@ -127,9 +121,9 @@ def _span(row: dict[str, Any]) -> tuple[int, int]:
 def definitions_at_lines(
     rows: list[dict[str, Any]], lines: list[int]
 ) -> dict[int, list[dict[str, Any]]]:
-    """`definitions_at_line` for each of `lines` of one file, from one sort of its rows: a
-    sweep up the lines keeps only the rows open at each, so a diff's runs cost the rows
-    plus each run's nesting, not rows times runs."""
+    """`_containing(rows, line)[:2]` for each of `lines` of one file, from one sort of its
+    rows: a sweep up the lines keeps only the rows open at each, so a diff's runs cost the
+    rows plus each run's nesting, not rows times runs."""
     spans = [_span(row) for row in rows]
     by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
     at: dict[int, list[dict[str, Any]]] = {}

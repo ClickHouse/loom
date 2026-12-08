@@ -1057,6 +1057,12 @@ async def _named_edit_targets(
         path: definitions_at_lines(definitions[path], path_lines)
         for path, path_lines in file_lines.items()
     }
+    # A line in no definition is answered with the definitions nearest it.
+    outside: dict[str, dict[int, list[dict[str, Any]]]] = {}
+    for path, path_lines in file_lines.items():
+        missed = [line for line in path_lines if not at[path][line]]
+        if missed:
+            outside[path] = near_line_candidates(definitions[path], missed)
     resolved: dict[str, list[dict[str, Any]]] = {}
     for name in names:
         if name in lines:
@@ -1071,7 +1077,8 @@ async def _named_edit_targets(
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
         if name in lines and not rows:
-            target.file_definitions = definitions[lines[name][0]]
+            path, line = lines[name]
+            target.candidates = outside[path][line]
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1263,19 +1270,13 @@ async def _answer_edit_targets(
     names: list[str],
     lookups: dict[str, EditTarget],
 ) -> dict[str, CodeSymbolOutput]:
-    """Each name's answer: a named `path:line` in no definition from the candidates of its
-    file's read (`definitions_by_file`), any other name by its read."""
-    outside: dict[str, list[tuple[str, int]]] = {}  # each file's runs in no definition
-    for name in names:
-        loc = _parse_location(name)
-        if loc and not lookups[name].rows:
-            outside.setdefault(loc[0], []).append((name, loc[1]))
-    near: dict[str, CodeSymbolOutput] = {}
-    for runs in outside.values():
-        rows = lookups[runs[0][0]].file_definitions  # the same rows for every run of a file
-        candidates = near_line_candidates(rows, [line for _, line in runs])
-        for name, line in runs:
-            near[name] = CodeSymbolOutput(definitions=[], candidates=candidates[line])
+    """Each name's answer: a `path:line` in no definition from the candidates
+    `_named_edit_targets` gave it, any other name by its read."""
+    near = {
+        name: CodeSymbolOutput(definitions=[], candidates=lookups[name].candidates)
+        for name in names
+        if not lookups[name].rows and _parse_location(name)
+    }
     rest = [name for name in names if name not in near]
     return near | await _read_edit_targets(input, rest, lookups)
 
