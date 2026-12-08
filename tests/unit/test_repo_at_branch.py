@@ -68,6 +68,11 @@ def _readable(unreadable: set[str] = frozenset(), unchecked: set[str] = frozense
     return may_read
 
 
+async def _never_hidden(ns: str) -> tuple[bool, bool]:
+    """`kept_from` for a caller kept from no repository."""
+    return False, False
+
+
 def _resolve(name: str, unreadable: set[str] = frozenset()) -> str | None:  # type: ignore[assignment]
     return _resolved(name, unreadable)[0]
 
@@ -77,7 +82,7 @@ def _resolved(name: str, unreadable: set[str] = frozenset()) -> tuple[str | None
 
     async def run() -> tuple[str | None, Any]:
         nr.RESOLVED.set(None)
-        got = await nr.resolve_branch(ORG, name, _readable(unreadable))
+        got = await nr.resolve_branch(ORG, name, _readable(unreadable), _never_hidden)
         return got, nr.RESOLVED.get()
 
     return asyncio.run(run())
@@ -130,9 +135,12 @@ def test_a_configured_namespace_that_holds_an_at_sign_is_the_name_it_spells(
 def test_the_branches_of_another_org_never_resolve() -> None:
     from server.core.errors import UnknownBranchError
 
-    assert asyncio.run(nr.resolve_branch("elsewhere", "kj@master", _readable())) == "code-kj"
+    assert (
+        asyncio.run(nr.resolve_branch("elsewhere", "kj@master", _readable(), _never_hidden))
+        == "code-kj"
+    )
     with pytest.raises(UnknownBranchError) as e:  # that org indexes the repository's trunk only
-        asyncio.run(nr.resolve_branch("elsewhere", "kj@26.7", _readable()))
+        asyncio.run(nr.resolve_branch("elsewhere", "kj@26.7", _readable(), _never_hidden))
     assert e.value.extra["branches"] == ["master"]
 
 
@@ -164,13 +172,19 @@ def test_a_check_that_could_not_run_is_the_servers_failure_never_an_unknown_bran
     unverified, and no list of branches is given from a partial check."""
     for asked in ("kj@26.7", "kj@26.9"):
         with pytest.raises(PermissionError) as e:
-            asyncio.run(nr.resolve_branch(ORG, asked, _readable(unchecked={"code-kj-26-7"})))
+            asyncio.run(
+                nr.resolve_branch(ORG, asked, _readable(unchecked={"code-kj-26-7"}), _never_hidden)
+            )
         assert getattr(e.value, "unverified", False) is True, asked
     with pytest.raises(PermissionError):  # no branch could be checked
         everything = {"code-kj", "code-kj-26-7", "code-kj-26-10"}
-        asyncio.run(nr.resolve_branch(ORG, "kj@26.7", _readable(unchecked=everything)))
+        asyncio.run(
+            nr.resolve_branch(ORG, "kj@26.7", _readable(unchecked=everything), _never_hidden)
+        )
     # The branch asked for was checked and is readable: it resolves.
-    got = asyncio.run(nr.resolve_branch(ORG, "kj@26.10", _readable(unchecked={"code-kj-26-7"})))
+    got = asyncio.run(
+        nr.resolve_branch(ORG, "kj@26.10", _readable(unchecked={"code-kj-26-7"}), _never_hidden)
+    )
     assert got == "code-kj-26-10"
 
 
