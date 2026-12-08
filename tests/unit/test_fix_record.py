@@ -258,6 +258,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # written over several lines
                 "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
+                # in a group whose braces stand on lines of their own
+                "{\n  until grep -q passed /tmp/t.out; do sleep 5; done\n  tail -8 /tmp/t.out\n} 2>&1",
                 # a line a backslash continues, and a comment line
                 "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
                 "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
@@ -1570,6 +1572,10 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         # this one's value is not read as the command: the command does stash the change
         # and is listed, a limit of the reading
         "git --work-tree .. stash; pytest -q tests",
+        # a runner the command does not name, after a stash brought back or one that leaves
+        # the tree as it is
+        "git stash pop; bin/test core",
+        "git stash list; bin/test core",
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
         # a loop that waits on the runner's name names the runner, so it is listed though
@@ -1618,6 +1624,12 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     # A run known by its summary alone has no such part: its cut line is not listed.
     unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
     assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
+    # A comment line that holds the cut stays in the command: the kept end after the mark
+    # may be the run, and one that fails is the session's last run.
+    noted = (
+        "cd repo && ls\n# run the changed tests …[900 chars elided] && pytest tests/test_z.py -q"
+    )
+    assert fix_record.session_activity([_edit(), _run(_PASS), _run(_FAIL, noted)]) is None
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)

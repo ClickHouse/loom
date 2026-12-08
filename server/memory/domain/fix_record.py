@@ -70,9 +70,6 @@ _ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
 _SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
 # Where a line opens a here-document, and the word that ends it.
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
-# A comment line of a command: it runs nothing, names no runner and is not listed. One
-# after a line that a backslash continues is the end of that line, as the shell reads it.
-_COMMENT = re.compile(r"(?<!\\\n)^[ \t]*#.*\n?", re.M)
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
 _ERROR = re.compile(r"\nerror: (.*?)(?=\noutput: |\Z)", re.S)
 _OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
@@ -114,7 +111,7 @@ _SHOWS = re.compile(
     r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
     r"(?:(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
     r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)(?:\s|$)"
-    r"|(?:do|then|else)\s*$)"
+    r"|(?:do|then|else|\{)\s*$)"
 )
 # A `git stash` command with the word after it on its line, where it has one. Options of
 # `git` may stand before `stash`, `-C` and `-c` with their value (`git -C repo stash`),
@@ -161,6 +158,10 @@ _PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
 # summary is read only after the last cut, since one before it may be an earlier
 # command's (`pytest a && pytest b`). Of a long command a client keeps both ends.
 _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
+# A comment line of a command: it runs nothing, names no runner and is not listed. One
+# after a line that a backslash continues is the end of that line, as the shell reads it,
+# and one that holds the cut mark may hold the kept end of the command: both stay.
+_COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?!.*{_CUT.pattern}).*\n?", re.M)
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
