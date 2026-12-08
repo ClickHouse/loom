@@ -371,6 +371,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "pytest -q a.py | tail -1; git stash -q; pytest -q a.py",
                 # one run in a script a shell is handed, the other after it
                 'bash -lc "git stash -q; pytest -q a.py; git stash pop -q"; pytest -q a.py',
+                # a quote in a comment pairs with no later one, so the run after it is read
+                "git stash -q; pytest -q a.py; git stash pop -q  # that's all\npytest -q -k 'a'",
             )
         ),
         # The command goes on after a run that failed and runs the tests again: the end

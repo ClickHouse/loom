@@ -347,7 +347,10 @@ def _stashed(command: str) -> bool | None:
     command on its line (`_TRAILING`) are neither a stash nor a runner. A run with the
     change put away says how the tree was without it."""
     handed = _run_script(command)
-    script = _TRAILING.sub(r"\1", _QUOTED.sub("''", handed))
+    if "stash" not in handed:  # no stash command: the quoted text is not read at all
+        return False
+    # Quoted text and comments go in one pass, so a quote in a comment pairs with none.
+    script = _TRAILING.sub(lambda m: "''" if m[1] else "", handed)
     script = script if _TEST_RUNNER.search(script) else _TRAILING.sub(r"\1", handed)
     moves = [
         (m.start(), m[1] not in _STASH_BACK)

@@ -285,8 +285,9 @@ starts with `for ... in`, `done` or `fi` runs nothing, whatever follows on it. N
 `do`, `then`, `else` or `{` that ends its line. `until grep -q ok t.log; do sleep 5; done`
 and `while kill -0 $PID; do sleep 5; done` run no test.
 
-A comment after `do`, `then` or `else` on its line (`do # poll`) and an option of
-`timeout` (`timeout -k 5 110`) are not read: a loop written with one is read as a run. So
+A comment after `do`, `then` or `else` on its line (`do # poll`), an option of `timeout`
+(`timeout -k 5 110`) and a subshell around the loop (`(until ...; done; tail t.log)`) are
+not read: a loop written with one is read as a run. So
 is one whose `|` or `;` follows a backslash outside quoted text: it ends its part like any
 other (`grep -E passed\|failed`). A substitution inside a part that shows text or waits is
 not read: `for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is no run, as
