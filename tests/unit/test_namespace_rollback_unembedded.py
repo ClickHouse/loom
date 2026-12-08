@@ -4,6 +4,8 @@ reach search. It retires the key's live vectors instead."""
 
 from __future__ import annotations
 
+import dataclasses
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +16,7 @@ import server.memory.store as store
 from server.core.hashing import sha256_value
 from server.memory.app import namespace_rollback as rb
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, sweeps
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -191,16 +193,16 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     assert stub["version"] == mem["version"]
 
 
-# The columns the standard mirror copies from a memory row onto its embedding row
-# (`sweeps._EMBEDDING_MIRROR_COLUMNS`), less the excerpt and creation time a stub sets
-# itself and `verified`, which it computes from the attestation.
-_MIRRORED = (
-    "org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type",
-    "run_id", "entities", "tags", "files", "concepts", "valid_at", "valid_to", "expires_at",
-    "temporal_anchor", "temporal_confidence", "reinforcement_count", "last_reinforced_at",
-    "mentioned_at", "source_resource_id", "status", "confidence", "source_class",
-    "invalid_at", "content_sha256",
-)  # fmt: skip
+# Every column the standard mirror copies from a memory row onto its embedding row,
+# less the value and creation time a stub replaces with its own excerpt and time, and
+# the attestation it reduces to `verified`.
+_MIRRORED = tuple(
+    dict.fromkeys(
+        column
+        for column in re.findall(r"\bm\.(\w+)", sweeps._EMBEDDING_MIRROR_COLUMNS)
+        if column not in {"value", "created_at", "verified_by", "verified_sha256"}
+    )
+)
 
 
 async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]) -> None:
@@ -210,6 +212,11 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
     version = _row(
         "plain",
         10,
+        user_id="u-7",
+        session_id="s-7",
+        memory_type="decision",
+        status="superseded",
+        invalid_at=_NOW - timedelta(days=10),
         run_id="run-7",
         entities=["vault"],
         tags=["audit"],
@@ -229,11 +236,13 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
         content_sha256=sha256_value("a value"),
     )
     calls["historical"][0] = version
-    plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
+    action = dataclasses.replace(_action("plain", "reinstate", 10), user_id="u-7", session_id="s-7")
+    plan = RollbackPlan(reinstate=[action], remove=[])
     await rb.apply_rollback(
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
     [stub] = calls["stubs"]
+    assert len(_MIRRORED) > 20
     assert {c: stub[c] for c in _MIRRORED} == {c: getattr(version, c) for c in _MIRRORED}
 
 
