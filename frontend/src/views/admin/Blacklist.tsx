@@ -22,7 +22,7 @@ import { toast, toastError } from "../../components/Toast";
 import { parseChTime, relativeTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { canCall } from "../../lib/canCall";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, needsLine } from "../../lib/callReason";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -58,7 +58,9 @@ const PATTERN_FIELD_LABELS: Record<PatternType, string> = {
 
 /**
  * Page wrapper for /admin/guardrails: the pattern list below with full page chrome, and
- * the org's extraction rules and model-call switch for an org admin claim.
+ * the org's extraction rules and model-call switch for an org admin claim. With no
+ * namespace picked the patterns, which are a namespace's, give way to a line, and the org's
+ * panels stay.
  */
 export function Blacklist() {
   const org = useStore((s) => s.identity?.org ?? "");
@@ -70,7 +72,11 @@ export function Blacklist() {
         <ScopeBadge kind="namespace" value={namespace} />
       </PageHeader>
       {/* Keyed by namespace: a switch starts with no rows and no sweep from the old one. */}
-      <PrivacyFilters key={`${org}/${namespace}`} />
+      {namespace ? (
+        <PrivacyFilters key={`${org}/${namespace}`} />
+      ) : (
+        <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>
+      )}
       {orgAdmin && <OrgGuardrails />}
     </PageContainer>
   );

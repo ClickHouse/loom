@@ -9,9 +9,6 @@ import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespa
 
 export const ROLE_LOADING = "Your role on this namespace is still loading.";
 
-/** A tab that reads the picked namespace, with none picked: its ops require one. */
-export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
-
 /** Before whoami is read, for an op that turns on the token's claim, not a namespace role. */
 export const ACCESS_LOADING = "Your access is still loading.";
 

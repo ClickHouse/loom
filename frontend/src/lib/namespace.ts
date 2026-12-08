@@ -154,7 +154,6 @@ const PICKED_NAMESPACE_VIEWS: ReadonlySet<View> = new Set<View>([
   "skills",
   "graph",
   "admin:review_queue",
-  "admin:guardrails",
   "admin:policies",
   "admin:suites",
 ]);

@@ -25,7 +25,7 @@ import { IconButton } from "../components/IconButton";
 import { Unavailable } from "../components/ui";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
-import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { MenuTrigger } from "../components/ui/Menu";
 import { forgetAssistantConversations } from "../lib/assistantStorage";
 import { openNewDialog, useNewDialogs } from "../lib/newDialogs";
@@ -47,7 +47,7 @@ import { AssistantLauncher } from "./AssistantLauncher";
  * (layout/AssistantLauncher.tsx). "New" shows its word from lg and below it its icon with a
  * tooltip; below md it is in the More sheet instead (layout/MobileMore.tsx), whose dialogs
  * the header still mounts. It is disabled with a tooltip when the caller's role on the
- * namespace is viewer.
+ * namespace is viewer, or when no namespace is picked.
  */
 export function Header() {
   const whoami = useStore((s) => s.whoami);
@@ -67,7 +67,12 @@ export function Header() {
   }, [libraryElsewhere]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
-  const readOnly = !canWrite(role);
+  // New adds to the picked namespace: with none picked there is nowhere to add.
+  const newReason = !identity?.namespace
+    ? NO_NAMESPACE_PICKED
+    : canWrite(role)
+      ? null
+      : needsRole("writer", identity.namespace);
 
   const onLogout = () => {
     const out = signOut();
@@ -123,8 +128,8 @@ export function Header() {
 
         {identity &&
           newShown &&
-          (readOnly ? (
-            <DisabledNew reason={needsRole("writer", identity.namespace)} />
+          (newReason ? (
+            <DisabledNew reason={newReason} />
           ) : (
             <Menu
               label="New"

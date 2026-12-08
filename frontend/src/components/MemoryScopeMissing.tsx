@@ -1,7 +1,7 @@
 import { Link } from "@clickhouse/click-ui/Link";
 import { useStore } from "../lib/state";
 import type { View } from "../lib/state";
-import { kindOf } from "../lib/namespace";
+import { kindOf, needsNamespace } from "../lib/namespace";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "./ScopeBadge";
 import { EmptyState } from "./EmptyState";
@@ -43,6 +43,8 @@ export function MemoryScopeMissing({ view }: { view: View }) {
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const title = VIEW_TITLE[view] ?? "Memories";
   const kind = kindOf(namespace, mine);
+  // A view that reads a namespace of any kind, not only a memory one.
+  const anyKind = needsNamespace(view);
 
   /** Open the Graph view in Patterns mode on this tracker namespace, as a new history
    *  entry: Back returns here. */
@@ -53,8 +55,8 @@ export function MemoryScopeMissing({ view }: { view: View }) {
     body = (
       <EmptyState
         icon="cards"
-        title="No memory namespace to read"
-        description={`${title} reads a memory namespace, and your token reaches none yet. Join a public namespace, or ask for a grant; anything you can already reach is in the namespace picker.`}
+        title={anyKind ? "No namespace to read" : "No memory namespace to read"}
+        description={`${title} ${anyKind ? "reads the namespace picked in the header, and none is picked" : "reads a memory namespace, and your token reaches none yet"}. Join a public namespace, or ask for a grant; anything you can already reach is in the namespace picker.`}
         action={{ label: "Find public namespaces to join", onClick: () => setView("browse") }}
       />
     );
@@ -85,7 +87,7 @@ export function MemoryScopeMissing({ view }: { view: View }) {
       </PageHeader>
       {body}
       <p className="text-center text-sm text-text-muted">
-        Reading memories? Pick a memory namespace from the{" "}
+        {anyKind ? "Pick a namespace" : "Reading memories? Pick a memory namespace"} from the{" "}
         <Link component="button" type="button" onClick={() => openNamespacePicker(true)}>
           namespace picker
         </Link>{" "}

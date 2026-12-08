@@ -236,11 +236,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   org and, on the ops listed under Identity above, its namespace), and a
   namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
-  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`, and an
-  op where it is optional runs without one. No op runs on the literal namespace,
-  which the gate never checks. A padded `org` or `namespace` is stripped. Over
-  MCP, a connection's `X-Loom-Code-Scope` names the repository for any `code.*`
-  call that names none, the `code.repo.*` writes included.
+  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; where it
+  is optional, a blank one counts as omitted and takes the authorized target. No op
+  runs on the literal namespace, which the gate never checks. A padded `org` or
+  `namespace` is stripped. Over MCP, a connection's `X-Loom-Code-Scope` names the
+  repository for any `code.*` call that names none, the `code.repo.*` writes included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal.
 - A rate limiter or traffic classifier that fails lets the request through and

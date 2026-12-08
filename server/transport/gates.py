@@ -175,7 +175,8 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
     names it), then see the tenant the gate authorizes, never the literal "-"
     every token reaches or a padded name an erasure of the org would miss. The
     gate checks no namespace for a blank one, so a required namespace fails
-    validation naming it and an optional one runs without one. A copy:
+    validation naming it; where it is optional, a blank one counts as omitted
+    and takes the authorized target (`with_target`). A copy:
     validation, and its own refusal row, read it; every later refusal's ledger
     row reads the arguments as admitted (over HTTP, after the single-user fill
     and the `@me` mapping). A missing, null or non-string value is left for
