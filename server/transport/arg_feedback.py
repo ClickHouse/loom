@@ -24,6 +24,7 @@ from server.core.errors import ValidationError as LoomValidationError
 from server.transport.arg_check import (
     IDENTITY_KEYS,
     TRANSPORT_KEYS,
+    asks_namespace,
     did_you_mean,
     known_fields,
     unknown_args,
@@ -39,20 +40,27 @@ def _hidden(info: Any) -> bool:
     return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
-def _args(model: type[BaseModel], *, required: bool) -> list[str]:
+def filled_identity_keys(op: Any) -> frozenset[str]:
+    """The identity keys MCP fills for `op`, so never names: all but the `namespace` it
+    asks for (`asks_namespace`, the rule its listed schema keeps too)."""
+    return IDENTITY_KEYS - {"namespace"} if asks_namespace(op.name) else IDENTITY_KEYS
+
+
+def _args(op: Any, *, required: bool) -> list[str]:
+    filled = filled_identity_keys(op)
     return [
         n
-        for n, f in model.model_fields.items()
-        if f.is_required() == required and n not in IDENTITY_KEYS and not _hidden(f)
+        for n, f in op.input_model.model_fields.items()
+        if f.is_required() == required and n not in filled and not _hidden(f)
     ]
 
 
-def required_args(model: type[BaseModel]) -> list[str]:
-    return _args(model, required=True)
+def required_args(op: Any) -> list[str]:
+    return _args(op, required=True)
 
 
-def optional_args(model: type[BaseModel]) -> list[str]:
-    return _args(model, required=False)
+def optional_args(op: Any) -> list[str]:
+    return _args(op, required=False)
 
 
 def _model_from_annotation(ann: Any) -> type[BaseModel] | None:
@@ -182,14 +190,15 @@ def _rename_nested(
 
 
 def example(
-    model: type[BaseModel],
+    op: Any,
     arguments: dict[str, Any],
     near: dict[str, str | None],
     *,
     fill_missing: bool = True,
 ) -> dict[str, Any] | None:
     """Keep supplied values while correcting names and filling missing slots."""
-    skip = IDENTITY_KEYS | TRANSPORT_KEYS
+    model = op.input_model
+    skip = filled_identity_keys(op) | TRANSPORT_KEYS
     if any(target in skip for target in near.values()):
         return None
     call = _rename_nested(
@@ -202,13 +211,13 @@ def example(
     if call is None:
         return None
     if fill_missing:
-        for field in required_args(model):
+        for field in required_args(op):
             call.setdefault(field, _placeholder(model, field))
     return call
 
 
 def _retry_example(
-    model: type[BaseModel],
+    op: Any,
     arguments: Any,
     near: dict[str, str | None],
     errors: list[dict[str, Any]],
@@ -217,13 +226,13 @@ def _retry_example(
         return None
     has_correction = any(near.values())
     if not has_correction:
-        fillable = {(field,) for field in required_args(model)}
+        fillable = {(field,) for field in required_args(op)}
         if not errors or any(
             error.get("type") != "missing" or tuple(error.get("loc") or ()) not in fillable
             for error in errors
         ):
             return None
-    call = example(model, arguments, near, fill_missing=not has_correction)
+    call = example(op, arguments, near, fill_missing=not has_correction)
     if call is None:
         return None
     shown = json.dumps(call, ensure_ascii=False, default=str)
@@ -232,7 +241,7 @@ def _retry_example(
     if has_correction:
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
         try:
-            model.model_validate({**identity, **call})
+            op.input_model.model_validate({**identity, **call})
         except ValidationError:
             return None
     return call, shown
@@ -252,8 +261,8 @@ def feedback(
     carries the same parts typed, plus pydantic's `errors`."""
     model = op.input_model
     near = guesses(model, arguments)
-    req, opt = required_args(model), optional_args(model)
-    retry = _retry_example(model, arguments, near, errors) if include_example else None
+    req, opt = required_args(op), optional_args(op)
+    retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]
     lines += [_error_line(e) for e in errors[:_MAX_ERRORS]]
     if len(errors) > _MAX_ERRORS:
@@ -299,7 +308,7 @@ def refused_result(op: Any, detail: dict[str, Any]) -> dict[str, Any]:
     help call."""
     message = str(detail.get("message") or f"{op.name}: argument refused")
     if detail.get("code") == "UNKNOWN_ARGUMENT":
-        req, opt = required_args(op.input_model), optional_args(op.input_model)
+        req, opt = required_args(op), optional_args(op)
         message += "\nrequired: " + (", ".join(req) or "none")
         if opt:
             message += "\noptional: " + ", ".join(opt[:_MAX_OPTIONAL])

@@ -46,6 +46,13 @@ days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
 
+`loom.namespace_finding_counts` keeps 400 days of the
+[finding counts](../../architecture/curator.md#the-finding-counts) a curator pass stores:
+how many findings each rule counted in a namespace on a day. A row holds rule codes,
+kind names, counts, severities and rule versions, and no key, value, user, agent or
+sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
+they are 400 days old.
+
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned and the `user_id` the request
 named (`-` when it named none), under the repository's code namespace. A coding-agent

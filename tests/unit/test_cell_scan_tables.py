@@ -144,6 +144,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_webhook_outbox",
         "loom.memory_webhooks",
         "loom.namespace_calibration_result",
+        "loom.namespace_finding_counts",
         "loom.namespace_grants",
         "loom.namespace_guides",
         "loom.namespace_invites",

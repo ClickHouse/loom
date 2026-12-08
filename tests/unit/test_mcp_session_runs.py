@@ -719,6 +719,7 @@ def test_a_refused_call_begins_no_run(ledger: _Ledger, monkeypatch) -> None:
         return {"jsonrpc": "2.0", "id": call.req_id, "result": {"isError": True}}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: DEFAULTS["org"])
     monkeypatch.setattr(mcp_call, "_admission_refusal", _refuse)
     params = {"name": "loom_memory_set", "arguments": {"memory_key": "k", "value": "v"}}
 

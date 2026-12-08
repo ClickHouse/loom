@@ -268,8 +268,10 @@ What a client gets with and without a plugin is in
   `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
   `claude-desktop`). The cache is in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
-  server fills `org` from the token and `namespace` and `agent` from the caller's
-  default workspace; explicit arguments win. The default workspace is a namespace of the
+  server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
+  `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
+  workspace; explicit arguments win. The pre-dispatch namespace check reads a call's
+  `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
@@ -278,13 +280,12 @@ What a client gets with and without a plugin is in
   HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
   namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
   code plane instead. A `tracker.*` call whose `org` is optional and that names none
-  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`. The
-  pre-dispatch namespace check reads its `namespace` there too, and it takes the
-  default namespace only when that org is the caller's. With neither setting, a token's
-  call gets the caller's org, as other ops do. A `tracker.*` op whose `org` is required
-  (`tracker.source.*`, `tracker.contract`) gets the caller's org (over HTTP the call
-  must name it); with no token, the tracker org where one is set, where its sources
-  live. A tracker tool lists its `namespace` as required: it names a tracker index. On
+  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`.
+  With neither setting, a token's call gets the caller's org, as other ops do. A
+  `tracker.*` op whose `org` is required (`tracker.source.*`, `tracker.contract`) gets
+  the caller's org (over HTTP the call must name it); with no token, the tracker org
+  where one is set, where its sources live. A tracker tool lists its `namespace` as
+  required and takes no default one, as over HTTP: it names a tracker index. On
   the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
