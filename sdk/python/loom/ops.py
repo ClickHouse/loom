@@ -23742,6 +23742,7 @@ class StewardshipCounts(TypedDict, total=False):
     total: NotRequired[int]
     by_state: NotRequired[dict[str, int]]
     by_problem: NotRequired[dict[str, int]]
+    nobody_to_act: NotRequired[int]
 
 
 class StewardshipReviewInput(TypedDict, total=False):

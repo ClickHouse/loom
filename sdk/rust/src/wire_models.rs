@@ -65567,6 +65567,8 @@ pub struct StewardshipCounts {
     pub by_state: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_stewardship_counts_by_problem")]
     pub by_problem: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_stewardship_counts_nobody_to_act")]
+    pub nobody_to_act: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79557,8 +79559,12 @@ fn default_stewardship_counts_by_state() -> std::collections::HashMap<String, In
 fn default_stewardship_counts_by_problem() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_stewardship_counts_nobody_to_act() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_stewardship_list_output_counts() -> StewardshipCounts {
-    serde_json::from_str("{\"total\":0,\"by_state\":{},\"by_problem\":{}}").expect("schema default")
+    serde_json::from_str("{\"total\":0,\"by_state\":{},\"by_problem\":{},\"nobody_to_act\":0}")
+        .expect("schema default")
 }
 fn default_stewardship_list_output_fallback_steward() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -108,6 +108,7 @@ are on `agent.account` and `agent.deployment`.
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                              | `agent.code.*`                                                                                                                          |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
+| Weekly reminder of reviews due    | `loom curator reminders --namespace <ns> --inbox <name>`, then `task.list` with `kinds` `namespace_reminder`                                         | `agent.client.namespace.register(...)` (`reminder_inbox`), `agent.tasks.*`                                                              |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                       | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                          |
 | Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                        | `agent.client.knowledge.source_inspect(...)`                                                                                            |
 | Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                              |
@@ -259,73 +260,41 @@ also needs the deployment's own switch
 
 ## Remind a team of reviews that are due
 
-Loom notifies nobody when a
-[review](../features/memory/history-and-provenance.md#stewardship) falls due: the item's
-`state` reads `due`, then `overdue`, to whoever lists it. A scheduled job can post the
-reminder as a [task](../features/tasks-and-decisions.md#task-inbox) in an inbox a person
-reads.
+A namespace that names a reminder inbox gets one
+[task](../features/tasks-and-decisions.md#task-inbox) a week while a
+[review](../features/memory/history-and-provenance.md#stewardship) waits: an item whose
+state is not `current`, or one nobody can act on. Loom posts it; no job is scheduled.
 
-An admin of the inbox's namespace registers the inbox and sets the policy of the
-reminder's kind to `review` for every poster. A reminder then lands in `triage`, and
-`task.pull` claims `todo` tasks only, so no agent takes it:
-
-```console
-$ loom call inbox.register --namespace ops inbox=review-reminders owner_agent=stewards
-$ loom call inbox.policy_set --namespace ops inbox=review-reminders poster='*' kind=stewardship_reminder mode=review
-```
-
-The job's token names the inbox's namespace first, with `writer`: a call that names no
-namespace is made under it, and a writer there may post to the inbox and list its tasks.
-Each namespace the job reminds follows, with `viewer`. The token
-[expires](tokens-and-grants.md#delegated-tokens) after 90 days unless `--ttl-days` says
-otherwise (`0` for never), and a job whose token expired posts nothing:
+An admin of the namespace registers an inbox the namespace owns and names it.
+`loom curator reminders` prints the row it would send, and sends it with `--apply`;
+`--off` clears the inbox:
 
 ```console
-$ loom token create --name review-reminder --namespace-role ops=writer --namespace-role support=viewer
+$ loom call inbox.register --namespace support inbox=support-reviews owner_agent=stewards
+$ loom curator reminders --namespace support --inbox support-reviews --apply
 ```
 
-The job runs this script with the inbox as its one argument, the token in `LOOM_API_KEY`
-and the server's address in `LOOM_BASE_URL`. The script reminds the namespaces the token
-names: it leaves out the rows `namespace.list_mine` marks `inherited`, which are grants of
-the token's maker:
+Everyone who reads the inbox reads the namespace's tasks, so the reminder goes to no
+reader of another namespace. A writer on the namespace reads it on the dashboard's
+**Tasks** page, or from a terminal:
 
-```bash
-#!/usr/bin/env bash
-# remind.sh <inbox>: one reminder task for each namespace with a review due or overdue.
-set -euo pipefail
-inbox=$1
-week=$(date -u +%G-W%V)
-open=$(loom call task.list inbox="$inbox" kinds:='["stewardship_reminder"]' \
-  statuses:='["triage","todo","in_progress","blocked","deferred"]' limit:=500)
-namespaces=$(loom call namespace.list_mine |
-  jq -r '.rows[] | select(.status == "active" and (.inherited | not)) | .namespace')
-for ns in $namespaces; do
-  url="${LOOM_BASE_URL%/}/admin/review_queue?namespace=$ns&tab=stewardship"
-  brief=$(loom call stewardship.list --namespace "$ns" limit:=1 |
-    jq -c --arg url "$url" '.counts.by_state | {due: (.due // 0), overdue: (.overdue // 0), url: $url}')
-  jq -e '.due + .overdue > 0' <<<"$brief" >/dev/null || continue # no review is due
-  jq -e --arg url "$url" 'any(.tasks[]; .brief.url == $url)' <<<"$open" >/dev/null && continue # one is open
-  loom call task.create inbox="$inbox" kind=stewardship_reminder title="Reviews are due in $ns" \
-    brief:="$brief" idempotency_key="stewardship:$ns:$week" | jq -c '{created, task_id: .task.task_id}'
-done
+```console
+$ loom call task.list --namespace support inbox=support-reviews kinds:='["namespace_reminder"]' statuses:='["blocked"]'
 ```
 
-- **Counts only.** `counts.by_state` of `stewardship.list` counts every item of the
-  namespace by `state`, whatever `limit` says, and no answer of the op carries a memory's
-  content. The task holds the two counts and the address of the namespace's Stewardship
-  tab: no memory key, no content, no steward and no reviewer. An item's `state` is the
-  first rule that holds, and `never_reviewed`, `out_of_date`, `correction_requested` and
-  `needs_evidence` come before `overdue` and `due`: an item in one of those states is in
-  neither count at any age and raises no reminder.
-- **One open reminder a namespace.** A task's `namespace` is its inbox's, not the one the
-  reminder is about, so the script reads the inbox's open tasks of the kind and skips a
-  namespace when one of them holds its tab's address.
-- **One a week.** A create that repeats an `idempotency_key` of the same poster answers
-  the first task with `created: false`, so a reminder closed in the ISO week it was posted
-  in is not posted again before the next week.
+- **What the task holds.** A title, an objective such as "Waiting in support: 3 overdue,
+  1 due soon.", the counts by state, the accounts that should act with their number of
+  items, and the address of the namespace's Stewardship tab. It holds no memory key, no
+  document address and no content.
+- **One a week, one open.** The reminder of a new week replaces the earlier one when
+  nobody took that up, and a reminder is cancelled once nothing waits. A posted task is
+  not rewritten: its counts are those of the moment it was posted.
+- **No agent takes it.** The task is `blocked` on a human, which `task.pull` does not
+  claim. An inbox with a webhook delivers it as it delivers any task.
 
-A writer on the inbox's namespace closes a reminder on the dashboard's **Tasks** page, or
-with `task.wont_do`, once the reviews are recorded.
+A writer on the namespace closes a reminder with `task.wont_do` or `task.cancel` once
+the reviews are recorded; it is not posted again in its week
+([reminders](../architecture/stewardship.md#reminders)).
 
 ## Regression suites
 

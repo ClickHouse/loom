@@ -12090,6 +12090,7 @@ export interface StewardshipCounts {
   total?: number;
   by_state?: Record<string, number>;
   by_problem?: Record<string, number>;
+  nobody_to_act?: number;
 }
 
 export interface StewardshipListOutput {

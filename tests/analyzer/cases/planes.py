@@ -969,6 +969,17 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await budget_notifications.remove_event(row, ch=ch)
 
 
+async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The reminder worker's selection, from the start and from a stored cursor, and the
+    removal of a task it just posted."""
+    from server.memory.store import reminders as selection
+    from server.tasks.store import reminders as posted
+
+    await selection.named_inboxes(("", ""), 200, ch=ch)
+    await selection.named_inboxes((ORG, NS), 200, ch=ch)
+    await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
     run's spend over its window, the items its receipts name, and the time a re-sent
@@ -1621,6 +1632,14 @@ def cases() -> list[Case]:
             "budget_warnings.events",
             "server.tasks.store.budget_notifications",
             _budget_warning_events,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "namespace_reminder.statements",
+            "server.memory.store.reminders",
+            _reminder_statements,
             {},
         )
     )
