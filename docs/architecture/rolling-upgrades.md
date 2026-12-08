@@ -2351,8 +2351,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
      the refusal; the mixed-version gate does not.
 
-133. **A retired operator entry** (`code.repo.remove` on an entry of
-     `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
+133. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+     entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
      entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
      that a member added the namespace from the page. N-1's `code.repo.remove` refuses

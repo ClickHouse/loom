@@ -311,7 +311,7 @@ export const OUT_OF_SCOPE_MAINTAINER = "Sign in again — a fresh login names th
 /** What a retirement of an index the deployment's configuration lists adds: it stays
  *  retired, and the entry is the operator's to remove. */
 export const CONFIGURED_NOTE =
-  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, and an operator should remove its entry there.";
+  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, admin grants it passed to the repository's other branches are revoked, and an operator should remove its entry there.";
 
 /** The confirmation of a retirement; `again` names what adding back re-indexes. */
 export function retireMessage(
@@ -343,14 +343,15 @@ export function retireAllTargets<T extends { repo: string; my_role?: string }>(b
   return branches.filter((b) => b.my_role === "admin" && b.repo === anchor.repo);
 }
 
-/** The toast after a repository's retirement: what was retired, then each branch that was not. */
+/** The toast after a repository's retirement: what was retired, then each branch that was not wholly. */
 export function retireAllSummary(out: {
   repo: string;
   removed: readonly { namespace: string }[];
-  refused: readonly { namespace: string; code: string }[];
+  refused: readonly { namespace: string; message: string }[];
 }): string {
   const n = out.removed.length;
   const done = `Retired ${n} ${n === 1 ? "branch" : "branches"} of ${out.repo}`;
   if (out.refused.length === 0) return `${done} · their rows are purging in the background`;
-  return `${done} · not retired: ${out.refused.map((r) => `${r.namespace} (${r.code})`).join(", ")}`;
+  // The server's message says whether a branch was left listed or retired and not erased.
+  return `${done} · ${out.refused.map((r) => `${r.namespace}: ${r.message}`).join("; ")}`;
 }

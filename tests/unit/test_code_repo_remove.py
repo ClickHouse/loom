@@ -612,6 +612,12 @@ async def test_remove_retires_an_operator_entry_with_a_removed_page_row(plane) -
     """The entry LOOM_CODE_REPOS_JSON lists is retired like a page entry, and the
     retirement is a removed page row for its namespace: the row every build reads as a
     namespace no operator entry is listed for."""
+    from datetime import datetime
+
+    from server.code.app.index.repo_registry import remote_for
+
+    cfg = repos.repo_for_namespace(ORG, "code-clickhouse")
+    assert cfg is not None and cfg.source != "registry"
     out = await admin.handle_code_repo_remove(
         CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
     )
@@ -620,13 +626,21 @@ async def test_remove_retires_an_operator_entry_with_a_removed_page_row(plane) -
     (req,) = plane.sagas
     assert json.loads(req.scope_value)["namespaces"] == ["code-clickhouse"]
     [row] = [r for table, rows in plane.inserted if table == "loom.code_repos" for r in rows]
-    assert (row["org"], row["namespace"], row["repo"]) == (
-        ORG,
-        "code-clickhouse",
-        "ClickHouse/ClickHouse",
-    )
-    assert (row["row_kind"], row["active"], row["created_by"]) == ("page", False, "alice@x")
-    assert "github_token_enc" not in row
+    stamped = {k: row.pop(k) for k in ("created_at", "updated_at", "version")}
+    assert row == {
+        "org": ORG,
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "git_remote": cfg.git_remote or remote_for("ClickHouse/ClickHouse"),
+        "git_branch": cfg.git_branch,
+        "classification": cfg.classification,
+        "row_kind": "page",
+        "created_by": "alice@x",
+        "active": False,
+    }
+    assert isinstance(stamped["created_at"], datetime)
+    assert stamped["updated_at"] == stamped["created_at"]
+    assert isinstance(stamped["version"], int) and stamped["version"] > 0
     # The page entry's registry row is left as it was.
     assert not any("REPLACE (false AS active" in sql for sql in plane.executed)
 
@@ -1032,3 +1046,45 @@ async def test_remove_all_reports_every_branch_when_the_erasure_cannot_start(
     ]
     assert all("erasure.request" in r.message for r in out.refused)
     assert "server address" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_a_retired_branch_whose_erasure_did_not_start(
+    widgets, monkeypatch
+) -> None:
+    """A Loom error that says to retry is not passed on: the branches are retired, so a
+    retry cannot reach them, and the answer says to erase them."""
+    import server.erasure.app.saga as erasure_mod
+    from server.core.errors import BackendUnavailableError
+
+    async def _down(req):
+        raise BackendUnavailableError("retry shortly")
+
+    monkeypatch.setattr(erasure_mod, "run_erasure_detached", _down)
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+    assert out.removed == [] and len(out.refused) == 3
+    assert {r.message for r in out.refused} == {admin._RETIRED_NOT_ERASED}
+    assert "retry shortly" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
+    widgets, monkeypatch
+) -> None:
+    import server.identity.app.namespace as namespace_mod
+    from server.core.errors import BackendUnavailableError
+
+    real = namespace_mod.handle_namespace_delete
+
+    async def _delete(input):
+        if input.namespace == "code-widgets-1-2":
+            raise BackendUnavailableError("retry shortly")
+        return await real(input)
+
+    monkeypatch.setattr(namespace_mod, "handle_namespace_delete", _delete)
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    [refused] = out.refused
+    assert (refused.namespace, refused.message) == ("code-widgets-1-2", admin._RETIRED_NOT_ERASED)
+    # Erased by hand: the saga covers only what it retired wholly.
+    assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]

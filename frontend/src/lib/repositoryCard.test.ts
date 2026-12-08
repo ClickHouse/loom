@@ -313,9 +313,9 @@ describe("retireAllMessage and retireAllSummary", () => {
       retireAllSummary({
         repo: "acme/w",
         removed: [{ namespace: "code-w" }, { namespace: "code-w-2" }],
-        refused: [{ namespace: "code-w-1-2", code: "REPO_FROM_CONFIG" }],
+        refused: [{ namespace: "code-w-1-2", message: "retired, and not erased" }],
       }),
-    ).toBe("Retired 2 branches of acme/w · not retired: code-w-1-2 (REPO_FROM_CONFIG)");
+    ).toBe("Retired 2 branches of acme/w · code-w-1-2: retired, and not erased");
   });
 
   it("retires the branches the caller administers, under the anchor's exact name", () => {
