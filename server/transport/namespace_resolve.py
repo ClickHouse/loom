@@ -123,7 +123,7 @@ async def resolve_branch(
     org: str,
     name: str,
     may_read: Callable[[str], Awaitable[tuple[bool, bool]]],
-    hidden: Callable[[str], Awaitable[tuple[bool, bool]]] | None = None,
+    hidden: Callable[[str], Awaitable[tuple[bool, bool]]],
 ) -> str | None:
     """The namespace `<repository or namespace>@<branch>` names, for a code call on
     any transport. None when `name` is not that form, names no configured repository,
@@ -144,7 +144,9 @@ async def resolve_branch(
 
     `hidden(namespace)` is `kept_from` for the caller, `(hidden, unverified)`: a
     repository the caller reads no branch of and is kept from on every entry takes no
-    part, and the name is matched again without it, as if it were not configured."""
+    part, and the name is matched again without it, as if it were not configured. Only
+    on reads that all ran: where one failed, the name is refused as unverified, never
+    resolved to another repository."""
     from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 
@@ -152,9 +154,6 @@ async def resolve_branch(
     repository, branch = repository.strip(), branch.strip()
     if not (sep and repository and branch):
         return None
-    from server.auth.fail_closed import note_answered_unverified
-
-    passed_unverified = False  # a repository was passed over where a read failed
     try:
         known = known_namespaces(org)
         if name in known:  # an operator entry is not checked against the name rule
@@ -164,29 +163,26 @@ async def resolve_branch(
             via = match(repository, known, default_branch=branches)
             cfg = repo_for_namespace(org, via) if via else None
             if cfg is None:
-                if passed_unverified:
-                    note_answered_unverified()  # the refusal that follows is the server's
                 return None
             members = _members(org, cfg.repo)
             checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
             readable = [m for m, (allowed, _) in checks if allowed]
-            kept = (
-                [] if readable or hidden is None else [await hidden(m.namespace) for m in members]
-            )
-            if not (kept and all(h for h, _ in kept)):
+            unverified = any(u for _, (_, u) in checks)
+            if readable or unverified:
                 break
-            passed_unverified = passed_unverified or any(
-                u for _, u in [*kept, *(c for _, c in checks)]
-            )
+            kept = await _kept_from_every(members, hidden)
+            if not kept:
+                unverified = kept is None
+                break
             for m in members:
                 known.pop(m.namespace, None)
             known.pop(via, None)  # so the loop ends whatever the entries say
     except RegistryUnread:
         return None
     hit = next((m for m in readable if m.git_branch == branch), None)
-    if hit is None and passed_unverified:
-        note_answered_unverified()  # the refusal that follows is the server's
-    if hit is None and any(unverified for _, (_, unverified) in checks):
+    if hit is None and unverified:
+        from server.auth.fail_closed import note_answered_unverified
+
         note_answered_unverified()
         refused = PermissionError(f"the branches {name!r} names could not be checked")
         setattr(refused, "unverified", True)  # noqa: B010 — PermissionError declares no field
@@ -204,6 +200,20 @@ async def resolve_branch(
         )
     RESOLVED.set({"from": name, "to": hit.namespace})
     return hit.namespace
+
+
+async def _kept_from_every(
+    members: list[RepoConfig], hidden: Callable[[str], Awaitable[tuple[bool, bool]]]
+) -> bool | None:
+    """Whether the caller is kept from every entry of a repository, read up to the first
+    it is not; None when a read that decides it failed."""
+    for m in members:
+        kept, unverified = await hidden(m.namespace)
+        if unverified:
+            return None
+        if not kept:
+            return False
+    return True
 
 
 def revision_matches(name: str, known: Iterable[str]) -> list[str]:

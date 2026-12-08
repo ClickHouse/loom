@@ -73,6 +73,7 @@ class _World:
         self.requests: set[tuple[str, str]] = set()  # pending rows
         self.trackers: dict[str, Any] = {}
         self.row_reads: list[str] = []
+        self.standing_reads: list[str] = []
 
     def without_the_repository(self) -> None:
         for ns in (HIDDEN, HIDDEN_AT_COMMIT):
@@ -101,6 +102,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def stored_spellings(
         org: str, namespace: str, spellings: list[str], **_k: Any
     ) -> list[str]:
+        w.standing_reads.append(namespace)
         live = {*w.grants, *w.requests}
         return [s for s in spellings if (namespace, s) in live] if org == ORG else []
 
@@ -325,6 +327,130 @@ def test_a_branch_name_resolves_past_a_hidden_repository_over_http(world: _World
         {"org": ORG, "namespace": READER},
         {"from": "secret-app@main", "to": READER},
     )
+
+
+HIDDEN_OWNER = "code-secret-app"
+
+
+def _grants_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grants table cannot be read: the gate's grant read notes it and finds none
+    (`authz.grant_role_for`), and the standing read raises."""
+    from server.auth import authz
+    from server.auth.fail_closed import note_unreadable
+    from server.identity.store import grants as grants_repo
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+        note_unreadable()
+        return None
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(grants_repo, "stored_spellings", AsyncMock(side_effect=OSError("down")))
+
+
+def _rows_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.identity.app import registration
+
+    monkeypatch.setattr(registration, "namespace_row", AsyncMock(side_effect=OSError("down")))
+
+
+FAILED_READS: dict[str, tuple[Callable[[pytest.MonkeyPatch], None], tuple[str, ...]]] = {
+    # A grant holder whose token names the hidden repository: the gate's own read fails.
+    "grant read": (_grants_down, (HIDDEN_OWNER, READER)),
+    # A stranger, refused before any grant read: `kept_from`'s reads fail.
+    "directory row": (_rows_down, (READER,)),
+    "standing": (_grants_down, (READER,)),
+}
+
+
+@pytest.mark.parametrize("failed", FAILED_READS)
+def test_a_branch_name_is_refused_as_the_servers_when_a_read_failed_over_mcp(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failed: str
+) -> None:
+    """A repository is passed over only on reads that all ran: where one failed, the name
+    is refused as given and the refusal is the server's, never resolved elsewhere."""
+    from server.transport import mcp_auth
+
+    down, named = FAILED_READS[failed]
+    _two_owners(world)
+    world.rows[HIDDEN_OWNER] = _row("closed")
+    world.grants[(HIDDEN_OWNER, "bob")] = Role.VIEWER
+    ledgered: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
+    down(monkeypatch)
+    answer, args, resolved = _dispatch("secret-app@main", _member(*named))
+    assert answer is not None and args["namespace"] == "secret-app@main" and resolved is None
+    assert [k["server_fault"] for k in ledgered] == [True], "the refusal is the server's"
+
+
+@pytest.mark.parametrize("failed", FAILED_READS)
+def test_a_near_name_is_answered_as_the_servers_when_a_read_failed(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failed: str
+) -> None:
+    """The screen tries no other name past one a failed read hid: the unknown name's
+    answer, the server's."""
+    from server.transport import mcp_auth
+
+    down, named = FAILED_READS[failed]
+    _two_owners(world)
+    world.rows[HIDDEN_OWNER] = _row("closed")
+    world.grants[(HIDDEN_OWNER, "bob")] = Role.VIEWER
+    ledgered: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
+    down(monkeypatch)
+    answer, args, resolved = _dispatch("secret-app", _member(*named))
+    assert _body(answer)["code"] == nr.UNKNOWN_NAMESPACE
+    assert args["namespace"] == "secret-app" and resolved is None
+    assert [k["server_fault"] for k in ledgered] == [True], "the refusal is the server's"
+
+
+@pytest.mark.parametrize("failed", FAILED_READS)
+def test_a_branch_name_is_refused_as_the_servers_when_a_read_failed_over_http(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failed: str
+) -> None:
+    down, named = FAILED_READS[failed]
+    _two_owners(world)
+    world.rows[HIDDEN_OWNER] = _row("closed")
+    world.grants[(HIDDEN_OWNER, "bob")] = Role.VIEWER
+    down(monkeypatch)
+    with pytest.raises(PermissionError) as refused:
+        _over_http("secret-app@main", _member(*named))
+    assert getattr(refused.value, "unverified", False), "the refusal is the server's"
+
+
+TOLD_OF: dict[str, Callable[[_World], None]] = {
+    "approval": lambda w: w.rows.update({HIDDEN_OWNER: _row("approval")}),
+    "grant holder": lambda w: w.grants.update({(HIDDEN_OWNER, "bob"): Role.VIEWER}),
+    "requester": lambda w: w.requests.add((HIDDEN_OWNER, "bob")),
+}
+
+
+@pytest.mark.parametrize("told", TOLD_OF)
+def test_a_branch_name_does_not_pass_over_a_repository_the_caller_is_told_of(
+    world: _World, told: str
+) -> None:
+    """`code.repos` lists it to the caller, so the name means it, on both transports: the
+    caller reads none of its branches, so the name is refused as given."""
+    _two_owners(world)
+    world.rows[HIDDEN_OWNER] = _row("closed")
+    TOLD_OF[told](world)
+    answer, args, resolved = _dispatch("secret-app@main", _member(READER))
+    assert _body(answer)["namespace"] == "secret-app@main"
+    assert args["namespace"] == "secret-app@main" and resolved is None
+    assert _over_http("secret-app@main", _member(READER)) == (
+        {"org": ORG, "namespace": "secret-app@main"},
+        None,
+    )
+
+
+def test_a_reader_resolves_a_branch_name_with_no_directory_or_standing_read(
+    world: _World,
+) -> None:
+    _two_owners(world)
+    world.grants[(HIDDEN_OWNER, "bob")] = Role.VIEWER
+    answer, args, _ = _dispatch("secret-app@main", _member(HIDDEN_OWNER))
+    assert answer is None and args["namespace"] == HIDDEN_OWNER
+    assert _over_http("secret-app@main", _member(HIDDEN_OWNER))[0]["namespace"] == HIDDEN_OWNER
+    assert world.row_reads == [] and world.standing_reads == []
 
 
 TRACKER = "tracker-secret"
