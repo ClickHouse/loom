@@ -78,9 +78,11 @@ async def _refresh_entities(rows: list[dict[str, Any]]) -> None:
         return
     try:
         from server.core.ch import get_client
+        from server.core.repo_base import query_all_sliced
 
         keys = list({r["memory_key"] for r in rows})
-        fresh = await get_client().query_all(
+        fresh = await query_all_sliced(
+            get_client(),
             """
             SELECT org, namespace, agent, user_id, session_id, memory_key,
                    entities
@@ -88,6 +90,7 @@ async def _refresh_entities(rows: list[dict[str, Any]]) -> None:
             WHERE memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
             """,
             {"keys": keys},
+            "keys",
         )
         by_ident = {
             (
@@ -357,7 +360,7 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
 
 
 async def _stub_heads(rows: list[dict[str, Any]]) -> dict[memory_repo.IdentityKey, dict[str, Any]]:
-    """The live head of each private stub's key, in the pass's one keyed read: its
+    """The live head of each private stub's key, in the pass's keyed read: its
     sensitivity says whether the stub may be filled (`_stubs_still_served`), and its
     type and value are what the fill's texts are built from (`_fill_of`)."""
     from server.memory.store import read_your_writes_enabled

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
@@ -530,7 +530,8 @@ async def find_memories_without_embedding_rows(
     # The memory row's version rides along as the stub's: a 'high' write that lands
     # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
     # The cutoff again: a key rewritten since phase 1 has a head in flight.
-    heads = await ch.query_all(
+    heads = await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -544,12 +545,12 @@ async def find_memories_without_embedding_rows(
         ORDER BY m.created_at ASC
         LIMIT {{lim:UInt32}}
         """,
-        params={
-            **{k: v for k, v in params.items() if k not in ("since_s", "model")},
-            "keys": keys,
-        },
+        {**{k: v for k, v in params.items() if k not in ("since_s", "model")}, "keys": keys},
+        "keys",
     )
-    return await _not_owed_a_document(heads)
+    # A form field of keys at a time, each its own oldest: the oldest of them all.
+    heads.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
+    return await _not_owed_a_document(heads[: params["lim"]])
 
 
 async def _not_owed_a_document(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -576,11 +577,10 @@ async def memory_mirror_rows_for_keys(
 ) -> list[dict[str, Any]]:
     """The live, embeddable memory rows of the given identity keys as embedding-mirror
     rows (`_EMBEDDING_MIRROR_COLUMNS` plus `version`): what a stub for the embed worker
-    is built from."""
-    if not keys:
-        return []
+    is built from, a form field of keys a statement."""
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -592,7 +592,8 @@ async def memory_mirror_rows_for_keys(
           AND length(m.value) > 0
         {_SEQUENTIAL if sequential else ""}
         """,
-        params={"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        {"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        "keys",
     )
 
 
