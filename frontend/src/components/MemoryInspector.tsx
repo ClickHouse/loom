@@ -1581,6 +1581,7 @@ export function MemoryInspector({
                       time={pastTime}
                       onChange={setPastTime}
                       coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                      scope={{ org: identity.org, namespace: identity.namespace }}
                     />
                   </div>
                   {!timeChosen(pastTime) && ticked.length === 2 && history !== null && (

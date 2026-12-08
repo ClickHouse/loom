@@ -399,8 +399,8 @@ async def canonical_rows_by_ids(
     the canonical that answers for a hidden duplicate.
     Returns nothing for an id whose row is gone or no longer active, so the
     caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound. A canonical outside `scope` is not returned:
-    to this read it is gone."""
+    skipped rather than bound, and the rest go a form field of ids a statement. A
+    canonical outside `scope` is not returned: to this read it is gone."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({str(n) for n in namespaces if n})
     if not ids or not nss:
@@ -408,7 +408,8 @@ async def canonical_rows_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
     in_scope = scope_and(scope, params)
-    rows = await ch.query_all(
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
                value, tags, version, agent, session_id, user_id, source_class, sensitivity,
@@ -424,7 +425,8 @@ async def canonical_rows_by_ids(
         LIMIT 1 BY namespace, memory_id
         SETTINGS select_sequential_consistency = 0
         """,
-        params=params,
+        params,
+        "ids",
     )
     return [CanonicalRow.from_row(r) for r in rows]
 
