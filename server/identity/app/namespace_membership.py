@@ -31,7 +31,7 @@ from server.identity.app import namespace as _registry
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
-from server.identity.domain.grants import GrantState
+from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.operations.base import grant_rank
 
@@ -109,7 +109,7 @@ async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str
     return [(s, row) for s, row in rows if row is not None]
 
 
-def _asked(row: GrantState) -> str | None:
+def _asked(row: GrantState) -> GrantRole | None:
     """The role `row`'s request asks for: a pending row's own role, since it holds none,
     or an active grant's `pending_role`; None when it asks for nothing."""
     return row.role if row.status == "pending" else row.pending_role
