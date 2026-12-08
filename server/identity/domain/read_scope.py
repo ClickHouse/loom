@@ -284,6 +284,8 @@ SCOPED_OPS = frozenset(
         # Each retired entry is kept only when its user and session lie inside the scope.
         "memory.auto_retirements",
         "memory.bulk_get",
+        # Every statement carries the scope, the counts too.
+        "memory.changes",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",

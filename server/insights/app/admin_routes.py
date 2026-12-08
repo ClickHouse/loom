@@ -92,6 +92,7 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
+    from server.auth.authz import with_unwielded_note
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
     info = await verify_bearer_header(request.headers.get("Authorization"))
@@ -104,7 +105,9 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role",
+                "message": with_unwielded_note(
+                    f"this admin endpoint requires the {needed.name} role", info
+                ),
             },
         )
     return info
@@ -124,7 +127,7 @@ org_admin_router = APIRouter(dependencies=[Depends(require_org_admin)])
 
 def _raw_event_diagnostics(auth: AuthInfo | None) -> bool:
     """Missing auth, including auth-off admin routes, grants no raw private evidence."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 @admin_router.get("/v1/admin/schema.status")

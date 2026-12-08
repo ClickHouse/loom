@@ -74,53 +74,92 @@ async def _changed(rows: list[dict[str, Any]]) -> None:
         await grant_cache.changed(org, [r["subject"] for r in rows if r["org"] == org])
 
 
-async def pending_for_admins(
+# Where a window of `pending_to_decide` ends: the last row's (since, namespace, subject),
+# `since` in epoch seconds, so the next window starts after it.
+PendingCursor = tuple[int, str, str]
+
+
+async def pending_to_decide(
     org: str,
     subjects: list[str],
     *,
+    without_admin: bool,
+    claim: list[str],
+    after: PendingCursor | None = None,
     limit: int = 500,
     ch: _CHClient | None = None,
-) -> list[PendingGrant]:
-    """Every pending grant (a join request, or an elevation request on an
-    existing grant) in the namespaces where any of `subjects` — one person's
-    spellings — holds an active admin grant, excluding the person's own
-    requests. One statement for the approvals bell, instead of one
-    `grants.list` per administered namespace every 30 s."""
+) -> tuple[list[PendingGrant], PendingCursor | None]:
+    """The pending requests (a join, or an elevation on an existing grant) that
+    `subjects`, one person's spellings, may be asked to decide, newest first and never
+    their own: those in the namespaces where they hold an active admin grant
+    (`has_admin`) and, with `without_admin`, those in the namespaces where nobody does,
+    on an active directory row the directory does not restrict and, when `claim` names
+    namespaces, one of them. One pass over the org's grants serves the approvals bell.
+
+    Returns the window and, when it is full, the cursor the next window starts `after`."""
     ch = ch or _default_client()
+    since_s, after_ns, after_subject = after or (0, "", "")
     rows = await ch.query_all(
         """
-        SELECT p.namespace AS namespace,
-               ifNull(n.kind, 'memory') AS kind,
-               p.subject AS subject,
-               p.role AS role,
-               p.status AS status,
-               p.pending_role AS pending_role,
-               p.pending_since AS pending_since,
-               p.granted_at AS granted_at
+        SELECT r.namespace AS namespace, n.kind AS kind, r.subject AS subject,
+               r.role AS role, r.status AS status, r.pending_role AS pending_role,
+               r.pending_since AS pending_since, r.granted_at AS granted_at,
+               r.has_admin AS has_admin, toUnixTimestamp(r.since) AS since_s
         FROM (
-            SELECT namespace, subject, role,
-                   ifNull(toString(status), 'active') AS status,
-                   pending_role, pending_since, granted_at
-            FROM loom.namespace_grants FINAL
-            WHERE org = {org:String}
-              AND revoked_at IS NULL
-              AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
-              AND subject NOT IN {subs:Array(String)}
-              AND namespace IN (
-                  SELECT namespace FROM loom.namespace_grants FINAL
-                  WHERE org = {org:String} AND subject IN {subs:Array(String)}
-                    AND role = 'admin' AND {live}
-              )
-        ) AS p
+            SELECT namespace, own > 0 AS has_admin,
+                   req.1 AS subject, req.2 AS role, req.3 AS status,
+                   req.4 AS pending_role, req.5 AS pending_since, req.6 AS granted_at,
+                   ifNull(req.5, req.6) AS since
+            FROM (
+                SELECT namespace,
+                       countIf(role = 'admin' AND {live}) AS admins,
+                       countIf(role = 'admin' AND {live} AND subject IN {subs:Array(String)})
+                           AS own,
+                       groupArrayIf(
+                           (subject, role, ifNull(toString(status), 'active'), pending_role,
+                            pending_since, granted_at),
+                           revoked_at IS NULL
+                           AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
+                           AND subject NOT IN {subs:Array(String)}
+                       ) AS requests
+                FROM loom.namespace_grants FINAL
+                WHERE org = {org:String}
+                GROUP BY namespace
+                HAVING notEmpty(requests) AND (own > 0 OR (admins = 0 AND {without:Bool}))
+            )
+            ARRAY JOIN requests AS req
+        ) AS r
         LEFT JOIN (
-            SELECT namespace, kind FROM loom.namespaces FINAL WHERE org = {org:String}
-        ) AS n ON n.namespace = p.namespace
-        ORDER BY pending_since DESC, granted_at DESC
+            SELECT namespace, kind, active, classification
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String}
+        ) AS n ON n.namespace = r.namespace
+        WHERE (r.has_admin
+               OR (n.active AND n.classification != 'restricted'
+                   AND (empty({claim:Array(String)}) OR r.namespace IN {claim:Array(String)})))
+          AND (NOT {paged:Bool}
+               OR (toUnixTimestamp(r.since), r.namespace, r.subject)
+                  < ({since_s:UInt32}, {after_ns:String}, {after_subject:String}))
+        ORDER BY since_s DESC, namespace DESC, subject DESC
         LIMIT {lim:UInt32}
         """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": subjects, "lim": int(limit)},
+        params={
+            "org": org,
+            "subs": subjects,
+            "without": without_admin,
+            "claim": claim,
+            "paged": after is not None,
+            "since_s": since_s,
+            "after_ns": after_ns,
+            "after_subject": after_subject,
+            "lim": int(limit),
+        },
     )
-    return [PendingGrant.from_row(r) for r in rows]
+    cursor: PendingCursor | None = None
+    if rows and len(rows) == limit:
+        last = rows[-1]
+        cursor = (int(last["since_s"]), str(last["namespace"]), str(last["subject"]))
+    return [PendingGrant.from_row(r) for r in rows], cursor
 
 
 async def list_active(
