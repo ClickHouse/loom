@@ -337,7 +337,9 @@ def heads_from(
     get_by_id: Callable[..., Awaitable[Any]],
 ) -> Callable[..., Awaitable[dict[str, Any]]]:
     """`heads_by_ids` answered by a per-id `get_by_id` fake: each id read alone over the
-    whole namespace, the ones found keyed by the id given."""
+    whole namespace, the ones found keyed by the id given. Ids are not parsed, so a test
+    of a caller may name rows `m1`; `test_heads_by_ids.py` pins that the real read
+    skips a string that is not a UUID."""
 
     async def heads_by_ids(
         org: str,
