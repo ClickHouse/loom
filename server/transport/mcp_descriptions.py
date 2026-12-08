@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
@@ -2279,8 +2278,8 @@ TOOL_DESCRIPTIONS["tracker.links"] = (
 TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "Does this draft issue already exist? Give it as it would be "
     "filed — `title`, `body`, the crash's `frames`, `component`, `version`, "
-    "the numbers it `mentions`, the finding's `paths` and `symbols`. Omit `namespace`: "
-    "the checkout's repository reads EVERY tracker record you may read (items name their "
+    "the numbers it `mentions`, the finding's `paths` and `symbols`. `namespace`: the "
+    "checkout's code namespace reads EVERY tracker record you may read (items name their "
     "`namespace`; `namespaces: [...]` picks). Verdict: "
     "`duplicate_of` (the top candidate's calibrated confidence reaches the "
     "duplicate threshold — hold for a reviewer), `related` (a candidate "

@@ -76,7 +76,7 @@ def test_the_key_stays_with_a_bot_that_may_be_saved(monkeypatch, tmp_path, capsy
 
     async def create_bot(bot: Any, *, by: str, replace: bool) -> None:
         raise account_admin.SaveUnfinished(
-            "triage", RuntimeError("Keeper away after the save"), replaced=False
+            "triage", RuntimeError("Keeper away after the save"), tokens_left=False
         )
 
     monkeypatch.setattr(account_admin, "create_bot", create_bot)
