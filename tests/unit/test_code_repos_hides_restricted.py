@@ -415,16 +415,6 @@ async def test_an_entry_whose_rule_is_unread_is_hidden(
     assert (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).repos == []
 
 
-def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:
-    """A principal who has not joined master must still be able to list what
-    it may join: the transport gate on the default code namespace must not
-    refuse the whole page."""
-    from server.operations.registry import ALL_OPERATIONS
-
-    op = next(o for o in ALL_OPERATIONS if o.name == "code.repos")
-    assert op.skip_namespace_authz is True
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("policy", ["open", "approval", "closed"])
 async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_stranger(
@@ -463,3 +453,13 @@ async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_
     except NotFoundError:
         taken = False
     assert listed == taken == (policy == "approval")
+
+
+def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:
+    """A principal who has not joined master must still be able to list what
+    it may join: the transport gate on the default code namespace must not
+    refuse the whole page."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "code.repos")
+    assert op.skip_namespace_authz is True
