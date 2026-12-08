@@ -655,6 +655,9 @@ export type PastList =
       coverage: Coverage;
       /** The cursor of the next page; null after the last. */
       nextCursor: string | null;
+      /** The last page read listed no entry: with a cursor, it ended at the keys a page
+       *  reads without listing one, before the end of the namespace. */
+      lastEmpty: boolean;
       /** The next page is being read. */
       more: boolean;
       /** Why the next page did not load; "" when it did or none was asked. */
@@ -702,6 +705,7 @@ export function usePastMemoryList(
                 entries: r.entries,
                 coverage: r.coverage,
                 nextCursor: r.next_cursor ?? null,
+                lastEmpty: r.entries.length === 0,
                 more: false,
                 moreError: "",
               }
@@ -734,6 +738,7 @@ export function usePastMemoryList(
                 // A complete page does not make an earlier incomplete one complete.
                 coverage: !was.coverage.complete && coverage.complete ? was.coverage : coverage,
                 nextCursor: r.next_cursor ?? null,
+                lastEmpty: r.entries.length === 0,
                 more: false,
               }
             : { ...was, more: false, moreError: LIST_NOT_ANSWERED },

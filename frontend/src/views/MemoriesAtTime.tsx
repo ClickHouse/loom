@@ -28,6 +28,10 @@ const SINCE: Record<string, { text: string; state: BadgeState }> = {
 /** Why the controls that read today's memories are off while a time is chosen. */
 const TODAY_ONLY = "Search, status and recently deleted read today's memories. Choose Today to use them.";
 
+/** A page may end before the namespace does without listing a row: the page says that
+ *  only part was read, where a list that grew by nothing would read as a list that ended. */
+const PART_READ = "No memory among the keys read last was held then. Load more reads the keys that follow.";
+
 /** Why an entry shows no text, or null when it shows its text. */
 function noText(entry: MemoryListEntry): string | null {
   if (entry.withheld) return "Withheld: the text matches a deletion and is not shown.";
@@ -154,6 +158,11 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
       )}
       {answered?.moreError && (
         <Alert role="alert" state="danger" size="small" className="mt-3" text={answered.moreError} />
+      )}
+      {answered?.nextCursor && answered.lastEmpty && (
+        <p role="status" className="mt-3 text-sm text-text-muted">
+          {PART_READ}
+        </p>
       )}
       {answered?.nextCursor && (
         <div className="mt-4">

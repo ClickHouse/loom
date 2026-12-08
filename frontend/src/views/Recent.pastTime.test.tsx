@@ -106,6 +106,47 @@ describe("Memories at another time", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
+  it("says a page that listed nothing read only part of the namespace, and offers the next", async () => {
+    // A page may end at the keys it judges without listing: no entry, and a cursor.
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce(page([], { truncated: true, next_cursor: "c-2" }))
+      .mockResolvedValueOnce(page([], { truncated: true, next_cursor: "c-3" }))
+      .mockResolvedValueOnce(page([entry("z/last")]));
+    at("?as_of=2029-06-01");
+    render(<Recent />);
+    const none = await screen.findByText(/^No memory among the keys read last was held then\./);
+    expect(none).toHaveTextContent("Load more reads the keys that follow.");
+    expect(none).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/Nothing was held under this namespace/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(listMemories).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).not.toHaveAttribute("aria-busy"));
+    expect(vi.mocked(listMemories).mock.calls[1]?.[2]).toMatchObject({ cursor: "c-2" });
+    expect(screen.getByText(/^No memory among the keys read last was held then\./)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("z/last");
+    expect(vi.mocked(listMemories).mock.calls[2]?.[2]).toMatchObject({ cursor: "c-3" });
+    expect(screen.queryByText(/among the keys read/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("says so when a later page adds no row to those listed", async () => {
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce(page([entry("a/one")], { truncated: true, next_cursor: "c-2" }))
+      .mockResolvedValueOnce(page([], { truncated: true, next_cursor: "c-3" }));
+    at("?as_of=2029-06-01");
+    render(<Recent />);
+    await screen.findByText("a/one");
+    expect(screen.queryByText(/among the keys read/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    const none = await screen.findByText(/^No memory among the keys read last was held then\./);
+    expect(none).toHaveTextContent("Load more reads the keys that follow.");
+    expect(screen.getByText("a/one")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
   it("keeps an incomplete page's coverage when a later page is complete", async () => {
     const pending: Coverage = {
       ...COVERAGE,
