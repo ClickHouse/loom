@@ -6819,6 +6819,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.corrections.get": 150,
     "knowledge.corrections.list": 200,
     "knowledge.corrections.cancel": 300,
+    "knowledge.corrections.checkpoint": 400,
+    "knowledge.corrections.close": 400,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.

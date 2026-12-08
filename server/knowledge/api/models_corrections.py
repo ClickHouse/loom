@@ -8,13 +8,25 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
-from server.knowledge.domain.corrections import ID_PATTERN, MAX_REPORT_ID_CHARS
+from server.knowledge.domain.corrections import (
+    ID_PATTERN,
+    MAX_ADDRESS_CHARS,
+    MAX_MODEL_CHARS,
+    MAX_OUTPUTS,
+    MAX_REPORT_ID_CHARS,
+    MAX_STAGE_USD,
+    STAGE_NAME_PATTERN,
+)
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
     "awaiting_review", "partly_applied", "applied", "rejected", "stale"
 ]
 CorrectionRefKindWire = Literal["report", "memory", "document", "gap", "run", "reflection"]
+CorrectionOutcomeWire = Literal["completed", "skipped", "failed"]
+CorrectionResultWire = Literal["no_correction_needed", "evidence_unavailable", "budget_exhausted"]
+CorrectionRefStateWire = Literal["read", "missing", "unreadable"]
+CorrectionExternalStateWire = Literal["read", "unavailable", "no_access"]
 
 _INPUTS_HELP = (
     "References only, never copied text: report:<report_id>, memory:<memory_id>,"
@@ -81,11 +93,69 @@ class CorrectionInput(BaseModel):
     sha256: str = Field(
         default="", description="The content_sha256 read at the open, where the kind has one."
     )
+    changed_since: bool | None = Field(
+        default=None,
+        description="Whether the record has another revision now than the one kept, as you"
+        " read it: true when it was written again, also by a write that left its text as it"
+        " was. null for a reference that was not read and for a record you cannot read now.",
+    )
 
     @model_validator(mode="after")
     def _revision_text(self) -> CorrectionInput:
         self.revision_text = str(self.revision)
         return self
+
+
+class CorrectionInspected(CorrectionInput):
+    """A reference one stage inspected, with the revision and hash it read."""
+
+    state: CorrectionRefStateWire = Field(
+        description="read: the host read it. missing: no run or document is there."
+        " unreadable: nothing was read for the host: the record is absent or not the"
+        " host's to read, or its read failed. missing and unreadable keep no revision and"
+        " no hash."
+    )
+
+
+class CorrectionExternal(BaseModel):
+    """A source the host read under its own credentials."""
+
+    label: str
+    address: str = Field(
+        default="", description="The source's URL as scheme, host, port and path; empty with none."
+    )
+    state: CorrectionExternalStateWire
+    verified: bool = Field(default=False, description="Always false: Loom did not read the source.")
+
+
+class CorrectionStageCost(BaseModel):
+    """What one stage cost, as the host measured it."""
+
+    usd: float = Field(default=0, ge=0, le=MAX_STAGE_USD, description="Spend in US dollars.")
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    model: str = Field(default="", max_length=MAX_MODEL_CHARS)
+
+
+class CorrectionStoredCost(CorrectionStageCost):
+    source: str = Field(
+        description="Who measured the cost: reported, by the host that recorded the stage,"
+        " or metered, by a server job that made the model call itself."
+    )
+
+
+class CorrectionStage(BaseModel):
+    stage: str
+    outcome: CorrectionOutcomeWire
+    reason: str = ""
+    inspected: list[CorrectionInspected] = Field(default_factory=list)
+    external: list[CorrectionExternal] = Field(default_factory=list)
+    outputs: list[str] = Field(
+        default_factory=list,
+        description="References the host named as the stage's outputs; Loom read none of them.",
+    )
+    cost: CorrectionStoredCost
+    at: datetime
 
 
 class Correction(BaseModel):
@@ -99,16 +169,23 @@ class Correction(BaseModel):
     attempt: int
     run_id: str = ""
     state: CorrectionStateWire
-    result: str = ""
+    result: str = Field(
+        default="",
+        description="How a closed correction ended: no_correction_needed,"
+        " evidence_unavailable or budget_exhausted; empty while it is open or cancelled.",
+    )
     reason: str = ""
     decided_by: str = Field(
         default="",
         description="The person who cancelled the correction, or the cancelling token's own"
         " subject when no person stands behind it; '-' with no token, empty while nobody has.",
     )
-    cost_usd: float = 0
+    cost_usd: float = Field(default=0, description="The sum of the stages' cost.usd.")
     limits: CorrectionLimits
     inputs: list[CorrectionInput] = Field(default_factory=list)
+    stages: list[CorrectionStage] = Field(
+        default_factory=list, description="The stages the host recorded, in the order stored."
+    )
     interrupted: bool = Field(
         default=False,
         description="True when the correction is open and has had no write for longer than"
@@ -232,4 +309,88 @@ class KnowledgeCorrectionsCancelInput(BaseModel):
 
 
 class KnowledgeCorrectionsCancelOutput(BaseModel):
+    correction: Correction
+
+
+class CorrectionExternalSource(BaseModel):
+    label: str = Field(
+        max_length=2000,
+        description="The source's name: 1 to 200 characters once trimmed, with no credential,"
+        " card or identity number or PIN.",
+    )
+    address: str = Field(
+        default="",
+        max_length=MAX_ADDRESS_CHARS,
+        description="The source's URL. Its scheme, host, port and path are stored; userinfo,"
+        " query and fragment are dropped.",
+    )
+    state: CorrectionExternalStateWire
+
+
+class KnowledgeCorrectionsCheckpointInput(BaseModel):
+    """Record one stage of an open correction you opened: what it inspected, what it read
+    outside Loom, how it ended and what it cost. Each inspected reference is read under
+    your token and kept with its revision; one you cannot read is kept as a gap. Sending
+    a stored stage again with the same content answers the correction; other content
+    under that name is refused. Spend above the correction's limits.max_usd, 0 unless
+    the open set it, closes the correction as budget_exhausted."""
+
+    org: str
+    namespace: str
+    correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
+    stage: str = Field(
+        pattern=STAGE_NAME_PATTERN,
+        max_length=64,
+        description="The stage's name, unique in the correction: letters, digits, '.', '_',"
+        " ':' and '-'.",
+    )
+    outcome: CorrectionOutcomeWire
+    reason: str = Field(
+        default="",
+        max_length=2000,
+        description="Why, required for skipped and failed: at most 500 characters once"
+        " trimmed, with no credential, card or identity number or PIN.",
+    )
+    inspected: list[str] = Field(
+        default_factory=list,
+        max_length=50,
+        description=_INPUTS_HELP
+        + " document:<source URI>@<revision> names a document as read at that revision.",
+    )
+    external: list[CorrectionExternalSource] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Sources you read under your own credentials; Loom does not read them.",
+    )
+    outputs: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_OUTPUTS,
+        description="References to what the stage produced, in the form of inspected; stored"
+        " as given and never read.",
+    )
+    cost: CorrectionStageCost = Field(default_factory=CorrectionStageCost)
+
+
+class KnowledgeCorrectionsCheckpointOutput(BaseModel):
+    correction: Correction
+
+
+class KnowledgeCorrectionsCloseInput(BaseModel):
+    """End an open correction you opened with a result. Closing a correction again with
+    the result it holds answers it as stored; another result is refused, and so is any
+    result on a cancelled correction. A closed correction takes no stage and no cancel:
+    the next open of the same inputs is a new attempt."""
+
+    org: str
+    namespace: str
+    correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
+    result: CorrectionResultWire
+    reason: str = Field(
+        max_length=2000,
+        description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
+        " no credential, card or identity number or PIN.",
+    )
+
+
+class KnowledgeCorrectionsCloseOutput(BaseModel):
     correction: Correction

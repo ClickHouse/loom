@@ -21,14 +21,18 @@ last line names the `--cursor` that lists the next page.
 `show` prints one correction as `knowledge.corrections.get` reads it: its state, result
 and reason, who opened it and which attempt it is, its limits, each input with its kind,
 reference and the revision read (an input you cannot read prints as its kind and "not
-readable by you"), who cancelled it, and each review call with whether you may make it
-now or the reason you may not.
+readable by you"), one line a stage, who cancelled it, and each review call with whether
+you may make it now or the reason you may not. A stage's line holds its position and
+name, its outcome, how many references it read and how many are gaps (missing or not
+readable), how many external sources it names, its cost with who measured it (`$0.42
+reported`), and its reason.
 
 `cancel` ends an open correction with `--reason`, which is stored with it. Without
 `--apply` nothing is sent: the command prints what it would send, or with `--json` the
 operation's arguments. A cancelled correction is not resumed: the next open of the same
-inputs is a new attempt. Opening a correction stays `loom call
-knowledge.corrections.open`.
+inputs is a new attempt. A host's own steps take a JSON body: `loom call
+knowledge.corrections.open`, `loom call knowledge.corrections.checkpoint` and `loom call
+knowledge.corrections.close`, each with `--namespace` and `--data @file.json`.
 
 `--json` prints the operation's answer.
 
@@ -173,9 +177,33 @@ def _input_line(entry: Mapping[str, Any]) -> str:
     return f"    {kind:<10}  {_line(entry['ref'])}  revision {_line(revision)}"
 
 
+def _stage_line(position: int, stage: Mapping[str, Any]) -> str:
+    """One stage: its position and name, its outcome, the references it read and the
+    gaps among them, its external sources, its cost with who measured it, its reason."""
+    inspected = [i for i in stage.get("inspected") or [] if isinstance(i, Mapping)]
+    read = sum(1 for i in inspected if i.get("state") == "read")
+    stated = stage.get("cost")
+    cost: Mapping[str, Any] = stated if isinstance(stated, Mapping) else {}
+    try:
+        usd = f"${float(cost.get('usd') or 0):.2f}"
+    except (TypeError, ValueError):
+        usd = "$?"
+    cells = [
+        f"{position}. {_line(stage.get('stage') or '-')}",
+        _line(stage.get("outcome") or "-"),
+        f"{read} read, {len(inspected) - read} gaps",
+        f"{len(stage.get('external') or [])} external",
+        f"{usd} {_line(cost.get('source') or '-')}",
+    ]
+    if stage.get("reason"):
+        cells.append(_line(stage["reason"]))
+    return "    " + "  ".join(cells)
+
+
 def render_show(correction: Mapping[str, Any]) -> str:
     """One correction: its state, result and reason, its opener and attempt, its limits,
-    each input, who cancelled it, and each review call with whether it is offered."""
+    each input, each stage, who cancelled it, and each review call with whether it is
+    offered."""
     limits = correction.get("limits") or {}
     lines = [
         _line(correction.get("correction_id")),
@@ -193,6 +221,10 @@ def render_show(correction: Mapping[str, Any]) -> str:
         "  inputs",
         *(_input_line(i) for i in correction.get("inputs") or [] if isinstance(i, Mapping)),
     ]
+    stages = [s for s in correction.get("stages") or [] if isinstance(s, Mapping)]
+    if stages:
+        lines.append("  stages")
+        lines += [_stage_line(n, stage) for n, stage in enumerate(stages, start=1)]
     if correction.get("state") == "cancelled":
         lines.append(f"  cancelled by    {_line(correction.get('decided_by') or '-')}")
     lines.append("  review calls")

@@ -3729,6 +3729,7 @@ type Correction struct {
 	CostUsd       *float64           `json:"cost_usd,omitempty"`
 	Limits        CorrectionLimits   `json:"limits"`
 	Inputs        *[]CorrectionInput `json:"inputs,omitempty"`
+	Stages        *[]CorrectionStage `json:"stages,omitempty"`
 	Interrupted   *bool              `json:"interrupted,omitempty"`
 	Actions       *[]string          `json:"actions,omitempty"`
 	ActionReasons *map[string]string `json:"action_reasons,omitempty"`
@@ -3736,13 +3737,40 @@ type Correction struct {
 	UpdatedAt     string             `json:"updated_at"`
 }
 
+// CorrectionExternal is a model used by Loom operations.
+type CorrectionExternal struct {
+	Label    string  `json:"label"`
+	Address  *string `json:"address,omitempty"`
+	State    string  `json:"state"`
+	Verified *bool   `json:"verified,omitempty"`
+}
+
+// CorrectionExternalSource is a model used by Loom operations.
+type CorrectionExternalSource struct {
+	Label   string  `json:"label"`
+	Address *string `json:"address,omitempty"`
+	State   string  `json:"state"`
+}
+
 // CorrectionInput is a model used by Loom operations.
 type CorrectionInput struct {
-	Ref          string  `json:"ref"`
-	Kind         string  `json:"kind"`
-	Revision     *int64  `json:"revision,omitempty"`
-	RevisionText *string `json:"revision_text,omitempty"`
-	SHA256       *string `json:"sha256,omitempty"`
+	Ref          string         `json:"ref"`
+	Kind         string         `json:"kind"`
+	Revision     *int64         `json:"revision,omitempty"`
+	RevisionText *string        `json:"revision_text,omitempty"`
+	SHA256       *string        `json:"sha256,omitempty"`
+	ChangedSince Optional[bool] `json:"changed_since,omitempty"`
+}
+
+// CorrectionInspected is a model used by Loom operations.
+type CorrectionInspected struct {
+	Ref          string         `json:"ref"`
+	Kind         string         `json:"kind"`
+	Revision     *int64         `json:"revision,omitempty"`
+	RevisionText *string        `json:"revision_text,omitempty"`
+	SHA256       *string        `json:"sha256,omitempty"`
+	ChangedSince Optional[bool] `json:"changed_since,omitempty"`
+	State        string         `json:"state"`
 }
 
 // CorrectionLimits is a model used by Loom operations.
@@ -3769,6 +3797,35 @@ type CorrectionListItem struct {
 	Interrupted  *bool     `json:"interrupted,omitempty"`
 	OpenedAt     string    `json:"opened_at"`
 	UpdatedAt    string    `json:"updated_at"`
+}
+
+// CorrectionStage is a model used by Loom operations.
+type CorrectionStage struct {
+	Stage     string                 `json:"stage"`
+	Outcome   string                 `json:"outcome"`
+	Reason    *string                `json:"reason,omitempty"`
+	Inspected *[]CorrectionInspected `json:"inspected,omitempty"`
+	External  *[]CorrectionExternal  `json:"external,omitempty"`
+	Outputs   *[]string              `json:"outputs,omitempty"`
+	Cost      CorrectionStoredCost   `json:"cost"`
+	At        string                 `json:"at"`
+}
+
+// CorrectionStageCost is a model used by Loom operations.
+type CorrectionStageCost struct {
+	Usd          *float64 `json:"usd,omitempty"`
+	InputTokens  *int64   `json:"input_tokens,omitempty"`
+	OutputTokens *int64   `json:"output_tokens,omitempty"`
+	Model        *string  `json:"model,omitempty"`
+}
+
+// CorrectionStoredCost is a model used by Loom operations.
+type CorrectionStoredCost struct {
+	Usd          *float64 `json:"usd,omitempty"`
+	InputTokens  *int64   `json:"input_tokens,omitempty"`
+	OutputTokens *int64   `json:"output_tokens,omitempty"`
+	Model        *string  `json:"model,omitempty"`
+	Source       string   `json:"source"`
 }
 
 // CostAgentSummaryInput is the request to cost.agent_summary.
@@ -5637,6 +5694,47 @@ type KnowledgeCorrectionsCancelInput struct {
 
 // KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
 type KnowledgeCorrectionsCancelOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Correction  Correction         `json:"correction"`
+}
+
+// KnowledgeCorrectionsCheckpointInput is the request to knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointInput struct {
+	Org          string                      `json:"org"`
+	Namespace    string                      `json:"namespace"`
+	CorrectionID string                      `json:"correction_id"`
+	Stage        string                      `json:"stage"`
+	Outcome      string                      `json:"outcome"`
+	Reason       *string                     `json:"reason,omitempty"`
+	Inspected    *[]string                   `json:"inspected,omitempty"`
+	External     *[]CorrectionExternalSource `json:"external,omitempty"`
+	Outputs      *[]string                   `json:"outputs,omitempty"`
+	Cost         *CorrectionStageCost        `json:"cost,omitempty"`
+}
+
+// KnowledgeCorrectionsCheckpointOutput is the response from knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Correction  Correction         `json:"correction"`
+}
+
+// KnowledgeCorrectionsCloseInput is the request to knowledge.corrections.close.
+type KnowledgeCorrectionsCloseInput struct {
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	CorrectionID string `json:"correction_id"`
+	Result       string `json:"result"`
+	Reason       string `json:"reason"`
+}
+
+// KnowledgeCorrectionsCloseOutput is the response from knowledge.corrections.close.
+type KnowledgeCorrectionsCloseOutput struct {
 	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
 	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored    *bool              `json:"mirrored,omitempty"`

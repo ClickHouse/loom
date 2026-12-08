@@ -839,14 +839,32 @@ type CopyRuleRow = wire.CopyRuleRow
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
 
+// CorrectionExternal is a model used by Loom operations.
+type CorrectionExternal = wire.CorrectionExternal
+
+// CorrectionExternalSource is a model used by Loom operations.
+type CorrectionExternalSource = wire.CorrectionExternalSource
+
 // CorrectionInput is a model used by Loom operations.
 type CorrectionInput = wire.CorrectionInput
+
+// CorrectionInspected is a model used by Loom operations.
+type CorrectionInspected = wire.CorrectionInspected
 
 // CorrectionLimits is a model used by Loom operations.
 type CorrectionLimits = wire.CorrectionLimits
 
 // CorrectionListItem is a model used by Loom operations.
 type CorrectionListItem = wire.CorrectionListItem
+
+// CorrectionStage is a model used by Loom operations.
+type CorrectionStage = wire.CorrectionStage
+
+// CorrectionStageCost is a model used by Loom operations.
+type CorrectionStageCost = wire.CorrectionStageCost
+
+// CorrectionStoredCost is a model used by Loom operations.
+type CorrectionStoredCost = wire.CorrectionStoredCost
 
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
@@ -1366,6 +1384,18 @@ type KnowledgeCorrectionsCancelInput = wire.KnowledgeCorrectionsCancelInput
 
 // KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
 type KnowledgeCorrectionsCancelOutput = wire.KnowledgeCorrectionsCancelOutput
+
+// KnowledgeCorrectionsCheckpointInput is the request to knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointInput = wire.KnowledgeCorrectionsCheckpointInput
+
+// KnowledgeCorrectionsCheckpointOutput is the response from knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointOutput = wire.KnowledgeCorrectionsCheckpointOutput
+
+// KnowledgeCorrectionsCloseInput is the request to knowledge.corrections.close.
+type KnowledgeCorrectionsCloseInput = wire.KnowledgeCorrectionsCloseInput
+
+// KnowledgeCorrectionsCloseOutput is the response from knowledge.corrections.close.
+type KnowledgeCorrectionsCloseOutput = wire.KnowledgeCorrectionsCloseOutput
 
 // KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
 type KnowledgeCorrectionsGetInput = wire.KnowledgeCorrectionsGetInput
@@ -6150,6 +6180,28 @@ func (s KnowledgeService) CorrectionsCancel(ctx context.Context, in KnowledgeCor
 	return callOperation[KnowledgeCorrectionsCancelOutput](s.client, ctx, "knowledge.corrections.cancel", in)
 }
 
+// CorrectionsCheckpoint calls knowledge.corrections.checkpoint.
+func (s KnowledgeService) CorrectionsCheckpoint(ctx context.Context, in KnowledgeCorrectionsCheckpointInput) (*KnowledgeCorrectionsCheckpointOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCheckpointOutput](s.client, ctx, "knowledge.corrections.checkpoint", in)
+}
+
+// CorrectionsClose calls knowledge.corrections.close.
+func (s KnowledgeService) CorrectionsClose(ctx context.Context, in KnowledgeCorrectionsCloseInput) (*KnowledgeCorrectionsCloseOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCloseOutput](s.client, ctx, "knowledge.corrections.close", in)
+}
+
 // CorrectionsGet calls knowledge.corrections.get.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) CorrectionsGet(ctx context.Context, correctionID string, opts ...Option[KnowledgeCorrectionsGetInput]) (*KnowledgeCorrectionsGetOutput, error) {
@@ -10320,6 +10372,8 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
 	"knowledge.citations.check":          {idempotent: true, readOnly: true},
 	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
+	"knowledge.corrections.checkpoint":   {idempotent: true, readOnly: false},
+	"knowledge.corrections.close":        {idempotent: true, readOnly: false},
 	"knowledge.corrections.get":          {idempotent: true, readOnly: false},
 	"knowledge.corrections.list":         {idempotent: true, readOnly: false},
 	"knowledge.corrections.open":         {idempotent: true, readOnly: false},

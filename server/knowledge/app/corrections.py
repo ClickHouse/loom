@@ -4,6 +4,8 @@ A host opens a correction on reports, memories, documents, knowledge gaps, runs 
 reflections. Each input is read under the caller's own token and kept as a reference
 with the revision and content hash read, never its text. The same opener opening the
 same inputs again gets the stored correction back, so a host that stopped resumes it.
+The opener records each stage of the work with what it inspected, what it read outside
+Loom, its outcome and its cost, and closes the correction with a coded result.
 The opener and the namespace's admins read a correction, list the namespace's
 corrections (an opener their own) and cancel an open one with a reason; anyone else is
 answered as for an id that does not exist. A correction changes no memory. Rules live in
@@ -15,6 +17,8 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -36,8 +40,13 @@ from server.knowledge.api.models_corrections import (
     CorrectionInput,
     CorrectionLimits,
     CorrectionListItem,
+    CorrectionStage,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
+    KnowledgeCorrectionsCheckpointInput,
+    KnowledgeCorrectionsCheckpointOutput,
+    KnowledgeCorrectionsCloseInput,
+    KnowledgeCorrectionsCloseOutput,
     KnowledgeCorrectionsGetInput,
     KnowledgeCorrectionsGetOutput,
     KnowledgeCorrectionsListInput,
@@ -72,17 +81,30 @@ async def every_replica_stores_corrections() -> bool:
     return await machines.fleet_at(ch.get_client(), rules.CORRECTIONS_MIGRATION)
 
 
-def _refusal(e: rules.CorrectionRefused) -> LoomServerError:
-    """The answer to a broken correction rule: the 409 of an input set that is out of
-    attempts, else the 422 of a body the rules refuse. The text is the rule's own and
-    quotes only the caller's input."""
-    if e.reason == "attempts_exhausted":
-        return PreconditionFailedError(str(e), reason=e.reason)
-    return ValidationError(str(e))
+# The refusals that say what is stored, not what the body holds: each is a 409.
+_CONFLICTS = frozenset({"attempts_exhausted", "stage_differs", "state"})
 
 
-def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
-    """A stored version as the wire serves it, with `inputs` as this reader may see them."""
+def _refusal(e: rules.CorrectionRefused, row: dict[str, Any] | None = None) -> LoomServerError:
+    """The answer to a broken correction rule: a 409 for what the stored correction
+    refuses, with the `state` of `row` and the `result` of a closed one where the state
+    refuses; else the 422 of a body the rules refuse, with the rule's reason code when
+    it has one. The text is the rule's own and quotes only the caller's input."""
+    if e.reason not in _CONFLICTS:
+        return ValidationError(str(e), reason=e.reason) if e.reason else ValidationError(str(e))
+    stored: dict[str, Any] = {}
+    if e.reason == "state" and row is not None:
+        stored = {"state": row["state"]}
+        if row["state"] == "closed":
+            stored["result"] = row["result"]
+    return PreconditionFailedError(str(e), reason=e.reason, **stored)
+
+
+def _served(
+    row: dict[str, Any], inputs: list[dict[str, Any]], stages: list[dict[str, Any]]
+) -> Correction:
+    """A stored version as the wire serves it, with `inputs` and the `stages`' inspected
+    references as this reader may see them."""
     limits = json.loads(row["limits"])
     offered, refused = rules.actions(row)
     updated_at = to_naive_utc(row["updated_at"])
@@ -103,6 +125,7 @@ def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
         cost_usd=float(row["cost_usd"]),
         limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
         inputs=[CorrectionInput(**i) for i in inputs],
+        stages=[CorrectionStage(**stage) for stage in stages],
         interrupted=rules.interrupted(
             row["state"], updated_at, int(row["max_idle_s"]), naive_utc_now()
         ),
@@ -204,8 +227,8 @@ async def open_correction(
     input: KnowledgeCorrectionsOpenInput, caller: Caller
 ) -> KnowledgeCorrectionsOpenOutput:
     """Open a correction on the inputs, or return the one `caller` already has open on
-    them, as it is stored. A repeat reads no input again and ignores its own limits and
-    `run_id`: they are not part of the id."""
+    them, as it is stored. A repeat keeps the revisions read at the open and ignores its
+    own limits and `run_id`: they are not part of the id."""
     await _admit(input)
     return await _open(input, caller)
 
@@ -225,7 +248,7 @@ async def _open(
         if newest is not None and rules.resumable(newest):
             # The opener wrote the references and reads them as stored.
             return KnowledgeCorrectionsOpenOutput(
-                correction=_served(newest, json.loads(newest["inputs"])), resumed=True
+                correction=await _served_to(newest, caller), resumed=True
             )
         try:
             attempt = rules.next_attempt(newest)
@@ -241,18 +264,15 @@ async def _open(
             lease=rules.writer_lease_name(org),
             insert=corrections_store.insert_version,
         )
-    return KnowledgeCorrectionsOpenOutput(
-        correction=_served(row, json.loads(row["inputs"])), resumed=False
-    )
+    return KnowledgeCorrectionsOpenOutput(correction=await _served_to(row, caller), resumed=False)
 
 
 async def read_correction(
     org: str, namespace: str, correction_id: str, caller: Caller
 ) -> KnowledgeCorrectionsGetOutput:
     """One correction for its opener or an admin of the namespace; anyone else is answered
-    as for an id that does not exist. The opener reads each input as stored. Any other
-    reader has each input read again under their own token, and one they cannot read now
-    is served with its kind alone."""
+    as for an id that does not exist. The opener reads each reference as stored. Any other
+    reader is served one they cannot read now with its kind and state alone."""
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         return KnowledgeCorrectionsGetOutput(found=False)
@@ -270,19 +290,29 @@ def _opened(row: dict[str, Any], caller: Caller) -> bool:
 
 
 async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
-    """The correction as `caller`, who reads it, is served it: its inputs as stored for
-    the opener, and for an admin each one read again, with its kind alone where that
-    read finds nothing."""
+    """The correction as `caller`, who reads it, is served it. Every distinct reference
+    of the inputs and the stages is read once under the caller's token, grouped by kind,
+    for `changed_since`. The opener is served each reference as stored; an admin is
+    served one that read finds nothing for with its kind and state alone."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
-    if not _opened(row, caller):
-        reads = await report_refs.read_each(
-            row, [i["ref"] for i in inputs], admin=caller.admin, person=caller.person
-        )
-        inputs = [
-            i if read is not None else {"ref": "", "kind": i["kind"], "revision": 0, "sha256": ""}
-            for i, read in zip(inputs, reads, strict=True)
-        ]
-    return _served(row, inputs)
+    stages: list[dict[str, Any]] = json.loads(row["stages"])
+    cited = [*inputs, *(i for stage in stages for i in stage["inspected"])]
+    now = await report_refs.revisions_now(
+        row,
+        sorted({rules.read_ref(i["ref"])[0] for i in cited}),
+        admin=caller.admin,
+        person=caller.person,
+    )
+    own = _opened(row, caller)
+
+    def shown(entry: dict[str, Any]) -> dict[str, Any]:
+        return rules.shown(entry, now[rules.read_ref(entry["ref"])[0]], own=own)
+
+    return _served(
+        row,
+        [shown(i) for i in inputs],
+        [{**stage, "inspected": [shown(i) for i in stage["inspected"]]} for stage in stages],
+    )
 
 
 async def list_corrections(
@@ -321,12 +351,12 @@ async def list_corrections(
     )
 
 
-def screened(text: str, field: str) -> str:
-    """The reason or label a correction stores from `text`: trimmed, 1 to 500 characters,
-    and nothing that reads as a credential, a card or identity number or a stated PIN.
-    Refuses any other with the name of the `field` that held it."""
+def screened(text: str, field: str, most: int = rules.MAX_REASON_CHARS) -> str:
+    """The reason or label a correction stores from `text`: trimmed, 1 to `most`
+    characters, and nothing that reads as a credential, a card or identity number or a
+    stated PIN. Refuses any other with the name of the `field` that held it."""
     try:
-        kept = rules.trimmed(text, field)
+        kept = rules.trimmed(text, field, most)
     except rules.CorrectionRefused as e:
         raise ValidationError(str(e), field=field) from e
     if reads_high(kept):
@@ -343,6 +373,22 @@ def _absent() -> NotFoundError:
     """The answer for an id that does not exist, also given to a caller who may not read
     the correction."""
     return NotFoundError("no such correction")
+
+
+@asynccontextmanager
+async def _claimed(org: str, namespace: str, correction_id: str) -> AsyncIterator[dict[str, Any]]:
+    """The correction as it is stored now, read under the claim one writer of its id
+    base holds at a time: what the block judges is what its insert replaces."""
+    name = rules.claim_name(org, namespace, rules.base_of(correction_id))
+    async with record_writes.claim(name) as held:
+        if not held:
+            raise OverloadedError(
+                "another change of this correction is running; retry", retry_after_s=1
+            )
+        row = await corrections_store.latest(org, namespace, correction_id)
+        if row is None:
+            raise _absent()
+        yield row
 
 
 def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
@@ -371,15 +417,7 @@ async def cancel_correction(
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         raise _absent()
-    name = rules.claim_name(org, namespace, rules.base_of(correction_id))
-    async with record_writes.claim(name) as held:
-        if not held:
-            raise OverloadedError(
-                "another change of this correction is running; retry", retry_after_s=1
-            )
-        row = await corrections_store.latest(org, namespace, correction_id)
-        if row is None:
-            raise _absent()
+    async with _claimed(org, namespace, correction_id) as row:
         if row["state"] != "cancelled":
             if "cancel" not in rules.actions(row)[0]:
                 raise PreconditionFailedError(
@@ -396,6 +434,165 @@ async def cancel_correction(
                 insert=corrections_store.insert_version,
             )
     return KnowledgeCorrectionsCancelOutput(correction=await _served_to(row, caller))
+
+
+async def _own(org: str, namespace: str, correction_id: str, caller: Caller, refusal: str) -> None:
+    """Pass the opener of the correction. A caller who may not read it is answered as
+    for a missing id, and an admin who did not open it with `refusal`: a host's steps
+    are the opener's alone."""
+    row = await corrections_store.latest(org, namespace, correction_id)
+    if row is None or not _reads(row, caller):
+        raise _absent()
+    if not _opened(row, caller):
+        raise AuthInsufficientError(refusal)
+
+
+def _stage_asked(input: KnowledgeCorrectionsCheckpointInput) -> dict[str, Any]:
+    """The stage as its request states it, in the form it is stored and compared in: the
+    reason and each external label screened, each external address stripped. Refuses a
+    `skipped` or `failed` stage with no reason and references of another form."""
+    reason = input.reason.strip()
+    if reason or input.outcome != "completed":
+        reason = screened(input.reason, "reason")
+    try:
+        rules.check_stage_refs(input.inspected, input.outputs)
+        external = [
+            {
+                "label": screened(source.label, "external.label", rules.MAX_LABEL_CHARS),
+                "address": rules.stripped_address(source.address),
+                "state": source.state,
+            }
+            for source in input.external
+        ]
+    except rules.CorrectionRefused as e:
+        raise _refusal(e) from e
+    return {
+        "stage": input.stage,
+        "outcome": input.outcome,
+        "reason": reason,
+        "inspected": list(input.inspected),
+        "external": external,
+        "outputs": list(input.outputs),
+        "cost": input.cost.model_dump(),
+    }
+
+
+def _with_stage(
+    row: dict[str, Any],
+    asked: dict[str, Any],
+    found: list[report_refs.Inspected],
+    cost_source: str,
+    caller: Caller,
+) -> dict[str, Any]:
+    """The next version of `row` with the stage `asked` appended: each inspected
+    reference as `found` read it, the cost with the server's `cost_source`, and every
+    other column the one read. `people` gains the person each record read belongs to,
+    as the open adds an input's."""
+    now = _now_ms()
+    stage = {
+        **asked,
+        "inspected": [
+            {
+                "ref": ref,
+                "kind": rules.split_ref(ref)[0],
+                "revision": read.revision,
+                "sha256": read.sha256,
+                "state": read.state,
+            }
+            for ref, read in zip(asked["inspected"], found, strict=True)
+        ],
+        "cost": {**asked["cost"], "source": cost_source},
+        "at": now.isoformat(timespec="milliseconds"),
+    }
+    people = {*row["people"], *(read.person for read in found)}
+    changed = {
+        **row,
+        **rules.with_stage(row, stage),
+        "version": int(row["version"]) + 1,
+        "people": sorted(p for p in people if p and p != "-"),
+        "updated_at": now,
+    }
+    return record_writes.stamped(changed, caller.opener)
+
+
+async def _admit_stage(input: KnowledgeCorrectionsCheckpointInput) -> dict[str, Any]:
+    """What a checkpoint passes before its caller is named: the fleet, then the body."""
+    await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
+    return _stage_asked(input)
+
+
+async def checkpoint_correction(
+    input: KnowledgeCorrectionsCheckpointInput, caller: Caller, *, cost_source: str
+) -> KnowledgeCorrectionsCheckpointOutput:
+    """Store one stage of the open correction `caller` opened. `cost_source` says who
+    measured the stage's cost: the op passes `reported`, and a server job that made the
+    model call itself `metered`; no request sets it."""
+    return await _checkpoint(input, await _admit_stage(input), caller, cost_source)
+
+
+async def _checkpoint(
+    input: KnowledgeCorrectionsCheckpointInput,
+    asked: dict[str, Any],
+    caller: Caller,
+    cost_source: str,
+) -> KnowledgeCorrectionsCheckpointOutput:
+    """A stage stored with the same content is answered without a write, so a retry
+    whose reply was lost counts no cost twice. A second stage sent at the same moment
+    waits for the claim and is appended to the row the first one wrote."""
+    started_s = int(time.time())
+    org, namespace, correction_id = input.org, input.namespace, input.correction_id
+    await _own(org, namespace, correction_id, caller, "only the opener records a stage")
+    async with _claimed(org, namespace, correction_id) as row:
+        try:
+            fresh = rules.takes_stage(row, asked)
+        except rules.CorrectionRefused as e:
+            raise _refusal(e, row) from e
+        if fresh:
+            found = await report_refs.inspect_each(
+                row, asked["inspected"], admin=caller.admin, person=caller.person
+            )
+            row = _with_stage(row, asked, found, cost_source, caller)
+            await record_writes.fenced_insert(
+                row,
+                started_s,
+                set(row["people"]),
+                lease=rules.writer_lease_name(org),
+                insert=corrections_store.insert_version,
+            )
+    return KnowledgeCorrectionsCheckpointOutput(correction=await _served_to(row, caller))
+
+
+async def close_correction(
+    org: str, namespace: str, correction_id: str, result: str, reason: str, caller: Caller
+) -> KnowledgeCorrectionsCloseOutput:
+    """End the open correction `caller` opened with `result` and a `reason` that
+    `screened` passed. A correction closed with that result is answered as stored; one
+    closed with another result or cancelled is refused with its state."""
+    started_s = int(time.time())
+    await _own(org, namespace, correction_id, caller, "only the opener closes a correction")
+    async with _claimed(org, namespace, correction_id) as row:
+        try:
+            fresh = rules.takes_result(row, result)
+        except rules.CorrectionRefused as e:
+            raise _refusal(e, row) from e
+        if fresh:
+            closed = {
+                **row,
+                "version": int(row["version"]) + 1,
+                "state": "closed",
+                "result": result,
+                "reason": reason,
+                "updated_at": _now_ms(),
+            }
+            row = record_writes.stamped(closed, caller.opener)
+            await record_writes.fenced_insert(
+                row,
+                started_s,
+                set(row["people"]),
+                lease=rules.writer_lease_name(org),
+                insert=corrections_store.insert_version,
+            )
+    return KnowledgeCorrectionsCloseOutput(correction=await _served_to(row, caller))
 
 
 async def _caller(org: str, namespace: str, *, reads: bool) -> Caller:
@@ -444,3 +641,25 @@ async def handle_knowledge_corrections_cancel(
     reason = screened(input.reason, "reason")
     caller = await _caller(input.org, input.namespace, reads=False)
     return await cancel_correction(input.org, input.namespace, input.correction_id, reason, caller)
+
+
+async def handle_knowledge_corrections_checkpoint(
+    input: KnowledgeCorrectionsCheckpointInput,
+) -> KnowledgeCorrectionsCheckpointOutput:
+    # The fleet and the body are checked before the directory names the caller's person.
+    asked = await _admit_stage(input)
+    caller = await _caller(input.org, input.namespace, reads=False)
+    # A request never states who measured its cost: the op stores it as reported.
+    return await _checkpoint(input, asked, caller, rules.COST_REPORTED)
+
+
+async def handle_knowledge_corrections_close(
+    input: KnowledgeCorrectionsCloseInput,
+) -> KnowledgeCorrectionsCloseOutput:
+    # The fleet and the reason are checked before the directory names the caller's person.
+    await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
+    reason = screened(input.reason, "reason")
+    caller = await _caller(input.org, input.namespace, reads=False)
+    return await close_correction(
+        input.org, input.namespace, input.correction_id, input.result, reason, caller
+    )
