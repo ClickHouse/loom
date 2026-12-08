@@ -91,8 +91,14 @@ jobs:
         working-directory: integrations/n8n
         run: |
           VERSION=$(node -p 'require("./package.json").version')
-          if npm view "@clickhouse/n8n-nodes-loom@$VERSION" version >/dev/null 2>&1; then
+          published() { npm view "@clickhouse/n8n-nodes-loom@$VERSION" version >/dev/null 2>&1; }
+          if published; then
             echo "Package version is already published"
             exit 0
           fi
-          npm publish --provenance --access public
+          # A release tag and an n8n tag can select the same version, and the other
+          # run can publish it between the check above and this publish.
+          if ! npm publish --provenance --access public; then
+            published || exit 1
+            echo "Package version was published by another run"
+          fi
