@@ -2201,3 +2201,6 @@ A number without this evidence does not go here or in the README.
 
 - [Running](./running.md) and [methodology](./methodology.md).
 - [Code index](../features/code-index/overview.md): where `code.ask` and its cache fit.
+- [Proposal triage on the labelled set](./proposal-triage-set.md): the calls a script
+  makes to decide a labelled queue of proposals, the keys each decide call decides and
+  the undecided keys by code. No model is called, so it is not a measurement above.

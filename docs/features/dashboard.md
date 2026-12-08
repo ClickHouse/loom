@@ -1014,6 +1014,18 @@ a skill draft does, it opens on Skills. The address carries the
 open tab (`?tab=proposals`, `?tab=skills`), so a link, a reload and Back reopen it, and a tab
 the address names, or one picked while the count is read, stays over what the count says.
 
+Every client reads the same two counts: `conflicts.list` with `count_only` (`total`, the
+open conflicts, and `proposals`, the pending proposals) and `memory.proposals` with
+`count_only` (`total`, the pending proposals). Each counts inside the caller's
+[read scope](../concepts/identities-and-namespaces.md), so a token limited to one user or
+one session counts that user's or session's rows only. A `conflicts.list` count comes from
+the answering replica's cache and is at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60
+seconds by default) unless the call passes `fresh: true`. HTTP, the SDKs and `loom call`
+can pass it; the MCP listing does not offer it, so a count read over MCP can be that old.
+`memory.proposals` with `count_only` is not cached.
+`tests/integration/test_review_counts_across_clients.py` reads one scope over HTTP, MCP,
+the Python SDK and the command line and fails when they differ.
+
 The Skills tab lists the skill drafts that wait in the namespace picked in the header, read
 with the question the badge counts with (`skill.list` with `namespace_scope: "this"`,
 `state: "all"` and `open_draft_only`), so the tab and the badge show one number. Each row

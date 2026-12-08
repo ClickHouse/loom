@@ -1,7 +1,9 @@
 {
   "about": "A labelled set of pending proposals. Each case holds one key, the writes that put it in the queue, the decision a script sends for it and the code that decision answers. The set is decided over HTTP with no model. It counts calls and undecided keys; it does not measure a reviewer's time.",
   "fields": {
-    "seed": "writes made before the plan is read: a proposal of the case's key (`propose`), a fact under another key (`set`), a deletion (`delete`) or a required regression suite that covers the case's key (`require`, the suite's name), by the writer as `release-bot` unless `as` and `agent` say otherwise",
+    "seed": "writes made before the plan is read: a proposal of the case's key (`propose`, filed under a user when the step carries `user_id`), a fact under another key (`set`), a deletion (`delete`), a required regression suite that covers the case's key (`require`, the suite's name), graded runs that relied on the case's key (`graded`, the grade, with `runs`, their number, under no user) or a fact under another key and no user that the case's proposal is recorded as contradicting (`conflict`, the fact's key, with its `value`), by the writer as `release-bot` unless `as` and `agent` say otherwise",
+    "needs": "what the case's seed asks of the server; a case whose need is not met is left out and named. `clickhouse_conflict_write`: the conflict is recorded by a ClickHouse write, which the rows of the Postgres memory authority lack",
+    "listed": "for a person, what that person's `memory.proposals` answer serves for the case's proposal when the plan is read: `advice`, `reasons` (the codes of `advice_reasons`, in order) and, where the case states them, `ready`, `graded_passes`, `conflict_with` (the literal `[]`, or `some` for a list that is not empty) and `checks` (`null`)",
     "after_plan": "writes made between the plan and the decision",
     "by": "who sends the decision",
     "hash": "the hash the decision sends: `read` is the full read of the listed row, `listed` the hash the list served, {`of`: key} the listed hash of another key",
@@ -18,7 +20,14 @@
     "author": { "subject": "author", "human": true, "role": "admin" },
     "reviewer": { "subject": "reviewer", "human": true, "role": "admin" },
     "triage_bot": { "subject": "triage-bot", "human": false, "role": "admin" },
-    "nobody": null
+    "nobody": null,
+    "narrowed": {
+      "subject": "narrowed-reader",
+      "human": true,
+      "role": "viewer",
+      "read_scope": "own_user",
+      "read_user_id": "user-n"
+    }
   },
   "cases": [
     {
@@ -197,6 +206,70 @@
       "code": "checks_required",
       "replayed": "checks_required",
       "pending": 1
+    },
+    {
+      "key": "evidence_backed",
+      "about": "A proposal two graded runs relied on: the listing advises the acceptance and the thresholds it serves back the reason.",
+      "seed": [
+        { "propose": "Expense reports are due by the fifth working day" },
+        { "graded": "pass", "runs": 2 }
+      ],
+      "listed": {
+        "reviewer": { "ready": "accept", "advice": "accept", "reasons": ["policy_ready"] }
+      },
+      "decision": "accept",
+      "by": "reviewer",
+      "hash": "read",
+      "code": "",
+      "replayed": "not_proposed",
+      "pending": 0
+    },
+    {
+      "key": "graded_outside_scope",
+      "about": "A proposal filed under one user, with graded runs under no user: a token narrowed to that user lists the proposal with no graded count.",
+      "seed": [
+        { "propose": "Laptops are replaced every four years", "user_id": "user-n" },
+        { "graded": "pass", "runs": 2 }
+      ],
+      "listed": {
+        "reviewer": { "advice": "accept", "reasons": ["policy_ready"] },
+        "narrowed": {
+          "graded_passes": 0,
+          "ready": "",
+          "checks": null,
+          "advice": "",
+          "reasons": ["untested"]
+        }
+      },
+      "decision": "reject",
+      "by": "reviewer",
+      "hash": "listed",
+      "code": "",
+      "replayed": "not_proposed",
+      "pending": 0
+    },
+    {
+      "key": "contradiction_outside_scope",
+      "about": "A proposal filed under one user that a fact under no user contradicts: a token narrowed to that user lists the proposal and no contradiction.",
+      "needs": "clickhouse_conflict_write",
+      "seed": [
+        { "propose": "The archive room is unlocked on weekdays", "user_id": "user-n" },
+        { "conflict": "archive_access_rule", "value": "Only facilities staff hold a key to the basement store" }
+      ],
+      "listed": {
+        "reviewer": {
+          "conflict_with": "some",
+          "advice": "",
+          "reasons": ["contradicts_fact", "untested"]
+        },
+        "narrowed": { "conflict_with": [], "advice": "", "reasons": ["untested"] }
+      },
+      "decision": "reject",
+      "by": "reviewer",
+      "hash": "listed",
+      "code": "",
+      "replayed": "not_proposed",
+      "pending": 0
     }
   ]
 }

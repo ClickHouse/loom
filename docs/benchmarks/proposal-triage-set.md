@@ -1,0 +1,96 @@
+# Proposal triage on the labelled set
+
+`tests/fixtures/proposal_triage_set.json` is a labelled set of pending proposals: each
+case is one key, the writes that put it in the queue, the decision a script sends for it
+and the code that decision answers.
+[The labelled proposal set](../features/memory/writing.md#the-labelled-proposal-set)
+lists the cases. The set is decided over HTTP with no model and no reviewer, on two
+routes:
+
+- **batch**: one listing of the whole queue, one full read of each text an acceptance
+  or a `high` row needs, and one `memory.proposal_decide` for each reviewer and decision;
+- **one key per call**: the same plan and the same decisions, with one listing and one
+  `memory.proposal_decide` a key.
+
+This page reports what the decide path costs a script on each route: the calls made, the
+keys each decide call decided, and the undecided keys by code. The figures are those of
+the plan and the first decision; the calls the set sends again, the calls after a
+correction and the listings it reads to check what another person is served are not
+counted.
+
+## Reproducing the figures
+
+Start a server from source with the fake providers (`LOOM_EMBEDDING_MODEL=fake-ngram-1024`,
+`LOOM_LLM_PROVIDER=fake`) and `LOOM_AUTH_REQUIRED=false`, then run the set against it:
+
+```bash
+LOOM_BASE_URL=<server> .venv/bin/python -m pytest tests/integration/test_proposal_triage_set.py -q
+```
+
+The run prints the same figures and fails when they differ from the table of the set's
+labels (`tests/fixtures/proposal_triage_table.py`).
+`tests/unit/test_proposal_triage_fixture.py` fails when this page differs from that
+table, so a case added to the set changes its row here in the same change.
+
+## Calls per route
+
+| Route            | Calls | List | Read | Decide | Keys decided |
+| ---------------- | ----- | ---- | ---- | ------ | ------------ |
+| batch            | 15    | 1    | 10   | 4      | 7            |
+| one key per call | 44    | 17   | 10   | 17     | 7            |
+
+## Keys decided per decide call
+
+Each row is one `memory.proposal_decide` of the batch route, in the order the calls are
+sent. A call refused whole decides none of its keys.
+
+| Sent by      | Decision | Keys decided | Keys sent |
+| ------------ | -------- | ------------ | --------- |
+| `reviewer`   | accept   | 2            | 7         |
+| `reviewer`   | reject   | 5            | 8         |
+| `author`     | accept   | 0            | 1         |
+| `triage_bot` | accept   | 0            | 1         |
+
+On the other route every call sends one key: the row of that route above gives its
+decide calls and how many of them decide their key.
+
+## Undecided keys by code
+
+A key is undecided when its result carries a `code`, as the table of results under
+[deciding proposals from a script](../features/memory/writing.md#deciding-proposals-from-a-script)
+names them, or when its call is refused whole, which counts under the code of the
+refusal (`AUTH_INSUFFICIENT`).
+
+| Code                | Keys |
+| ------------------- | ---- |
+| `AUTH_INSUFFICIENT` | 1    |
+| `ambiguous`         | 1    |
+| `changed`           | 3    |
+| `checks_required`   | 1    |
+| `hash_required`     | 1    |
+| `not_independent`   | 1    |
+| `proposer_unknown`  | 1    |
+| `value_refused`     | 1    |
+
+## What this does not measure
+
+- **A reviewer's time.** A call count says what a script sends, not how long a person
+  takes to read a proposal.
+- **Whether a decision was right.** A label says which code a call answers, not which
+  decision is correct.
+- **A model's opinion.** No model is called, so the page says nothing about how often
+  one agrees with a label.
+- **Latency.** No call is timed.
+
+## A server that requires a token
+
+One case of the set is a proposal written with no token, which a server that requires
+one refuses. Against such a server the run leaves that case out, prints which case it
+left out, and compares its figures with the table of the cases it ran: those are the
+figures of the set without that case, not the ones on this page.
+
+## Related
+
+- [Writing memory](../features/memory/writing.md#proposals): proposals, the decide call
+  and its codes.
+- [Benchmark results](./results.md): the measurements made with a model.

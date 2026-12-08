@@ -847,9 +847,11 @@ with one text and with two, a text that gains a zero-width space after the plan,
 acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
-requires none, and an acceptance of a key a required suite covers with no results for
-its text. Three decisions are corrected with ordinary writes: the writer deletes an
-accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
+requires none, an acceptance of a key a required suite covers with no results for
+its text, a proposal two graded runs relied on, a proposal filed under one user whose
+graded runs are under no user, and a proposal filed under one user that a fact under no
+user contradicts. Three decisions are corrected with ordinary writes: the writer deletes
+an accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
 rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
@@ -861,7 +863,19 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case.
+no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+holds the figures of a run.
+
+The same run checks the listings it decides from. Every advice reason of every
+`memory.proposals` answer the set reads is backed by a field of the same answer, by the
+rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
+graded counts against the `policy` the answer carries, `contradicts_fact` by
+`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+narrowed to one user lists its own proposal with no graded count, no contradiction and
+no suite state from outside its scope, and its answer names the contradicting fact
+nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the
+unit test fails. The case that records a contradiction writes it to ClickHouse, so it
+does not run under the Postgres memory authority; the run prints it as not run.
 
 ## Facts that need a second look
 
