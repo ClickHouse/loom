@@ -1941,6 +1941,10 @@
             "retract_credit": [
               "body",
               "options"
+            ],
+            "revision_runs": [
+              "body",
+              "options"
             ]
           }
         },
@@ -3960,13 +3964,21 @@
           "q"
         ],
         "reliance": [
-          "run_id"
+          "run_id",
+          "namespaces"
         ],
         "retract_credit": [
           "run_id",
           "since",
           "until",
           "dry_run"
+        ],
+        "revision_runs": [
+          "key",
+          "kind",
+          "since",
+          "until",
+          "limit"
         ],
         "scope": [
           "begin_kwargs"

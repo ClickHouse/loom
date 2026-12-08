@@ -148,6 +148,45 @@ async def test_an_unwired_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.suite_gate
+async def test_a_commit_reads_the_suites_through_the_client_it_writes_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a commit given a client reads the suites through another: where the
+    process's own client is not connected, every write of new text would be refused."""
+    head = _row(value=_OLD)
+    _reads(monkeypatch, head)
+    given: list[Any] = []
+
+    async def _reader(org: str, namespace: str, pairs: Any, ch: Any) -> SuiteAnswer:
+        given.append(ch)
+        return SuiteAnswer(frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    monkeypatch.setattr(gate_read, "_reader", _reader)
+    ch = _CH()
+    await store.insert_memory_versions([_next(head, value=_NEW)], ch=ch)
+    assert given == [ch] and len(ch.rows) == 1
+
+
+@pytest.mark.suite_gate
+async def test_the_wired_reader_reads_through_the_client_it_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reader `server.wiring` installs, or `read_required` behind it, drops
+    the client a commit hands it: the suites would be read through the process's own."""
+    given: list[Any] = []
+
+    async def _for_keys(org: str, namespace: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        given.append(kw.get("ch"))
+        return {}
+
+    monkeypatch.setattr(suite_holds.suite_checks, "for_keys", _for_keys)
+    commit_client = object()
+    assert gate_read._reader is not None
+    await gate_read._reader("o", "ns", [("deploy_window", "a" * 64)], commit_client)  # type: ignore[arg-type]
+    assert given == [commit_client]
+
+
+@pytest.mark.suite_gate
 async def test_a_read_that_raises_refuses_new_content_and_writes_a_pin(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -365,17 +404,17 @@ async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serve
     namespaces is asked in one read scoped to neither."""
     asked: list[tuple[str, str, list[tuple[str, str]]]] = []
 
-    async def _reader(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+    async def _reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         asked.append((org, namespace, list(pairs)))
         return SuiteAnswer(frozenset((org, namespace, k, sha) for k, sha in pairs))
 
     monkeypatch.setattr(gate_read, "_reader", _reader)
     now = datetime.now(UTC).replace(tzinfo=None)
-    assert await gate_read.read([_next(_row(), tombstoned_at=now)]) == SuiteAnswer()
+    assert await gate_read.read([_next(_row(), tombstoned_at=now)], None) == SuiteAnswer()
     assert asked == []
     here = _next(_row(value=_NEW))
     there = _next(_row(namespace="other", value=_NEW))
-    answer = await gate_read.read([here, there])
+    answer = await gate_read.read([here, there], None)
     assert asked == [
         ("o", "ns", [("deploy_window", sha256_value(_NEW))]),
         ("o", "other", [("deploy_window", sha256_value(_NEW))]),

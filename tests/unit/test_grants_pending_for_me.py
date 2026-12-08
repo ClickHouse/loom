@@ -426,8 +426,8 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
         (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), True, []),
         (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), True, ["b"]),
         (_token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), False, []),
-        # A third-party client's sign-in session carries no platform authority to the gate:
-        # its claim's names in its own org, none in another.
+        # A third-party client's sign-in session does not wield the role (`wielded_roles`):
+        # it counts as writer, so it is no org admin, in its own org or another.
         (
             _token(
                 namespaces=("a",),
@@ -435,8 +435,8 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=False,
             ),
-            True,
-            ["a"],
+            False,
+            [],
         ),
         (
             _token(

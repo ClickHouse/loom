@@ -278,6 +278,7 @@ _CORE = {
     "run.get",
     "run.list",
     "run.reliance",
+    "run.revision_runs",
     "working_memory.get",
     "working_memory.render",
     "learnings.list",
@@ -2834,6 +2835,143 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
     for who, r in (("bob", pack(bob, bob_home)), ("cat", cat_pack)):
         for leaked in (guide_nonce, pin_nonce, team):
             assert leaked not in r.text, f"{who}'s pack carries {leaked}"
+
+
+_RELIANCE_RECEIPT = [
+    "ts",
+    "org",
+    "namespace",
+    "kind",
+    "item_key",
+    "version",
+    "operation",
+    "run_id",
+    "actor",
+    "token_id",
+    "user_id",
+    "session_id",
+]
+
+
+def test_reliance_names_no_item_of_an_unreadable_namespace(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A run label is a client's own value, and receipts under it can sit in a namespace
+    the caller cannot read. Fails when any field of the caller's answer differs with
+    and without such receipts, or when naming that namespace answers anything but the
+    refusal it gave before they existed."""
+    org = unique_org("reliance-leak")
+    tag = uuid.uuid4().hex[:6]
+    home, secret = f"home-{tag}", f"secret-{tag}"
+    ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{tag}")
+    mine = {"org": org, "namespace": home}
+
+    def ok(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, ann, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    run = ok("run.begin", {**mine, "agent": "a", "goal": "answer"})["run_id"]
+    now = datetime.now(UTC).replace(microsecond=0)
+    nonce = _canary()
+
+    def receipt(namespace: str, key: str) -> list[Any]:
+        reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
+        return [now, org, namespace, "memory", key, 1, "memory.get", run, *reader]
+
+    ch_client.insert(
+        "loom.read_receipts", [receipt(home, "own-key")], column_names=_RELIANCE_RECEIPT
+    )
+    reliance = {**mine, "run_id": run}
+    wait_until(
+        lambda: "own-key" in _post(control_plane_url, ann, "run.reliance", reliance).text,
+        description="the run's own read is listed",
+    )
+    before = ok("run.reliance", reliance)
+    refused_before = _post(
+        control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]}
+    )
+
+    ch_client.insert(
+        "loom.read_receipts",
+        [receipt(secret, f"secret-key-{nonce}"), receipt(secret, "own-key")],
+        column_names=_RELIANCE_RECEIPT,
+    )
+    stored = ch_client.query(
+        "SELECT count() FROM loom.read_receipts WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND run_id = {run:String}",
+        parameters={"org": org, "ns": secret, "run": run},
+    ).result_rows
+    assert stored == [(2,)]
+
+    assert ok("run.reliance", reliance) == before
+    refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
+    assert refused.status_code == refused_before.status_code == 403
+    assert refused.json()["detail"] == refused_before.json()["detail"]
+    assert nonce not in refused.text and nonce not in json.dumps(before)
+
+
+def test_two_principals_under_one_label_each_see_only_their_runs_window(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """Two principals who may both read a team namespace open runs under one label in
+    their own namespaces, one after the other. Fails when one principal's answer holds
+    a team item read under the label outside that principal's own run's window, or the
+    reader, actor, token or session of any read."""
+    org = unique_org("reliance-label")
+    tag = uuid.uuid4().hex[:6]
+    team, label, nonce = f"team-{tag}", f"shared-label-{tag}", _canary()
+    homes = {who: f"{who}-{tag}" for who in ("ann", "bob")}
+    tokens = {
+        who: mint_test_token(
+            org=org, namespaces=[home, team], roles=["writer"], subject=f"{who}-{tag}"
+        )
+        for who, home in homes.items()
+    }
+
+    def ok(who: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        body = {"org": org, "namespace": homes[who], **payload}
+        r = _post(control_plane_url, tokens[who], op, body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def team_read(who: str, key: str, at: datetime) -> None:
+        reader = [f"{who}-{tag}", f"jti-{who}-{nonce}", f"user-{who}-{nonce}"]
+        row = [at, org, team, "memory", key, 1, "memory.get", label, *reader, f"sess-{nonce}"]
+        ch_client.insert("loom.read_receipts", [row], column_names=_RELIANCE_RECEIPT)
+
+    def second() -> datetime:
+        return datetime.now(UTC).replace(microsecond=0)
+
+    assert ok("ann", "run.begin", {"agent": "a", "goal": "first", "run_id": label})["run_id"] == (
+        label
+    )
+    team_read("ann", "read-in-anns-window", second())
+    ok("ann", "run.complete", {"run_id": label, "status": "completed"})
+    closed = second()
+    # A receipt's time is a whole second: bob's run opens in a later one than ann's closed in.
+    wait_until(lambda: second() > closed, description="the next second")
+    assert ok("bob", "run.begin", {"agent": "a", "goal": "second", "run_id": label})["run_id"] == (
+        label
+    )
+    team_read("bob", "read-in-bobs-window", second())
+
+    def listed(who: str) -> dict[str, Any]:
+        return ok(who, "run.reliance", {"run_id": label, "namespaces": [team]})
+
+    wait_until(lambda: listed("bob")["items"], description="bob's read is listed")
+    answers = {who: listed(who) for who in homes}
+
+    assert [(i["namespace"], i["key"]) for i in answers["ann"]["items"]] == [
+        (team, "read-in-anns-window")
+    ]
+    assert [(i["namespace"], i["key"]) for i in answers["bob"]["items"]] == [
+        (team, "read-in-bobs-window")
+    ]
+    for who, answer in answers.items():
+        text = json.dumps(answer)
+        for private in (nonce, f"ann-{tag}", f"bob-{tag}", "jti-", "sess-"):
+            assert private not in text, f"{who}'s answer names {private}"
 
 
 def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(

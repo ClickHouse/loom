@@ -2351,6 +2351,80 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
      the refusal; the mixed-version gate does not.
 
+133. **A platform admin's default without platform reach** (no migration): for a token
+     with no creator, N asks the gate for every candidate of the default, for every
+     claim it lists when there is none, and for every claim the assistant toolset reads
+     from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
+     same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
+     gate. Only a token that wields the platform admin role
+     (`AuthorizationClaims.wielded_roles`) gets another namespace, so while both builds
+     serve, the same call from such a token that names no namespace can land in different
+     namespaces on N-1 and N, read from different claims on the assistant toolset, and
+     with no default be told different names, for:
+     - a saved pick, a claim, a ranked grant or the personal namespace that no claim or
+       grant of theirs lets them write: one they hold no grant on and the token does not
+       claim, one whose grant was revoked (a claim of it too, which N-1 admits by
+       platform reach), and one where they hold only a viewer grant, which N-1 defaults
+       their writes to and N only their reads. A `*` claim names no namespace, so no
+       grant caps it, and under one both builds write there;
+     - a collection where no share of theirs (direct, through a group, to everyone or on
+       a collection above) reaches the role, which N-1 admits a platform admin to.
+
+     An unaddressed `all_mine` search from such a token stays on N's default unless the
+     same check admits the caller's own namespace among its fan-out, where N-1 moves it
+     there (the page park and the ledger row follow it). Where its claims and grants open
+     nothing in an org this cell holds, N tells it to name a namespace on each call, which
+     the gate admits by name, and N-1 that it reads no namespace of its org here.
+
+     N-1 also answers such a token's default with a 503 when the repository registry
+     cannot be read for a candidate only platform reach admits; N does not read it for
+     the default. N in turn asks a shared collection among the candidates through
+     `sharing.roles`, which reads the collection tree and the grant maps of the person,
+     their groups and everyone, none of which N-1 reads for a platform admin: when one
+     of them cannot be read, N answers 503 or 504 (the retries the gate raises: 503 for
+     an outage or a shed query, 504 for a timeout) or passes the collection over (any
+     other failure) where N-1 makes it the default. N runs the token's own subject and
+     cell checks before the lowered check, in the gate's order, so neither build places
+     an org for a platform admin, nor records one for a refused subject. Every other
+     token lands in the namespace it does on N-1, but for one case: on the assistant
+     toolset, a delegated token whose creator is its own subject also reads a claim of
+     the personal namespace being given to the person, which N-1 passes over until the
+     grant exists.
+
+     For every token, a timeout or a shed query in a read the default asks (a grant map,
+     a collection tree, the subject check) is a retry on N, as the gate answers it, where
+     N-1 logs it and answers no default: an MCP tool call or an assistant answer that
+     names no namespace answers 504 or 503, and `initialize` leaves its instructions
+     out. An outage is a retry on both builds. A service account or personal token minted
+     while such a read fails is handed over with no `saves_to` on both, and an
+     `all_mine` search whose home cannot be asked stays on the default filled in.
+
+     Nothing is written differently, so a rollback leaves nothing to repair, and on N-1
+     these defaults come back. `tests/unit/test_mcp_default_namespace.py`,
+     `tests/unit/test_default_namespace_gate_property.py` and
+     `tests/unit/test_token_mint.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+134. **The other namespaces of `run.reliance` and `run.revision_runs`** (`namespaces` on
+     `run.reliance`, `namespace` on each of its items, the op `run.revision_runs`; no
+     migration): N-1 has no `namespaces` on `run.reliance`. It serves the call as if
+     the field were not sent: it names `namespaces` in `ignored_args`, checks no named
+     namespace, and answers the run's namespace alone with no `namespace` on an item.
+     The field has a default on the wire, so a generated SDK of N decodes such an item
+     with an empty `namespace`, which is the run's.
+     So a client that names other namespaces sees their items come and go until every
+     replica runs N, and reads `ignored_args` to tell which build answered; N's
+     dashboard then says under the list that other namespaces were not read, and treats
+     an item with no `namespace` as the run's own. A call that names no other namespace
+     reads the same rows on both builds. N-1 has no `run.revision_runs` and answers 404
+     for it; N's SDKs and command line surface that error, and no dashboard page calls
+     the op. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
+     so a rollback leaves nothing behind. No gate holds the rollout.
+     `tests/unit/test_run_reliance.py`, `tests/integration/test_run_reliance.py` and
+     `tests/integration/test_run_revision_runs.py` check N's side, the dashboard's
+     `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

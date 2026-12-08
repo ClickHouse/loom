@@ -13457,13 +13457,15 @@ type RunReflection struct {
 
 // RunRelianceInput is the request to run.reliance.
 type RunRelianceInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	RunID     string `json:"run_id"`
+	Org        string    `json:"org"`
+	Namespace  string    `json:"namespace"`
+	RunID      string    `json:"run_id"`
+	Namespaces *[]string `json:"namespaces,omitempty"`
 }
 
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem struct {
+	Namespace    *string                `json:"namespace,omitempty"`
 	Kind         string                 `json:"kind"`
 	Key          string                 `json:"key"`
 	State        string                 `json:"state"`
@@ -13510,6 +13512,50 @@ type RunRetractCreditOutput struct {
 	EventsWritten     *int64             `json:"events_written,omitempty"`
 	More              *bool              `json:"more,omitempty"`
 	DryRun            *bool              `json:"dry_run,omitempty"`
+}
+
+// RunRevisionRunsInput is the request to run.revision_runs.
+type RunRevisionRunsInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Kind      *string          `json:"kind,omitempty"`
+	Key       string           `json:"key"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+	Limit     *int64           `json:"limit,omitempty"`
+}
+
+// RunRevisionRunsOutput is the response from run.revision_runs.
+type RunRevisionRunsOutput struct {
+	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                      `json:"mirrored,omitempty"`
+	Degraded       *[]string                  `json:"degraded,omitempty"`
+	Found          bool                       `json:"found"`
+	Kind           string                     `json:"kind"`
+	Key            string                     `json:"key"`
+	Since          string                     `json:"since"`
+	Until          string                     `json:"until"`
+	Revisions      *[]RunRevisionRunsRevision `json:"revisions,omitempty"`
+	RevisionsTotal Optional[int64]            `json:"revisions_total,omitempty"`
+	Truncated      *bool                      `json:"truncated,omitempty"`
+	Statement      string                     `json:"statement"`
+}
+
+// RunRevisionRunsRevision is a model used by Loom operations.
+type RunRevisionRunsRevision struct {
+	Versions           *[]string        `json:"versions,omitempty"`
+	WrittenAt          Optional[string] `json:"written_at,omitempty"`
+	Comparable         bool             `json:"comparable"`
+	RevisionRecorded   bool             `json:"revision_recorded"`
+	FirstServedAt      string           `json:"first_served_at"`
+	LastServedAt       string           `json:"last_served_at"`
+	Receipts           int64            `json:"receipts"`
+	UnlabelledReceipts int64            `json:"unlabelled_receipts"`
+	Runs               int64            `json:"runs"`
+	SessionRuns        int64            `json:"session_runs"`
+	Readers            int64            `json:"readers"`
+	Statement          string           `json:"statement"`
 }
 
 // RunRow is a model used by Loom operations.

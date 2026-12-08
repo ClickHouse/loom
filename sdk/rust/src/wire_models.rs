@@ -1658,6 +1658,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("run.revision_runs", true, true, &["namespace", "org"], &[]),
     ("calibration.get", true, true, &["namespace", "org"], &[]),
     (
         "code.search",
@@ -63913,6 +63914,8 @@ pub struct RunRelianceRevision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRelianceItem {
+    #[serde(default = "default_run_reliance_item_namespace")]
+    pub namespace: String,
     pub kind: String,
     pub key: String,
     pub state: RunRelianceItemState,
@@ -63948,6 +63951,12 @@ pub struct RunRelianceInput {
     )]
     pub namespace: Option<String>,
     pub run_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
 }
 impl RunRelianceInput {
     pub fn new(run_id: impl Into<String>) -> Self {
@@ -63955,6 +63964,7 @@ impl RunRelianceInput {
             org: None,
             namespace: None,
             run_id: run_id.into(),
+            namespaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63963,6 +63973,10 @@ impl RunRelianceInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -64087,6 +64101,147 @@ impl RunRetractCreditInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<RunRetractCreditOutput>, crate::CallFailure> {
         client.call("run.retract_credit", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRevisionRunsRevision {
+    #[serde(default = "default_run_revision_runs_revision_versions")]
+    pub versions: Vec<String>,
+    #[serde(default = "default_run_revision_runs_revision_written_at")]
+    pub written_at: Option<String>,
+    pub comparable: bool,
+    pub revision_recorded: bool,
+    pub first_served_at: String,
+    pub last_served_at: String,
+    pub receipts: Integer,
+    pub unlabelled_receipts: Integer,
+    pub runs: Integer,
+    pub session_runs: Integer,
+    pub readers: Integer,
+    pub statement: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRevisionRunsOutput {
+    pub found: bool,
+    pub kind: String,
+    pub key: String,
+    pub since: String,
+    pub until: String,
+    #[serde(default = "default_run_revision_runs_output_revisions")]
+    pub revisions: Vec<RunRevisionRunsRevision>,
+    #[serde(default = "default_run_revision_runs_output_revisions_total")]
+    pub revisions_total: Option<Integer>,
+    #[serde(default = "default_run_revision_runs_output_truncated")]
+    pub truncated: bool,
+    pub statement: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunRevisionRunsInputKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "skill")]
+    Skill,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRevisionRunsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kind: Option<RunRevisionRunsInputKind>,
+    pub key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl RunRevisionRunsInput {
+    pub fn new(key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            kind: None,
+            key: key.into(),
+            since: None,
+            until: None,
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn kind(mut self, kind: RunRevisionRunsInputKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<RunRevisionRunsOutput>, crate::CallFailure> {
+        client.call("run.revision_runs", &self, options).await
     }
 }
 
@@ -80869,6 +81024,9 @@ fn default_run_grade_output_proposals_decided() -> Vec<RunGradeProposal> {
 fn default_run_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_run_reliance_item_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_run_reliance_revision_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -80903,6 +81061,21 @@ fn default_run_retract_credit_output_more() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_run_retract_credit_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_revision_runs_revision_versions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_revision_runs_revision_written_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_output_revisions() -> Vec<RunRevisionRunsRevision> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_revision_runs_output_revisions_total() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_revision_runs_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_search_output_tracker() -> Option<std::collections::HashMap<String, Value>> {

@@ -9526,6 +9526,32 @@ fn run_retract_credit() {
     );
 }
 #[test]
+fn run_revision_runs() {
+    let value: clickhouse_loom::RunRevisionRunsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"key\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunRevisionRunsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["revisions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.revision_runs:revisions"
+    );
+    assert_eq!(
+        encoded["revisions_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.revision_runs:revisions_total"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.revision_runs:truncated"
+    );
+}
+#[test]
 fn calibration_get() {
     let value: clickhouse_loom::CalibrationGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

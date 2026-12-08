@@ -3359,6 +3359,15 @@ type RunRetractCreditInput = wire.RunRetractCreditInput
 // RunRetractCreditOutput is the response from run.retract_credit.
 type RunRetractCreditOutput = wire.RunRetractCreditOutput
 
+// RunRevisionRunsInput is the request to run.revision_runs.
+type RunRevisionRunsInput = wire.RunRevisionRunsInput
+
+// RunRevisionRunsOutput is the response from run.revision_runs.
+type RunRevisionRunsOutput = wire.RunRevisionRunsOutput
+
+// RunRevisionRunsRevision is a model used by Loom operations.
+type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
+
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
 
@@ -9507,6 +9516,20 @@ func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetract
 	return callOperation[RunRetractCreditOutput](s.client, ctx, "run.retract_credit", in)
 }
 
+// RevisionRuns calls run.revision_runs.
+// Use WithInput to supply additional request fields.
+func (s RunService) RevisionRuns(ctx context.Context, key string, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
+	in := applyOptions(opts)
+	in.Key = key
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunRevisionRunsOutput](s.client, ctx, "run.revision_runs", in)
+}
+
 // Query calls search.query.
 // Use WithInput to supply additional request fields.
 func (s LoomSearchService) Query(ctx context.Context, query string, opts ...Option[SearchQueryInput]) (*SearchQueryOutput, error) {
@@ -10842,6 +10865,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.list":                           {idempotent: true, readOnly: true},
 	"run.reliance":                       {idempotent: true, readOnly: true},
 	"run.retract_credit":                 {idempotent: true, readOnly: false},
+	"run.revision_runs":                  {idempotent: true, readOnly: true},
 	"search.query":                       {idempotent: true, readOnly: true},
 	"session.brief_delete":               {idempotent: true, readOnly: false},
 	"session.brief_get":                  {idempotent: true, readOnly: true},
