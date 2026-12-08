@@ -322,9 +322,11 @@ def bind_sites(
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
     else nothing. A site with no enclosing symbol, a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
-    line) record nothing."""
+    line) record nothing. An object the file's SQL creates is no target."""
+    own = _lane_symbols(pf)
+    sql_ids = {s.id for s in pf.symbols[len(own) :]}
     local: dict[str, list[Symbol]] = {}
-    for s in pf.symbols:
+    for s in own:
         local.setdefault(s.name, []).append(s)
     edges: list[Edge] = []
     seen: set[tuple[str, str, str, int]] = set()
@@ -354,6 +356,7 @@ def bind_sites(
                 c
                 for c in name_table.get(name, [])
                 if c[2] in rule.target_kinds
+                and c[0] not in sql_ids
                 and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
             ]
             if len({c[1] for c in cands}) != 1:

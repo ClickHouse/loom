@@ -1158,6 +1158,25 @@ end
     ]
 
 
+@pytest.mark.parametrize("method", ["", "  def helper; end\n"])
+def test_a_call_binds_to_a_ruby_method_never_to_a_sql_function_the_file_creates(
+    method: str,
+) -> None:
+    src = f"""class Setup
+  def run
+    execute("CREATE FUNCTION helper AS x -> x")
+    helper()
+  end
+{method}end
+""".encode()
+    pf, err = parse_for_ingest("setup.rb", src)
+    assert err == "" and pf is not None
+    assert "function" in {s.kind for s in pf.symbols if s.name == "helper" and s.start_line == 3}
+    edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    expected = [("root.setup::Setup#run", "root.setup::Setup#helper", 1.0)] if method else []
+    assert [(e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges] == expected
+
+
 def test_a_class_named_like_its_base_in_another_file_inherits_from_it() -> None:
     base = parse_ruby("app/models/user.rb", b"class User; end\n")
     sub = parse_ruby(
