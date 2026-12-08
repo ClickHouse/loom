@@ -64,7 +64,7 @@ import { costPost, endCost } from "../lib/test-cost.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
-import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { recalledStashPath } from "../lib/run-hook.mjs";
 import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
 import { readCursor, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal, rowsSince } from "../lib/turn-journal.mjs";
@@ -138,11 +138,10 @@ async function main() {
   const payload = await readStdinJson();
   const sid = payload.session_id || "";
   const ends = event === "SessionEnd";
-  // Only this hook reads the capture hook's recalled stash and its own cursor,
-  // so it removes both when the session ends. The turn journal stays: the other
+  // This hook removes the capture hook's recalled stash and its own cursor when
+  // the session ends. The turn journal stays: the other
   // SessionEnd hooks run alongside this one and read it too; SessionStart sweeps
   // stale journals.
-  const recalledKeys = readRecalledStash(sid);
   const cursorFile = sessionStatePath("memory", sid, { ext: ".offset" });
   const from = readCursor(cursorFile);
   const handedOffAt = writtenAt(cursorFile);
@@ -157,7 +156,7 @@ async function main() {
   if (ends) endCost(sid);
   if (ends) endFlags(sid);
   if (stores) {
-    const window = await handOff(event, payload, from, handedOffAt, recalledKeys);
+    const window = await handOff(event, payload, from, handedOffAt);
     if (ends) {
       const posts = [window && window.post, cost, flags].filter(Boolean);
       // Spawn failure: nothing is lost that the next session cannot say again.
@@ -173,7 +172,7 @@ async function main() {
  *  once they are sent, `{ post, next }`; or none, and the cursor stays, so the
  *  turns join the next window: no turn follows the cursor, a Stop's window is
  *  not due, or the window has too little to extract. */
-async function handOff(event, payload, from, handedOffAt, recalledKeys) {
+async function handOff(event, payload, from, handedOffAt) {
   // With both rules off no Stop hands off: the transcript is not read for it.
   if (event === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return;
   const transcript = payload.transcript_path || "";
@@ -186,9 +185,8 @@ async function handOff(event, payload, from, handedOffAt, recalledKeys) {
     if (!stopHandsOff(window.turns, { everyTurns: EVERY_TURNS, idleMinutes: IDLE_MINUTES, since })) return;
   }
   const { before, objs } = window.session();
-  // Hand the extractor the keys this session recalled (the capture hook's stash).
   const echoes = sessionToolEchoes(objs);
-  const opts = { recalledKeys, echoes, before };
+  const opts = { echoes, before };
   const body = sessionMemoryBody(resolveScope(payload.cwd), payload, window.turns, opts);
   if (!body) return;
   if (event === "SessionEnd") await addChange(body, payload, transcript, objs);

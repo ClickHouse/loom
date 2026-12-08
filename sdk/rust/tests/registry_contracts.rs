@@ -7257,6 +7257,16 @@ fn namespace_rollback() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.rollback:applied_at"
     );
+    assert_eq!(
+        encoded["held"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.rollback:held"
+    );
+    assert_eq!(
+        encoded["held_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.rollback:held_total"
+    );
 }
 #[test]
 fn namespace_history_coverage() {
@@ -14364,6 +14374,11 @@ fn curator_status() {
         encoded["stewardship"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:stewardship"
+    );
+    assert_eq!(
+        encoded["drafts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:drafts"
     );
 }
 #[test]

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
+from server.auth import authz
+from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -69,10 +71,12 @@ def _not_accessible_result(
     assistant: bool = False,
     unverified: bool = False,
     away: bool = False,
+    role: Role = Role.VIEWER,
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
-    tracker index's refusal names it). `assistant`: the connection is the assistant
-    toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
+    tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
+    connection is the assistant toolset, which reaches neither loom_search nor loom_op, so
+    neither is suggested.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
@@ -83,8 +87,8 @@ def _not_accessible_result(
     if ar.is_plane_tool(str(tool_name or "")):
         # One answer whether or not the check ran: a restricted code namespace is refused
         # before the grant read that fails.
-        subject = str(getattr(auth, "subject", "") or "")
-        return ar.mcp_result(ar.refusal(subject, org, ns))
+        noted = authz.wielding_admits(auth, role, org, ns)
+        return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -94,9 +98,11 @@ def _not_accessible_result(
     noun = "collection" if collection else "namespace"
     not_listed = f"{noun} {ns!r} is not in your accessible list."
     if sharing.is_personal(ns):
-        return _refusal_body(not_listed, ns)
+        return _refusal_body(not_listed, ns, auth, org, role)
     if unverified and collection:
-        return _refusal_body(not_listed, ns, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True))
+        return _refusal_body(
+            not_listed, ns, auth, org, role, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True)
+        )
     creator = ""
     if collection:
         # A delegated token's creator needs the role too, as the gate says.
@@ -111,6 +117,9 @@ def _not_accessible_result(
                 f" {getattr(auth, 'subject', '')!r} must hold a grant of at least viewer on it or"
                 f" a collection above it (directly, through a group or to everyone).{creator}",
                 ns,
+                auth,
+                org,
+                role,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
@@ -142,11 +151,19 @@ def _not_accessible_result(
                 else "your namespaces"
             )
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
-        return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
-    return _refusal_body(msg, ns)
+        return _refusal_body(msg, ns, auth, org, role, next=NAMESPACE_NEXT)
+    return _refusal_body(msg, ns, auth, org, role)
 
 
-def _refusal_body(msg: str, ns: str, **extra: Any) -> dict[str, Any]:
+def _refusal_body(
+    msg: str, ns: str, auth: AuthInfo | None, org: str, role: Role, **extra: Any
+) -> dict[str, Any]:
+    """The screen's refusal in `org` of a call needing `role` on a namespace the caller
+    cannot read. The screen gets a yes or no from the gate, not its message, so it says
+    itself when the token holds a `platform_admin` it does not wield
+    (`authz.wielding_admits`): from the token and the name alone, so the answer is the same
+    whether or not the namespace exists, and never above a read."""
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns))
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -176,7 +193,7 @@ def _ledger_refusal(
 
 
 async def _plane_namespace(
-    tool_name: Any, auth: Any, ns: str, org: str
+    tool_name: Any, auth: Any, ns: str, org: str, *, role: Role = Role.VIEWER
 ) -> tuple[str | dict[str, Any] | None, bool]:
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
@@ -187,8 +204,7 @@ async def _plane_namespace(
     refusal was made because a read it needed failed. `org`: the org the call
     acts in, where the name resolves; one the token may not act in, or none (the
     resolver reads an empty org as every org), resolves nothing, so every name is
-    refused on the name as given."""
-    from server.auth.authz import may_act_in_org
+    refused on the name as given. `role`: the one the call needs."""
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
     from server.transport import namespace_resolve as nr
@@ -206,7 +222,9 @@ async def _plane_namespace(
     if to and to != ns:
         allowed, unverified = await _may_read(auth, org, to)
         if not allowed:
-            refused = _not_accessible_result(tool_name, auth, to, unverified=unverified, org=org)
+            refused = _not_accessible_result(
+                tool_name, auth, to, unverified=unverified, org=org, role=role
+            )
             return refused, unverified
         nr.RESOLVED.set({"from": ns, "to": to})
         return to, False
@@ -437,7 +455,6 @@ async def _screen_tool_call(
     if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
         args.pop("namespace", None)
         req_ns = None
-    from server.auth.authz import may_act_in_org, with_unwielded_note
 
     # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):
@@ -446,7 +463,9 @@ async def _screen_tool_call(
         # the message and can recover. Ledgered in the token's org, never
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
-        msg = with_unwielded_note(f"token org {auth.org!r} != request org {req_org!r}", auth)
+        msg = authz.unwielded_note(
+            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+        )
         return _ok(
             req.get("id"),
             {
@@ -458,22 +477,33 @@ async def _screen_tool_call(
     target_org = req_org or auth.org
     if not req_ns:
         return None
-    from server.transport.mcp_identity import acting_org, fills_caller_org
+    from server.transport.mcp_identity import acting_org
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
     acting = acting_org(op, args, auth) if op is not None else req_org
-    # Where no default fills the org (a code or tracker call naming none), the namespace
-    # is read in the org the call acts in, its plane's, as the gate reads it.
-    unfilled = op is not None and not fills_caller_org(op, auth)
-    read_org = (acting if unfilled else None) or target_org
+    # The namespace is read in the org the handler runs in, as the gate reads it: the one
+    # the defaults fill in (an org-wide token's sign-up org), or a plane's.
+    read_org = acting or target_org
     # No default fills an omitted namespace outside the caller's own org.
     away = acting not in (None, caller_org(auth))
 
+    # A tool that is no op (`loom_activate`, an unknown name) is screened as a read.
+    role = op.required_role if op is not None else Role.VIEWER
     try:
         return await _screen_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, away=away
+            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, away=away, role=role
         )
+    except ActedForRefused as e:
+        # The subject's refusal, answered as the op gate's (no namespace, index reason or
+        # note) and recorded in the org the call acts in.
+        from server.transport.gates import ROLE_REFUSAL_CODE
+        from server.transport.mcp_call import forbidden_result
+
+        _ledger_refusal(
+            tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
+        )
+        return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
         # 409 with no JSON-RPC frame and lose the batch's other answers.
@@ -497,6 +527,8 @@ async def _branch_namespace(
     org: str,
     req_ns: str,
     consumer: str,
+    *,
+    role: Role,
 ) -> str | dict[str, Any] | None:
     """For a code tool's `namespace` spelled `<repository>@<branch>` (as
     `gates.with_branch_name` reads it on every transport): the namespace of that
@@ -519,8 +551,12 @@ async def _branch_namespace(
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
         return _ok(req.get("id"), refusal_result(e))
+    except ActedForRefused:
+        raise  # the subject's, which the screen answers
     except PermissionError:
-        refusal = _not_accessible_result(tool_name, auth, req_ns, org=org, unverified=True)
+        refusal = _not_accessible_result(
+            tool_name, auth, req_ns, org=org, unverified=True, role=role
+        )
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer
@@ -542,18 +578,19 @@ async def _screen_namespace(
     consumer: str,
     *,
     away: bool,
+    role: Role,
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
     the refusal, ledgered in `target_org`. `read_org`: the org the call acts in, where
     its branch resolves and its namespace is read (a code or tracker call that omits
     `org` acts in its plane's, as on HTTP). `away`: the call acts in an org other than
-    the caller's."""
+    the caller's. `role`: the one the call needs, which decides a refusal's note."""
     # A call in no org has no branch to resolve, as `gates.with_branch_name` reads it.
     branch: str | dict[str, Any] | None = None
     if read_org:
         branch = await _branch_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer
+            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, role=role
         )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH
@@ -562,7 +599,9 @@ async def _screen_namespace(
     if not allowed:
         # A code/tracker tool's `namespace` that is not a namespace resolves
         # to one or says so — never the claim text meant for a real refusal.
-        resolved, resolved_unverified = await _plane_namespace(tool_name, auth, req_ns, read_org)
+        resolved, resolved_unverified = await _plane_namespace(
+            tool_name, auth, req_ns, read_org, role=role
+        )
         if isinstance(resolved, str):  # a namespace the caller may read
             args["namespace"] = resolved
             return None
@@ -578,6 +617,7 @@ async def _screen_namespace(
                 unverified=given_unverified,
                 away=away,
                 org=read_org,
+                role=role,
             )
             unverified = given_unverified
         # The org the token may act in, as HTTP records the same refusal.

@@ -3737,6 +3737,8 @@ type CopyRule struct {
 	CreatedAt     string                     `json:"created_at"`
 	UpdatedAt     string                     `json:"updated_at"`
 	Readable      *bool                      `json:"readable,omitempty"`
+	Schedule      Optional[CopyRuleSchedule] `json:"schedule,omitempty"`
+	ExecutedAs    *string                    `json:"executed_as,omitempty"`
 }
 
 // CopyRuleConditions is a model used by Loom operations.
@@ -3761,6 +3763,14 @@ type CopyRuleRow struct {
 	Status         string  `json:"status"`
 	Reason         *string `json:"reason,omitempty"`
 	TargetMemoryID *string `json:"target_memory_id,omitempty"`
+}
+
+// CopyRuleSchedule is a model used by Loom operations.
+type CopyRuleSchedule struct {
+	EveryHours  int64  `json:"every_hours"`
+	Revision    int64  `json:"revision"`
+	ConsentedAt string `json:"consented_at"`
+	Live        bool   `json:"live"`
 }
 
 // Correction is a model used by Loom operations.
@@ -4170,6 +4180,38 @@ type CuratorCode struct {
 	Title string `json:"title"`
 }
 
+// CuratorDraft is a model used by Loom operations.
+type CuratorDraft struct {
+	CandidateID      string               `json:"candidate_id"`
+	MemoryKey        string               `json:"memory_key"`
+	ContentSHA256    string               `json:"content_sha256"`
+	Question         Optional[string]     `json:"question,omitempty"`
+	QuestionState    string               `json:"question_state"`
+	SourceURI        *string              `json:"source_uri,omitempty"`
+	Revision         *int64               `json:"revision,omitempty"`
+	SourceActor      *string              `json:"source_actor,omitempty"`
+	SourceClass      *string              `json:"source_class,omitempty"`
+	SourceIngestedAt Optional[string]     `json:"source_ingested_at,omitempty"`
+	RunID            *string              `json:"run_id,omitempty"`
+	Evidence         CuratorDraftEvidence `json:"evidence"`
+}
+
+// CuratorDraftEvidence is a model used by Loom operations.
+type CuratorDraftEvidence struct {
+	Verdict    string     `json:"verdict"`
+	Reason     *string    `json:"reason,omitempty"`
+	Passage    *string    `json:"passage,omitempty"`
+	QuoteSpans *[][]int64 `json:"quote_spans,omitempty"`
+}
+
+// CuratorDrafts is a model used by Loom operations.
+type CuratorDrafts struct {
+	Open        *int64          `json:"open,omitempty"`
+	Cap         *int64          `json:"cap,omitempty"`
+	Items       *[]CuratorDraft `json:"items,omitempty"`
+	Unavailable *string         `json:"unavailable,omitempty"`
+}
+
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding struct {
 	MemoryID  string              `json:"memory_id"`
@@ -4267,11 +4309,12 @@ type CuratorSetup struct {
 
 // CuratorStatusInput is the request to curator.status.
 type CuratorStatusInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Sections  *[]string `json:"sections,omitempty"`
-	Limit     *int64    `json:"limit,omitempty"`
-	MemoryIds *[]string `json:"memory_ids,omitempty"`
+	Org          string    `json:"org"`
+	Namespace    string    `json:"namespace"`
+	Sections     *[]string `json:"sections,omitempty"`
+	Limit        *int64    `json:"limit,omitempty"`
+	MemoryIds    *[]string `json:"memory_ids,omitempty"`
+	CandidateIds *[]string `json:"candidate_ids,omitempty"`
 }
 
 // CuratorStatusOutput is the response from curator.status.
@@ -4294,6 +4337,7 @@ type CuratorStatusOutput struct {
 	Opinions    Optional[CuratorOpinions]    `json:"opinions,omitempty"`
 	Budget      Optional[CuratorBudget]      `json:"budget,omitempty"`
 	Stewardship Optional[CuratorStewardship] `json:"stewardship,omitempty"`
+	Drafts      Optional[CuratorDrafts]      `json:"drafts,omitempty"`
 }
 
 // CuratorStewardship is a model used by Loom operations.
@@ -8442,12 +8486,14 @@ type MemoryCopyRuleRunOutput struct {
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
 type MemoryCopyRuleSetInput struct {
-	Org           string             `json:"org"`
-	Namespace     string             `json:"namespace"`
-	RuleID        string             `json:"rule_id"`
-	FromNamespace string             `json:"from_namespace"`
-	Conditions    CopyRuleConditions `json:"conditions"`
-	Enabled       *bool              `json:"enabled,omitempty"`
+	Org              string             `json:"org"`
+	Namespace        string             `json:"namespace"`
+	RuleID           string             `json:"rule_id"`
+	FromNamespace    string             `json:"from_namespace"`
+	Conditions       CopyRuleConditions `json:"conditions"`
+	Enabled          *bool              `json:"enabled,omitempty"`
+	ScheduleHours    Optional[int64]    `json:"schedule_hours,omitempty"`
+	ScheduleRevision Optional[int64]    `json:"schedule_revision,omitempty"`
 }
 
 // MemoryCopyRuleSetOutput is the response from memory.copy_rule.set.
@@ -10558,7 +10604,6 @@ type MemorySetFromMessagesInput struct {
 	RunID                  *string                              `json:"run_id,omitempty"`
 	Messages               []Message                            `json:"messages"`
 	ExtraTags              *[]string                            `json:"extra_tags,omitempty"`
-	RecalledKeys           *[]string                            `json:"recalled_keys,omitempty"`
 	SessionValues          *[]string                            `json:"session_values,omitempty"`
 	ChangedFiles           Optional[[]ChangedFile]              `json:"changed_files,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`
@@ -11755,6 +11800,8 @@ type NamespaceRollbackOutput struct {
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Sample             *[]map[string]json.RawMessage `json:"sample,omitempty"`
 	AppliedAt          Optional[string]              `json:"applied_at,omitempty"`
+	Held               *[]ChecksHeld                 `json:"held,omitempty"`
+	HeldTotal          *int64                        `json:"held_total,omitempty"`
 }
 
 // NamespaceSearchCategoriesInput is the request to namespace.search_categories.

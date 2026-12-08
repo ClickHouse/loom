@@ -40,6 +40,7 @@ EXEMPT: dict[str, str] = {
     "loom.memory_doc_stats": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
+    "loom.namespace_finding_counts": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,

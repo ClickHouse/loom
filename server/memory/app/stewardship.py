@@ -375,26 +375,35 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     )
 
 
+async def listed_attention(org: str, namespace: str, now: datetime) -> Attention:
+    """`attention` for a read that lists items: a namespace that holds more rows than
+    one read derives fails the read instead of serving a cut list as whole."""
+    derived = await attention(org, namespace, now)
+    if derived.too_large:
+        raise LoomServerError(f"{namespace} holds more items under stewardship than one list reads")
+    return derived
+
+
+def listing_key(item: StewardshipItem) -> tuple[int, int, datetime, str, str, str]:
+    """An item's place in a list (`rules.listing_order`)."""
+    return rules.listing_order(
+        item.state or "current",
+        item.problem,
+        to_naive_utc(item.next_review_at),
+        item.target_key,
+        item.agent,
+        item.target_kind,
+    )
+
+
 async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
     """Every item of the namespace is derived, whatever the filters: the counts are
     over all of them, and the filters, the order and the cut apply afterwards."""
     org, ns = input.org, input.namespace
-    derived = await attention(org, ns, naive_utc_now())
-    if derived.too_large:
-        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+    derived = await listed_attention(org, ns, naive_utc_now())
     items = derived.items
     mine = await _caller_spellings(org) if input.mine else frozenset()
-    matched = sorted(
-        (i for i in items if _matches(i, input, mine)),
-        key=lambda i: rules.listing_order(
-            i.state or "current",
-            i.problem,
-            to_naive_utc(i.next_review_at),
-            i.target_key,
-            i.agent,
-            i.target_kind,
-        ),
-    )
+    matched = sorted((i for i in items if _matches(i, input, mine)), key=listing_key)
     return StewardshipListOutput(
         items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
         truncated=len(matched) > input.limit,

@@ -477,8 +477,9 @@ keys of the call are decided. The check is the last of an acceptance's refusals,
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
 5xx and decides nothing. A direct write of new text to the key and a draft approved in
 the review queue meet the same condition at their commit
-([the checks, in order](#the-checks-in-order)); a promotion to shared memory is not
-checked, and neither is a write under a key outside the suite's selection.
+([the checks, in order](#the-checks-in-order)), and a promotion to shared memory meets
+it for the key its shared row is served under; a write under a key outside the suite's
+selection is not checked.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -847,10 +848,12 @@ with one text and with two, a text that gains a zero-width space after the plan,
 acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
-requires none, and an acceptance of a key a required suite covers with no results for
-its text. Three decisions are corrected with ordinary writes: the writer deletes an
-accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
-rejected key again.
+requires none, an acceptance of a key a required suite covers with no results for
+its text, a proposal two graded runs relied on, a proposal filed under one user, of a
+key a required suite covers, whose graded runs are under no user, and a proposal filed
+under one user that a fact under no user contradicts. Three decisions are corrected with
+ordinary writes: the writer deletes an accepted fact and a proposal whose value is
+refused (`memory.delete`), and proposes a rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
@@ -861,7 +864,19 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case.
+no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+holds the figures of a run.
+
+The same run checks the listings it decides from. Every advice reason of every
+`memory.proposals` answer the set reads is backed by a field of the same answer, by the
+rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
+graded counts against the `policy` the answer carries, `contradicts_fact` by
+`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+narrowed to one user lists its own proposal with no graded count, no contradiction and
+no suite state from outside its scope, and its answer names the contradicting fact
+nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the
+unit test fails. The case that records a contradiction writes it to ClickHouse, so it
+does not run under the Postgres memory authority; the run prints it as not run.
 
 ## Facts that need a second look
 
@@ -967,6 +982,17 @@ A pass makes at most 5 drafting calls, and none while 20 drafts wait for review 
 namespace. `curator.status` says how each question ended in the `questions` of its
 `last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
 ([the draft step](../../architecture/curator.md#the-draft-step)).
+
+The `drafts` section of `curator.status` lists the drafts that wait, each with the
+question it answers, the document and revision it cites, who wrote that document, and
+the quote check's verdict with the passage around the quotes
+([the section](../../architecture/curator.md#drafts)). The check runs on the call, under
+the caller's token, so it states the document as it is now: a draft whose document
+changed reads `unchecked` with the reason `superseded`, and one whose document is gone
+or whose quote left it has no passage. The section does not hold the drafted answer,
+which `learnings.list` serves with its hash. In the dashboard an admin reads all of it in
+the draft's review on the **Review queue**'s
+[Learnings tab](../../architecture/curator.md#the-review-in-the-dashboard).
 
 The check proves that each quote stands in the document, not that the answer follows
 from the quotes. Read a draft against the document it cites before you accept it.

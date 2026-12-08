@@ -19,13 +19,15 @@ import logging
 from datetime import UTC, datetime
 
 from server.core.ch import get_client
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.past_time import record_bound_ns
 from server.identity.api.models import (
     NamespaceRollbackInput,
     NamespaceRollbackOutput,
 )
+from server.identity.app.request_scope import request_narrowed
 from server.memory.app import namespace_rollback as memory_rollback
+from server.memory.app import suite_holds
 from server.memory.domain import rollback as svc
 
 log = logging.getLogger(__name__)
@@ -80,6 +82,8 @@ async def handle_namespace_rollback(
     truncated = len(rows) > input.max_keys
     plan = svc.plan_rollback(rows[: input.max_keys])
     sample = [a.as_dict() for a in (plan.reinstate + plan.remove)[:_SAMPLE]]
+    # Read with the plan, before the first write: a rollback with a held key writes nothing.
+    held = await memory_rollback.held_by_suite(input.org, input.namespace, plan, ch=ch)
 
     out = NamespaceRollbackOutput(
         dry_run=input.dry_run,
@@ -91,9 +95,19 @@ async def handle_namespace_rollback(
         skipped_already_gone=plan.skipped_already_gone,
         truncated=truncated,
         sample=sample,
+        held=[
+            suite_holds.held_entry(h, value_carried=False)
+            for h in held[: ChecksRequiredError.WIRE_MAX]
+        ],
+        held_total=len(held),
     )
     if input.dry_run or plan.changes == 0:
         return out
+    if held:
+        # No audit row: it records what landed, and nothing did.
+        raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_hash_read(
+            ChecksRequiredError.ROLLED_BACK_ROW_READ
+        )
 
     applied_at = _naive_utc(now)
     applied = memory_rollback.Applied()
@@ -103,6 +117,10 @@ async def handle_namespace_rollback(
             input.org, input.namespace, plan, applied_at=applied_at, ch=ch, applied=applied
         )
         completed = True
+    except ChecksRequiredError as e:
+        # A requirement published since the plan: the held text is the earlier version too.
+        e.mark_hash_read(e.ROLLED_BACK_ROW_READ)
+        raise
     finally:
         # Audited with what landed, a rollback a 503 cut off after its first batches too.
         if completed or applied.reinstated or applied.removed:

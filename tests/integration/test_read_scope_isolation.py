@@ -98,6 +98,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.schema_checks.set: an empty list detaches a check, so its model accepts
+    # the body and the answer is the gate's.
+    "objects": {list: []},
     # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
     # of two types, so its model accepts the body and the answer is the gate's.
     "text_sha256": {str: "a" * 64},

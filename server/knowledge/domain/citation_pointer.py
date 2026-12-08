@@ -214,6 +214,12 @@ def read_head(answer: Any) -> bool:
     return answer.verdict != "unchecked" or answer.reason in _HEAD_READ
 
 
+def worst(answers: Sequence[Any]) -> Any:
+    """The answer a group of tokens reads as: one not there, then one not compared,
+    then `found`; the first of them among equals."""
+    return min(answers, key=lambda a: _WORST_FIRST.index(a.verdict))
+
+
 def summarize(references: Sequence[Mapping[str, Any]], answers: Sequence[Any]) -> dict[str, Any]:
     """What a reader is told of `references`, from the quote check's `answers` for their
     tokens in the order of `rechecks`: `verdict_counts` with the three verdicts,
@@ -237,15 +243,15 @@ def summarize(references: Sequence[Mapping[str, Any]], answers: Sequence[Any]) -
                 reason_counts[answer.reason] = reason_counts.get(answer.reason, 0) + 1
         verdict_counts["not_in_cited_revision"] += r["missed"]
         if own and all(read_head(a) for a in own):
-            # The line reads as its worst token: not there, then not compared, then found.
-            worst = min(own, key=lambda a: _WORST_FIRST.index(a.verdict))
+            # The line reads as its worst token.
+            line = worst(own)
             documents.append(
                 {
                     "namespace": r["namespace"],
                     "key": r["key"],
                     "revision": r["version"],
-                    "verdict": worst.verdict,
-                    "reason": worst.reason,
+                    "verdict": line.verdict,
+                    "reason": line.reason,
                     "missed": r["missed"],
                 }
             )

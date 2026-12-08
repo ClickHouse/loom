@@ -851,6 +851,9 @@ type CopyRuleConditions = wire.CopyRuleConditions
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
 
+// CopyRuleSchedule is a model used by Loom operations.
+type CopyRuleSchedule = wire.CopyRuleSchedule
+
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
 
@@ -949,6 +952,15 @@ type CuratorBudget = wire.CuratorBudget
 
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
+
+// CuratorDraft is a model used by Loom operations.
+type CuratorDraft = wire.CuratorDraft
+
+// CuratorDraftEvidence is a model used by Loom operations.
+type CuratorDraftEvidence = wire.CuratorDraftEvidence
+
+// CuratorDrafts is a model used by Loom operations.
+type CuratorDrafts = wire.CuratorDrafts
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding

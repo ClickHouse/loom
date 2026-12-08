@@ -418,6 +418,7 @@ def test_an_mcp_dash_org_takes_the_callers_default_org(monkeypatch: pytest.Monke
         dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
     )
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "self_signup_org", "acme")  # the org-wide token's default
     RecordingCH(strict=False).install(monkeypatch)
     auth = verify_token(
         mint_token(subject="ops", org="*", namespaces=["*"], roles=["admin"], ttl_seconds=300)

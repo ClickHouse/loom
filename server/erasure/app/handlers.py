@@ -41,6 +41,7 @@ from server.erasure.domain.scopes import applied_purge, names_reserved, only_res
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
+from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit
@@ -80,20 +81,19 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not _is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
-        raise AuthInsufficientError(
-            refused if auth is None else authz.with_unwielded_note(refused, auth)
-        )
+        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
     if auth is not None:
         allowed = _org_wide_admin(auth, input.org) or (
             input.scope_type == "namespace"
             and await authz.row_in_scope(input.org, input.scope_value, Role.ADMIN)
         )
         if not allowed:
+            # A platform admin erases any scope (`_org_wide_admin`): the role alone decides.
             raise AuthInsufficientError(
-                authz.with_unwielded_note(
+                authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires admin on the target "
                     f"{input.scope_value!r}; principal {auth.subject!r} doesn't have it",
-                    auth,
+                    authz.wielding_admits(auth),
                 )
             )
 
@@ -238,9 +238,18 @@ async def _export_audit_log(
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too.
+    # An erasure failure an older build wrote with the driver's text is cut here too,
+    # and a copy rule run's source counts go only to a caller who reads that source.
+    readable = await readable_sources(
+        org, ((str(r.get("event_type")), str(r.get("subject"))) for r in rows), op="erasure.export"
+    )
     rows = [
-        {**r, "subject": caller_audit_subject(str(r.get("event_type")), str(r.get("subject")))}
+        {
+            **r,
+            "subject": caller_audit_subject(
+                str(r.get("event_type")), str(r.get("subject")), readable_sources=readable
+            ),
+        }
         for r in rows
     ]
     return _page(rows, limit)
@@ -272,7 +281,10 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         else:
             if not _org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(
-                    f"erasure.export scope_type={input.scope_type!r} requires org admin"
+                    authz.unwielded_note(
+                        f"erasure.export scope_type={input.scope_type!r} requires org admin",
+                        authz.wielding_admits(auth),
+                    )
                 )
             hidden = set(await auth_context.restricted_namespaces_hidden_from(input.org))
             if "*" in hidden:

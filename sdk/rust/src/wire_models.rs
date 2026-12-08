@@ -22022,6 +22022,55 @@ pub struct CuratorStewardship {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorDraftEvidence {
+    pub verdict: String,
+    #[serde(default = "default_curator_draft_evidence_reason")]
+    pub reason: String,
+    #[serde(default = "default_curator_draft_evidence_passage")]
+    pub passage: String,
+    #[serde(default = "default_curator_draft_evidence_quote_spans")]
+    pub quote_spans: Vec<Vec<Integer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorDraft {
+    pub candidate_id: String,
+    pub memory_key: String,
+    pub content_sha256: String,
+    #[serde(default = "default_curator_draft_question")]
+    pub question: Option<String>,
+    pub question_state: String,
+    #[serde(default = "default_curator_draft_source_uri")]
+    pub source_uri: String,
+    #[serde(default = "default_curator_draft_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_curator_draft_source_actor")]
+    pub source_actor: String,
+    #[serde(default = "default_curator_draft_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_curator_draft_source_ingested_at")]
+    pub source_ingested_at: Option<String>,
+    #[serde(default = "default_curator_draft_run_id")]
+    pub run_id: String,
+    pub evidence: CuratorDraftEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorDrafts {
+    #[serde(default = "default_curator_drafts_open")]
+    pub open: Integer,
+    #[serde(default = "default_curator_drafts_cap")]
+    pub cap: Integer,
+    #[serde(default = "default_curator_drafts_items")]
+    pub items: Vec<CuratorDraft>,
+    #[serde(default = "default_curator_drafts_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -22051,6 +22100,8 @@ pub struct CuratorStatusOutput {
     pub budget: Option<CuratorBudget>,
     #[serde(default = "default_curator_status_output_stewardship")]
     pub stewardship: Option<CuratorStewardship>,
+    #[serde(default = "default_curator_status_output_drafts")]
+    pub drafts: Option<CuratorDrafts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22074,6 +22125,8 @@ pub enum CuratorStatusInputSectionsItem {
     Budget,
     #[serde(rename = "stewardship")]
     Stewardship,
+    #[serde(rename = "drafts")]
+    Drafts,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22109,6 +22162,12 @@ pub struct CuratorStatusInput {
         deserialize_with = "present_value"
     )]
     pub memory_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub candidate_ids: Option<Vec<String>>,
 }
 impl Default for CuratorStatusInput {
     fn default() -> Self {
@@ -22123,6 +22182,7 @@ impl CuratorStatusInput {
             sections: None,
             limit: None,
             memory_ids: None,
+            candidate_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -22143,6 +22203,13 @@ impl CuratorStatusInput {
     }
     pub fn memory_ids(mut self, memory_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.memory_ids = Some(memory_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn candidate_ids(
+        mut self,
+        candidate_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.candidate_ids = Some(candidate_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -41233,6 +41300,15 @@ impl MemoryCopyRuleDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CopyRuleSchedule {
+    pub every_hours: Integer,
+    pub revision: Integer,
+    pub consented_at: String,
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CopyRule {
     pub rule_id: String,
     pub from_namespace: String,
@@ -41244,6 +41320,10 @@ pub struct CopyRule {
     pub updated_at: String,
     #[serde(default = "default_copy_rule_readable")]
     pub readable: bool,
+    #[serde(default = "default_copy_rule_schedule")]
+    pub schedule: Option<CopyRuleSchedule>,
+    #[serde(default = "default_copy_rule_executed_as")]
+    pub executed_as: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41646,6 +41726,18 @@ pub struct MemoryCopyRuleSetInput {
         deserialize_with = "present_value"
     )]
     pub enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub schedule_hours: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub schedule_revision: Option<Option<Integer>>,
 }
 impl MemoryCopyRuleSetInput {
     pub fn new(
@@ -41660,6 +41752,8 @@ impl MemoryCopyRuleSetInput {
             from_namespace: from_namespace.into(),
             conditions,
             enabled: None,
+            schedule_hours: None,
+            schedule_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41672,6 +41766,22 @@ impl MemoryCopyRuleSetInput {
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = Some(enabled);
+        self
+    }
+    pub fn schedule_hours(mut self, schedule_hours: impl Into<Integer>) -> Self {
+        self.schedule_hours = Some(Some(schedule_hours.into()));
+        self
+    }
+    pub fn schedule_hours_null(mut self) -> Self {
+        self.schedule_hours = Some(None);
+        self
+    }
+    pub fn schedule_revision(mut self, schedule_revision: impl Into<Integer>) -> Self {
+        self.schedule_revision = Some(Some(schedule_revision.into()));
+        self
+    }
+    pub fn schedule_revision_null(mut self) -> Self {
+        self.schedule_revision = Some(None);
         self
     }
     pub async fn send(
@@ -51810,12 +51920,6 @@ pub struct MemorySetFromMessagesInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub recalled_keys: Option<Vec<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub session_values: Option<Vec<String>>,
     #[serde(
         default,
@@ -51921,7 +52025,6 @@ impl MemorySetFromMessagesInput {
             run_id: None,
             messages,
             extra_tags: None,
-            recalled_keys: None,
             session_values: None,
             changed_files: None,
             max_tokens: None,
@@ -51966,13 +52069,6 @@ impl MemorySetFromMessagesInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
-        self
-    }
-    pub fn recalled_keys(
-        mut self,
-        recalled_keys: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.recalled_keys = Some(recalled_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn session_values(
@@ -58232,6 +58328,10 @@ pub struct NamespaceRollbackOutput {
     pub sample: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_namespace_rollback_output_applied_at")]
     pub applied_at: Option<String>,
+    #[serde(default = "default_namespace_rollback_output_held")]
+    pub held: Vec<ChecksHeld>,
+    #[serde(default = "default_namespace_rollback_output_held_total")]
+    pub held_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76200,6 +76300,51 @@ fn default_curator_stewardship_unavailable() -> String {
 fn default_curator_status_output_stewardship() -> Option<CuratorStewardship> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_drafts_open() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_drafts_cap() -> Integer {
+    serde_json::from_str("20").expect("schema default")
+}
+fn default_curator_draft_question() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_draft_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_draft_source_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_source_ingested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_draft_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_passage() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_quote_spans() -> Vec<Vec<Integer>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_drafts_items() -> Vec<CuratorDraft> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_drafts_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_row_category() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78631,6 +78776,12 @@ fn default_memory_consolidate_output_tokens_out() -> Integer {
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_copy_rule_schedule() -> Option<CopyRuleSchedule> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_rule_executed_as() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -80735,6 +80886,12 @@ fn default_namespace_rollback_output_sample() -> Vec<std::collections::HashMap<S
 }
 fn default_namespace_rollback_output_applied_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_rollback_output_held() -> Vec<ChecksHeld> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_rollback_output_held_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

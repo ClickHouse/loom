@@ -21,6 +21,7 @@ import {
   pastKind,
   pastProposed,
   pastRun,
+  WITHHELD,
   previewSummary,
   proposeLabel,
   ruleWords,
@@ -459,11 +460,33 @@ describe("pastRun", () => {
     truncated: false,
     reasons: { deferred: 1, pending: 2, collision: 2 },
   };
+  // A record that carries its source counts.
+  const whole = { withheld: false };
+  // The same record as a reader without the rule's source namespace gets it.
+  const scoped = {
+    rule_id: "runbooks",
+    revision: 3,
+    conditions_sha256: "c".repeat(64),
+    from_namespace: "ops",
+    dry_run: true,
+    applied: 0,
+    failed: 0,
+    pending: 1,
+    source_counts: "withheld",
+  };
 
   it("reads a preview's and a run's record", () => {
-    expect(pastRun(subject)).toEqual({ rule: "runbooks", revision: 3, run: false, proposed: 4, held: 4, failed: 0 });
+    expect(pastRun(subject)).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: 4,
+      held: 4,
+      failed: 0,
+      ...whole,
+    });
     // A preview proposed nothing: its count says what a run would have.
-    const preview = { rule: "runbooks", revision: 3, run: false, proposed: 1234, held: 0, failed: 0 };
+    const preview = { rule: "runbooks", revision: 3, run: false, proposed: 1234, held: 0, failed: 0, ...whole };
     expect([pastKind(preview), pastProposed(preview)]).toEqual(["Preview", "1,234 would be"]);
     expect([pastKind({ ...preview, run: true }), pastProposed({ ...preview, run: true })]).toEqual(["Run", "1,234"]);
     expect(noPastRuns(90)).toBe("No previews or runs in the last 90 days.");
@@ -474,6 +497,7 @@ describe("pastRun", () => {
       proposed: 4,
       held: 4,
       failed: 1,
+      ...whole,
     });
   });
 
@@ -482,7 +506,15 @@ describe("pastRun", () => {
   it("calls only a record that says it wrote a run, and reads none it cannot", () => {
     // A record of a server that only previewed says nothing of writing.
     const { dry_run: _, applied: __, failed: ___, pending: ____, ...older } = subject;
-    expect(pastRun(older)).toEqual({ rule: "runbooks", revision: 3, run: false, proposed: 4, held: 4, failed: 0 });
+    expect(pastRun(older)).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: 4,
+      held: 4,
+      failed: 0,
+      ...whole,
+    });
     expect(pastRun({ ...subject, dry_run: "false" })?.run).toBe(false);
     expect(pastRun({})).toBeNull();
     expect(pastRun({ ...subject, rule_id: 7 })).toBeNull();
@@ -490,5 +522,44 @@ describe("pastRun", () => {
     expect(pastRun({ ...subject, refused: null })).toBeNull();
     // A run whose record does not say how many it proposed.
     expect(pastRun({ ...subject, dry_run: false, applied: undefined })).toBeNull();
+  });
+
+  // Fails when a record without its source counts is dropped as unreadable, or a run's
+  // proposals, which were written into this namespace, are withheld with them.
+  it("a run whose source counts are withheld still shows its rule, revision and proposed count", () => {
+    const run = pastRun({ ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] });
+    expect(run).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: true,
+      proposed: 4,
+      held: null,
+      failed: 1,
+      withheld: true,
+    });
+    expect(run && [pastKind(run), pastProposed(run)]).toEqual(["Run", "4"]);
+    // A run whose record does not say how many it proposed, and one that names no rule.
+    expect(pastRun({ ...scoped, dry_run: false, applied: undefined })).toBeNull();
+    expect(pastRun({ source_counts: "withheld" })).toBeNull();
+    // Another value of the mark is no mark: the record is read whole, and lacks its counts.
+    expect(pastRun({ ...scoped, source_counts: "served" })).toBeNull();
+  });
+
+  // Fails when a withheld count reads as zero.
+  it("a withheld preview reads withheld for what it would propose and what it held back", () => {
+    const preview = pastRun(scoped);
+    expect(preview).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: null,
+      held: null,
+      failed: 0,
+      withheld: true,
+    });
+    expect(WITHHELD).toBe("withheld");
+    expect(preview && [pastKind(preview), pastProposed(preview)]).toEqual(["Preview", "withheld"]);
+    // A count the server left in by mistake is not read: the mark decides.
+    expect(pastRun({ ...scoped, would_apply: 4, noop: 3, refused: 2 })).toEqual(preview);
   });
 });

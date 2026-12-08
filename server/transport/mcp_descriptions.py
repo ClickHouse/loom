@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
@@ -994,7 +993,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "into it from another namespace of the org. Each carries its source "
         "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
-        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+        "evaluate. `schedule` is the interval its owner consented to (null: "
+        "none; `live` false: not in force) and `executed_as` the `source_trace` "
+        "of its proposals. `rule_id` reads one. Only a person saves or deletes "
+        "a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
@@ -2088,13 +2090,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A kind gives "
-        "its total, why its rows wait, and the op and role that settle them (`settle_op`, "
-        "`settle_role`). `kinds` names the kinds to list (omitted: all; `[]`: totals only). "
-        "`items` are memory rows, each kind's most served key first, with who verified the "
-        "row and its served reads over `window_days`, never its value; `entries` are waiting "
-        "things that are not memory rows. `not_listed` names a kind that was not read, by "
-        "role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "order: conflicts, rows whose verification went stale, reviews that need a person, "
+        "then proposals. A kind gives its total, why its rows wait, and the op and role that "
+        "settle them (`settle_op`, `settle_role`). `kinds` names the kinds to list (omitted: "
+        "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
+        "first, with who verified the row and its served reads over `window_days`, never its "
+        "value; `entries` are waiting things that are not memory rows: a review names the "
+        "item under stewardship and its state. `not_listed` names a kind that was not read, "
+        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write."
     ),
     "namespace.summary": (
@@ -2279,8 +2282,8 @@ TOOL_DESCRIPTIONS["tracker.links"] = (
 TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "Does this draft issue already exist? Give it as it would be "
     "filed — `title`, `body`, the crash's `frames`, `component`, `version`, "
-    "the numbers it `mentions`, the finding's `paths` and `symbols`. Omit `namespace`: "
-    "the checkout's repository reads EVERY tracker record you may read (items name their "
+    "the numbers it `mentions`, the finding's `paths` and `symbols`. `namespace`: the "
+    "checkout's code namespace reads EVERY tracker record you may read (items name their "
     "`namespace`; `namespaces: [...]` picks). Verdict: "
     "`duplicate_of` (the top candidate's calibrated confidence reaches the "
     "duplicate threshold — hold for a reviewer), `related` (a candidate "
@@ -2482,14 +2485,15 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A call lists "
-        "one kind at most: with no `kinds` it returns each kind's `total`, why it waits and "
-        "the role that settles it (`settle_role`), and no rows; `kinds` set to one kind's "
-        "name adds at most five of its rows. A kind is listed whole only when its "
-        "`truncated` is false. `items` are memory rows, the most served key first: the row, "
-        "who verified it and its key's served reads over `window_days`, never its value. "
-        "`entries` are waiting things that are not memory rows. `not_listed` names a kind "
-        "that was not read, by role or by a failed read; it has no total. "
+        "order: conflicts, rows whose verification went stale, reviews that need a person, "
+        "then proposals. A call lists one kind at most: with no `kinds` it returns each "
+        "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
+        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "listed whole only when its `truncated` is false. `items` are memory rows, the most "
+        "served key first: the row, who verified it and its key's served reads over "
+        "`window_days`, never its value. `entries` are waiting things that are not memory "
+        "rows: a review names the item under stewardship and its state. `not_listed` names "
+        "a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read."
     ),

@@ -14,10 +14,11 @@ export const ACCESS_LOADING = "Your access is still loading.";
 
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
- *  Stewardship, Reports and Curator tabs, the Regression suites page, Health's Namespace tab,
- *  the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
- *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
- *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
+ *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
+ *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the
+ *  registry's role (`callReason.test.ts` checks them against
+ *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
+ *  holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
   // The reads a view makes when it opens: the page's own content, or a second read of a
   // memory the caller has already listed. Org-level ops whose gate the client cannot mirror
@@ -169,6 +170,11 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // The Review queue's Corrections tab reads the list on open and one correction when it is
+  // opened; its opener or an administrator cancels an open one.
+  "knowledge.corrections.list": "writer",
+  "knowledge.corrections.get": "writer",
+  "knowledge.corrections.cancel": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.

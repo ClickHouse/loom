@@ -826,3 +826,97 @@ async def test_a_question_whose_accepted_draft_left_only_its_fact_is_already_dra
 
     questions = await _walked(org, team, gap)
     assert questions["counts"] == {"draftable": 0, "already_drafted": 1}
+
+
+def _finding_counts_rows(ch_client: Any, org: _Org, namespace: str) -> int:
+    """The rows `loom.namespace_finding_counts` holds of the namespace."""
+    found = ch_client.query(
+        "SELECT count() FROM loom.namespace_finding_counts"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": namespace},
+    )
+    return int(found.result_rows[0][0])
+
+
+async def test_an_erasure_opened_during_the_pass_stores_no_counts(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass an erasure reached keeps the finding counts it took: the
+    reports ran before the erasure was read and may count what it deleted since, and
+    the table's rows outlive the namespace."""
+    from server.core.ch import get_client
+
+    erased, kept = await org.namespace("findings"), await org.namespace("findings")
+    count_sections = curator_status.count_sections
+    opened: list[str] = []
+
+    async def opening(o: str, namespace: str, sections: Any, limit: int) -> Any:
+        # The erasure opens once the pass is under way, before its reports run.
+        if (o, namespace) == (org.org, erased) and not opened:
+            opened.append(namespace)
+            erasure = {
+                "id": uuid.uuid4(),
+                "org": org.org,
+                "scope_type": "namespace",
+                "scope_value": erased,
+                "requester": "test",
+                "status": "in_progress",
+                "failure_reason": "",
+                "version": time.time_ns(),
+            }
+            await get_client().insert("loom.erasure_requests", [erasure])
+        return await count_sections(o, namespace, sections, limit)
+
+    monkeypatch.setattr(curator_status, "count_sections", opening)
+    try:
+        assert (await worker.run_pass())["failed"] == 0
+        (row,) = await org.passes(erased)
+    finally:
+        # A recovery worker would otherwise run this saga.
+        await get_client().execute(
+            "DELETE FROM loom.erasure_requests WHERE org = {org:String}", {"org": org.org}
+        )
+    assert opened == [erased]
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "erasure")
+    assert (row["metadata"]["counts"], row["metadata"]["findings_stored"]) == ({}, False)
+    assert _finding_counts_rows(ch_client, org, erased) == 0
+    # The counts were there to store: the other namespace's pass of the tick kept its own.
+    (other,) = await org.passes(kept)
+    assert (other["metadata"]["outcome"], other["metadata"]["findings_stored"]) == ("ok", True)
+    assert _finding_counts_rows(ch_client, org, kept) == 1
+
+
+async def test_a_restricted_namespace_that_is_not_served_stores_no_counts(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reports of a pass read a restricted namespace on a deployment
+    that does not serve restricted namespaces to its workers: the counts would be a
+    read of it that no audit row records."""
+    secret, plain = await org.namespace("findings"), await org.namespace("findings")
+    # An operator's change to the directory row, written as a later version of it: no
+    # op of this test's token classifies a namespace.
+    ch_client.command(
+        "INSERT INTO loom.namespaces SELECT * REPLACE ('restricted' AS classification,"
+        " updated_at + 1 AS updated_at) FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": secret},
+    )
+
+    def pass_rows(namespace: str) -> int:
+        found = ch_client.query(
+            "SELECT uniqExact(run_id) FROM loom.agent_runs WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND agent = {agent:String}",
+            parameters={"org": org.org, "ns": namespace, "agent": PASS_AGENT},
+        )
+        return int(found.result_rows[0][0])
+
+    monkeypatch.setattr(settings, "restricted_serve", False)
+    assert (await worker.run_pass())["failed"] == 0
+    assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (0, 0)
+    # The tick ran in this org: the namespace beside it has its pass and its counts.
+    assert (pass_rows(plain), _finding_counts_rows(ch_client, org, plain)) == (1, 1)
+
+    # Served, the namespace is read by a pass like any other, after its access row.
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    assert (await worker.run_pass())["failed"] == 0
+    assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (1, 1)

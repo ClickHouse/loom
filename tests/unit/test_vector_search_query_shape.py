@@ -76,9 +76,17 @@ def test_no_similarity_expression_as_sort_key(path: str) -> None:
     assert "ORDER BY sim DESC" not in _read(path)
 
 
-def test_no_read_sends_a_vector_index_setting() -> None:
-    """No search reads a vector-similarity index, so no read carries the index's
-    search settings."""
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        assert "hnsw_candidate_list_size_for_search" not in text, path
+# The one statement that reads a vector-similarity index: the candidate read of the
+# document vector index, which its build runs to check and to keep a graph loaded.
+_INDEX_READS = {"server/knowledge/store/vector_index.py"}
+
+
+def test_only_the_candidate_read_sends_a_vector_index_setting() -> None:
+    """A table with no vector-similarity index is read with none of the index's search
+    settings: only the store module of the document vector index names one."""
+    holders = {
+        path.relative_to(ROOT).as_posix()
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if "hnsw_candidate_list_size_for_search" in path.read_text(encoding="utf-8")
+    }
+    assert holders == _INDEX_READS
