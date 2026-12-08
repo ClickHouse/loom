@@ -449,11 +449,18 @@ async def _check_authorized_claims(
             namespace,
             offer_join=not principal_id(auth.subject, USER),
         )
+    # A claim that names the namespace holds no grant row there (`cap` is None); a token
+    # minted naming it would be capped at any row a `*` or platform claim's subject holds.
+    capped_mint = (
+        ""
+        if names_namespace(auth, org, namespace)
+        else " (capped at any grant its subject holds there)"
+    )
     raise _refused(
         f"role {required_role.name} required; "
         f"principal has {[r.name for r in auth.roles]} "
         f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
-        f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
+        f"{org}/{namespace}, or a token minted with {required_role.name} on it{capped_mint}.",
         org,
         namespace,
     )
@@ -576,12 +583,9 @@ async def _check_delegated(
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
-            # A join lifts no ceiling, but the member rule admits a member's own write on a
-            # repository at any ceiling that reaches it (`member_writes`): where the creator
-            # holds no grant there and its join would admit the write, the join is the remedy.
-            # The repository and grant checks only spare reads: off a repository `_refused`
-            # adds no hint, and with a creator's grant the member rule admits every write the
-            # last check passes.
+            # The member rule admits a member's own write at any ceiling that reaches the
+            # repository (`member_writes`), so the creator's join is the remedy where it would
+            # admit the write. The repository and grant checks only spare reads.
             if (
                 member_write
                 and ceiling is not None
@@ -589,7 +593,7 @@ async def _check_delegated(
                 and await _grant() is None
                 and await _creator_join_admits_member(auth, org, namespace)
             ):
-                raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
+                raise _refused(denied, org, namespace, hint=_creator_join_hint("viewer"))
             raise PermissionError(denied)
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
@@ -598,8 +602,16 @@ async def _check_delegated(
     if restricted:
         raise PermissionError(denied)
     if grant is None:
-        # The token is admitted through its creator's grant, so the creator is who joins.
-        raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
+        # The token is admitted through its creator's grant, so the creator is who joins: as
+        # a reader where that admits the call (a read, or a member's write the member rule
+        # admits once the creator joins), else as a maintainer.
+        reader = is_read or (
+            member_write
+            and _is_code_namespace(org, namespace)
+            and await _creator_join_admits_member(auth, org, namespace)
+        )
+        hint = _creator_join_hint("viewer" if reader else "admin")
+        raise _refused(denied, org, namespace, hint=hint)
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -1037,10 +1049,16 @@ _JOIN_HINT = (
     " This is a repository namespace: join it from the dashboard's Repositories page, "
     "or call code.repos to see what you can join."
 )
-_CREATOR_JOIN_HINT = (
-    " This is a repository namespace: the account that created this token can join it from "
-    "the dashboard's Repositories page or with namespace.join."
-)
+
+
+def _creator_join_hint(role: str) -> str:
+    """The join that admits a delegated token through its creator, at `role`. A closed
+    repository takes no join, and its rule is not read here (`_refused` reads nothing)."""
+    return (
+        " This is a repository namespace: unless it is closed, the account that created this "
+        "token can join it from the dashboard's Repositories page or with namespace.join and "
+        f"role {role}."
+    )
 
 
 def _refused(

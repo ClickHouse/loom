@@ -41,6 +41,12 @@ NO_WRITE_HOW = (
     "To hold it: a token minted with {role} on that namespace and in its write claim; a grant "
     "does not raise a scoped token."
 )
+# A delegated token is admitted through its creator, whose join is the remedy, at the role
+# that admits the call.
+CREATOR_HOW = (
+    "unless it is closed, the account that created this token can join it from the "
+    "dashboard's Repositories page or with namespace.join and role {role}."
+)
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
 # A member's own write on a repository (`member_writes.CODE_MEMBER_WRITE_OPS`); each takes writer.
@@ -282,8 +288,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"principal {subject!r} cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
-        "the account that created this token can join it from the dashboard's "
-        "Repositories page or with namespace.join."
+        f"{CREATOR_HOW.format(role='viewer')}"
     )
 
     joined = True
@@ -373,13 +378,54 @@ async def test_a_child_account_s_member_write_names_the_creator_s_join_through_i
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
-        "the account that created this token can join it from the dashboard's "
-        "Repositories page or with namespace.join."
+        f"{CREATOR_HOW.format(role='viewer')}"
     )
 
     joined = True
     await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert member_writes.admitted_as_code_member()
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_member_write_a_reader_join_would_not_admit_names_a_maintainer_join(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer-ceiling delegated token's member write where the creator's reader join would
+    not make its subject a member (a service account made with another service account's
+    token, holding no grant there): only a maintainer's grant admits the write, so the hint
+    names role admin, and the write is admitted once the creator holds it."""
+    creator_role: Role | None = None
+
+    async def _creator_grant(*_a: object, **_k: object) -> Role | None:
+        return creator_role
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _inherits(org: str, subject: str, **_k: object) -> str:
+        return "sa:parent"
+
+    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "_check_creator", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _none)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    auth = AuthInfo(
+        subject="sa:child",
+        org=ORG,
+        namespaces=(CODE_NS,),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        creator="ann",
+    )
+    with pytest.raises(PermissionError) as ei:
+        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"{CREATOR_HOW.format(role='admin')}"
+    )
+
+    creator_role = Role.ADMIN
+    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
 
 
 @pytest.mark.asyncio
@@ -711,7 +757,8 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
             ),
             "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
             f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
-            f"WRITER on it.{authz._JOIN_HINT}",
+            "WRITER on it (capped at any grant its subject holds there)."
+            f"{authz._JOIN_HINT}",
             id="covered",
         ),
         pytest.param(
@@ -724,8 +771,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
                 creator="ann",
             ),
             f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
-            "the account that created this token can join it from the dashboard's "
-            "Repositories page or with namespace.join.",
+            f"{CREATOR_HOW.format(role='admin')}",
             id="delegated",
         ),
     ],
@@ -735,7 +781,10 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
 ) -> None:
     """With no grant on the repository (a capped claim's grant gone, a `*` claim, a
     delegated token's creator), a join admits the call, so the refusal says how; a
-    delegated token is admitted through its creator, so the hint names the creator."""
+    delegated token is admitted through its creator, so the hint names the creator, and
+    for a write that is not a member's own the maintainer role a reader's grant does
+    not reach. A token minted naming the namespace is capped at any grant its subject
+    holds there, which a `*` claim never read."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         return 0 if auth.namespaces == (CODE_NS,) else None
