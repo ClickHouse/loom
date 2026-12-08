@@ -599,6 +599,17 @@ export interface CoverageGap {
   count?: number | null;
 }
 
+/** How well one kind of content is answered for at another time. */
+export interface CoverageKind {
+  kind: string;
+  /** `exact`, `identified`, `today_only` or `none`. */
+  level: string;
+  /** The earliest record time history of the kind is held from, when the server states it. */
+  retained_from?: string | null;
+  /** Why the level is not exact. */
+  reason?: string | null;
+}
+
 /** What an answer about the past covers (`coverage` of a read with a time field). */
 export interface Coverage {
   clock: string;
@@ -607,9 +618,21 @@ export interface Coverage {
   namespace: string;
   /** True exactly when `gaps` is empty. */
   complete: boolean;
+  /** The kinds the answer speaks for: memory alone on a read of content. */
+  kinds?: CoverageKind[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;
+}
+
+/** What a read of a namespace at another time can answer for (`namespace.history_coverage`). */
+export interface HistoryCoverage {
+  /** The block for the instant asked, or for the end of the period. */
+  coverage: Coverage;
+  /** The block for the start of the period; null for an instant. */
+  coverage_start?: Coverage | null;
+  /** For a period, the keys that changed in it, by kind; null for an instant. */
+  changes?: Record<string, number> | null;
 }
 
 export interface CodeLink {

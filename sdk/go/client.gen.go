@@ -2756,6 +2756,12 @@ type NamespaceGuideSetInput = wire.NamespaceGuideSetInput
 // NamespaceGuideSetOutput is the response from namespace.guide_set.
 type NamespaceGuideSetOutput = wire.NamespaceGuideSetOutput
 
+// NamespaceHistoryCoverageInput is the request to namespace.history_coverage.
+type NamespaceHistoryCoverageInput = wire.NamespaceHistoryCoverageInput
+
+// NamespaceHistoryCoverageOutput is the response from namespace.history_coverage.
+type NamespaceHistoryCoverageOutput = wire.NamespaceHistoryCoverageOutput
+
 // NamespaceInventoryInput is the request to namespace.inventory.
 type NamespaceInventoryInput = wire.NamespaceInventoryInput
 
@@ -8690,6 +8696,19 @@ func (s NamespaceService) GuideSet(ctx context.Context, in NamespaceGuideSetInpu
 	return callOperation[NamespaceGuideSetOutput](s.client, ctx, "namespace.guide_set", in)
 }
 
+// HistoryCoverage calls namespace.history_coverage.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) HistoryCoverage(ctx context.Context, opts ...Option[NamespaceHistoryCoverageInput]) (*NamespaceHistoryCoverageOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceHistoryCoverageOutput](s.client, ctx, "namespace.history_coverage", in)
+}
+
 // Inventory calls namespace.inventory.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Inventory(ctx context.Context, opts ...Option[NamespaceInventoryInput]) (*NamespaceInventoryOutput, error) {
@@ -10786,6 +10805,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.guide_get":                {idempotent: true, readOnly: true},
 	"namespace.guide_history":            {idempotent: true, readOnly: true},
 	"namespace.guide_set":                {idempotent: true, readOnly: false},
+	"namespace.history_coverage":         {idempotent: true, readOnly: true},
 	"namespace.inventory":                {idempotent: true, readOnly: true},
 	"namespace.join":                     {idempotent: true, readOnly: false},
 	"namespace.leave":                    {idempotent: true, readOnly: false},
@@ -10918,8 +10938,9 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
-	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
-	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
-	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
-	"memory.list":      {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
+	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

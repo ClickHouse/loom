@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 447
+      OP_COUNT = 448
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -332,6 +332,7 @@ module ClickHouse
         "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[org namespace revision].freeze, %w[org namespace].freeze),
         "namespace.guide_history" => OpSpec.new("namespace.guide_history", "namespace", "guide_history", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "namespace.guide_set" => OpSpec.new("namespace.guide_set", "namespace", "guide_set", true, false, "writer", "experimental", %w[org namespace content summary expected_revision note].freeze, %w[org namespace content expected_revision].freeze),
+        "namespace.history_coverage" => OpSpec.new("namespace.history_coverage", "namespace", "history_coverage", true, true, "viewer", "experimental", %w[org namespace known_as_of as_of since until].freeze, %w[org namespace].freeze),
         "namespace.inventory" => OpSpec.new("namespace.inventory", "namespace", "inventory", true, true, "viewer", "experimental", %w[org namespace read_scope user_id session_id population_limit].freeze, %w[org namespace].freeze),
         "namespace.join" => OpSpec.new("namespace.join", "namespace", "join", true, false, "viewer", "experimental", %w[org namespace role subject].freeze, %w[org namespace].freeze),
         "namespace.leave" => OpSpec.new("namespace.leave", "namespace", "leave", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
@@ -468,6 +469,7 @@ module ClickHouse
         "memory.get" => [%w[known_as_of as_of version].freeze, "coverage"].freeze,
         "memory.get_by_id" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "memory.list" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "namespace.history_coverage" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
       }.freeze
 
       # The `admin.*` operations.
@@ -1470,7 +1472,7 @@ module ClickHouse
         end
 
         # `knowledge.corrections.apply` (admin, writes, Idempotency-Key, experimental).
-        # Accept a change plan by its hash: each item is published as your own memory write,
+        # Accept a change plan by its hash: each item is published as your own write, under
         # Required: org, namespace, correction_id, approved_sha256.
         def corrections_apply(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.apply", body, fields, request_options)
@@ -2661,6 +2663,13 @@ module ClickHouse
         # Required: org, namespace, content, expected_revision.
         def guide_set(body = nil, request_options: nil, **fields)
           call_op("namespace.guide_set", body, fields, request_options)
+        end
+
+        # `namespace.history_coverage` (viewer, read-only, experimental).
+        # State what a read of a namespace at another time can answer for, without reading
+        # Required: org, namespace.
+        def history_coverage(body = nil, request_options: nil, **fields)
+          call_op("namespace.history_coverage", body, fields, request_options)
         end
 
         # `namespace.inventory` (viewer, read-only, experimental).

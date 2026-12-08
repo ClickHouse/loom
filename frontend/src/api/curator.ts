@@ -101,6 +101,31 @@ export interface CuratorOpinion {
   earlier_guide?: boolean;
 }
 
+/** The newest weekly reminder posted to the namespace's reminder inbox. */
+export interface CuratorLastReminder {
+  task_id: string;
+  /** The ISO week the reminder was posted for. */
+  week: string;
+  /** The task's status now: `blocked` while it waits, else what ended it. */
+  status: string;
+  created_at: string;
+}
+
+/** The namespace's items under stewardship in counts, and where its weekly reminder goes. */
+export interface CuratorStewardship {
+  /** Items per state; a state with no item is left out. */
+  by_state?: Record<string, number>;
+  nobody_to_act?: number;
+  /** The inbox the namespace named for its reminder, or "". */
+  reminder_inbox?: string;
+  /** Whether the named inbox is still one the namespace owns; false when none is named. */
+  inbox_ok?: boolean;
+  last_reminder?: CuratorLastReminder | null;
+  /** `too_large` when the counts were not computed and the reminder fields were;
+   *  `unreadable` when no field was filled; "" when the section was computed. */
+  unavailable?: string;
+}
+
 /** Every section is optional: a server on an earlier build answers the ones it has. So is
  *  the state of the scheduled pass, which such a server does not send. */
 export interface CuratorStatus {
@@ -122,6 +147,7 @@ export interface CuratorStatus {
   unpin?: CuratorFindings | null;
   opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
   budget?: CuratorBudget | null;
+  stewardship?: CuratorStewardship | null;
 }
 
 /** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,
