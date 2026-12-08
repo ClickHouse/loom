@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./state";
-import { joinMembership, leaveMembership, pendingKey, withdrawRequest } from "./waitingRequests";
+import type { MyNamespaceEntry } from "../api";
+import { joinMembership, leaveMembership, pendingKey, settleWaiting, withdrawRequest } from "./waitingRequests";
 
 // A request that waits; a member's keeps the role they hold beside the role it asks.
 const joinNamespace = vi.fn<typeof import("../api").joinNamespace>(async (_org, ns, opts) => ({
@@ -101,5 +102,48 @@ describe("the waiting list", () => {
     leaveNamespace.mockResolvedValueOnce({ left: false, namespace: "beta" });
     await leaveMembership("acme", "beta");
     expect(saved()).toEqual(["beta::writer"]);
+  });
+});
+
+describe("settleWaiting", () => {
+  const row = (
+    namespace: string,
+    role: MyNamespaceEntry["role"],
+    extra: Partial<MyNamespaceEntry> = {},
+  ): MyNamespaceEntry => ({
+    namespace,
+    role,
+    status: "active",
+    visibility: "private",
+    description: "",
+    joined_at: null,
+    is_new: false,
+    kind: "memory",
+    ...extra,
+  });
+
+  it("keeps what the membership read lists as waiting and ends the rest", () => {
+    const mine = [
+      row("lab", "writer"),
+      row("ops", "viewer", { pending_role: "writer" }),
+      row("new", "viewer", { status: "pending" }),
+    ];
+    const out = settleWaiting(["lab::writer", "ops::writer"], ["lab::writer", "ops::writer"], mine);
+    // A request filed elsewhere (new) is written too.
+    expect(out.waiting).toEqual(["ops::writer", "new::viewer"]);
+    expect(out.ended).toEqual([{ namespace: "lab", asked: "writer" }]);
+  });
+
+  it("keeps the list's entries for a namespace edited while the membership list was read", () => {
+    // The answer predates a withdraw on ops, a request on beta and a second request on lab.
+    const mine = [row("ops", "viewer", { pending_role: "writer" }), row("lab", "viewer", { pending_role: "writer" })];
+    const out = settleWaiting(["ops::writer", "lab::writer"], ["lab::admin", "beta::writer"], mine);
+    expect(out.waiting).toEqual(["lab::admin", "beta::writer"]);
+    expect(out.ended).toEqual([]);
+  });
+
+  it("reads the list as it stands when it was not read before", () => {
+    const out = settleWaiting(null, ["ops::writer"], [row("ops", "viewer", { pending_role: "writer" })]);
+    expect(out).toEqual({ waiting: ["ops::writer"], ended: [] });
   });
 });

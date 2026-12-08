@@ -39,7 +39,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey } from "./lib/waitingRequests";
+import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
 import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
@@ -398,6 +398,10 @@ export default function App() {
         // read fails quietly and one chunk was fetched for nothing.
         preloadView(initial ?? "memories");
         const early = claimsFromToken(storedToken());
+        // The waiting list as the membership read starts: its answer may predate a join,
+        // withdraw or leave made meanwhile, in this tab or another.
+        const earlyKey = early?.org ? pendingKey(early.subject ?? undefined, early.org) : null;
+        const earlyWaiting = earlyKey ? readWaiting(earlyKey) : null;
         const earlyMine: Promise<MyNamespaceEntry[] | null> | null = early?.org
           ? sharedMine(early.org).catch(() => null)
           : null;
@@ -441,15 +445,11 @@ export default function App() {
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
         const effectiveOrg = w.org || "dev";
-        // The waiting list before this tab can act: the membership list's answer may predate a
-        // join, withdraw or leave made once the shell paints.
+        // The early read's list where the boot joins that read under the same key; otherwise the
+        // membership read starts below, after this.
         const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
-        let listedBefore: string[] | null = null;
-        try {
-          listedBefore = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
-        } catch {
-          /* blocked or unreadable: the check below reads the list as it stands */
-        }
+        const joinsEarly = !!earlyMine && early?.org === effectiveOrg && earlyKey === PENDING_KEY;
+        const listedBefore = joinsEarly ? earlyWaiting : readWaiting(PENDING_KEY);
         // A deep link whose namespace the token's own claims already settle paints its
         // shell and starts its reads now, before the membership list answers; the answer
         // below replaces the namespace only when it differs (a joined namespace the
@@ -538,27 +538,13 @@ export default function App() {
         // person stands. Without that list nothing is decided, and the list is kept.
         if (membershipRead) {
           try {
-            const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
-            // A namespace whose entries changed while the membership list was read keeps this
-            // list's: the list's answer may predate the change.
-            const before = listedBefore ?? priorPending;
-            const nsOf = (key: string) => key.split("::")[0];
-            const changed = new Set(
-              [...before, ...priorPending].filter((k) => before.includes(k) !== priorPending.includes(k)).map(nsOf),
-            );
-            const nowPending = new Set([
-              ...mine
-                .filter((m) => (m.pending_role || m.status === "pending") && !changed.has(m.namespace))
-                .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
-              ...priorPending.filter((k) => changed.has(nsOf(k))),
-            ]);
+            const listed: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+            const { waiting, ended } = settleWaiting(listedBefore, listed, mine);
             // Written before the granters are read: a join, withdraw or leave made meanwhile
             // edits this list, and a later write would undo it.
-            localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
+            localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
             const me = w.subject || "";
-            for (const key of priorPending) {
-              if (nowPending.has(key)) continue;
-              const [ns, asked] = key.split("::");
+            for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
               if (!row || row.role === "jwt") continue;
               // The row's granter, which only grants.list names; unread, an approval is announced

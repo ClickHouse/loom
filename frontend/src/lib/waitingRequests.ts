@@ -1,4 +1,4 @@
-import { cancelNamespaceRequest, joinNamespace, leaveNamespace } from "../api";
+import { cancelNamespaceRequest, joinNamespace, leaveNamespace, type MyNamespaceEntry } from "../api";
 import { useStore } from "./state";
 
 /** localStorage key of the pending-join cache behind the "approved by …" toast, one per
@@ -22,7 +22,44 @@ function editPending(org: string, edit: (entries: string[]) => string[]): void {
   }
 }
 
-const without = (entries: string[], ns: string) => entries.filter((e) => e.split("::")[0] !== ns);
+/** One recorded request: `<namespace>::<role asked for>`. */
+const entry = (ns: string, role: string) => `${ns}::${role}`;
+const namespaceOf = (e: string) => e.split("::")[0];
+const without = (entries: string[], ns: string) => entries.filter((e) => namespaceOf(e) !== ns);
+
+/** The waiting list under `key`, or null where localStorage is blocked or the list unreadable. */
+export function readWaiting(key: string): string[] | null {
+  try {
+    return JSON.parse(localStorage.getItem(key) || "[]");
+  } catch {
+    return null;
+  }
+}
+
+/** What the boot's check leaves of the waiting list: `waiting`, the entries to write back (the
+ *  requests the membership read lists as waiting, filed here or elsewhere), and `ended`, the
+ *  recorded requests that no longer wait, whose decision it tells. `before` is the list as the
+ *  membership read began (null when unread), `listed` the list now and `mine` the read's answer.
+ *  A namespace whose entries changed between the two keeps the list's: the answer may predate
+ *  a join, withdraw or leave made meanwhile, here or in another tab. */
+export function settleWaiting(
+  before: string[] | null,
+  listed: string[],
+  mine: MyNamespaceEntry[],
+): { waiting: string[]; ended: { namespace: string; asked: string }[] } {
+  const was = before ?? listed;
+  const changed = new Set([...was, ...listed].filter((e) => was.includes(e) !== listed.includes(e)).map(namespaceOf));
+  const waiting = new Set([
+    ...mine
+      .filter((m) => (m.pending_role || m.status === "pending") && !changed.has(m.namespace))
+      .map((m) => entry(m.namespace, m.pending_role || m.role)),
+    ...listed.filter((e) => changed.has(namespaceOf(e))),
+  ]);
+  const ended = listed
+    .filter((e) => !waiting.has(e))
+    .map((e) => ({ namespace: namespaceOf(e), asked: e.split("::")[1] ?? "" }));
+  return { waiting: Array.from(waiting), ended };
+}
 
 // The boot says how every recorded request was decided and writes back those still waiting, so
 // every call that files or ends one goes through here: a request not recorded and decided
@@ -40,7 +77,7 @@ export async function joinMembership(
   const out = await joinNamespace(org, ns, opts);
   if (out.status === "pending") {
     const asked = out.requested_role || out.role;
-    editPending(org, (entries) => [...without(entries, ns), `${ns}::${asked}`]);
+    editPending(org, (entries) => [...without(entries, ns), entry(ns, asked)]);
   }
   return out;
 }

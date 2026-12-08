@@ -413,6 +413,39 @@ describe("boot order", () => {
     expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
   });
 
+  it("keeps an edit another tab makes while whoami answers, after the membership read left", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const whoamiGate = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami") return whoamiGate.promise;
+      if (path === "namespace.list_mine")
+        return json({
+          ...GENERIC,
+          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+        });
+      if (path === "grants.list")
+        return json({
+          ...GENERIC,
+          rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+        });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
+    // Another tab withdraws ops and files a request on beta; the membership answer predates both.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "beta::writer"]));
+    whoamiGate.resolve(json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] }));
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+  });
+
   it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
     bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
     expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
