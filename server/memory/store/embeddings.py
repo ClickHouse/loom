@@ -758,21 +758,22 @@ async def _head_sensitivity(
 async def _head_columns(
     ch: _CHClient, keys: list[IdentityKey], sequential: bool, columns: tuple[str, ...]
 ) -> list[dict[str, Any]]:
-    """The identity and the named columns of each key's live head, in one keyed FINAL
-    read (the sort key in PREWHERE)."""
+    """The identity and the named columns of each key's live head, in keyed FINAL reads
+    (the sort key in PREWHERE) of as many keys as one form field carries."""
     from server.memory.store.sql import _SEQUENTIAL
 
-    return await ch.query_all(
-        f"""
+    sql = f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key, {", ".join(columns)}
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String, String, String))}}
         WHERE tombstoned_at IS NULL
         {_SEQUENTIAL if sequential else ""}
-        """,
-        params={"keys": [tuple(k) for k in keys]},
-    )
+        """
+    rows: list[dict[str, Any]] = []
+    for part in chunks([tuple(k) for k in keys]):
+        rows += await ch.query_all(sql, params={"keys": part})
+    return rows
 
 
 _EMB_SHARED_PREWHERE = (
