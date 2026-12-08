@@ -7,13 +7,18 @@
 // holds. LOOM_PROMPT_CONTEXT=off (the install option `prompt_context`) stops
 // them, and so does LOOM_TEST_REPORT=off (the option `test_report`).
 //
-// A bug report is a prompt the pointer hook would search and ask the listwise
-// pick for (`codeLookup` and `pickAsked` in lib/prompt-pack.mjs): twelve words
-// or more, or a word such as `error` or `crash`, in a prompt that is no named
-// question, no slash command and none of the prompts that hook skips. The
-// prompt's text is read here and sent nowhere. A row is read by its key, which
-// names the repository by the id of the checkout's remote (`resolveScope`): a
-// folder outside a checkout and a checkout with no remote have no row.
+// A bug report is a prompt the pointer hook (hooks/loom-prompt-pack.mjs) would
+// search and ask the listwise pick for (`codeLookup` and `pickAsked` in
+// lib/prompt-pack.mjs): twelve words or more, or a word such as `error` or
+// `crash`, in a prompt that is no named question, no slash command and none of
+// the prompts that hook skips. The prompt's text is read here and sent nowhere.
+// A row is read by its key, which names the repository by the id of the
+// checkout's remote (`resolveScope`): a folder outside a checkout and a
+// checkout with no remote have no row. The remote is the one a cached match of
+// the code index names, where one is cached for the checkout, before
+// `upstream`, `origin` and the first remote: a session with a cached match and
+// one without can read different rows in one checkout (a fork whose parent is
+// the indexed repository).
 //
 // The test cost line, in a session that has the test report, where an earlier
 // session stored what a whole run of a slow test file costs in this

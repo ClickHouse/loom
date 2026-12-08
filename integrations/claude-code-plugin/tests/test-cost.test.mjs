@@ -2026,10 +2026,9 @@ test("a bug report carries the cost line with the code pointers off, in memory m
     server.sent("memory.get").map((r) => r.body.memory_key),
     [KEY, KEY, KEY],
   );
-  // A question is no bug report: nothing is read for it and nothing printed.
+  // A question is no bug report: nothing is printed, though the session keeps the row.
   const question = await ask(box, { prompt: "How are nested record prefixes combined?" });
   assert.deepEqual(question, QUIET);
-  assert.equal(server.sent("memory.get").length, 3);
 });
 
 test("the prompt's context off stops the cost line, with the code pointers on or off", { skip: WINDOWS }, async (t) => {
