@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -179,9 +180,10 @@ def test_chunk_lines_carry_the_turn_clock(monkeypatch) -> None:
 def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A plugin's capture sends each turn's time, so every fact it cites takes a
-    `valid_at`. That start says when the fact was said: the fact is still compared with
-    what is stored. A start the extractor chose, an end and a foresight window are not."""
+    """A plugin's capture sends each turn's time, so every fact that cites a turn takes
+    a `valid_at`. A start equal to that turn's time says when the fact was said: the
+    fact is still compared with what is stored. A fact with another start, an end or a
+    foresight window is not."""
     import server.embedding as embedding
     import server.memory.app.handlers as handlers
     from server.memory.app import pipeline
@@ -206,6 +208,12 @@ def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
             ExtractedFact(
                 "ends", "Deploys are frozen.", source_message_indices=[0], valid_to="2024-10-04"
             ),
+            ExtractedFact(
+                "window",
+                "The beta closes soon.",
+                source_message_indices=[1],
+                foresight={"until": "2024-11-01", "duration_days": None},
+            ),
             ExtractedFact("unstamped", "The parser is recursive.", source_message_indices=[1]),
         ],
         messages,
@@ -218,10 +226,12 @@ def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
             "source_message_indices": f.source_message_indices,
             "valid_at": f.valid_at,
             "valid_to": f.valid_to,
+            "foresight": f.foresight,
         }
         for f in extracted
     ]
     asked: list[str] = []
+    no_end = {"expires_at": None, "valid_to": None}
 
     class _Embedder:
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
@@ -229,7 +239,7 @@ def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
             return [[0.0] for _ in texts]
 
     async def _nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
-        return []
+        return [SimpleNamespace(value=text, tombstoned_at=None, status="active", **no_end)]
 
     async def _policy(state: Any) -> str:
         return "newest_wins"
@@ -240,4 +250,10 @@ def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
     state = WorkflowState(org="o", namespace="n", agent="a", messages=messages)
     near = asyncio.run(pipeline._stored_neighbours(state, facts))
     assert asked == ["The cache is keyed by version.", "The parser is recursive."]
-    assert near == [[], [], [], []]
+    assert [[r.value for r in rows] for rows in near] == [
+        ["The cache is keyed by version."],
+        [],
+        [],
+        [],
+        ["The parser is recursive."],
+    ]
