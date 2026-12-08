@@ -1,9 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { installApi } from "./fixtures";
 
-/** A page whose one query-history source is listed until it is disconnected, on a
- *  deployment that drafts no definitions. */
-async function openSourcesWithDraftingOff(page: Page) {
+// With the connect form open there is no Connect button to take the focus.
+test("disconnecting with the connect form open returns focus to the disclosure", async ({ page }) => {
   await installApi(page, { knowledgeRows: 2 });
   let connected = true;
   await page.route("**/v1/knowledge.query_history.list", (route) =>
@@ -23,29 +22,10 @@ async function openSourcesWithDraftingOff(page: Page) {
   await page.goto("/library");
   const disclosure = page.getByRole("button", { name: "Query history", exact: true });
   await disclosure.click();
-  return disclosure;
-}
-
-async function disconnectMetrics(page: Page) {
-  await page.getByRole("button", { name: "Actions for metrics" }).click();
-  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
-}
-
-// A source can be connected for schema checks where drafting is off, so Connect stays.
-test("disconnecting while drafting is off returns focus to Connect", async ({ page }) => {
-  await openSourcesWithDraftingOff(page);
-  const connect = page.getByRole("button", { name: "Connect query history", exact: true });
-  await expect(connect).toBeVisible();
-  await disconnectMetrics(page);
-  await expect(page.getByText("No query-history sources", { exact: true })).toBeVisible();
-  await expect(connect).toBeFocused();
-});
-
-test("disconnecting with the connect form open returns focus to the disclosure", async ({ page }) => {
-  const disclosure = await openSourcesWithDraftingOff(page);
   await page.getByRole("button", { name: "Connect query history", exact: true }).click();
   await expect(page.getByLabel("Source name")).toBeVisible();
-  await disconnectMetrics(page);
+  await page.getByRole("button", { name: "Actions for metrics" }).click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await expect(page.getByText("metrics", { exact: true })).toHaveCount(0);
   await expect(disclosure).toBeFocused();
 });

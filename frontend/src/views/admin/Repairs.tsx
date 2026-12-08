@@ -13,11 +13,12 @@ import {
   sweepExpired,
 } from "../../api/maintenance";
 import { useIdentity } from "../../lib/state";
+import { docsUrl } from "../../lib/docsLinks";
 import { saveJson } from "../../lib/download";
 import { listTimeTitle } from "../../lib/format";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
-import { Alert, Panel, SectionHeading, Unavailable } from "../../components/ui";
+import { Alert, ExternalLink, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { DateTimeField } from "../../flows/TaskDialogFrame";
 
 /**
@@ -231,6 +232,11 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
                   runner record passing results for each content hash, or turn the requirement off on the suite's page,
                   then roll back again.
                 </p>
+                <div>
+                  <ExternalLink href={docsUrl("features/regression-suites.md", "record-results-from-a-runner")}>
+                    How a runner records results
+                  </ExternalLink>
+                </div>
                 <ul className="m-0 list-none space-y-0.5 p-0">
                   {held.entries.map((h, i) => (
                     // Keyed by position: two entries can be alike, and the list is replaced whole.

@@ -192,6 +192,10 @@ describe("RepairsPanel", () => {
       "metric/net_revenue/definition: suite finance, revision 3, missing, content hash 390a6187",
     );
     expect(alert).toHaveTextContent("metric/net_revenue/scope: suite finance, revision 3and 49 more");
+    expect(within(alert).getByRole("link", { name: /^How a runner records results/ })).toHaveAttribute(
+      "href",
+      expect.stringContaining("regression-suites"),
+    );
     // The preview alone: no confirmation, no apply, no toast.
     expect(api.rollbackNamespace).toHaveBeenCalledTimes(1);
     expect(confirmAction).not.toHaveBeenCalled();
