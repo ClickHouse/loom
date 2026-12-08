@@ -72,13 +72,13 @@ async def every_replica_stores_corrections() -> bool:
     return await machines.fleet_at(ch.get_client(), rules.CORRECTIONS_MIGRATION)
 
 
-def _refusal(e: rules.CorrectionRefused) -> LoomServerError:
+def _refusal(e: rules.CorrectionRefused, field: str | None = None) -> LoomServerError:
     """The answer to a broken correction rule: the 409 of an input set that is out of
-    attempts, else the 422 of a body the rules refuse. The text is the rule's own and
-    quotes only the caller's input."""
+    attempts, else the 422 of a body the rules refuse, naming the `field` that held it
+    when one did. The text is the rule's own and quotes only the caller's input."""
     if e.reason == "attempts_exhausted":
         return PreconditionFailedError(str(e), reason=e.reason)
-    return ValidationError(str(e))
+    return ValidationError(str(e), field=field) if field else ValidationError(str(e))
 
 
 def _served(row: dict[str, Any], inputs: list[dict[str, Any]]) -> Correction:
@@ -328,7 +328,7 @@ def screened(text: str, field: str) -> str:
     try:
         kept = rules.trimmed(text, field)
     except rules.CorrectionRefused as e:
-        raise ValidationError(str(e), field=field) from e
+        raise _refusal(e, field) from e
     if reads_high(kept):
         raise ValidationError(
             f"{field} reads as a credential, a card or identity number or a PIN; write it"
