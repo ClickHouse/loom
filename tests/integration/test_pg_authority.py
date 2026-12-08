@@ -1422,8 +1422,8 @@ async def test_a_refused_copy_of_a_redacted_source_answers_that_it_was_forgotten
     call: Any, pg_conn: Any, org: str
 ) -> None:
     """A copy whose source was redacted after the copy read it, and whose value a
-    deletion refused, is a 422 `forgotten`: the refusal check runs before the
-    moved-source check (HeadMoved)."""
+    forget refused, is a 422 `forgotten`: the refusal check runs before the moved-source
+    check (HeadMoved)."""
     from server.core import pg
     from server.core.errors import ValidationError
     from server.memory.store import pg_memory, refusals, rows

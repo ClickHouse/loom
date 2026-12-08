@@ -331,15 +331,15 @@ Tenants share one schema in one database per Postgres unit, every key and tenant
 led by `org`; a tenant that needs isolation gets a [cell](cells.md) of its own, not its
 own database. A database per tenant was weighed by what each of its costs grows with:
 
-| Cost                  | One database per tenant                                                                                                                                                                                                      | Shared schema                                      |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Connections           | a connection reaches one database ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html)); a pool per tenant per process: tenants × processes × 20 server connections at a pooler's usual default pool size | one pool per unit                                  |
-| Change capture        | a logical slot decodes one database ([Postgres](https://www.postgresql.org/docs/16/logicaldecoding-explanation.html)): a slot and a walsender per tenant, each reading all of the WAL                                        | one per unit                                       |
-| Vacuum and wraparound | 3 autovacuum workers by default for the whole cluster, a launch per database per naptime, a `datfrozenxid` horizon per database ([Postgres](https://www.postgresql.org/docs/16/routine-vacuuming.html))                      | one set of tables                                  |
-| Migrations            | applied once per database; a boot's advisory lock covers one database, a partial run leaves tenants on different schemas                                                                                                     | one transaction per file                           |
-| Isolation             | none: the WAL, buffers, IO, checkpoints and vacuum workers are the cluster's ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html))                                                                        | the same; a separate unit isolates                 |
-| Moving a tenant       | one `pg_dump` of its database                                                                                                                                                                                                | out of scope ([cells](cells.md#operations))        |
-| Erasure               | `DROP DATABASE`, fast, but not in a transaction and refused while a slot uses the database ([Postgres](https://www.postgresql.org/docs/16/sql-dropdatabase.html)); backups and archived WAL keep the data either way         | delete by `org` under the scope's generation locks |
+| Cost                  | One database per tenant                                                                                                                                                                                                      | Shared schema                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Connections           | a connection reaches one database ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html)); a pool per tenant per process: tenants × processes × 20 server connections at a pooler's usual default pool size | one pool per unit                                              |
+| Change capture        | a logical slot decodes one database ([Postgres](https://www.postgresql.org/docs/16/logicaldecoding-explanation.html)): a slot and a walsender per tenant, each reading all of the WAL                                        | one per unit                                                   |
+| Vacuum and wraparound | 3 autovacuum workers by default for the whole cluster, a launch per database per naptime, a `datfrozenxid` horizon per database ([Postgres](https://www.postgresql.org/docs/16/routine-vacuuming.html))                      | one set of tables                                              |
+| Migrations            | applied once per database; a boot's advisory lock covers one database, a partial run leaves tenants on different schemas                                                                                                     | one transaction per file                                       |
+| Isolation             | none: the WAL, buffers, IO, checkpoints and vacuum workers are the cluster's ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html))                                                                        | the same; a separate unit isolates                             |
+| Moving a tenant       | one `pg_dump` of its database                                                                                                                                                                                                | out of scope ([cells](cells.md#operations))                    |
+| Erasure               | `DROP DATABASE`, fast, but not in a transaction and refused while a slot uses the database ([Postgres](https://www.postgresql.org/docs/16/sql-dropdatabase.html)); backups and archived WAL keep the data either way         | delete by `org` under the scope's refusal and generation locks |
 
 Its one advantage, moving a tenant with one dump, does not pay for the rest, and it
 isolates nothing a shared database does not. A schema per tenant has the same
@@ -401,7 +401,7 @@ sequenceDiagram
    of tombstones, rejections or proposals reads nothing. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
-   shared, except a deletion's user scope, which it takes exclusively; then the policy
+   shared, except a forget's user scope, which it takes exclusively; then the policy
    scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
    then heads by key; then deliveries by seq), each lock waited for at most
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
@@ -413,19 +413,9 @@ sequenceDiagram
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
      check, then an unfinished erasure that may reach the namespace answers 503, then a
-     value a deletion refused answers 422 `forgotten`. These reads need no generation
-     lock: an erasure's Postgres step (`steps_pg._erase_once`) and a forget write the
-     evidence and refusals they read under one of the commit's refusal locks, taken
-     exclusively, so either they wait for this commit or it waits for them and reads
-     what they wrote. Registering an erasure, its ClickHouse capture
-     (`erasure.store.refusals._capture_source`) and an instance import
-     (`cli.instance_import._write_refusals`) take none of these locks. The capture runs
-     while the erasure's ledger row is open, which the 503 covers; a user erasure
-     registered after the commit's read may refuse a value the commit lands for another
-     identity, which the erasure does not remove (it removes the user's rows and the
-     consolidated rows they fed), and an import may refuse a value a commit running
-     alongside it lands. Either way the commit counts as made just before that writer:
-     the refusals stop later writes of the value and remove nothing the commit wrote;
+     value a forget refused answers 422 `forgotten`. The refusal locks order these
+     reads, since an erasure's Postgres step and a forget take them exclusively before
+     they write what the reads see, so the reads need no generation lock;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
@@ -444,6 +434,17 @@ sequenceDiagram
    - the heads are upserted, the revisions and their deliveries inserted, and the
      idempotency key, if any, marked `committed` with the revisions, under its lease
      token.
+
+   Three writers of what those reads see take no refusal lock: registering an erasure,
+   its ClickHouse capture (`erasure.store.refusals._capture_source`) and an instance
+   import (`cli.instance_import._write_refusals`). The capture runs while the erasure's
+   ledger row is open, which the 503 covers. A user erasure registered after the
+   commit's read may refuse a value the commit lands for another identity, which the
+   erasure does not remove (it removes the user's rows and the consolidated rows they
+   fed), and an import may refuse a value a commit running alongside it lands. Either
+   way the commit counts as made just before that writer: the refusals stop later writes
+   of the value and remove nothing the commit wrote.
+
 5. **Publish.** The writer hands the committed rows, their audit rows and the search
    document it built to its process's publication batch ([publication](#publication)),
    which inserts them into `loom.memory` (whose materialized view keeps

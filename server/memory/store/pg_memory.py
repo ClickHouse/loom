@@ -8,7 +8,7 @@ namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
 Lock order inside a commit: the organizations' refusal locks, then the namespaces' and
-the users', sorted (shared, except a deletion's user scope, which it takes exclusively),
+the users', sorted (shared, except a forget's user scope, which it takes exclusively),
 then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
 rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
 key's row.
