@@ -1743,9 +1743,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     `test-cost`: the mentor counts a write whose tag holds the word `test`
     as one about tests, and from one such write advises an agent that made
     no tracker call to ask the tracker (`tracker_unused`). The value is one
-    sentence, which names the
-    repository by its tag because recall can serve the row in another
-    repository of the namespace:
+    sentence, which names the repository by its tag because recall can serve
+    the row in another repository of the namespace:
     `In the repository tagged repo:<id>, a whole run of <path> collects
 about <N> cases and takes about <S> s; a run of it filtered with -k takes
 about <s> s.` The write revises the row the session read (`if_match_sha256`),

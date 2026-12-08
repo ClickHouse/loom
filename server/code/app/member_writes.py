@@ -80,17 +80,23 @@ async def authorize_op(
     (`agents.owns`), or the member rule admits the call and the request is marked so
     its handler refuses another principal's row. A member whose token's claim leaves the
     repository out gets `_claim_refusal`, whatever their grant: the claim is what refuses
-    them, where the ordinary refusal offers a grant, a token minted at the op's role or a
-    join."""
+    them, where the ordinary refusal offers a grant or a token minted at the op's role."""
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
 
     _member_write.set(False)
+    name = str(getattr(op, "name", ""))
     try:
-        await check_authorized(auth, op.required_role, org=org, namespace=namespace, **flags)
+        await check_authorized(
+            auth,
+            op.required_role,
+            org=org,
+            namespace=namespace,
+            member_write=name in CODE_MEMBER_WRITE_OPS,
+            **flags,
+        )
     except PermissionError:
-        name = str(getattr(op, "name", ""))
         if await agents.owns(auth, name, org, namespace):
             return
         if auth is None or not org or not namespace or name not in CODE_MEMBER_WRITE_OPS:

@@ -348,7 +348,7 @@ def test_a_leave_whose_grant_became_admin_meanwhile_counts_the_admins(
 
     left = NamespaceLeaveOutput(left=True, namespace="team")
 
-    async def _left(input: Any, caller: str, audit_as: str | None) -> NamespaceLeaveOutput:
+    async def _left(*_a: Any, **_k: Any) -> NamespaceLeaveOutput:
         return left
 
     # The read before the claim and the one under it, in that order.

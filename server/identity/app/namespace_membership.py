@@ -48,15 +48,15 @@ async def handle_namespace_join(
     request for more stays on file when `viewer` is granted at once beside it. A closed
     namespace refuses the join, and to a caller with no grant or request there it answers
     as an absent name does. A restricted one also answers a caller with no grant or
-    request there as an absent name does, unless it is a repository whose rule resolves
-    to `approval`. A collection and a repository `writer` join are refused. A new request
-    emails the namespace's admins (`invites.tell_admins`). On a namespace with no admin it
-    waits on the org's admins (`grants.pending_for_me`), and one on a restricted namespace
-    with no admin, which no org authority reaches, is refused. The join decides over
-    every live row of the caller's, stored under any of their spellings (`_caller_rows`),
-    and writes over one of them rather than file a second one under the spelling they
-    signed in by: a row that already holds a request, which a new request replaces, then
-    the highest active grant, then the row spelled as the caller.
+    request there as an absent name does, unless it is a repository (a `code` directory
+    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
+    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
+    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
+    on a restricted namespace with no admin, which no org authority reaches, is refused. The
+    join decides over every live row of the caller's, stored under any of their spellings
+    (`_caller_rows`), and writes over one of them rather than file a second one under the
+    spelling they signed in by: a row that already holds a request, which a new request
+    replaces, then the highest active grant, then the row spelled as the caller.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -228,8 +228,10 @@ async def _join(
                     "version": time.time_ns(),
                 }
             )
+            # A person who holds a grant under another spelling keeps it: the request is
+            # an elevation on it, as on the elevation path below.
             return NamespaceJoinOutput(
-                joined=False,
+                joined=top is not None,
                 namespace=input.namespace,
                 role=top.role if top is not None else input.role,
                 status="pending",
@@ -238,6 +240,7 @@ async def _join(
                 joined_at=now,
             ), kind
 
+        assert top is not None  # `existing` is an active grant among `mine`
         await grants_repo.insert_row(
             {
                 "org": input.org,
@@ -256,7 +259,7 @@ async def _join(
         return NamespaceJoinOutput(
             joined=True,
             namespace=input.namespace,
-            role=(top or existing).role,
+            role=top.role,
             status="pending",
             requested_role=input.role,
             pending_admins=pending_admins,
@@ -264,8 +267,10 @@ async def _join(
         ), kind
 
     # Ungated path — single row, exact role requested. Of existing rows only a pending one
-    # gets here (any held role is at least viewer); its request for more stays on file.
+    # gets here (any held role is at least viewer); its request for more stays on file, and
+    # the answer names it, else one still waiting under another spelling.
     waiting = existing if existing is not None and existing.role != input.role else None
+    asked = waiting.role if waiting else next((a for a in map(_asked, others) if a), None)
     await grants_repo.insert_row(
         {
             "org": input.org,
@@ -286,9 +291,9 @@ async def _join(
         namespace=input.namespace,
         role=input.role,
         status="active",
-        requested_role=waiting.role if waiting else None,
+        requested_role=asked,
         pending_admins=(
-            await _list_namespace_admins(ch, input.org, input.namespace) if waiting else []
+            await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
         ),
         joined_at=now,
     ), None
@@ -374,21 +379,22 @@ async def handle_namespace_leave(
         ]
         admins = sum(row.role == "admin" for _, row in held)
         if admins:
-            await _refuse_last_admin(input, caller, also_going=admins - 1)
+            await _refuse_last_admin(input, named=caller, also_going=admins - 1)
     out = NamespaceLeaveOutput(left=False, namespace=input.namespace)
     for subject, before in held:
         audit_as = caller if subject != caller or len(held) > 1 else None
-        left = await _leave_row(input, subject, before, audit_as)
+        left = await _leave_row(input, subject, before, audit_as, caller=caller)
         if left.left and not out.left:
             out = left
     return out
 
 
 async def _refuse_last_admin(
-    input: NamespaceLeaveInput, caller: str, *, also_going: int = 0
+    input: NamespaceLeaveInput, *, named: str, also_going: int = 0
 ) -> None:
     """Refuse a leave that would take the namespace's last active admin grant, with
-    `also_going` more of its admin rows taken by the same leave."""
+    `also_going` more of its admin rows taken by the same leave, naming the leaver as
+    they signed in (`named`), whichever spelling the grant is stored under."""
     from server.identity.store import grants as grants_repo
 
     admins = await grants_repo.count_active_admins(input.org, input.namespace, ch=get_client())
@@ -396,13 +402,18 @@ async def _refuse_last_admin(
         from server.core.errors import PreconditionFailedError
 
         raise PreconditionFailedError(
-            f"{caller!r} is the only admin of {input.namespace!r}; promote "
+            f"{named!r} is the only admin of {input.namespace!r}; promote "
             f"another member to admin (grants.create) before leaving"
         )
 
 
 async def _leave_row(
-    input: NamespaceLeaveInput, subject: str, before: GrantState, audit_as: str | None
+    input: NamespaceLeaveInput,
+    subject: str,
+    before: GrantState,
+    audit_as: str | None,
+    *,
+    caller: str,
 ) -> NamespaceLeaveOutput:
     """The leave of the row stored under `subject`, read as `before` outside any claim:
     under its claim, and under the admins' claim when it is an admin grant."""
@@ -412,17 +423,17 @@ async def _leave_row(
         async with grant_change(input.org, input.namespace, subject):
             now = await grants_repo.find_active_grant(input.org, input.namespace, subject)
             if now is None or now.role != "admin":
-                return await _leave(input, subject, audit_as)
+                return await _leave(input, subject, audit_as, caller=caller)
     # Only an admin's leave takes admin away, so only it is counted against the admins.
     async with (
         admins_change(input.org, input.namespace),
         grant_change(input.org, input.namespace, subject),
     ):
-        return await _leave(input, subject, audit_as)
+        return await _leave(input, subject, audit_as, caller=caller)
 
 
 async def _leave(
-    input: NamespaceLeaveInput, subject: str, audit_as: str | None
+    input: NamespaceLeaveInput, subject: str, audit_as: str | None, *, caller: str
 ) -> NamespaceLeaveOutput:
     """The leave, under the grant's claim."""
     from server.identity.store import grants as grants_repo
@@ -431,7 +442,7 @@ async def _leave(
     if existing is None:
         return NamespaceLeaveOutput(left=False, namespace=input.namespace)
     if existing.role == "admin":
-        await _refuse_last_admin(input, subject)
+        await _refuse_last_admin(input, named=caller)
 
     now = datetime.now(UTC).replace(tzinfo=None)
     await _drop(
