@@ -766,6 +766,17 @@ class Transport:
             finally:
                 _CALL.reset(token)
 
+    def _timeout_kwargs(self, op_path: str, timeout_s: float | None) -> dict[str, Any]:
+        """The attempt's `timeout` request argument: the caller's, for every phase; else,
+        while the constructor set none, the op's declared one for the read alone (the
+        handler may take that long; a connect still fails at the default); else none,
+        for the client's own."""
+        if timeout_s is not None:
+            return {"timeout": httpx.Timeout(timeout_s)}
+        if not self._timeout_set and (declared := _declared_timeout_s(op_path)):
+            return {"timeout": httpx.Timeout(self._timeout_s, read=declared)}
+        return {}
+
     async def _post_once(
         self,
         op_path: str,
@@ -778,15 +789,7 @@ class Transport:
         `RateLimited` for the pacing loop in `post_with_meta`."""
         call = _CALL.get() or _Call(self.retry)
         policy = call.policy
-        request_kwargs: dict[str, Any] = {}
-        read_s = self._timeout_s
-        if timeout_s is not None:
-            read_s = timeout_s
-            request_kwargs["timeout"] = httpx.Timeout(timeout_s)
-        elif not self._timeout_set and (declared := _declared_timeout_s(op_path)):
-            # The handler may take that long to answer; a connect still fails at the default.
-            read_s = declared
-            request_kwargs["timeout"] = httpx.Timeout(self._timeout_s, read=declared)
+        request_kwargs = self._timeout_kwargs(op_path, timeout_s)
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
         deduplicated = idempotent and _replayed(op_path)
@@ -801,7 +804,7 @@ class Transport:
                 op_path,
                 attempt,
                 policy.max_attempts,
-                read_s,
+                request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
                 redact_headers({**dict(self._client.headers), **sent}),
             )
             t0 = time.monotonic()
