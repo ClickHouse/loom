@@ -328,6 +328,34 @@ end
     assert [s.qualified_name for s in pf.symbols] == ["root.admin::Admin", "root.admin::Top"]
 
 
+def test_each_unnamed_singleton_class_hides_only_its_own_constants() -> None:
+    # Ruby looks a constant up from the innermost scope out: `Panel::Child` takes the
+    # singleton class's `Panel` over the module's, and a `Library` one singleton class
+    # declared is no constant of the next.
+    src = b"""module Owner
+  class Panel; end
+  class << first
+    class Panel; end
+    class Panel::Child
+      def hidden; end
+    end
+    class Library; end
+  end
+  class << second
+    class Library::Child
+      def kept; end
+    end
+  end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("owner.rb", src).symbols] == [
+        "root.owner::Owner",
+        "root.owner::Owner::Panel",
+        "root.owner::Library::Child",
+        "root.owner::Library::Child#kept",
+    ]
+
+
 def test_the_sites_of_a_class_in_an_unnamed_singleton_class_bind_to_no_outer_symbol() -> None:
     # Its heritage, `new` and call sites belong to a class the index does not hold, so none
     # may bind to Admin or `build`; a class named `::Top` inside it keeps its own.

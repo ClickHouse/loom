@@ -283,20 +283,21 @@ class _Reader:
         self.pf, self.source, self.scope = pf, pf.source, ruby_scope(pf.path)
         self.requires: list[str] = []
         self.defined: set[tuple[str, ...]] = set()  # the classes and modules read so far
-        self.vanished: set[tuple[str, ...]] = set()  # the lone constants a hidden scope took
+        # the lone constants each hidden scope took, by the node that opens the scope
+        self.vanished: dict[int, set[str]] = {}
+        self.frames: tuple[int, ...] = ()  # the hidden scopes around the node read, innermost last
         self.hidden: set[int] = set()  # nodes that open an unnamed singleton class
         self.owned: set[int] = set()  # nodes that define a symbol
 
     def read(self, root: Any) -> None:
-        # (node, context, doc comment, the siblings before a class body)
-        stack: list[tuple[Any, _Context, str, tuple[Any, ...]]] = [
-            (root, ((), False, _CLASS), "", ())
+        # (node, context, doc comment, the siblings before a class body, hidden scopes)
+        stack: list[tuple[Any, _Context, str, tuple[Any, ...], tuple[int, ...]]] = [
+            (root, ((), False, _CLASS), "", (), ())
         ]
         while stack:
-            node, ctx, doc, lead = stack.pop()
+            node, ctx, doc, lead, self.frames = stack.pop()
             nxt = self._visit(node, ctx, doc)
-            if nxt[2] == _HIDDEN and ctx[2] != _HIDDEN:
-                self.hidden.add(node.id)
+            frames = self._frames_in(node, ctx, nxt)
             kids = node.named_children
             siblings = [*lead, *kids] if lead else kids
             for i in range(len(kids) - 1, -1, -1):
@@ -308,7 +309,19 @@ class _Reader:
                     kid_doc = doc  # `private def x` takes the comment above the call
                 # the tree hangs a comment before a body's first statement on the class
                 kid_lead = tuple(kids[:i]) if kid.type == "body_statement" else ()
-                stack.append((kid, nxt, kid_doc, kid_lead))
+                stack.append((kid, nxt, kid_doc, kid_lead, frames))
+
+    def _frames_in(self, node: Any, ctx: _Context, nxt: _Context) -> tuple[int, ...]:
+        """The hidden scopes the node's children read in: a hidden class or singleton class
+        body opens one of its own, a block or `def` keeps the one around it."""
+        if nxt[2] != _HIDDEN:
+            return ()
+        if ctx[2] != _HIDDEN:
+            self.hidden.add(node.id)
+            return (node.id,)
+        if node.type in ("class", "module", "singleton_class"):
+            return (*self.frames, node.id)
+        return self.frames
 
     def _visit(self, node: Any, ctx: _Context, doc: str) -> _Context:
         """The context the node's children read under."""
@@ -385,28 +398,23 @@ class _Reader:
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
         if not parts:
             return names, False, unnamed
-        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts, names):
+        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts):
             return names, False, _HIDDEN
         built = self._declared(parts, rooted, names)
         self.defined.add(built)
         return built, False, _CLASS
 
-    def _hides(self, parts: list[str], names: tuple[str, ...]) -> bool:
-        """Whether the first name of a path read in a hidden scope is a constant that scope
-        defined above, looked up from the innermost namespace out."""
-        for depth in range(len(names), -1, -1):
-            if (*names[:depth], parts[0]) in self.defined:
-                return False
-            if (*names[:depth], parts[0]) in self.vanished:
-                return True
-        return False
+    def _hides(self, parts: list[str]) -> bool:
+        """Whether the first name of a path read in a hidden scope is a constant one of the
+        hidden scopes around it declared above. Those stand inside every named namespace."""
+        return any(parts[0] in self.vanished.get(frame, ()) for frame in self.frames)
 
-    def _vanishes(self, parts: list[str], names: tuple[str, ...]) -> bool:
+    def _vanishes(self, parts: list[str]) -> bool:
         """Whether a class or module declared in a hidden scope is a constant of it: a lone
         name is, a path is when its first name is. A lone name is remembered."""
         if len(parts) > 1:
-            return self._hides(parts, names)
-        self.vanished.add((*names, parts[0]))
+            return self._hides(parts)
+        self.vanished.setdefault(self.frames[-1], set()).add(parts[0])
         return True
 
     def _owner(self, node: Any, names: tuple[str, ...], hidden: bool = False) -> tuple[str, ...]:
@@ -417,7 +425,7 @@ class _Reader:
         parts, rooted = _const_parts(node, self.source)
         if rooted or not parts:
             return tuple(parts)
-        if hidden and self._hides(parts, names):
+        if hidden and self._hides(parts):
             return ()
         return self._lookup(parts, names, len(parts) == 1)
 
@@ -457,7 +465,7 @@ class _Reader:
         )
         if not parts:
             return ctx
-        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts, ctx[0]):
+        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts):
             return ctx[0], False, _HIDDEN
         inner = self._declared(parts, rooted, ctx[0])
         self.defined.add(inner)
