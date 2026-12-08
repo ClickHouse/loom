@@ -27,7 +27,6 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
 
 # The ops a code-namespace member may call there at `writer`. memory.set writes a new
 # rule (or revises one of the member's own); memory.update / memory.delete by key act on
@@ -44,38 +43,33 @@ def admitted_as_code_member() -> bool:
     return _member_write.get()
 
 
-async def member_grant(
-    auth: AuthInfo | None, op_name: str, org: str | None, namespace: str | None
-) -> Role | None:
-    """The grant that makes `auth` a MEMBER of the code namespace `(org, namespace)` for
-    `op_name`, one a member may call there; None when it is not one.
+async def is_member(auth: AuthInfo, op_name: str, org: str, namespace: str) -> bool:
+    """Whether `auth` is a MEMBER of the code namespace `(org, namespace)` and `op_name` is
+    one a member may call there.
 
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
     ordinary read gate passes (a restricted namespace also needs a token that names it).
-    Any other namespace kind, op, or a missing identity is None. No widening for reads:
+    Any other namespace kind, op, or a missing identity is False. No widening for reads:
     this is asked only after the ordinary gate refused a write, and a member writes only
     where `claim_reaches` holds too."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
     from server.core.errors import IdentityIncompleteError
     from server.operations.base import Role
 
-    if auth is None or not org or not namespace or op_name not in CODE_MEMBER_WRITE_OPS:
-        return None
+    if op_name not in CODE_MEMBER_WRITE_OPS or not _is_code_namespace(org, namespace):
+        return False
     subject = str(getattr(auth, "subject", "") or "")
-    if not subject or not _is_code_namespace(org, namespace):
-        return None
-    grant = await _lookup_grant(org, namespace, subject)
-    if grant is None:
-        return None
+    if not subject or await _lookup_grant(org, namespace, subject) is None:
+        return False
     try:
         # The read is the member's own: a platform admin's repository read is not membership.
         await check_authorized(
             auth, Role.VIEWER, org=org, namespace=namespace, allow_repository_read=False
         )
     except (PermissionError, IdentityIncompleteError):
-        return None
-    return grant
+        return False
+    return True
 
 
 def claim_reaches(auth: AuthInfo, org: str, namespace: str) -> bool:
@@ -98,11 +92,10 @@ async def authorize_op(
     """The transports' authorization: the ordinary gate at the op's role. When it
     refuses, the agent that owns the namespace is admitted to an owner's op
     (`agents.owns`), or the member rule admits the call and the request is marked so
-    its handler refuses another principal's row. A member whose grant is below the op's
-    role and whose token's claim leaves the repository out is told which token writes
-    there: the ordinary refusal's remedies, a writer token or a join, are not theirs,
-    since the grant caps a token minted for the repository below the op's role and the
-    join is made. A member whose grant allows the op keeps the ordinary refusal."""
+    its handler refuses another principal's row. A member whose token's claim leaves the
+    repository out is told which token writes there, at any grant: the ordinary refusal's
+    remedies, a writer token or a join, need a grant at the op's role, and the join is
+    made."""
     from server.auth import agents
     from server.auth.authz import check_authorized
 
@@ -113,22 +106,21 @@ async def authorize_op(
         name = str(getattr(op, "name", ""))
         if await agents.owns(auth, name, org, namespace):
             return
-        grant = await member_grant(auth, name, org, namespace)
-        if auth is None or not org or not namespace or grant is None:
+        if auth is None or not org or not namespace:
+            raise
+        if not await is_member(auth, name, org, namespace):
             raise
         if not claim_reaches(auth, org, namespace):
-            if grant.value < op.required_role.value:
-                raise PermissionError(_claim_refusal(name, f"{org}/{namespace}")) from None
-            raise
+            raise PermissionError(_claim_refusal(name, f"{org}/{namespace}")) from None
         _member_write.set(True)
 
 
 def _claim_refusal(op_name: str, where: str) -> str:
     return (
         f"{op_name} on {where}: this token acts for a member of this repository, but its "
-        "claim does not reach it. A member writes their own team rows there with a token "
-        "whose namespaces name it (and whose write claim, if it has one, holds it); viewer "
-        "there is enough."
+        "claim does not reach it. A token whose namespaces name the repository (and whose "
+        "write claim, if it has one, holds it) writes there: a member's own team rows at "
+        "viewer, and more at the role their grant there allows."
     )
 
 
