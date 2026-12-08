@@ -813,7 +813,9 @@ def test_gap_bound_leaves_room_for_later_perfect_candidate(monkeypatch, gap):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("known", [None, "aster known", "zulu known"])
+@pytest.mark.parametrize(
+    "known", [None, "aster known", "zulu known"], ids=["none", "existing-first", "existing-last"]
+)
 @pytest.mark.parametrize("attested", [False, True], ids=["self", "fuzzy"])
 async def test_candidate_index_is_reused_across_missing_and_existing_mentions(
     monkeypatch, known, attested
