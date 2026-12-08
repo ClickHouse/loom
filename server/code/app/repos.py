@@ -238,6 +238,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=cfg.repo,
                     branch=cfg.git_branch,
                     readable=False,
+                    # The gate lists a refused entry only once its rule is read.
                     join_policy=state.policies[key],
                     classification="restricted" if restricted else "standard",
                     my_status=state.standing.get(key, "none"),

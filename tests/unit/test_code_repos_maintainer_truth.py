@@ -286,13 +286,12 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    policies, kinds, standing, roles, maintained, _ = await repos_mod._repo_directory_state(
-        _login_token()
-    )
-    assert maintained == {(ORG, MASTER), (ORG, PRIVATE)}
-    assert roles == {(ORG, PRIVATE): "admin"} and standing == {(ORG, PRIVATE): "member"}
-    assert set(kinds.values()) == {"code"}
-    assert len(policies) == 3 and sum("GROUP BY org, namespace" in s for s in statements) == 1
+    state = await repos_mod._repo_directory_state(_login_token())
+    assert state.maintained == {(ORG, MASTER), (ORG, PRIVATE)}
+    assert state.roles == {(ORG, PRIVATE): "admin"}
+    assert state.standing == {(ORG, PRIVATE): "member"}
+    assert set(state.kinds.values()) == {"code"}
+    assert len(state.policies) == 3 and sum("GROUP BY org, namespace" in s for s in statements) == 1
 
 
 @pytest.mark.asyncio
@@ -336,16 +335,20 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     token = replace(_login_token(), subject="Avery@X")
-    _p, _k, standing, roles, _m, _ = await repos_mod._repo_directory_state(token)
+    state = await repos_mod._repo_directory_state(token)
     assert "lower(subject) IN {subs:Array(String)}" in seen["sql"]
     assert seen["subs"] == ["avery@x"]
-    assert standing == {
+    assert state.standing == {
         (ORG, MASTER): "member",
         (ORG, BRANCH): "member",
         (ORG, PRIVATE): "pending",
         (ORG, other): "member",
     }
-    assert roles == {(ORG, MASTER): "admin", (ORG, BRANCH): "writer", (ORG, other): "viewer"}
+    assert state.roles == {
+        (ORG, MASTER): "admin",
+        (ORG, BRANCH): "writer",
+        (ORG, other): "viewer",
+    }
 
 
 @pytest.mark.asyncio
@@ -362,8 +365,7 @@ async def test_directory_state_grants_read_failure_yields_none(monkeypatch) -> N
             raise RuntimeError("grants table unreachable")
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _k, _s, _r, maintained, _ = await repos_mod._repo_directory_state(_login_token())
-    assert maintained is None
+    assert (await repos_mod._repo_directory_state(_login_token())).maintained is None
 
 
 @pytest.mark.asyncio
@@ -392,9 +394,12 @@ async def test_directory_state_caller_grants_failure_leaves_the_gate_its_own_rea
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _k, _s, roles, maintained, _ = await repos_mod._repo_directory_state(_login_token())
-    assert maintained is None and roles == {}
-    assert repos_mod._known_grant_kw(roles, (ORG, MASTER), grants_read=maintained is not None) == {}
+    state = await repos_mod._repo_directory_state(_login_token())
+    assert state.maintained is None and state.roles == {}
+    known = repos_mod._known_grant_kw(
+        state.roles, (ORG, MASTER), grants_read=state.maintained is not None
+    )
+    assert known == {}
 
 
 def test_new_fields_default_so_older_rows_are_unchanged() -> None:
