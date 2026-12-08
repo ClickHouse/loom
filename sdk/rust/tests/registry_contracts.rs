@@ -5388,6 +5388,21 @@ fn knowledge_query_history_remove() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_schema_checks_set() {
+    let value: clickhouse_loom::SchemaCheckSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\",\"target_key\":\"sample\",\"objects\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SchemaCheckSetOutput =
+        serde_json::from_str("{\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.schema_checks.set:item"
+    );
+}
+#[test]
 fn help_search() {
     let value: clickhouse_loom::HelpSearchInput =
         serde_json::from_str("{\"query\":\"sample\"}").unwrap();

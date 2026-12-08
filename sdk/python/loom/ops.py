@@ -223,6 +223,7 @@ OpName = Literal[
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -674,6 +675,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -3109,6 +3111,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+    ),
+    "knowledge.schema_checks.set": OpSpec(
+        "knowledge.schema_checks.set",
+        "KnowledgeSchemaChecksSetInput",
+        "KnowledgeSchemaChecksSetBody",
+        "KnowledgeSchemaChecksSetOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
     ),
     "knowledge.search": OpSpec(
         "knowledge.search",
@@ -7116,6 +7130,7 @@ class UseGuidance(TypedDict, total=False):
     review: Required[Literal["human", "process", "stale", "none", "unknown"]]
     freshness: Required["GuidanceFreshness"]
     dispute: Required[Literal["unresolved", "none", "unknown"]]
+    definition_dispute: NotRequired[Optional["DefinitionDisputeDetail"]]
 
 
 class GuidanceLifecycle(TypedDict, total=False):
@@ -7139,6 +7154,29 @@ class GuidanceFreshness(TypedDict, total=False):
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
+
+
+class DefinitionDisputeDetail(TypedDict, total=False):
+    "The other live definitions of a served definition's names, in its namespace."
+
+    state: Required[Literal["suspected", "alternatives", "allowed"]]
+    names: Required[list[str]]
+    applies_to: Required[dict[str, str]]
+    others: Required[list["OtherClaim"]]
+    incomplete: Required[bool]
+
+
+class OtherClaim(TypedDict, total=False):
+    "Another live definition that holds a name of the served one."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    version: Required[int]
+    content_sha256: Required[str]
+    actor: Required[str]
+    term: Required[str]
+    applies_to: Required[dict[str, str]]
+    body: Required[Optional[str]]
 
 
 class CodeEdgeWire(TypedDict, total=False):
@@ -9665,6 +9703,7 @@ class AllowlistRow(TypedDict, total=False):
     allowed_at: Required[str]  # date-time as ISO-8601 text
     allowed_by: Required[str]
     reason: Required[str]
+    bound: NotRequired[bool]
 
 
 class ConflictsAllowlistRemoveInput(TypedDict, total=False):
@@ -13891,7 +13930,7 @@ class QuerySnapshot(TypedDict, total=False):
 
 
 class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: Required[str]
     namespace: Required[str]
@@ -13903,10 +13942,11 @@ class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13918,6 +13958,7 @@ class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
@@ -13930,6 +13971,7 @@ class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
     user: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
 
 
@@ -14244,6 +14286,58 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]
     original: NotRequired[Literal["kept", "gone", "none"]]
+
+
+class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class SchemaCheckObject(TypedDict, total=False):
+    "One column the content depends on."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    type: NotRequired[str]
+
+
+class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
+    changed: Required[bool]
+    item: NotRequired[Optional["SchemaCheckItem"]]
+
+
+class SchemaCheckItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    objects: Required[list["SchemaCheckObject"]]
+    definition_id: Required[str]
+    defined_by: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
 
 
 class KnowledgeSearchInput(TypedDict, total=False):

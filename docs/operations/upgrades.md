@@ -647,23 +647,55 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+The read receipts, knowledge reports and corrections steps below delete a table's rows
+twice: before the rollback, and again once every process of the newer build has exited
+and the send bound has passed since the last one exited. Removing a replica from the
+load balancer alone does not stop its background workers, and a process leaves the list
+of live replicas before its shutdown drains send their last rows. The send bound is
+15 s plus the write limit (`LOOM_CH_TIMEOUT_WRITE_S`, or 60 s when that setting is
+zero) plus 5 s, 80 s by default (`send_bound_s` in `server/core/rmt_carry.py`). With
+`LOOM_CH_TIMEOUT_WRITE_S` at zero a read receipt insert has no bound: after the wait,
+inspect `system.processes` on every ClickHouse replica for an `INSERT` into
+`read_receipts`. None may remain.
 Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
 for the deployment (`loom settings set read_receipts_enabled false`, which every replica
 applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
 environment) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
-table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
-first replica of the previous build serves, for the rows written in between: that
-build's erasure has no step for the table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
-newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once
+every process of the newer build has exited and the send bound (80 s by default) has
+passed since the last one exited, for the rows written in between. That build's erasure
+has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75).
+Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+Before rolling back to a build without knowledge reports, delete the rows of
+`loom.knowledge_reports`
+(`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
+then again once every process of the newer build has exited and the send bound (80 s by
+default) has passed since the last one exited, for the rows written in between: that
+build's erasure has no step for the table, so an erasure it completes leaves the erased
+user's or namespace's rows in the table
+([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
+Before rolling back to a build without corrections, do the same for `loom.corrections`
+([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
+are permanent: once the newer build serves again, every org's reports and corrections
+are gone, open reports and plans awaiting review included.
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+An erasure a build without schema checks runs leaves the namespace's rows in
+`loom.knowledge_schema_checks`, or the user as actor on them: that build's erasure has
+no step for the table. Run again each erasure that completed while it served, once the
+newer build serves alone
+([schema checks](../architecture/schema-checks.md#rolling-upgrades), rule 135).
+A build without the `query_log` column drafts from every stored query-history
+registration, a source registered for schema checks only included. Before a rollback to
+it, remove those registrations with `knowledge.query_history.remove`; `.list` names
+them with `query_log` false (rule 136).
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no
