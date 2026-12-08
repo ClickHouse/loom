@@ -1036,9 +1036,10 @@ read-only scope, lists any tenancy row the directory does not place.
   name an org check it in the gate's order, directly (the task watch) or through
   `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
   route, and an SSO account route naming no org, admit the org of each row they act on
-  once it is read, and a bot route reads the bot again under its lock and answers 503
-  `GRANT_BUSY`, to retry, when a replace moved it to another org meanwhile), so a
-  subject `check_acted_for` refuses there gets a 403 that names
+  once it is read (`bots.create` also the org of a bot of that name it moves out of
+  another org), and a bot route reads the bot again under the bot's lock before it writes
+  and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another org
+  meanwhile), so a subject `check_acted_for` refuses there gets a 403 that names
   no cell. A platform-admin read that names no org (`audit.summary`,
   `budget.violations`, `consumers`, `events.tail`, and `fleet.cost`, which takes none)
   runs `check_acted_for` once in each org it would read (`admin_routes.admitted_orgs`, a
@@ -1978,11 +1979,12 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   Postgres that does not answer runs and prints that the cell was not checked, since a
   revocation must work through an outage; any other failed read, a missing grant among them,
   refuses. The API's revocations (`/v1/admin/bots.disable`, `/v1/admin/sso.unlink`) are not
-  exempt: no request runs through a Postgres outage on a cell, since every one but the health
-  probes answers 503 once the cell's rows are older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
-  (`cell.gate_reason`, which bearer verification also reads). Until then they check the
-  org's cell as every admin route does, and answer 503 for an org this process has not seen
-  held.
+  exempt: no request is served through a Postgres outage on a cell longer than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, since every one but the health probes answers 503
+  once the cell's rows are older than that (`cell.gate_reason`, which bearer verification
+  also reads). Until then they check the org's cell as every admin route does: an org this
+  process has seen held passes, one it knows is placed in another cell answers 409
+  `WRONG_CELL`, and any other answers 503.
 
 ## Source entry points
 

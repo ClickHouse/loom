@@ -12478,7 +12478,7 @@ class CitationAnswer(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: Required[str]
     namespace: Required[str]
@@ -12487,7 +12487,7 @@ class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12535,10 +12535,11 @@ class CorrectionPlanItemServed(TypedDict, total=False):
     "One change of a plan as you read it now. `existing`, the citations' verdicts and"
 
     item: Required[str]
-    action: Required[Literal["revise", "add"]]
+    action: Required[Literal["revise", "add", "procedure"]]
     target: Required["CorrectionPlanTargetServed"]
     proposed: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     redacted: NotRequired[bool]
+    proposed_steps: NotRequired[list[str]]
     existing: NotRequired[Optional["CorrectionPlanExisting"]]
     target_changed: NotRequired[Optional[bool]]
     citations: NotRequired[list["CorrectionPlanCitation"]]
@@ -12564,15 +12565,20 @@ class CorrectionPlanTargetServed(TypedDict, total=False):
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
+    graph_digest: NotRequired[str]
 
 
 class CorrectionPlanExisting(TypedDict, total=False):
-    "What the row an item revises holds now, as you read it."
+    "What the row an item revises holds now, as you read it: its value, version and"
 
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
-    version: Required[int]
+    version: NotRequired[int]
     version_text: NotRequired[str]
-    content_sha256: Required[str]
+    content_sha256: NotRequired[str]
+    graph: NotRequired[Optional[dict[str, Any]]]
+    revision: NotRequired[int]
+    digest: NotRequired[str]
+    steps: NotRequired[list[str]]
 
 
 class CorrectionPlanCitation(TypedDict, total=False):
@@ -12594,10 +12600,11 @@ class CorrectionPlanReference(TypedDict, total=False):
 
 
 class CorrectionPlanAffected(TypedDict, total=False):
-    kind: NotRequired[Literal["memory"]]
+    kind: NotRequired[Literal["memory", "shared_definition", "procedure"]]
     memory_id: NotRequired[str]
     memory_key: Required[str]
     version_text: NotRequired[str]
+    revision: NotRequired[int]
 
 
 class CorrectionOutcome(TypedDict, total=False):
@@ -12611,6 +12618,12 @@ class CorrectionOutcome(TypedDict, total=False):
     content_sha256: NotRequired[str]
     code: NotRequired[str]
     reason: NotRequired[str]
+    promoted: NotRequired[bool]
+    promotion_event: NotRequired[str]
+    memory_key: NotRequired[str]
+    revision: NotRequired[int]
+    digest: NotRequired[str]
+    under_test: NotRequired[bool]
 
 
 class CorrectionLimits(TypedDict, total=False):
@@ -12759,7 +12772,7 @@ class CorrectionPlanItem(TypedDict, total=False):
     "One change a plan proposes, as its author submits it."
 
     item: Required[str]
-    action: Required[Literal["revise", "add"]]
+    action: Required[Literal["revise", "add", "procedure"]]
     target: Required["CorrectionPlanTarget"]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     citations: NotRequired[list["Citation"]]
@@ -12779,6 +12792,7 @@ class CorrectionPlanTarget(TypedDict, total=False):
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
+    graph_digest: NotRequired[str]
 
 
 class KnowledgeCorrectionsCloseBody(TypedDict, total=False):

@@ -800,6 +800,55 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
         ]
 
 
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_bot_create_checks_the_org_it_moves_the_bot_out_of(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, active: bool
+) -> None:
+    """`bots.create` names the org it saves the bot in. The bot saved under the name in
+    another org, active or disabled, leaves that org and has its tokens cut off, so that
+    org is checked too, before anything is saved: a generated key is not handed out for a
+    refused one."""
+    from fastapi import HTTPException
+
+    from server.auth import machines, revocation
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+    from server.identity.store import namespaces
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    there = {"name": "triage", "org": "beta", "ns_roles": [("triage", "writer")]}
+
+    async def get(name: str, *, active_only: bool = True) -> Any:
+        return dict(there) if active or not active_only else None
+
+    saved = AsyncMock()
+    ended = AsyncMock()
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", saved)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(account_admin, "end_tokens", ended)
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock())
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    body = routes.BotInput(
+        name="triage",
+        org="acme",
+        namespace_roles=["triage=writer"],
+        generate_key=True,
+        replace=True,
+    )
+    call = routes.bots_create(body, _auth("ops", Role.PLATFORM_ADMIN))
+    if refused:
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call)
+        assert e.value.status_code == 403 and "org 'beta'" in e.value.detail["message"]
+    else:
+        assert "PRIVATE KEY" in asyncio.run(call)["private_key_pem"]
+    assert asked == ["acme", "beta"]
+    assert saved.await_count == ended.await_count == (0 if refused else 1)
+
+
 # The platform-admin reads that read every org when their body names none (`fleet.cost`
 # names none ever): each one's input model, and the orgs its answer shows rows of (each
 # org's rows are named after it).
