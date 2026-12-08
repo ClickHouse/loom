@@ -398,6 +398,8 @@ async def _resolve_branch_name(
         return await gates.with_branch_name(op, args, call.auth)
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except ActedForRefused as e:  # a refused subject, answered as `_authorize` answers it
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
     except PermissionError as e:
         # Refused as `_authorize` refuses a code index whose check could not run: the
         # server's failure, worth a retry, never a branch that is not there.

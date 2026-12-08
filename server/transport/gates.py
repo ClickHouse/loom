@@ -203,12 +203,15 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
     org-readable code rule and the restricted two-factor check, decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
+    refused, but the server's failure. A refused subject (`ActedForRefused`) is
+    raised: it is no answer about the namespace."""
+    from server.auth.authz import ActedForRefused, check_authorized
     from server.operations.base import Role
 
     try:
         await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except ActedForRefused:
+        raise  # the subject's refusal, not the namespace's: answered as the op gate's
     except PermissionError as e:
         return False, bool(getattr(e, "unverified", False))
     except IdentityIncompleteError:

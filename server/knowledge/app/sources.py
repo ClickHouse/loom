@@ -432,6 +432,13 @@ def _wire_kind(src: KnowledgeSource) -> str:
     return "mcp" if domain.is_worker_source(src) else src.kind
 
 
+async def _require_source_admin(org: str, namespace: str) -> None:
+    if not await authz.row_in_scope(org, namespace, Role.ADMIN):
+        raise await authz.scope_refusal(
+            "a namespace administrator is required for a shared source", Role.ADMIN, org, namespace
+        )
+
+
 def _require_native(src: KnowledgeSource) -> None:
     if domain.is_worker_source(src):
         raise ValidationError(
@@ -817,8 +824,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         from server.knowledge.app.connected_sources import add
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
-    if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
-        raise AuthInsufficientError("a namespace administrator is required for a shared source")
+    await _require_source_admin(input.org, input.namespace)
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
@@ -1025,8 +1031,7 @@ async def handle_knowledge_source_check(
         from server.knowledge.app.connected_sources import check
 
         return await check(src)
-    if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
-        raise AuthInsufficientError("a namespace administrator is required for a shared source")
+    await _require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
     checked_at = _now_iso()
@@ -1129,8 +1134,7 @@ async def handle_knowledge_source_update(
         from server.knowledge.app.connected_sources import update
 
         return await update(src, input)
-    if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
-        raise AuthInsufficientError("a namespace administrator is required for a shared source")
+    await _require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
     plan = None
@@ -1435,10 +1439,8 @@ async def handle_knowledge_source_remove(
                 from server.knowledge.app.crawl_sources import require_operator as crawl_operator
 
                 await crawl_operator(src)
-            elif not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
-                raise AuthInsufficientError(
-                    "a namespace administrator is required for a shared source"
-                )
+            else:
+                await _require_source_admin(input.org, input.namespace)
             pending = 0
             if input.delete_documents and src.access != domain.MIRRORED_ACCESS and not worker:
                 pending = await store.count_documents(
@@ -1483,7 +1485,7 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
         return
     refused = f"source {src.name!r} is managed where it was turned on; remove it there"
     raise AuthInsufficientError(
-        refused if auth is None else authz.with_unwielded_note(refused, auth),
+        authz.unwielded_note(refused, authz.wielding_admits(auth)),
         code="SOURCE_MANAGED_BY_REGISTRANT",
     )
 
@@ -1499,8 +1501,7 @@ async def _require_syncable(src: KnowledgeSource) -> None:
 
         await crawl_operator(src)
     else:
-        if not await authz.row_in_scope(src.org, src.namespace, Role.ADMIN):
-            raise AuthInsufficientError("a namespace administrator is required for a shared source")
+        await _require_source_admin(src.org, src.namespace)
         _require_served(src)
 
 
