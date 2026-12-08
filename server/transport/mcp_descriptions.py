@@ -995,8 +995,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "is `enabled`; `readable: false` marks conditions this server cannot "
         "evaluate. `schedule` is the interval its owner consented to (null: "
         "none; `live` false: not in force) and `executed_as` the `source_trace` "
-        "of its proposals. `rule_id` reads one. Only a person saves or deletes "
-        "a rule."
+        "of its proposals. `last_run` is its newest unattended run (null: never "
+        "ran) with an `outcome`, counts and a `reason`, which is null unless "
+        "the caller owns the rule or reads its source; `next_due` is when it "
+        "is next due to run (null: no live schedule). `rule_id` reads one. "
+        "Only a person saves or deletes a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "

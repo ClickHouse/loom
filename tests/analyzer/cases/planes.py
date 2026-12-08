@@ -1541,6 +1541,15 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
+async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `server.memory.store.copy_rule_runs`: one rule's last unattended run,
+    and the runs of the rule ids one list answers."""
+    from server.memory.store import copy_rule_runs as store
+
+    await store.find(ORG, NS, "runbooks", ch=ch)
+    await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1919,6 +1928,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(
             "namespace_tune",
