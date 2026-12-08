@@ -85,13 +85,10 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     )
     # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
     # is named `path:line` by the file's old path and line, on the revision the index holds
-    # or at `at_commit` (for a merged PR's diff, its merge base). The call places up to
-    # `code_edit_context_diff_reads` (64) + `DIFF_NAMES_LISTED` (256) runs in at most 64
-    # files, as one batch of `names`, and answers the runs in the first 64 definitions they
-    # reach plus the first 64 runs in no definition; the rest are listed in
-    # `names_not_read`. A file it adds, copies or deletes names no line, nor does a file
-    # the index reads no definitions from (docs, plain config) or a path a `path:line`
-    # name cannot spell. Not with `name`, `names` or `clues`.
+    # or at `at_commit` (for a merged PR's diff, its merge base). The call answers the runs
+    # in the first `code_edit_context_diff_reads` (64) definitions they reach and lists up
+    # to 256 more in `names_not_read`; docs/features/code-index/operations.md gives the
+    # bounds and the files that name no line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
@@ -407,12 +404,10 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: the names of what it did not read
-    # (`code_edit_context_diff_reads`): one for each definition past the ones it read, its
-    # first changed line standing for all of them, each run in no definition past the ones
-    # it answered, and each run past the ones it placed. In the diff's order and at most
-    # 256, to send as `names`, eight per call, with the same `at_commit`. Off the wire
-    # otherwise.
+    # code.edit_context with a `diff`: at most 256 names of runs it did not answer, a
+    # definition's runs under its first one, in the diff's order, to send as `names` eight
+    # per call with the same `at_commit` (docs/features/code-index/operations.md). Off the
+    # wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names past `names_not_read` the answer
     # does not list; send a smaller diff for them. Off the wire when 0.

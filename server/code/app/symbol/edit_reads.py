@@ -44,8 +44,10 @@ async def batch_read_sources(
         if target.status == "resolved" and (new := set(target.definition_indices) - seen):
             seen |= new
             fresh.append(new)
-    step = EDIT_CONTEXT_MAX_NAMES
-    rounds = [set().union(*fresh[i : i + step]) for i in range(0, len(fresh), step)]
+    rounds = [
+        set().union(*fresh[i : i + EDIT_CONTEXT_MAX_NAMES])
+        for i in range(0, len(fresh), EDIT_CONTEXT_MAX_NAMES)
+    ]
     # one round after another: a round holds as many pool slots as a call of eight does
     read = [await read_sources_for_definitions(org, ns, definitions, r) for r in rounds]
     merged: dict[tuple[str, str, int, str], CodeEditReadSource] = {}

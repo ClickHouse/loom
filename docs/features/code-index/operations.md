@@ -308,7 +308,7 @@ caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the 
 reads, so a batch that reads longer than that serves none. Its read sources are read in
 rounds of eight targets that bring new definitions, one round after another, each with the
 caps and bound one call of eight names has. A batch of more than eight names is priced by
-its `diff_batch` budget (12,800 ms), one of eight or fewer by `named_batch`. As in a batch
+its `diff_batch` budget (19,200 ms), one of eight or fewer by `named_batch`. As in a batch
 of `names`, a name whose read fails (a git diff under `at_commit` that times out, a file
 it refuses) fails the whole call.
 

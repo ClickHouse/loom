@@ -2107,8 +2107,9 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
-    # Definitions a `diff` code.edit_context reads per call (also files placed, runs in no
-    # definition answered); others go to `names_not_read`. 8 to 64: `diff_batch` prices 64.
+    # Definitions a `diff` code.edit_context reads per call; it also caps the files the call
+    # places and the runs outside any definition it answers, and the rest go to
+    # `names_not_read`. 8 to 64: `diff_batch` prices 64.
     code_edit_context_diff_reads: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
@@ -7424,11 +7425,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
     # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
     # unmeasured. "diff_batch": a `diff`'s runs of changed lines, in up to
-    # `code_edit_context_diff_reads` (64) definitions, read eight at a time: priced as eight
-    # `named_batch` reads one after another. Diffs holding one run per definition of 16
-    # merged pull requests (1 to 56 definitions, at their merge base, with
-    # `include_lessons=false`) measured p50 2.9 s, max 10.1 s.
-    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
+    # `code_edit_context_diff_reads` (64) definitions, read eight at a time. Diffs of one
+    # run in each of 64 definitions in 64 files, under `at_commit` with lessons, measured
+    # 10.8-17.5 s over 11 calls (5 diffs); a merged pull request's diff as one run in each
+    # of its 56 definitions in 25 files measured 9.6-11.1 s.
+    "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.

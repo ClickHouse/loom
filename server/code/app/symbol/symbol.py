@@ -852,8 +852,9 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 def _placed_runs(names: list[str], *, files: int, runs: int) -> list[str]:
     """The first `runs` of a diff's names, stopping before the first name of a file past
-    the first `files`: each placed file costs one definitions read (and under
-    `at_commit` one git diff), as each run of a batch of `files` names would."""
+    the first `files`. Each placed file costs one definitions read, and under `at_commit`
+    one git diff, so a call places at most `files` of each: what a batch of `files` runs
+    could already cost."""
     seen: set[str] = set()
     placed: list[str] = []
     for name in names[:runs]:
@@ -1104,7 +1105,7 @@ async def _batched_edit_context(
     unread: list[str] = []
     if read_limit is not None:
         read, unread = _cut_to_reads(names, lookups, read_limit)
-    by_name = await _answer_edit_targets(input, read, lookups, located=located is not None)
+    by_name = await _answer_edit_targets(input, read, lookups)
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
@@ -1221,17 +1222,14 @@ def _edit_target_entry(
 def _cut_to_reads(
     names: list[str], lookups: dict[str, EditTarget], limit: int
 ) -> tuple[list[str], list[str]]:
-    """The names a diff's batch answers, and the first name of each read it leaves out,
-    both in the diff's order. Names that reach the same definitions share one read
-    (`_shared_read_key`), so every name of the first `limit` reads is answered, wherever it
-    falls in the diff; a run in a nested function (a lambda) reads it with the function
-    around it, a read apart from that function's own. The first `limit` names that resolved
-    nothing are answered too, from their file's read (`lines_and_file_rows`), and each
-    one past them is listed."""
+    """The names answered and the first name of each read left out, in diff order. Names
+    with one `_shared_read_key` share a read; up to `limit` runs in no definition are
+    answered beside them."""
     admitted: set[str] = set()
     nowhere = 0
     read: list[str] = []
-    unread: dict[str, str] = {}
+    listed: list[str] = []
+    listed_keys: set[str] = set()
     for name in names:
         target = lookups[name]
         if not target.rows:
@@ -1239,30 +1237,29 @@ def _cut_to_reads(
                 nowhere += 1
                 read.append(name)
             else:
-                unread[name] = name
+                listed.append(name)
             continue
         key = _shared_read_key(target)
         if key in admitted or len(admitted) < limit:
             admitted.add(key)
             read.append(name)
-        else:
-            unread.setdefault(key, name)
-    return read, list(unread.values())
+        elif key not in listed_keys:
+            listed_keys.add(key)
+            listed.append(name)
+    return read, listed
 
 
 async def _answer_edit_targets(
     input: CodeEditContextInput,
     names: list[str],
     lookups: dict[str, EditTarget],
-    *,
-    located: bool,
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a named `path:line` in no definition from the candidates of its
     file's read (`lines_and_file_rows`), any other name by its read."""
     near: dict[str, CodeSymbolOutput] = {}
     for name in names:
         loc = _parse_location(name)
-        if not located and loc and lookups[name].rows == []:
+        if loc and not lookups[name].rows:
             candidates = near_line_candidates(lookups[name].file_rows, loc[1])
             near[name] = CodeSymbolOutput(definitions=[], candidates=candidates)
     rest = [name for name in names if name not in near]

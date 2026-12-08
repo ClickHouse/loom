@@ -73,6 +73,11 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     (wt / "later.cc").write_text("l\n")
     _git(wt, "add", ".")
     _git(wt, "commit", "-q", "-m", "later work")
+    return _serve(tmp_path, wt, old, monkeypatch)
+
+
+def _serve(tmp_path: Path, wt: Path, old: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Serve a bare clone of `wt` as the namespace's mirror, with `old` and its head."""
     head = _git(wt, "rev-parse", "HEAD")
     _git(tmp_path, "clone", "-q", "--bare", str(wt), "mirror.git")
     git_dir = str(tmp_path / "mirror.git")
@@ -192,15 +197,15 @@ def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
 
 
-class _State:
-    def __init__(self, head: str) -> None:
+class _HeadRepo(EditRepo):
+    """`EditRepo` over head rows, at the mirror's head."""
+
+    def __init__(self, rows: list[dict[str, Any]], head: str) -> None:
+        super().__init__(rows)
         self.head = head
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.head if key == "git_head" else ""
-
-    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
-        return {}  # no file held: each reads by its path
 
 
 def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, monkeypatch) -> None:
@@ -212,7 +217,7 @@ def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, mon
         return CodeSymbolOutput(definitions=[], edit_targets=targets)
 
     monkeypatch.setattr(handler, "_batched_edit_context", batched)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     names = ["app/jobs.cc:3", "steady.cc:1"]
     query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"][:12])
     out = asyncio.run(handler._edit_context_at_commit(query))
@@ -241,7 +246,7 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
         return CodeSymbolOutput(definitions=[], edit_targets=targets)
 
     monkeypatch.setattr(handler, "_batched_edit_context", batched)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     diff = (
         "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
         "--- a/steady.cc\n+++ b/steady.cc\n@@ -1 +1 @@\n-s\n+S\n"
@@ -253,17 +258,6 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     assert out.at_commit["names"] == [
         {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
     ]
-
-
-class _HeadRepo(EditRepo):
-    """`EditRepo` over head rows, at the mirror's head."""
-
-    def __init__(self, rows: list[dict[str, Any]], head: str) -> None:
-        super().__init__(rows)
-        self.head = head
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return self.head if key == "git_head" else ""
 
 
 def _head_row(n: int, start: int, end: int) -> dict[str, Any]:
@@ -293,6 +287,50 @@ def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     assert [row["name"] for row in out.at_commit["names"]] == [*read, "lib/old.cc:12"]
 
 
+def test_a_diff_diffs_only_the_files_it_places(tmp_path, monkeypatch) -> None:
+    """Under `at_commit`, a bound of eight places the first eight of twelve files: eight git
+    diffs, and each file's run above its definition is answered `not_found` with the
+    candidates of its head rows."""
+    from server.code.app.index import gitrepo
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    wt = _repo(tmp_path, monkeypatch)
+    for n in range(12):
+        (wt / f"m{n}.cc").write_text(_lines(20, "x"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    for n in range(12):  # one line added at the top of every file
+        (wt / f"m{n}.cc").write_text("top\n" + _lines(20, "x"))
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    diffed: list[str] = []
+    file_hunk_headers = gitrepo.file_hunk_headers
+
+    async def counted(git_dir: str, base: str, path: str, *args: Any, **kw: Any) -> Any:
+        diffed.append(path)
+        return await file_hunk_headers(git_dir, base, path, *args, **kw)
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", counted)
+    # old line n is head line n + 1: f<n> spans old lines 10 to 15
+    rows = [{**edit_row(f"f{n}", f"m{n}::f{n}", f"m{n}.cc"), "start_line": 11} for n in range(12)]
+    for row in rows:
+        row["end_line"] = 16
+    hunks = "@@ -2 +2 @@\n-x2\n+y\n@@ -12 +12 @@\n-x12\n+y\n"
+    diff = "".join(f"--- a/m{n}.cc\n+++ b/m{n}.cc\n{hunks}" for n in range(12))
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]), org="o", namespace="n", diff=diff, at_commit=old
+    )
+    assert sorted(diffed) == sorted(f"m{n}.cc" for n in range(8))
+    by_name = {t.name: t for t in out.edit_targets}
+    assert [by_name[f"m{n}.cc:12"].status for n in range(8)] == ["resolved"] * 8
+    for n in range(8):
+        outside = by_name[f"m{n}.cc:2"]
+        assert outside.status == "not_found"
+        assert [c["qualified_name"] for c in outside.candidates] == [f"m{n}::f{n}"]
+    assert out.names_not_read == [f"m{n}.cc:{line}" for n in range(8, 12) for line in (2, 12)]
+
+
 def test_two_names_that_read_as_one_head_name_are_each_answered(mirror, monkeypatch) -> None:
     """Targets are paired with the caller's names by the head name each reads as, so two
     spellings of one line both get the definition."""
@@ -320,7 +358,7 @@ def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
         return CodeSymbolOutput(definitions=[])
 
     monkeypatch.setattr(handler, "_single_edit_context", single)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     query = CodeEditContextInput(
         org="o", namespace="n", name="lib/old.cc:10", at_commit=mirror["old"]
     )
@@ -422,7 +460,7 @@ def test_the_op_reads_names_at_the_commit(mirror, monkeypatch) -> None:
 
     monkeypatch.setattr(handler, "require_code_intel", lambda: None)
     monkeypatch.setattr(handler, "_batched_edit_context", batched)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     query = CodeEditContextInput(
         org="o", namespace="n", names=["app/jobs.cc:3"], at_commit=mirror["old"]
     )
@@ -445,7 +483,7 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
 
     monkeypatch.setattr(handler, "_batched_edit_context", batched)
     monkeypatch.setattr(handler, "_single_edit_context", single)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     names = ["gone.cc:f", "steady.cc:1", "gone.cc:1"]
     query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"])
     out = asyncio.run(handler._edit_context_at_commit(query))

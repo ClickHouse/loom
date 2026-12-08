@@ -341,7 +341,8 @@ def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -
 def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch) -> None:
     """The worst case for a bound of eight: forty files, each with a run in no definition
     and a run in a definition of its own. The call reads the definitions of the first eight
-    files once each and the bodies of their eight definitions; it lists every other run."""
+    files once each and the bodies of their eight definitions, answers their line-1 runs
+    `not_found` with candidates, and lists every other run."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     rows = [edit_row(f"f{n}", f"pkg.m{n}::f{n}", f"pkg/m{n}.py") for n in range(40)]
     diff = "".join(
@@ -353,7 +354,13 @@ def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch)
     # one read of each placed file, and each definition reads its test links once
     assert sorted(repo.file_reads) == sorted(2 * [f"pkg/m{n}.py" for n in range(8)])
     assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(8))
-    assert len(out.edit_targets) == 16
+    by_name = {t.name: t for t in out.edit_targets}
+    assert len(by_name) == 16
+    assert [by_name[f"pkg/m{n}.py:12"].status for n in range(8)] == ["resolved"] * 8
+    for n in range(8):
+        outside = by_name[f"pkg/m{n}.py:1"]
+        assert outside.status == "not_found"
+        assert [c["qualified_name"] for c in outside.candidates] == [f"pkg.m{n}::f{n}"]
     assert out.names_not_read == [f"pkg/m{n}.py:{line}" for n in range(8, 40) for line in (1, 12)]
 
 
