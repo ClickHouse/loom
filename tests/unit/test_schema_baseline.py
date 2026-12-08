@@ -197,6 +197,7 @@ def test_the_journal_files() -> None:
         "149_knowledge_report_resolution.sql",
         "150_corrections.sql",
         "151_graph_links_by_fact.sql",
+        "152_chunk_doc_len.sql",
     ]
 
 

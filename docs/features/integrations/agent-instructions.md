@@ -184,6 +184,63 @@ beside the block for that detail ([skills without the plugin](standalone-skills.
 `loom-memory` covers the write shapes, the receipts and the end-of-task review. They
 have no hooks, so they do not replace the block's two calls.
 
+## Reporting a problem with knowledge that is not yours to change
+
+An agent that finds a document passage, a fact another person wrote, or a shared or
+governed fact wrong or out of date reports it and never rewrites it; its own fact it
+updates under the same key. The report is one call, `knowledge.reports.submit`
+([knowledge reports](../knowledge.md#knowledge-reports)). No toolset lists it, so the
+agent runs it through `loom_op`, in the namespace that holds the item.
+
+A token with `writer` on that namespace can file, on a connection that routes writes. A
+read-only connection, a token bounded below the namespace and a repository member
+without `writer` there are refused. The agent then tells the person what it would have
+reported. A person whose own token holds `writer` there files it; a member without
+`writer` tells the fact's author or a maintainer of the namespace. A refused report is
+not filed in another namespace.
+
+The call for a memory, after a `memory.get` of its key (a key the read does not find is
+told to the person and not reported):
+
+```json
+{
+  "op": "knowledge.reports.submit",
+  "arguments": {
+    "namespace": "team-notes",
+    "kind": "outdated",
+    "target_kind": "memory",
+    "target_key": "release/freeze-window",
+    "target_version": "1789805850000000000",
+    "target_sha256": "9f2c6f0b6b0a4c1e8d7a3f5e2b1c4d6e8f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c",
+    "problem": "The freeze starts on Thursday, not on Friday.",
+    "suggested_correction": "Production deploys are frozen from Thursday 16:00 UTC to Monday 08:00 UTC."
+  }
+}
+```
+
+- `kind`: `incorrect` or `outdated` names the item. `missing` names none and goes to the
+  namespace that should hold the knowledge, the one the agent's search read.
+- A memory: `target_kind: "memory"`, `target_key`, `target_version` (the read's
+  `version_text`) and `target_sha256` (its `content_sha256`), with the `namespace` and
+  any `agent`, `user_id` or `session_id` the read was given. The server reads the key as
+  `memory.get` does under that identity.
+- A document: `target_kind: "document"`, `target_key` (the hit's `source_uri`) and, from
+  `knowledge.get` of it, `target_doc_id` (`doc_id`) and `target_version` (`revision`).
+- `problem` says what is wrong, in the person's words. `suggested_correction` is
+  optional.
+- `run_id` names a run only when that run is filed in the report's namespace.
+
+A report changes nothing: the namespace's admins review it. The agent still saves what
+the person stated as their own fact with `loom_memory_set`, and a personal preference
+files no report. The answer carries `report_id`, which the agent tells the person, who
+reads the report with `knowledge.reports.get`.
+
+The plugins' `loom-memory` skill, the [standalone skill](standalone-skills.md) and the
+skill the [MCP transport serves](../../reference/mcp.md#skills) carry the same rule.
+The block has no line for it: every session would pay for an act few sessions make.
+What a report checks, its states and who reads it are in
+[knowledge reports](../../architecture/knowledge-reports.md).
+
 ## Related
 
 - [MCP clients](mcp-clients.md): connecting each client.
