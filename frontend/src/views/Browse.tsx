@@ -21,7 +21,6 @@ import {
 } from "../lib/namespace";
 import { RANK } from "../lib/canCall";
 import { canEditGuide, roleOnNamespace } from "../lib/namespaceRole";
-import { hasPlatformAdminClaim } from "../lib/role";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";
@@ -228,7 +227,7 @@ export function Browse() {
         // A member's request waits beside the role they hold; anyone else's row is the request
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
-        // A claim no grant caps may give more than the role held.
+        // Access no row caps (`claimStanding`) may give more than the role held.
         const kept = claimStanding(whoami, ns).uncapped ? "current" : r.role;
         toast(r.role !== asked ? `You keep your ${kept} access; your ${line}` : `Your ${line}`, "ok");
       } else if (r.joined) {
@@ -1022,7 +1021,6 @@ function JoinDialog({
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
   const whoami = useStore((s) => s.whoami);
-  const capped = currentRole === "jwt" && !hasPlatformAdminClaim(whoami);
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
@@ -1032,9 +1030,10 @@ function JoinDialog({
   // Only the roles above the one held: asking for one held changes nothing.
   const visibleRoles = holdsGrant ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
-  // A claim no grant caps may give more than nothing, which this page cannot tell: the alert
+  // Access no row caps (`claimStanding`) may give more than nothing, which this page cannot tell: the alert
   // says nothing of its holder's access.
-  const { uncapped } = claimStanding(whoami, target.ns);
+  const { claimed, uncapped } = claimStanding(whoami, target.ns);
+  const capped = currentRole === "jwt" && claimed;
   const willPend = (r: JoinRole) => {
     // An elevation above the role held needs an admin's approval.
     if (holdsGrant && RANK[r] > RANK[currentRole]) return true;
@@ -1106,8 +1105,8 @@ function JoinDialog({
 }
 
 /** For a caller whose access is their token's claim on the namespace: any grant row there,
- *  a join's or a request's, caps that claim. Not for a platform admin: no grant caps their
- *  platform authority. */
+ *  a join's or a request's, caps that claim. Not for a platform admin or a service account,
+ *  whose access no row of theirs caps (`claimStanding`). */
 function ClaimCapNotice() {
   return (
     <Alert

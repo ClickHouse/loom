@@ -139,8 +139,29 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["*", "alerts"],
     ],
-  ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = []) => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles, namespaces: named } });
+    // A service account that inherits reads through its creator's grants, whatever its own row.
+    [
+      "a service account's request beside the token's claim says nothing of its access",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "",
+      "The admins stop seeing it. You can ask again any time.",
+      ["alerts"],
+      [],
+      true,
+    ],
+    [
+      "a service account member's request says it keeps its current access",
+      pending,
+      "You keep your current access meanwhile.",
+      "Keeps your current access; the request just leaves the admin queue.",
+      ["alerts"],
+      [],
+      true,
+    ],
+  ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = [], sa = false) => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles, namespaces: named, is_service_account: sa },
+    });
     vi.mocked(listMine).mockResolvedValue([entry]);
     vi.mocked(confirmAction).mockResolvedValue(false);
     const user = userEvent.setup();
@@ -154,23 +175,30 @@ describe("PendingRequestBanner", () => {
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
   });
 
-  it("names a repository's request with no grant beside it in its words, and says nothing of access", async () => {
-    // An org-readable repository admits every principal of its org, which this row cannot tell.
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: [] } });
-    // `namespace.list_mine` names the approvers only of a member's request, never of this one.
-    vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", status: "pending", pending_role: undefined }]);
-    vi.mocked(confirmAction).mockResolvedValue(false);
-    const user = userEvent.setup();
-    render(<PendingRequestBanner />);
-    await settle();
-    const line = await screen.findByText(/request on/);
-    expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe("Your reader request on alerts is awaiting approval.");
-    expect(screen.queryByText(/who can approve/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
-    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(
-      "The maintainers stop seeing it. You can ask again any time.",
-    );
-  });
+  it.each([
+    ["", []],
+    [", nor of the token's claim it names", ["alerts"]],
+  ])(
+    "names a repository's request with no grant beside it in its words, and says nothing of access%s",
+    async (_, named) => {
+      // An org-readable repository admits every principal of its org, a token's claim included,
+      // which this row cannot tell.
+      useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: named } });
+      // `namespace.list_mine` names the approvers only of a member's request, never of this one.
+      vi.mocked(listMine).mockResolvedValue([{ ...pending, kind: "code", status: "pending", pending_role: undefined }]);
+      vi.mocked(confirmAction).mockResolvedValue(false);
+      const user = userEvent.setup();
+      render(<PendingRequestBanner />);
+      await settle();
+      const line = await screen.findByText(/request on/);
+      expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe("Your reader request on alerts is awaiting approval.");
+      expect(screen.queryByText(/who can approve/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+      expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(
+        "The maintainers stop seeing it. You can ask again any time.",
+      );
+    },
+  );
 
   it("names a repository's roles reader and maintainer, and its maintainers", async () => {
     vi.mocked(listMine).mockResolvedValue([

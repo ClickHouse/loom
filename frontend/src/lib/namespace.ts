@@ -53,24 +53,27 @@ export const roleWord = (kind: string | undefined, role: string) => (kind === "c
 
 /** How the caller's token stands to a grant row on `ns`, as the server's `authz.claim_cap`
  *  caps a claim. `claimed`: the token names `ns`, so a row there caps the claim (platform
- *  authority aside). `uncapped`: platform authority, or a `*` claim that does not name `ns`,
- *  which no row caps; what either reaches there the dashboard cannot see (a platform admin
- *  reads a restricted repository, a `*` claim no restricted namespace). */
+ *  authority and a service account aside). `uncapped`: what the caller reaches there no row of
+ *  theirs caps, and the dashboard cannot see: platform authority (a platform admin reads a
+ *  restricted repository), a service account (one that inherits reads through its creator's
+ *  grants, `authz._grant_role`) or a `*` claim that does not name `ns` (none reads a
+ *  restricted namespace). */
 export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
-  const platform = hasPlatformAdminClaim(whoami);
+  const unseen = hasPlatformAdminClaim(whoami) || whoami?.is_service_account === true;
   const named = whoami?.namespaces ?? [];
   const names = named.includes(ns);
-  return { claimed: !platform && names, uncapped: platform || (!names && named.includes(WILDCARD_NAMESPACE)) };
+  return { claimed: !unseen && names, uncapped: unseen || (!names && named.includes(WILDCARD_NAMESPACE)) };
 }
 
 /** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
- *  only the request. A token that names the namespace stays capped by the withdrawn row. A
- *  repository's admins are its maintainers. */
+ *  only the request. A token that names the namespace stays capped by the withdrawn row, which
+ *  goes unsaid on a repository: one readable by every principal of its org admits the token
+ *  before any row caps it. A repository's admins are its maintainers. */
 export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; claimed?: boolean; kind?: string }) => {
   const admin = roleWord(kind, "admin");
   return held
     ? `Keeps your current access; the request just leaves the ${admin} queue.`
-    : `The ${admin}s stop seeing it.${claimed ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
+    : `The ${admin}s stop seeing it.${claimed && kind !== "code" ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
 };
 
 /** A collection's name starts with this (server/core/principals.py COLLECTION_PREFIX). */

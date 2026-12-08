@@ -288,6 +288,8 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     "tells a caller whose access is the token's claim alone that a grant caps it (approval: %s)",
     async (requires, viewerButton) => {
       browse[0].requires_approval = requires;
+      // `namespace.list_mine` lists a `jwt` row only where the token's claim names the namespace.
+      useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
       listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
       const user = userEvent.setup();
       render(<Browse />);
@@ -335,6 +337,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   it.each([
     ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
+    ["a service account, which may read through its creator's grants", { is_service_account: true }],
   ])("says nothing of the access of %s with no row", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     listMine.mockResolvedValue([]);
@@ -378,6 +381,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   });
 
   it("offers no Leave where the caller's access is the token's claim", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
     listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
     const user = userEvent.setup();
     render(<Browse />);
@@ -388,6 +392,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   });
 
   it("tells a caller whose access to a typed name is the token's claim that a request caps it", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["secret-ops"] } });
     listMine.mockResolvedValue([{ ...entry("active"), namespace: "secret-ops", role: "jwt" }]);
     const user = userEvent.setup();
     render(<Browse />);

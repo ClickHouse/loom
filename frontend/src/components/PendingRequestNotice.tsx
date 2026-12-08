@@ -34,7 +34,7 @@ export function PendingRequestNotice({
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
   const { claimed, uncapped } = claimStanding(whoami, entry.namespace);
-  // A claim no grant caps may give more than a grant, or than nothing; and a repository may be
+  // Access no row caps (`claimStanding`) may give more than a grant, or than nothing; and a repository may be
   // readable by every principal of its org, which this row cannot tell. The notice then says
   // only what the request leaves held, or nothing of access.
   const silent = uncapped || entry.kind === "code";
