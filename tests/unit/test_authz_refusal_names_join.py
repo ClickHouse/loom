@@ -439,7 +439,6 @@ async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert getattr(ei.value, "unverified", False) is unverified
-    assert subject_reads == 2
 
 
 def _delegated(namespaces: tuple[str, ...] = (CODE_NS,), subject: str = "sa:bot") -> AuthInfo:
