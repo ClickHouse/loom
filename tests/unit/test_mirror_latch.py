@@ -521,7 +521,7 @@ async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operatio
         assert not world.enabled and not world.leases
 
 
-async def test_an_absent_latch_is_never_a_cached_negative_decision():
+async def test_enabled_without_recent_never_reuses_an_absence():
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
     assert not world.leases and world.counts["barrier"] == 1

@@ -522,6 +522,17 @@ async def test_disconnect_cancels_a_running_proof(client):
     assert not client.proof_tasks and len(client.channels) == 1
 
 
+async def test_disconnect_forgets_the_kept_proof(client):
+    """Fails when a proof that decided over a connection outlives it: a client that
+    reconnects within `STATE_SECONDS` would answer requests from the old connection."""
+    decided = store._Group()
+    decided.answer.set_result("absent")
+    decided.last_arrival = store.monotonic()
+    client.latch_proof = decided
+    await client.disconnect()
+    assert client.latch_proof is None
+
+
 async def test_the_proof_task_carries_no_callers_traffic_class(clock):
     """Fails when the proof runs in a copy of the first caller's context: its statements
     would take that caller's traffic class, quota key, query tag and request id, for

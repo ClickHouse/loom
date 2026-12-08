@@ -1201,6 +1201,8 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
+        # A proof read over this connection answers no request after it.
+        self.latch_proof = None
         proofs = list(self.proof_tasks)
         for proof in proofs:
             proof.cancel()

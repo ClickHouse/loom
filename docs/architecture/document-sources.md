@@ -1543,34 +1543,37 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, or starts one. A group's proof starts when it takes one of the
 process's four proof slots, and from then no request joins it: every statement of the
 proof that answers a request was sent after that request arrived, so a latch set and
-acknowledged before the request arrived is always read by that proof. A request that
-arrives after a proof started waits for the next one, and with no request waiting no
-proof runs. Each request keeps 5 seconds of its own from its arrival, which cover the
-wait for a slot and the proof; the proof has 5 seconds from its start. A latch read as
-set answers every request of the group with the 409 and is final. After a proof that
-reached no decision, or distrusted what it read, a request with time left waits for one
-more proof, which also starts after it arrived, and takes that proof's answer.
+acknowledged before the request arrived is always read by that proof. Outside the window
+below, a request that arrives after a proof started waits for the next one, and with no
+request waiting no proof runs. Each request keeps 5 seconds of its own from its arrival,
+which cover the wait for a slot and the proof; the proof has 5 seconds from its start. A
+latch read as set answers every request of the group with the 409 and is final. After a
+proof that reached no decision, or distrusted what it read, a request with time left
+waits for one more proof, which also starts after it arrived, and takes that proof's
+answer.
 
 The proof a process began last also answers every request that arrives within 5 seconds
-of the latest request that proof was started for: a request that arrives while it runs
-waits for its answer, and one that arrives after it decided takes that answer, absent or
-set, at once. A refused proof is not kept: a request that waited for it counts that
-refusal as its first proof and waits for one more of its own, and a later request waits
-for a proof of its own as above. With this 5-second window, the requests of a process
-start at most one proof in 5 seconds whatever their rate, and more only after a refused
-proof. A latch another process sets is read by every request that arrives 5 seconds or
-more after the write was acknowledged, and a latch the mirror-erase command deletes
-refuses for up to 5 seconds more. A process with the switch on writes the latch for its
-requests at most once in 5 seconds, a refused write aside, and on every heartbeat
-whatever it read. A proof that reads the latch absent sends five statements with two
-KeeperMap writes; the window bounds them per process. It lets no mirrored content reach
-a client that does not declare protection. The first mirrored `add` waits until every
-live process reports the switch on, so a process with the switch off that is live beside
-mirrored content started after that `add`, and its proofs read the row the processes
-with the switch on wrote. Only a lost row, or a restore of a copy without it, lets such
-a process read an absence beside mirrored content, and there the window adds at most 5
-seconds to the time before a process with the switch on repairs the row at its startup
-or heartbeat.
+of the latest request that proof was started for: one that arrives after it decided
+takes that answer, absent or set, at once, and one that arrives while it runs waits up
+to 1 second for its answer. A refused proof is not kept: a request that waited for it
+counts that refusal as its first proof and waits for one more of its own, and a later
+request waits for a proof of its own as above. A request that waited its 1 second counts
+the wait the same way, so a stalled proof delays the requests of its window by 1 second,
+not by their whole 5. With this 5-second window, the requests of a process start at most
+one proof in 5 seconds whatever their rate, and more only after a refused proof or one
+that ran past 1 second. A latch another process sets is read by every request that
+arrives 5 seconds or more after the write was acknowledged, and a latch the mirror-erase
+command deletes refuses for up to 5 seconds more. A process with the switch on writes
+the latch for its requests at most once in 5 seconds, a refused write aside, and on
+every heartbeat whatever it read. A proof that reads the latch absent sends five
+statements with two KeeperMap writes; the window bounds them per process. It lets no
+mirrored content reach a client that does not declare protection. The first mirrored
+`add` waits until every live process reports the switch on, so a process with the switch
+off that is live beside mirrored content started after that `add`, and its proofs read
+the row the processes with the switch on wrote. Only a lost row, or a restore of a copy
+without it, lets such a process read an absence beside mirrored content, and there the
+window adds at most 5 seconds to the time before a process with the switch on repairs
+the row at its startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves

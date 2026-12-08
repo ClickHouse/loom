@@ -5,7 +5,8 @@ proof has not started, and a proof starts when it takes one of the client's proo
 every statement of the proof that answers a request is sent after that request arrived.
 A request that asks for a `recent` state takes the answer, absent or set, of the proof
 of this process that began last, running or done, when the latest request that proof
-answers arrived less than `STATE_SECONDS` before it. A refusal is never kept.
+answers arrived less than `STATE_SECONDS` before it. It waits at most `KEPT_WAIT_SECONDS`
+for a proof still running, then runs one of its own. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -77,6 +78,10 @@ _SET = (
 # last. It is how late a process that read the latch absent may see it set by another
 # process.
 STATE_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
+
+# How long a `recent` request waits for the kept proof while it still runs. A stalled
+# proof then delays the requests of its window by this much, not by their whole deadline.
+KEPT_WAIT_SECONDS = 1.0  # not a setting: it splits a request's fixed 5-second deadline
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
@@ -290,21 +295,20 @@ def _keeper(row: dict[str, Any]) -> int:
 class _Group:
     """The requests one proof answers, kept in the client's `proof_waiting` until that
     proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
-    `lost` for a proof task that ended without one. `latest` is the monotonic arrival of
-    the latest request that joined."""
+    `lost` for a proof task that ended without one. `last_arrival` is the monotonic
+    arrival of the latest request that joined."""
 
     def __init__(self) -> None:
         self.answer: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self.members = 0
-        self.latest = float("-inf")
+        self.last_arrival = float("-inf")
         self.task: asyncio.Task[None] | None = None
 
 
 async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
-    """Whether the latch is set, from a proof that starts after this call, so a write
-    acknowledged before the call is seen: the store contract the integration proofs
-    test. With `recent`, as admission asks, from the proof of this process that began
-    last when it answers a request that arrived less than `STATE_SECONDS` ago."""
+    """Whether the latch is set, from a proof that starts after this call. With `recent`,
+    from the proof this process began last, when the latest request it answers arrived
+    less than `STATE_SECONDS` before this call."""
     return await _member(ch or get_client(), "enabled", recent=recent) == "set"
 
 
@@ -335,14 +339,14 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
             if kept is not None:
-                # Shielded: the kept proof answers other requests too.
-                outcome = await asyncio.shield(kept.answer)
+                outcome = await _kept_answer(kept)
                 if outcome == "absent" and proof == "ensure":
                     # `ensure` needs the latch set: a kept absence still sends the write.
                     outcome = await _answer(ch, proof, arrived)
             else:
                 outcome = await _answer(ch, proof, arrived)
-            # A refusal, the kept proof's or this request's own, gets one more proof.
+            # A refusal, the kept proof's or this request's own, gets one more proof; so
+            # does a kept proof still running after `KEPT_WAIT_SECONDS`.
             if outcome in ("unreadable", "unavailable"):
                 outcome = await _answer(ch, proof, arrived)
     except TimeoutError as error:
@@ -362,9 +366,20 @@ def _kept(ch: CHClient, arrived: float) -> _Group | None:
     """The proof that began last, when the latest request it answers arrived less than
     `STATE_SECONDS` before `arrived`."""
     kept: _Group | None = ch.latch_proof
-    if kept is not None and arrived - kept.latest < STATE_SECONDS:
+    if kept is not None and arrived - kept.last_arrival < STATE_SECONDS:
         return kept
     return None
+
+
+async def _kept_answer(kept: _Group) -> str:
+    """The kept proof's answer, or `unreadable` when it is still running after
+    `KEPT_WAIT_SECONDS`."""
+    try:
+        async with asyncio.timeout(KEPT_WAIT_SECONDS):
+            # Shielded: the kept proof answers other requests too.
+            return await asyncio.shield(kept.answer)
+    except TimeoutError:
+        return "unreadable"
 
 
 async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
@@ -372,15 +387,14 @@ async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
     wait for its outcome. A request that stops waiting leaves the proof to the others."""
     group = _waiting(ch, proof)
     group.members += 1
-    group.latest = max(group.latest, arrived)
+    group.last_arrival = max(group.last_arrival, arrived)
     try:
         # Shielded: a request that is cancelled must not cancel the answer of the others.
         return await asyncio.shield(group.answer)
     finally:
         group.members -= 1
-        if not group.members and ch.proof_waiting.get(proof) is group and group.task:
+        if not group.members and group.task and _close(ch, proof, group):
             # Nobody waits for a proof that has not started: it never runs.
-            del ch.proof_waiting[proof]
             group.task.cancel()
 
 
@@ -404,8 +418,7 @@ def _ended(ch: CHClient, proof: str, group: _Group, task: asyncio.Task[None]) ->
     """A proof task that ended without an outcome, cancelled or failed, refuses every
     request that waited for it."""
     ch.proof_tasks.discard(task)
-    if ch.proof_waiting.get(proof) is group:
-        del ch.proof_waiting[proof]
+    _close(ch, proof, group)
     if not group.answer.done():
         _settle(ch, group, "lost")
     if not task.cancelled() and (error := task.exception()) is not None:
@@ -419,8 +432,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     def begun() -> None:
         # From here the proof's statements are sent: a request that arrives now waits
         # for the next proof, or with `recent` takes this one's answer.
-        if ch.proof_waiting.get(proof) is group:
-            del ch.proof_waiting[proof]
+        if _close(ch, proof, group):
             ch.latch_proof = group
 
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
@@ -435,11 +447,18 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
         outcome = _outcome(refusal)
     # Closed before it answers: a group that holds an answer is never joined. A proof
     # refused before it took a slot never began, and the proof kept before it stays.
-    if ch.proof_waiting.get(proof) is group:
-        del ch.proof_waiting[proof]
+    _close(ch, proof, group)
     members = group.members
     _settle(ch, group, outcome)
     _record(proof, outcome, progress, members)
+
+
+def _close(ch: CHClient, proof: str, group: _Group) -> bool:
+    """Stops requests joining `group`; whether it was still open to them."""
+    if ch.proof_waiting.get(proof) is not group:
+        return False
+    del ch.proof_waiting[proof]
+    return True
 
 
 def _settle(ch: CHClient, group: _Group, outcome: str) -> None:

@@ -449,9 +449,9 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, takes the answer of the proof its process began last when that proof
-answers a request that arrived less than 5 seconds before it, or waits for a proof of
-its own, and requests that wait at the same time share that proof ([the session
+declaration, is answered by the proof its process began last when the latest request
+that proof was started for arrived less than 5 seconds earlier. Otherwise it waits for a
+proof of its own, which requests that wait at the same time share ([the session
 rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
