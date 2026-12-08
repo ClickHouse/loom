@@ -30,7 +30,10 @@ from server.operations.base import Role, grant_rank
 ORG = "clickhouse"
 CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
-JOIN = "This is a repository namespace: join it from the dashboard's Repositories page, or call code.repos"
+JOIN = (
+    "This is a repository namespace: unless it is closed, join it from the dashboard's "
+    "Repositories page, or call code.repos"
+)
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 # Where the token does not name the namespace, it never read the grant that caps a new one.
 UNNAMED_HOW = (
@@ -44,7 +47,7 @@ NO_WRITE_HOW = (
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access with namespace.join and role admin."
+    "access from the dashboard's Repositories page or with namespace.join and role admin."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
@@ -54,7 +57,8 @@ CREATOR_JOIN = (
 )
 CREATOR_ASK = (
     "unless it is closed, the account that created this token can ask its maintainers for "
-    "maintainer access with namespace.join and role admin."
+    "maintainer access from the dashboard's Repositories page or with namespace.join and role "
+    "admin."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -536,6 +540,22 @@ _NO_WRITE_CLAIM = AuthInfo(
             False,
             id="capped-member-write-outside-the-write-claim",
         ),
+        pytest.param(
+            AuthInfo(
+                subject="someone@x",
+                org=ORG,
+                namespaces=("*",),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            ),
+            True,
+            "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
+            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
+            "WRITER on it, which holds nothing while its subject has a pending request or a "
+            f"revoked grant there.{authz._JOIN_HINT}",
+            True,
+            id="covered-member-write",
+        ),
     ],
 )
 async def test_a_write_on_a_repository_names_the_grant_that_admits_it(
@@ -550,16 +570,16 @@ async def test_a_write_on_a_repository_names_the_grant_that_admits_it(
     (`write_ceiling`): a primary flat token's role holds anywhere unless its write claim
     leaves the repository out. Any other write needs a maintainer's grant, so the refusal
     names a request for maintainer access. A reader's grant then admits the call exactly
-    where the hint named the join."""
-    joined = False
+    where the hint named the join, and a maintainer's grant where it named the request."""
+    held: str | None = None
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         if CODE_NS not in auth.namespaces:
             return None
-        return grant_rank("viewer") if joined else 0
+        return grant_rank(held) if held else 0
 
     async def _grant(*_a: object) -> Role | None:
-        return Role.VIEWER if joined else None
+        return Role[held.upper()] if held else None
 
     async def _call() -> None:
         if member_op:
@@ -573,13 +593,15 @@ async def test_a_write_on_a_repository_names_the_grant_that_admits_it(
         await _call()
     assert str(ei.value) == said
 
-    joined = True
+    held = "viewer"
     if reader_admits:
         await _call()
         assert member_writes.admitted_as_code_member()
     else:
         with pytest.raises(PermissionError):
             await _call()
+        held = "admin"
+        await _call()
 
 
 @pytest.mark.asyncio

@@ -1087,16 +1087,15 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
 # A repository's join as a refusal's remedy: a reader's, or where only a maintainer's grant
 # admits the call, a request for it, which waits for a maintainer. A closed repository takes
-# neither, and its rule is not read here (`_refused` reads nothing).
+# neither, and its rule is not read here (`_refused` reads nothing), so each says so.
 _JOIN_HINT = (
-    " This is a repository namespace: join it from the dashboard's Repositories page, "
-    "or call code.repos to see what you can join."
+    " This is a repository namespace: unless it is closed, join it from the dashboard's "
+    "Repositories page, or call code.repos to see what you can join."
 )
-# The request is named as namespace.join, which replaces a request waiting there: the
-# dashboard offers it only with none waiting, and on a repository's primary branch.
+# namespace.join asks for writer unless told, which a repository refuses: the role is named.
 _MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access with namespace.join and role admin."
+    "access from the dashboard's Repositories page or with namespace.join and role admin."
 )
 
 
@@ -1107,7 +1106,10 @@ def _creator_join_hint(reader: bool) -> str:
     how = (
         "join it from the dashboard's Repositories page or with namespace.join and role viewer"
         if reader
-        else "ask its maintainers for maintainer access with namespace.join and role admin"
+        else (
+            "ask its maintainers for maintainer access from the dashboard's Repositories page "
+            "or with namespace.join and role admin"
+        )
     )
     return (
         " This is a repository namespace: unless it is closed, the account that created this "
