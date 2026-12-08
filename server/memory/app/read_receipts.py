@@ -475,8 +475,10 @@ def search_items(input: Any, out: Any) -> list[Item]:
 
 
 def brief_items(input: Any, out: Any) -> list[Item]:
-    """memory.brief: the hits its evidence was made from."""
-    return _hit_items(out._evidence_hits, input.namespace)
+    """memory.brief: the hits its evidence was made from. Its evidence carries no
+    dispute mark, so the other claims of one are no item of it."""
+    hits = out._evidence_hits
+    return [item for hit in hits if (item := hit_item(hit, input.namespace)) is not None]
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:

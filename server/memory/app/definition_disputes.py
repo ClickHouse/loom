@@ -22,6 +22,7 @@ from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
@@ -158,6 +159,41 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     )
 
 
+# The locates running for `disputes_holding` in this process, by org, namespace and read
+# scope. Fifty searches of one namespace at once would each read every definition's
+# names; they share one read. Nothing is kept once it ends.
+_locating: dict[tuple[str, str, ReadFilters], asyncio.Task[_Located]] = {}
+
+
+async def _locate_once(org: str, namespace: str, now: Any, timeout_s: float) -> _Located:
+    """`_locate` inside `timeout_s`, or the answer of the one already running for this
+    org, namespace and read scope, which started at most its own deadline ago. A caller
+    whose deadline passes first leaves it running for the others, and it fails for each
+    caller that took it. The answer is shared, so no caller writes to it."""
+    key = (org, namespace, request_scope())
+    running = _locating.get(key)
+    if running is None or running.done():
+        running = asyncio.create_task(_bounded_locate(org, namespace, now, timeout_s))
+        _locating[key] = running
+        running.add_done_callback(lambda ended: _located_ended(key, ended))
+    return await asyncio.shield(running)
+
+
+async def _bounded_locate(org: str, namespace: str, now: Any, timeout_s: float) -> _Located:
+    """The statement and the walk of its rows both end at the deadline: a locate no
+    caller waits for any more must not hold the next ones."""
+    async with asyncio.timeout(timeout_s):
+        with statement_timeout(timeout_s):
+            return await _locate(org, namespace, now)
+
+
+def _located_ended(key: tuple[str, str, ReadFilters], ended: asyncio.Task[_Located]) -> None:
+    if _locating.get(key) is ended:
+        del _locating[key]
+    if not ended.cancelled():
+        ended.exception()  # read here: every caller may have left before it failed
+
+
 @dataclass(frozen=True)
 class KeyDisputes:
     """What `disputes_holding` read for the keys it was asked about."""
@@ -185,7 +221,9 @@ async def disputes_holding(
     them: the locate, one read of the heads of `keys` and of the definitions that share
     a name with one, and the allowed pairs of the disputes found. The three statements
     run one after another inside `timeout_s`, each with the time left as its deadline,
-    and a TimeoutError ends the read once none is left. No statement reads sequentially
+    and a TimeoutError ends the read once none is left. The locate is shared with the
+    other calls for the namespace that are running (`_locate_once`), so it may have
+    started up to its own deadline before this call. No statement reads sequentially
     and none waits for the Postgres projection: the caller was admitted with the memory
     rows it owes."""
     loop = asyncio.get_running_loop()
@@ -197,8 +235,7 @@ async def disputes_holding(
         return left_s
 
     now = naive_utc_now()
-    with statement_timeout(time_left()):
-        located = await _locate(org, namespace, now)
+    located = await _locate_once(org, namespace, now, time_left())
     left = located.left
     wanted: dict[str, None] = {}
     unread: set[str] = set()

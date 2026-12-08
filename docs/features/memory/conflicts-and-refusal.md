@@ -217,6 +217,7 @@ keys until an administrator removes it. An `allow` records no hash when:
 
 - both keys start with `definition/`;
 - either memory is labelled `high`, whose digest is not kept;
+- the allow reaches two rows under one key that hold different text;
 - the pair is already an exception by key;
 - the pair is bound to other texts that one writer's rows under the two keys still
   hold, or the server could not check that. One exception serves every writer's rows

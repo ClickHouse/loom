@@ -22,6 +22,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import ch as core_ch
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_conflicts import ConflictsAllowlistListInput, ConflictsResolveInput
 from server.memory.app import conflicts as cf
@@ -64,6 +65,8 @@ class _World:
     # The texts the write check hashed.
     hashed: list[str] = field(default_factory=list)
     probe_fails: bool = False
+    # Whether each probe of a recorded pair's texts ran as a sequential read.
+    probes_sequential: list[bool] = field(default_factory=list)
     insert_fails: bool = False
 
     def put(self, n: int, key: str, value: Any, *, peer: int = 0, **over: Any) -> str:
@@ -145,6 +148,7 @@ class _World:
         self.statements.append(sql)
         if "GROUP BY agent, user_id, session_id" not in sql:
             return None
+        self.probes_sequential.append(core_ch.sequential_reads_active())
         if self.probe_fails:
             raise ConnectionError("the probe did not answer")
         held: dict[tuple[str, str, str], set[str]] = {}
@@ -364,6 +368,18 @@ async def test_a_second_allow_after_an_edit_rebinds_to_the_new_texts(world: _Wor
     await _allow(target)
     assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
     assert await _write(world, B, FRIDAY) == "clear"
+
+
+async def test_the_probe_of_a_recorded_pair_reads_sequentially(world: _World) -> None:
+    """Fails when the probe may be answered by a replica that has not applied the edit:
+    the row it still holds reads as a writer holding the recorded texts, and the pair
+    becomes an exception by key."""
+    target = _conflicting_pair(world)
+    await _allow(target)
+    world.edit(1, "The deploy day is Tuesday.")
+    world.flag(2, 1)
+    await _allow(target)
+    assert world.probes_sequential == [True]
 
 
 async def test_an_allow_of_the_same_two_texts_keeps_the_pair_bound(world: _World) -> None:

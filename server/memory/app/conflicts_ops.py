@@ -529,13 +529,16 @@ async def _still_held(
 ) -> bool:
     """Whether one writer's live rows under the two keys still hold the two texts a pair
     recorded. A probe that fails reads as held: the wider exception already granted
-    stays, never a rebinding the server could not prove."""
+    stays, never a rebinding the server could not prove. The read is sequential, since
+    a replica that has not applied an edit still holds the recorded text; a projection
+    of the memory authority that is behind the edit still reads as held."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
-        return await conflicts_repo.pair_still_held(
-            input.org, input.namespace, key_a, sha256_a, key_b, sha256_b
-        )
+        with sequential_reads():
+            return await conflicts_repo.pair_still_held(
+                input.org, input.namespace, key_a, sha256_a, key_b, sha256_b
+            )
     except Exception as e:  # noqa: BLE001 — a failed probe must not fail an applied resolve
         degradations.partial("conflicts.resolve", "allowed_pair_unprobed", e)
         log.warning("conflicts.resolve: allowed pair probe failed: %s", type(e).__name__)

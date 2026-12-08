@@ -13,6 +13,7 @@ from server.core import ch as core_ch
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
+from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import definition_disputes as disputes
 from server.memory.app import read_receipts, search_pages
@@ -517,19 +518,19 @@ async def test_a_later_page_marks_a_disputed_definition_and_parks_no_detail(
 
 async def test_a_hit_served_with_source_bodies_has_no_mark(namespace: dict[str, Any]) -> None:
     """A hit served another body than the one its guidance was built on has no guidance
-    (the body expansion clears it): the mark goes with it, and no claim is noted."""
+    (the body expansion clears it, after the guidance is attached): the mark leaves with
+    it, and the other claim is no item of the answer."""
     _put(namespace, (A, THIRTY), (B, NINETY))
-    hit = _hit(A)
-    marks = await dispute_mark.read_marks(_INPUT, [hit], {0: 1}, timeout_s=0.2)
-    assert marks[0].detail is not None
     notes: Notes = {}
     token = read_receipts._notes.set(notes)
     try:
-        dispute_mark.apply_marks([hit], marks)
+        [hit] = await _attach(_hit(A))
     finally:
         read_receipts._notes.reset(token)
-    assert hit.use_guidance is None and "use_guidance" not in hit.model_dump()
-    assert notes == {}
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    hit.use_guidance = None  # what the body expansion does to a hit served another body
+    assert "use_guidance" not in hit.model_dump()
+    assert [(i.key, i.version) for i in read_receipts._hit_items([hit], "n")] == [(A, 1)]
 
 
 async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[str, Any]) -> None:
@@ -548,6 +549,21 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
     items = read_receipts._hit_items(hits, answer.namespace)
     assert [(i.kind, i.namespace, i.key, i.version) for i in items][1:] == [(MEMORY, "n", B, 3)]
     assert len(items) == 2
+
+
+async def test_a_brief_has_the_hit_as_its_item_and_no_other_claim(
+    namespace: dict[str, Any],
+) -> None:
+    """`memory.brief` serves an evidence entry per hit and no dispute mark, so the other
+    claims of a hit's mark are no item of its answer."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    hits = await _attach(_hit(A))
+    assert hits[0].use_guidance is not None and hits[0].use_guidance.definition_dispute
+    brief = MemoryBriefOutput(query="q")
+    brief._evidence_hits = hits
+    asked = MemoryBriefInput(org="o", namespace="n", agent="bot", query="q")
+    items = read_receipts.brief_items(asked, brief)
+    assert [(i.kind, i.namespace, i.key, i.version) for i in items] == [(MEMORY, "n", A, 1)]
 
 
 # ---- the deadline
@@ -588,6 +604,97 @@ async def test_a_failed_mark_statement_reads_unknown_and_is_named(
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
     assert degradations.current() == ["use_guidance: dispute_mark_unread (OSError)"]
+
+
+# ---- one locate for the marks that ask at once
+
+
+async def _both_wait() -> None:
+    """Turns of the loop until two marks started together each wait on the locate."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def test_marks_that_ask_while_a_locate_runs_take_its_answer(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when each search of a namespace at once runs its own locate, or when a
+    mark that took another's locate reads anything but what its own would."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold"] = asyncio.Event()
+    first = asyncio.create_task(_attach(_hit(A)))
+    second = asyncio.create_task(_attach(_hit(B)))
+    await _both_wait()
+    assert namespace["order"] == ["locate"]
+    namespace["hold"].set()
+    [[hit], [other]] = await asyncio.gather(first, second)
+    assert namespace["order"].count("locate") == 1
+    assert sorted(namespace["asked"]) == [[A, B], [A, B]], "each mark reads its own heads"
+    for served, carried in ((hit, B), (other, A)):
+        assert served.use_guidance is not None and served.use_guidance.dispute == "unresolved"
+        detail = served.use_guidance.definition_dispute
+        assert detail is not None and [o.memory_key for o in detail.others] == [carried]
+    assert disputes._locating == {}, "nothing is kept once the locate ends"
+
+
+async def test_a_mark_after_a_locate_ended_runs_its_own(namespace: dict[str, Any]) -> None:
+    """Fails when a locate's answer outlives it: a definition written since would be
+    missed by every later search."""
+    _put(namespace, (A, THIRTY))
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "none"
+    _put(namespace, (B, NINETY))
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unresolved"
+    assert namespace["order"].count("locate") == 2
+
+
+async def test_a_locate_that_fails_fails_each_mark_that_took_it(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mark that shared a failed locate reads `none`, or is not named."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    hold = asyncio.Event()
+    calls: list[str] = []
+
+    async def down(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        calls.append("locate")
+        await hold.wait()
+        raise OSError("store unreachable")
+
+    monkeypatch.setattr(disputes, "definition_claims", down)
+
+    async def marked(key: str) -> tuple[str, list[str]]:
+        degradations.begin()
+        [hit] = await _attach(_hit(key))
+        assert hit.use_guidance is not None
+        return hit.use_guidance.dispute, degradations.current()
+
+    first = asyncio.create_task(marked(A))
+    second = asyncio.create_task(marked(B))
+    await _both_wait()
+    assert calls == ["locate"]
+    hold.set()
+    unread = ("unknown", ["use_guidance: dispute_mark_unread (OSError)"])
+    assert await asyncio.gather(first, second) == [unread, unread]
+    assert calls == ["locate"] and disputes._locating == {}
+
+
+async def test_a_locate_ends_at_its_deadline_though_no_mark_waits_for_it(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a locate that does not answer stays in flight past the deadline of
+    the mark that started it: every later mark of the namespace would wait on it."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold"] = asyncio.Event()  # never set
+    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert disputes._locating == {}
+    namespace["hold"] = None
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unresolved"
 
 
 # ---- the pure rule

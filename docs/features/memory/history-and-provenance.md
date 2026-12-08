@@ -70,7 +70,20 @@ revision served is no longer the one that was compared, when the namespace holds
 definitions than one read compares and the hit is in no dispute found, and when the
 comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
 `dispute_mark_unread`. A hit served with another body than its guidance was built on
-carries no `use_guidance`. Reads other than `memory.search` carry no object.
+carries no `use_guidance`.
+
+The comparison reads the names of every definition saved for the whole namespace, up to
+`memory_shared_definitions_max` of them, then the definitions that share a name with the
+hit. Searches of one namespace that run at once on one server share the first read. On a
+server too busy to finish the comparison in its 0.2 seconds the hit reads `unknown`,
+never `none`.
+
+The object travels with the search's hit. `memory.ask` returns the hits in `results`,
+`search.query` returns them in its memory section, and `context.pack` lists the guidance
+of each hit it printed in `use_guidance`, so all three carry the object. A read that
+builds its guidance from the rows it read and not from a search (`memory.stack`,
+`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
+reads `unknown` there.
 
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
