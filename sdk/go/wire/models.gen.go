@@ -10558,7 +10558,6 @@ type MemorySetFromMessagesInput struct {
 	RunID                  *string                              `json:"run_id,omitempty"`
 	Messages               []Message                            `json:"messages"`
 	ExtraTags              *[]string                            `json:"extra_tags,omitempty"`
-	RecalledKeys           *[]string                            `json:"recalled_keys,omitempty"`
 	SessionValues          *[]string                            `json:"session_values,omitempty"`
 	ChangedFiles           Optional[[]ChangedFile]              `json:"changed_files,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`

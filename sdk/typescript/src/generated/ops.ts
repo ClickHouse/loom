@@ -9765,7 +9765,6 @@ export interface MemorySetFromMessagesInput {
   run_id?: string;
   messages: Message[];
   extra_tags?: string[];
-  recalled_keys?: string[];
   session_values?: string[];
   changed_files?: ChangedFile[] | null;
   max_tokens?: number;

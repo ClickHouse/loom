@@ -48,7 +48,7 @@ from server.memory.domain.forget_requests import (
 )
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.premise_facts import premise_facts_from_messages
-from server.memory.domain.recall_echoes import key_tokens, recall_echoes, same_subject
+from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
 from server.settings import settings
 
@@ -495,10 +495,7 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
     neighbours first, then one bounded lookup for the rest (fail-open)."""
     known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
     found = {t for t in tokens if t in known}
-    # The served keys first: a coding session's turns name more identifiers than the
-    # lookup takes.
-    served = {str(k).strip() for k in state.recalled_keys or []}
-    rest = sorted((t for t in tokens if t not in found), key=lambda t: (t not in served, t))
+    rest = sorted(t for t in tokens if t not in found)
     if not rest:
         return found
     try:
@@ -525,36 +522,6 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
     return found
 
 
-async def _served_values(state: WorkflowState, keys: list[str]) -> dict[str, str]:
-    """The value reads serve under each of `keys` to the capture's agent and user: the
-    key's newest row in any session, when it is served and has no end. No read without
-    a key. Fail-open: a key with no value here is no echo."""
-    if not keys:
-        return {}
-    try:
-        import server.memory.store as memory_repo
-        from server.identity.app.request_scope import request_scope
-        from server.memory.app.restore import served_now
-
-        any_session = memory_repo.Identity(
-            org=state.org,
-            namespace=state.namespace,
-            agent=state.agent,
-            user_id=state.user_id,
-            session_id="*",
-        )
-        rows = await memory_repo.get_many_by_keys(any_session, keys[:64], scope=request_scope())
-        return {
-            r.memory_key: str(r.value or "")
-            for r in rows
-            if served_now(r) and r.valid_to is None and r.expires_at is None
-        }
-    except Exception as e:  # noqa: BLE001 — fail open: an unread value is not an echo
-        degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
-        log.warning("recall-echo value read failed (non-fatal): %s", e)
-        return {}
-
-
 async def _step_drop_recall_echoes(
     state: WorkflowState,
     config: dict[str, Any],
@@ -566,32 +533,19 @@ async def _step_drop_recall_echoes(
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
-    # The keys the session itself named ("saved under `coffee_type`"): a fact
-    # that only states that key's value under the key with a generic word added
-    # is the same recall echoed.
-    said: set[str] = set()
-    for m in [*(state.messages or []), *(state.last_messages or [])]:
-        if str(m.get("role") or "") == "assistant":
-            said.update(key_tokens(str(m.get("content") or "")[:4000]))
-    # What the session's tools SERVED counts as named too — a session that
-    # answered "Espresso." without naming the key would still write
-    # `user_coffee_type` back.
-    said.update(k.strip() for k in (state.recalled_keys or []) if k and k.strip())
-    tokens |= said
     if not tokens:
         return state
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    served = await _served_values(state, same_subject(facts, sorted(existing & said)))
-    drop = set(recall_echoes(facts, existing, served=served))
+    drop = set(recall_echoes(facts, existing))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)
         log.info(
-            "set_from_messages: dropped %d recall echo(es) %s",
+            "set_from_messages: dropped %d recall echo(es) naming existing keys %s",
             len(drop),
-            [str(facts[i].get("key") or "") for i in sorted(drop)][:6],
+            sorted(existing)[:6],
         )
     return state
 

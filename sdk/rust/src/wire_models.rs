@@ -51810,12 +51810,6 @@ pub struct MemorySetFromMessagesInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub recalled_keys: Option<Vec<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub session_values: Option<Vec<String>>,
     #[serde(
         default,
@@ -51921,7 +51915,6 @@ impl MemorySetFromMessagesInput {
             run_id: None,
             messages,
             extra_tags: None,
-            recalled_keys: None,
             session_values: None,
             changed_files: None,
             max_tokens: None,
@@ -51966,13 +51959,6 @@ impl MemorySetFromMessagesInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
-        self
-    }
-    pub fn recalled_keys(
-        mut self,
-        recalled_keys: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.recalled_keys = Some(recalled_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn session_values(

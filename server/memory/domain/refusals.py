@@ -144,7 +144,6 @@ EXTRACTION_CONTENT_FIELDS = frozenset(
         "session_values",
         "changed_files",
         "extra_tags",
-        "recalled_keys",
         "extraction_instructions",
         "record_schema",
         "pipeline_steps",
@@ -204,7 +203,7 @@ def transcript_content(payload: Mapping[str, Any]) -> list[Any]:
                 "function",
             }:
                 result.append(role)
-    for field in ("session_values", "extra_tags", "recalled_keys"):
+    for field in ("session_values", "extra_tags"):
         result.extend(payload.get(field) or [])
     for changed_file in payload.get("changed_files") or []:
         result.extend(
