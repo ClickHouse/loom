@@ -809,9 +809,9 @@ _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 @asynccontextmanager
 async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
-    """The lease the org's budget-warning writer fences its task rows with, held for one
-    erasure step: a warning in flight would land behind the step's mutation. A caller's
-    task write takes no lease. Not held: the step is retried."""
+    """The lease the org's budget-warning writer fences its `loom.task_events` rows with,
+    held for one erasure step: a warning in flight would land behind the step's mutation.
+    A caller's task write does not take it. Not held: the step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
