@@ -230,7 +230,7 @@ class _MemoryHistoryRow(BaseModel):
     # When the content stops holding, when the revision states it.
     valid_to: datetime | None = None
     # When the retirement this revision records took effect; null for a revision that
-    # records none, a later write of a retired key among them.
+    # records none, a delete or a later write of a retired key among them.
     retired_at: datetime | None = None
     # The revision is a correction bounded to its own world span.
     amend: bool = False

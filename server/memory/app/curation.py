@@ -464,7 +464,10 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         valid_from=valid_from,
         valid_basis=valid_basis,
         valid_to=None if r.valid_to is None else as_aware_utc(r.valid_to),
-        retired_at=retirement_time(r.version, r.invalid_at),
+        # A tombstone records a delete, dated by `tombstoned_at`, whatever it carries.
+        retired_at=None
+        if r.tombstoned_at is not None
+        else retirement_time(r.version, r.invalid_at),
         amend=is_correction(str(r.source_trace or "")),
         held_for=None
         if written_at is None

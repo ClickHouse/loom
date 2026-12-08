@@ -87,8 +87,8 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
 time the text anchors to, or the key's first write. `valid_to` is the stated end.
-`retired_at` is when the retirement a revision records took effect, null on a later
-write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
+`retired_at` is when the retirement a revision records took effect, null on a delete
+and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null
 for the newest.
 
@@ -235,13 +235,17 @@ stamps, does not name it. `memory.changes` also reads any closed window, writes 
 and adds the kind, the two versions and the writer of each change.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
-`loom_op`. It reads the version history once a page and adds no work to a write or to
-another read. A page's time grows with the version rows of the scope, not with the page
-size. Measured on one ClickHouse node with ten versions a key and pages of 500: 100,000
-keys with 40,000 changed answer a page in 0.47 s at the median and 0.71 s at the 95th
-percentile; 250,000 keys with 100,000 changed answer in 0.88 s and 1.69 s, above the
-op's 1.5 s budget. Above about 100,000 keys, narrow the read to an agent, a user, a
-session or a shorter window.
+`loom_op`. It adds no work to a write or to another read. A page reads the versions of
+the keys up to the one that ends it, so its time follows the page size and not the keys
+that come after. It reads further where the window changed few keys of a large scope,
+or where few changes are of the `kinds` asked. The first page of a read also counts
+the whole window, so its time grows with the keys the window changed.
+
+Measured on one ClickHouse node, on 250,000 keys with ten versions each, of which
+100,000 changed, in pages of 500: a page answers in 0.57 s at the median and 0.91 s at
+the 95th percentile, inside the op's 1.5 s budget, and the first page in 1.9 s. Where a
+window changed more than about 100,000 keys, the first page is past the budget: narrow
+the read to an agent, a user, a session or a shorter window.
 
 ```bash
 LOOM_PAST_TIME_KEYS=40000 pytest tests/integration/test_memory_changes.py -k many_keys -s

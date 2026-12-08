@@ -14,6 +14,7 @@ from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
+from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -450,14 +451,11 @@ async def earliest_version_in_namespace(
     """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
     none. A rollback earlier than this would tombstone every key, so the handler
     refuses it; a read of the past reports it as the start of retained history, and
-    leaves out the versions of `fenced_users`, the users an erasure's fence holds,
-    lowercased."""
+    leaves out what the fence of `fenced_users` drops (`fenced_and`): the users an
+    erasure's fence holds, lowercased."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    where = scope_and(scope, params)
-    if fenced_users:
-        where += " AND lower(user_id) NOT IN {fenced:Array(String)}"
-        params["fenced"] = list(fenced_users)
+    where = scope_and(scope, params) + fenced_and(fenced_users, params)
     row = await ch.query_one(
         f"""
         SELECT min(version) AS v FROM loom.memory_versions

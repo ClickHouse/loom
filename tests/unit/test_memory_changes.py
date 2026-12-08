@@ -543,11 +543,149 @@ def test_the_statement_binds_every_value() -> None:
         now_s=1_900_000_123,
         fenced_users=("fenced'x",),
     )
-    sql, params = _changes(query, scope=WHOLE_NAMESPACE, after=("a'x", "u'x", "s'x", "k'x"))
-    assert "'x" not in sql and str(_VERSION) not in sql and "1900000123" not in sql
-    assert "37" not in sql
+    sql, params = _changes(
+        query,
+        scope=WHOLE_NAMESPACE,
+        after=("a'x", "u'x", "s'x", "k'x"),
+        up_to=("a'y", "u'y", "s'y", "k'y"),
+    )
+    assert "'x" not in sql and "'y" not in sql
+    assert str(_VERSION) not in sql and "1900000123" not in sql and "37" not in sql
     bound = [v for p in params.values() for v in (p if isinstance(p, list) else [p])]
     for value in ("org'x", "ns'x", "agent'x", "user'x", "session'x", "k'x", "fenced'x", 37, 11):
         assert value in bound, value
+    assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+    # The aggregate and its narrow pass, each with the keys the fence drops.
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 4
+    assert sql.count("has(tags, 'consolidated')") == 2
+
+
+async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:
+    """Both statements that say where the retained history starts leave out the versions
+    of a fenced user and the keys that hold a version a consolidation wrote, and bind
+    the users. Fails when one of them drops the predicate: a namespace that holds only
+    such versions then answers with a history start, beside a list that names none."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import history
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("min(version)", [{"v": 7}]).on("SELECT 1 AS held", [])
+    for fenced in (["alice"], []):
+        ch.calls.clear()
+        oldest = await history.earliest_version_in_namespace("o", "ns", fenced_users=fenced, ch=ch)
+        before = await store.before_retained_history(
+            "o", "ns", 5, scope=WHOLE_NAMESPACE, fenced_users=fenced, ch=ch
+        )
+        assert (oldest, before) == (7, False)
+        # The oldest stamp, a version by the bound, and any version at all.
+        assert len(ch.calls) == 3
+        for sent in ch.calls:
+            assert ("lower(user_id) NOT IN {fenced:Array(String)}" in sent.sql) is bool(fenced)
+            assert ("has(tags, 'consolidated')" in sent.sql) is bool(fenced)
+            assert sent.params.get("fenced") == (fenced or None)
+            assert (sent.params["org"], sent.params["ns"]) == ("o", "ns")
+
+
+def _page_rows(names: list[str], kind: str = "added") -> list[dict[str, Any]]:
+    """The rows of the statement that names a page's keys."""
+    return [
+        {
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": name,
+            "before": (0, "", False),
+            "rows_before": 0,
+            "after": (_VERSION, "active", False),
+            "versions_in_window": 1,
+            "kind": kind,
+        }
+        for name in names
+    ]
+
+
+def _detail_rows(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "agent": agent,
+            "user_id": user,
+            "session_id": session,
+            "memory_key": name,
+            "version": version,
+            "sha256": "abc",
+            "invalid_at": None,
+            "actor": "svc",
+            "source_class": "asserted",
+            "source_trace": "",
+        }
+        for agent, user, session, name, version in params["ids"]
+    ]
+
+
+async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
+    """The statement that names a page's keys reads no further than the key that ends
+    the next keys the window touches, as many as the page asks and never fewer than
+    the floor. Where those did not fill the page, the next one reads on from that key,
+    further each time, and the last one has no end. Fails when a page statement has no
+    upper key while more keys follow: its aggregate then reads every changed key after
+    the position to keep one page of them."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    query = ChangeQuery(
+        org="o", namespace="ns", agent=None, user_id=None, session_id=None, since_ns=11, until_ns=99
+    )
+    end = {"agent": "a", "user_id": "-", "session_id": "-"}
+    ch = (
+        RecordingCH()
+        # The key that ends each span: two spans end at a key, the third has no end.
+        .on("LIMIT 1 OFFSET", [{**end, "memory_key": "k4"}], times=1)
+        .on("LIMIT 1 OFFSET", [{**end, "memory_key": "k8"}], times=1)
+        .on("LIMIT 1 OFFSET", [])
+        # Two of the first span's keys changed, none of the second's, two after it.
+        .on("AS kind", _page_rows(["k1", "k3"]), times=1)
+        .on("AS kind", [], times=1)
+        .on("AS kind", _page_rows(["k9", "k10"]))
+        .on("content_sha256", _detail_rows)
+    )
+    got = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=("a", "-", "-", "k0"), limit=3, ch=ch
+    )
+    # The third statement asked for the one key the page still lacked; the stub
+    # answers two, so the page holds them all.
+    assert [k.key[3] for k in got] == ["k1", "k3", "k9", "k10"]
+    spans = ch.statements("LIMIT 1 OFFSET")
+    floor = store._SPAN_FLOOR
+    assert [s.params["skip"] for s in spans] == [
+        floor - 1,
+        floor * store._SPAN_GROWTH - 1,
+        floor * store._SPAN_GROWTH**2 - 1,
+    ]
+    assert [s.params["c_key"] for s in spans] == ["k0", "k4", "k8"]
+    pages = ch.statements("AS kind")
+    assert [(s.params["c_key"], s.params.get("e_key")) for s in pages] == [
+        ("k0", "k4"),
+        ("k4", "k8"),
+        ("k8", None),
+    ]
+    assert [s.params["page"] for s in pages] == [3, 1, 1]
+    for sent in pages[:2]:
+        assert sent.sql.count("memory_key <= {e_key:String}") == 2
+    assert "e_key" not in pages[2].sql
+
+    # A page the first span fills sends one statement of each.
+    full = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [{**end, "memory_key": "k4"}])
+        .on("AS kind", _page_rows(["k1", "k2", "k3"]))
+        .on("content_sha256", _detail_rows)
+    )
+    got = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=["added"], after=None, limit=3, ch=full
+    )
+    assert [k.key[3] for k in got] == ["k1", "k2", "k3"]
+    assert len(full.statements("LIMIT 1 OFFSET")) == len(full.statements("AS kind")) == 1
+    assert full.statements("AS kind")[0].params["kinds"] == ["added"]

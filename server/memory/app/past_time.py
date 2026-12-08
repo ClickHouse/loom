@@ -669,7 +669,7 @@ async def _history_start(
     with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
     the oldest version too, from an aggregate over the namespace's whole version range.
     `fenced_users` are the users an erasure's fence holds, lowercased: the history
-    starts where it would without their versions."""
+    starts where it would without what that fence drops (`store.fenced_and`)."""
     scope = request_scope()
     if settings.past_time_retained_from:
         oldest = await history_store.earliest_version_in_namespace(

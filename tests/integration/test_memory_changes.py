@@ -711,6 +711,9 @@ async def test_changes_during_running_erasure_excludes_scope_from_counts(
     _put(ch_client, me, "merged", "from several users", t0, tags=["consolidated"])
     _put(ch_client, me, "merged", "edited since", tw, created_at=t0)
     _put(ch_client, me, "other", "someone else's", tw)
+    # A key no erasure drops, older than `since`: the history starts before the window
+    # with or without the keys a user erasure drops.
+    _put(ch_client, me, "steady", "held before the window", t0)
     asked = {"since": since, "until": until}
     before = await _changes(client, me, **asked)
     assert _kinds(before) == {"merged": "revised", "other": "added", "theirs": "added"}
@@ -733,6 +736,32 @@ async def test_changes_during_running_erasure_excludes_scope_from_counts(
         assert own["changes"] == [] and own["counts"] == _zero()
     finally:
         _ledger_version(ch_client, me, erasure_id, scope_type, value, "completed", 2)
+
+
+async def test_changes_during_running_user_erasure_starts_no_history_of_what_it_drops(
+    client, me, ch_client
+) -> None:
+    """A namespace whose only keys are those an unfinished user erasure drops, the
+    user's own and one that holds a version a consolidation wrote, all written after
+    `since`. The answer is that of an empty namespace: no change, zero counts and a
+    complete coverage. Fails when the history start still counts a dropped key, which
+    names `before_retained_history` beside a list that holds nothing."""
+    now = _now()
+    since, tw, until = (now - timedelta(hours=h) for h in (10, 5, 1))
+    _put(ch_client, me, "theirs", "being erased", tw, user_id="alice")
+    _put(ch_client, me, "merged", "from several users", tw, tags=["consolidated"])
+    asked = {"since": since, "until": until}
+    before = await _changes(client, me, **asked)
+    assert _kinds(before) == {"merged": "added", "theirs": "added"}
+    assert [g["reason"] for g in before["coverage"]["gaps"]] == ["before_retained_history"]
+    erasure_id = _ledger_row(ch_client, me, "user_id", "alice", "in_progress")
+    try:
+        during = await _changes(client, me, **asked)
+        assert during["changes"] == [] and during["counts"] == _zero()
+        assert during["coverage"]["complete"] is True and during["coverage"]["gaps"] == []
+        assert "eras" not in str(during)
+    finally:
+        _ledger_version(ch_client, me, erasure_id, "user_id", "alice", "completed", 2)
 
 
 async def test_changes_after_user_erasure_lists_nothing_of_the_user(
@@ -981,6 +1010,15 @@ async def test_window_of_many_keys_pages_to_the_end(client, me, ch_client) -> No
     deleted = len(range(0, STRESS_KEYS, 5))
     assert counts == _zero(deleted=deleted, revised=STRESS_KEYS - deleted)
     assert len(seen) == len(set(seen)) == STRESS_KEYS == sum(counts.values())
+    # One kind in five of the changed keys: a page reads on past the keys that are not
+    # of the kind, in more than one statement, and still lists each key once.
+    of_kind = [
+        c["memory_key"]
+        for page in await _every_page(client, me, **asked, kinds=["deleted"], limit=150)
+        for c in page["changes"]
+    ]
+    assert len(of_kind) == len(set(of_kind)) == deleted
+    assert set(of_kind) <= set(seen)
     p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
     print(
         f"\nmemory.changes: {STRESS_KEYS:,} changed keys of {NAMESPACE_KEYS:,},"

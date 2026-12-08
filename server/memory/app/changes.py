@@ -4,15 +4,17 @@ One statement over the version history (`server.memory.store.past_time.changed_k
 names the keys whose newest counted version differs between the two times, with the
 kind of each change (`server.memory.domain.past_time.change_kind`, as SQL); a second
 reads who wrote the change for the keys of the page alone, and a third counts the keys
-by kind. No entry carries a value, a hash or a label, so the op reads no head and
-probes no refusal, and a delete stays listed after the deleted row itself is gone.
+by kind. The first reads up to the key that ends the page, which a narrow pass finds,
+so a page's time follows the page; the counts read the whole window, once a read. No
+entry carries a value, a hash or a label, so the op reads no head and probes no
+refusal, and a delete stays listed after the deleted row itself is gone.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
 a version a consolidation wrote, so no page and no count holds them, and the history
-is taken to start where it would without that user's versions; when it names the
-namespace, the answer is the one an empty namespace gives. A read whose fence changed
-on each reading is refused with a 503.
+is taken to start where it would without those keys; when it names the namespace, the
+answer is the one an empty namespace gives. A read whose fence changed on each reading
+is refused with a 503.
 
 A read is paged by a cursor that holds the last key listed, the counts of the first
 page, how many keys the pages before listed and when the first page started, sealed
