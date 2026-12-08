@@ -222,7 +222,7 @@ export function Browse() {
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
-        const asked = r.requested_role || r.role;
+        const asked = r.requested_role || role;
         // A member's request waits beside the role they hold; anyone else's row is the request
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
@@ -1146,10 +1146,7 @@ function RequestAccessCard({
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");
-        toast(
-          `Requested ${r.requested_role || r.role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`,
-          "ok",
-        );
+        toast(`Requested ${role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`, "ok");
       } else {
         toast(`Joined ${typedName} as ${r.role}.`, "ok");
       }

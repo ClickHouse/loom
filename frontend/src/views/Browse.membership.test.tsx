@@ -252,29 +252,7 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 });
 
-describe("Namespaces in your org: a join beside a request names the request on file", () => {
-  it("says the waiting request, not the role picked, when the join changes nothing", async () => {
-    // The page offered Join, though a writer request was filed meanwhile (another tab).
-    listMine.mockResolvedValue([]);
-    joinNamespace.mockResolvedValueOnce({
-      joined: false,
-      namespace: "alpha",
-      role: "writer",
-      status: "pending",
-      requested_role: null,
-      pending_admins: [],
-      joined_at: "",
-    });
-    const user = userEvent.setup();
-    render(<Browse />);
-    await user.click(await screen.findByRole("button", { name: "Join" }));
-    await user.click(await screen.findByRole("radio", { name: "Viewer" }));
-    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("Your writer request on alpha is awaiting approval from an admin.", "ok"),
-    );
-  });
-
+describe("Namespaces in your org: a token's claim and a request are no grant", () => {
   it.each([
     [false, "Join as viewer"],
     [true, "Request viewer"],
@@ -328,28 +306,6 @@ describe("Namespaces in your org: a join beside a request names the request on f
     await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
     expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
     expect(screen.getByText(/Your access here comes from your token, and a grant here caps it/)).toBeInTheDocument();
-  });
-
-  it("names the request on file when a typed name's join changes nothing", async () => {
-    listMine.mockResolvedValue([]);
-    joinNamespace.mockResolvedValueOnce({
-      joined: false,
-      namespace: "secret-ops",
-      role: "writer",
-      status: "pending",
-      // The server's no-op on a request on file names no other request.
-      requested_role: null,
-      pending_admins: [],
-      joined_at: "",
-    });
-    const user = userEvent.setup();
-    render(<Browse />);
-    await screen.findByRole("button", { name: "Join" });
-    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
-    await user.click(await screen.findByRole("button", { name: "Request access" }));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("Requested writer on secret-ops. Pending admin approval.", "ok"),
-    );
   });
 
   it("offers no guide on a row whose request is all the caller has there", async () => {

@@ -561,6 +561,7 @@ export default function App() {
             const me = w.subject || "";
             for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
+              // A token's claim, or a row platform reach added (`reachedNamespaces`), is no grant.
               if (!row || row.role === "jwt") continue;
               // The row's granter, which only grants.list names; unread, an approval is announced
               // without it and a grant below the request says nothing.

@@ -1,12 +1,12 @@
 import { cancelNamespaceRequest, joinNamespace, leaveNamespace, type MyNamespaceEntry } from "../api";
 import { useStore } from "./state";
 
-/** localStorage key of the pending-join cache behind the "approved by …" toast, one per
- *  org and subject: one person may hold an account in more than one org, and a request in
- *  one is decided only by that org's membership list. A join that waits adds its request
- *  (`joinMembership`); a withdraw or a leave that ended one drops it. The App bootstrap diffs
- *  it against `namespace.list_mine` on the next visit. The format lives in users' browsers:
- *  changing it orphans every cached pending request. */
+/** localStorage key of the waiting list behind the "approved by …" toast, one per org and
+ *  subject: one person may hold an account in more than one org, and a request in one is
+ *  decided only by that org's membership list. A join that waits adds its request
+ *  (`joinMembership`); a withdraw or a leave that ended one drops it. The App bootstrap
+ *  settles it against `namespace.list_mine` on the next visit (`settleWaiting`). The format
+ *  lives in users' browsers: changing it orphans every recorded request. */
 export function pendingKey(subject: string | undefined, org: string): string {
   return `loom_pending_v2_${encodeURIComponent(org)}/${encodeURIComponent(subject || "")}`;
 }
