@@ -1557,10 +1557,13 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
         failed = _run(_FAIL, shows)
         assert fix_record.session_activity([_edit(), _run(_PASS), failed]) == _ACTIVITY, shows
     # Nor does a run made with the change stashed, which fails where the change is the fix.
-    # A comment line that names the runner is no run on the change.
+    # A comment line that names the runner is no run on the change, a part before the stash
+    # is not read, and a stash the command never brings back puts the change away as well.
     for stashed in (
         "git stash -q; pytest -q tests | tail -2; git stash pop",
         "# pytest without the change\ngit stash -q; pytest -q tests | tail -2; git stash pop",
+        "bin/test core; git stash; pytest -q; git stash pop",
+        "git stash; git stash drop; pytest -q tests",
     ):
         without = _run(_FAIL, stashed)
         assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
