@@ -18,7 +18,6 @@ import pytest
 
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text, text_sha256
-from tests.integration._eventually import wait_until
 from tests.integration._resources import past_rate_limit, unique_org
 
 NO_COUNTS = {"found": 0, "not_in_cited_revision": 0, "unchecked": 0}
@@ -618,10 +617,7 @@ async def test_a_located_version_merged_away_before_its_text_is_read_is_unavaila
     uri = await space.add(_handbook(nonce))
     quote = f"accepted within thirty days of delivery by {nonce}"
     await space.propose("returns_window", [_cite(uri, quote)])
-    # A first write under the Postgres authority answers before ClickHouse holds its row.
-    [(_, grounding, evidence, _, _)] = wait_until(
-        lambda: space.stored("returns_window"), description="the proposal's row in ClickHouse"
-    )
+    [(_, grounding, evidence, _, _)] = space.stored("returns_window")
     locate = proposals_repo.locate_pending
     rewritten: list[int] = []
 
