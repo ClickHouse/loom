@@ -1758,16 +1758,94 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def _accepted_correction(
+    base: str, tok_a: str, tok_reviewer: str, s: _Seed
+) -> tuple[str, dict[str, Any]]:
+    """A correction of namespace A whose one-item plan a second admin of A accepted: its
+    id and the outcome of the row the accept published."""
+    here = {"org": s.org, "namespace": s.ns_a}
+    mark = uuid.uuid4().hex[:10]
+    run = f"accepted-run-{mark}"
+    began = _past_own_pace(
+        base, tok_a, "run.begin", {**here, "agent": "a", "run_id": run, "goal": "check a rule"}
+    )
+    assert began.status_code == 200, began.text
+    opened = _past_own_pace(
+        base, tok_a, "knowledge.corrections.open", {**here, "agent": "a", "inputs": [f"run:{run}"]}
+    )
+    assert opened.status_code == 200, opened.text
+    correction_id = str(opened.json()["correction"]["correction_id"])
+    item = {
+        "item": "rule",
+        "action": "add",
+        "target": {"memory_key": f"accepted_plan_{mark}", "agent": "a"},
+        "value": f"Shift handover notes are filed under the mark {mark}.",
+        "citations": [{"ref": {"key": s.cited_uri, "version": 1}, "quote": _CITED_QUOTE}],
+    }
+    closed = _past_own_pace(
+        base,
+        tok_a,
+        "knowledge.corrections.close",
+        {
+            **here,
+            "correction_id": correction_id,
+            "result": "awaiting_review",
+            "reason": "the handbook states the rule",
+            "plan": [item],
+        },
+    )
+    assert closed.status_code == 200, closed.text
+    accepted = _past_own_pace(
+        base,
+        tok_reviewer,
+        "knowledge.corrections.apply",
+        {
+            **here,
+            "correction_id": correction_id,
+            "approved_sha256": closed.json()["correction"]["plan_sha256"],
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+    (outcome,) = accepted.json()["outcomes"]
+    assert outcome["state"] == "applied", accepted.text
+    return correction_id, dict(outcome)
+
+
 def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
-    control_plane_url, seed, tokens
+    control_plane_url, seed, tokens, mint_test_token
 ) -> None:
     """Namespace A holds an open correction with a stage whose reason and external label
-    hold a nonce, one cancelled with a reason that holds a nonce, and one closed with a
-    change plan whose proposed value holds a nonce. Tenant B and a principal of another
-    org list, read, cancel, checkpoint and close none of them: aimed at namespace A the
-    gate refuses them, and aimed at their own namespace with A's id the answer is the one
-    for an id that does not exist."""
-    ids = (seed.correction_id, seed.cancelled_correction_id, seed.planned_correction_id)
+    hold a nonce, one cancelled with a reason that holds a nonce, one closed with a
+    change plan whose proposed value holds a nonce, and one whose plan a second admin of
+    A accepted, with the outcome of the row it published. Tenant B and a principal of
+    another org list, read, cancel, checkpoint, close and accept none of them: aimed at
+    namespace A the gate refuses them, and aimed at their own namespace with A's id the
+    answer is the one for an id that does not exist. No answer holds the published row's
+    id or hash."""
+    # A plan is accepted by a person: the second admin's token is no service account's.
+    reviewer = mint_test_token(
+        org=seed.org,
+        namespaces=[seed.ns_a],
+        roles=["admin", "writer"],
+        subject="erin",
+        is_service_account=False,
+    )
+    accepted_id, outcome = _accepted_correction(
+        control_plane_url, tokens["a_writer"], reviewer, seed
+    )
+    published = [outcome["memory_id"], outcome["content_sha256"]]
+    assert all(published), outcome
+
+    def leaked(text: str) -> list[str]:
+        """The seed's nonces, and the id and hash of the row the accepted plan published."""
+        return [*seed.leaked(text), *(value for value in published if value in text)]
+
+    ids = (
+        seed.correction_id,
+        seed.cancelled_correction_id,
+        seed.planned_correction_id,
+        accepted_id,
+    )
     here = {"org": seed.org, "namespace": seed.ns_a}
 
     def read(correction_id: str) -> dict[str, Any]:
@@ -1789,16 +1867,21 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
             time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
         return r
 
-    # The probes are not vacuous: tenant A lists all three and reads the nonce.
+    # The probes are not vacuous: tenant A lists all four and reads the nonce and the
+    # published row's id and hash.
     listed = _post(control_plane_url, tokens["a_writer"], "knowledge.corrections.list", here)
     assert listed.status_code == 200, listed.text
     assert set(ids) <= {i["correction_id"] for i in listed.json()["items"]}
     before = [read(i) for i in ids]
-    assert [c["state"] for c in before] == ["open", "cancelled", "closed"]
+    assert [c["state"] for c in before] == ["open", "cancelled", "closed", "closed"]
     assert seed.leaked(json.dumps(before[1])) and seed.leaked(json.dumps(before[0]["stages"]))
     assert before[2]["plan_state"] == "awaiting_review" and seed.leaked(
         json.dumps(before[2]["plan"])
     )
+    assert before[3]["plan_state"] == "applied"
+    assert leaked(json.dumps(before[3]["outcomes"])) == published
+    # Each accept names the plan's own hash where the correction holds a plan.
+    hashes = {c["correction_id"]: c["plan_sha256"] or "a" * 64 for c in before}
     absent = f"cor-{'0' * 20}-01"
     for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
         for namespace in (seed.ns_a, seed.ns_b):
@@ -1806,7 +1889,7 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
             for filters in ({}, {"states": ["cancelled"]}, {"interrupted": False}):
                 r = probe(who, "knowledge.corrections.list", {**scope, **filters})
                 assert r.status_code in _OK_STATUSES, (who, r.text[:200])
-                assert not seed.leaked(r.text), (who, namespace)
+                assert not leaked(r.text), (who, namespace)
                 if r.status_code == 200:
                     assert r.json()["items"] == [], (who, namespace)
             answers = []
@@ -1830,12 +1913,15 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
                     {**target, "result": "no_correction_needed", "reason": "tenant B"},
                 )
                 accept = probe(
-                    who, "knowledge.corrections.apply", {**target, "approved_sha256": "a" * 64}
+                    who,
+                    "knowledge.corrections.apply",
+                    {**target, "approved_sha256": hashes.get(correction_id, "a" * 64)},
                 )
                 for r in (cancel, stage, close, accept):
                     assert r.status_code in (403, 404), (who, r.text[:200])
                 for r in (got, cancel, stage, close, accept):
-                    assert not seed.leaked(r.text) and correction_id not in r.text, (who, namespace)
+                    assert not leaked(r.text) and correction_id not in r.text, (who, namespace)
+                    assert "outcomes" not in r.text, (who, namespace)
                 answers.append(
                     (
                         got.status_code,

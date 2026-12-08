@@ -106,7 +106,7 @@ def asked(org: str, namespace: str, plan: Sequence[CorrectionPlanItem]) -> Asked
     return Asked(items, cited, namespaces)
 
 
-async def _each[T](reads: Sequence[Callable[[], Awaitable[T]]]) -> list[T]:
+async def each[T](reads: Sequence[Callable[[], Awaitable[T]]]) -> list[T]:
     """The answers of `reads`, in order, with at most `report_refs.READS_AT_ONCE` open.
     A read that raises stops the others before its error leaves."""
     gate = asyncio.Semaphore(report_refs.READS_AT_ONCE)
@@ -404,7 +404,7 @@ async def checked(
     """The plan as the correction `row` stores it, once every check passed under the
     caller's token. `admin` and `person` are the caller's, as `report_refs` takes them.
     Raises the first refusal, in the order of the checks; nothing is written here."""
-    found = await _each([partial(_target, row, item) for item in plan.items])
+    found = await each([partial(_target, row, item) for item in plan.items])
     targets = [target for target, _ in found]
     await _refuse_unshared(row, plan, targets)
     references, checks = await _references(row, plan)
@@ -419,7 +419,7 @@ async def checked(
         text = rules.canonical(stored)
     except CorrectionRefused as e:
         raise _refused(e) from e
-    await _each(
+    await each(
         [partial(_dry_run, row, item, at) for item, (_, at) in zip(stored, found, strict=True)]
     )
     note_budget_shape(PLAN_SHAPE)
@@ -517,7 +517,7 @@ async def served(
             await citation_passage.passages(org, namespace, [r for refs in held for r in refs])
         )
         checks = [[next(made) for r in refs for _ in r["recheck"]] for refs in held]
-    existing = await _each([partial(_existing, row, item) for item in items])
+    existing = await each([partial(_existing, row, item) for item in items])
     note_budget_shape(PLAN_SHAPE)
     out = []
     for item, references, own, (current, changed) in zip(

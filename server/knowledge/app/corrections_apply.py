@@ -124,7 +124,7 @@ async def _head(row: dict[str, Any], item: dict[str, Any]) -> MemoryGetOutput | 
 
 def _own_write(correction_id: str, item: dict[str, Any], head: MemoryGetOutput) -> bool:
     """Whether `head` is the row this plan published for `item`: it carries the item's
-    trace and the hash of the item's value. A version that keeps the row's text keeps the
+    trace and the hash of the item's value. An update that keeps the row's text keeps the
     trace; the hash holds the match to the plan's own text."""
     return (
         item["value"] is not None
@@ -150,8 +150,9 @@ async def _store(
     results: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
     """The next version of `row` with `results`, items' outcomes, stored: the plan's
-    state and applied count follow them, and `decided_by` is the first reviewer whose
-    accept stored an outcome, as a cancel stores its person."""
+    state and applied count follow them, and `decided_by` is the reviewer whose accept
+    stores them, as a cancel stores its person: the version's writer is the person its
+    erasure finds."""
     order = [item["item"] for item in plan_rules.stored_items(row["plan"])]
     outcomes = json.loads(row["outcomes"])
     for result in results:
@@ -163,8 +164,8 @@ async def _store(
         "outcomes": json.dumps(outcomes),
         "plan_state": state,
         "applied_items": applied,
-        "decided_by": row["decided_by"] or caller.person or "-",
-        "updated_at": corrections._now_ms(),
+        "decided_by": caller.person or "-",
+        "updated_at": corrections.now_ms(),
     }
     changed = record_writes.stamped(changed, caller.opener)
     await record_writes.fenced_insert(
@@ -250,9 +251,8 @@ async def _publish(
         return refused
     except HTTPException as e:
         detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-        refused = _refusal(
-            e.status_code, str(detail.get("code") or ""), str(detail.get("reason") or ""), item
-        )
+        # The code alone: a blacklist refusal's `reason` is the pattern author's words.
+        refused = _refusal(e.status_code, str(detail.get("code") or ""), "", item)
         if refused is None or not refused["code"]:
             raise
         return refused
@@ -275,7 +275,7 @@ async def _accept(
     items = plan_rules.stored_items(row["plan"])
     done = plan_rules.applied_names(json.loads(row["outcomes"]))
     todo = [item for item in items if item["item"] not in done]
-    heads = await plans._each([partial(_head, row, item) for item in todo])
+    heads = await plans.each([partial(_head, row, item) for item in todo])
     remaining = []
     for item, head in zip(todo, heads, strict=True):
         if head is not None and _own_write(row["correction_id"], item, head):
@@ -296,6 +296,11 @@ async def _accept(
             plan_state=plan_rules.STALE,
             items=[{"item": o["item"], "reason": o["reason"]} for o in stale],
         )
+    # An erasure reaching the record refuses each outcome write: it refuses here too,
+    # before the first item is published.
+    if remaining:
+        people = {*row["people"], caller.person or ""}
+        await record_writes.refuse_erased(org, namespace, started_s, people)
     for item, head in remaining:
         row = await _store(row, caller, started_s, [await _publish(row, item, head)])
     return row, checks
@@ -311,13 +316,13 @@ async def handle_knowledge_corrections_apply(
         reviewers = await reviewer_subjects(org, namespace, writer_actor())
     except NotAReviewer as e:
         raise _not_a_reviewer(e.reason) from e
-    caller = await corrections._caller(org, namespace, reads=False)
+    caller = await corrections.token_caller(org, namespace, reads=False)
 
     async def admitted() -> dict[str, Any]:
         """The correction as stored now, once the reviewer and the plan pass."""
         row = await corrections_store.latest(org, namespace, correction_id)
         if row is None:
-            raise corrections._absent()
+            raise corrections.absent()
         refusal = await corrections.not_independent(row, reviewers, caller.person)
         if refusal:
             raise _not_a_reviewer(refusal)
@@ -340,6 +345,6 @@ async def handle_knowledge_corrections_apply(
             "the accept ran out of its time; send it again to go on", retry_after_s=1
         ) from e
     return KnowledgeCorrectionsApplyOutput(
-        correction=await corrections._served_to(row, caller, checks),
+        correction=await corrections.served_to(row, caller, checks),
         outcomes=corrections.served_outcomes(row),
     )

@@ -255,7 +255,7 @@ def test_references_at_the_row_bound_with_addresses_outside_ascii_are_read_whole
 
 
 def test_a_refused_read_stops_the_others() -> None:
-    """Fails when a read that raised leaves another one running after `_each` answered."""
+    """Fails when a read that raised leaves another one running after `each` answered."""
     stopped: list[str] = []
 
     async def refused() -> None:
@@ -270,7 +270,7 @@ def test_a_refused_read_stops_the_others() -> None:
 
     async def scenario() -> None:
         with pytest.raises(ValueError, match="refused"):
-            await plans._each([slow, refused, slow])
+            await plans.each([slow, refused, slow])
         # Before the loop closes, which would cancel what is left.
         assert stopped == ["slow", "slow"]
 

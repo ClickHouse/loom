@@ -499,8 +499,16 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
         "  plan state      awaiting_review 0/2",
         f"  Plan hash: {HASH}",
     ]
-    # A row the reader cannot read, a row that moved, and who rejected the plan.
-    hidden = _planned(plan_state="rejected", decided_by="mia")
+    # A plan an accept left published names who accepted it.
+    outcome = {"item": "price", "state": "applied", "memory_id": "m-1", "version": 7}
+    server.correction = _planned(
+        plan_state="partly_applied", applied_items=1, outcomes=[outcome], decided_by="dan"
+    )
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "  accepted by     dan\n" in out
+    # A row the reader cannot read, a row that moved, and who rejected the plan: a
+    # rejecter of a plan that was applied in part accepted nothing.
+    hidden = _planned(plan_state="rejected", decided_by="mia", outcomes=[outcome])
     hidden["plan"][0] |= {"existing": None, "target_changed": None}
     hidden["plan"][1]["target_changed"] = True
     server.correction = hidden
@@ -509,6 +517,7 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
     assert "      the row is not readable by you\n      --- existing" in out
     assert "      the row has changed since the plan was written" in out
     assert "  plan state      rejected 0/2" in out and "  rejected by     mia\n" in out
+    assert "accepted by" not in out
 
 
 def test_a_passage_is_printed_only_as_json(

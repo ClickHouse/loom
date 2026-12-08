@@ -167,7 +167,7 @@ def _served(
     )
 
 
-def _now_ms() -> datetime:
+def now_ms() -> datetime:
     """Now, to the millisecond, as the column holds it: a write answers what a get reads
     back."""
     now = naive_utc_now()
@@ -186,7 +186,7 @@ def _first_version(
     of a memory row among the inputs and the row's own user, each as stored. A user
     erasure matches every one of them under any of the user's spellings, so the stored
     spelling of a user id needs no folding."""
-    now = _now_ms()
+    now = now_ms()
     kinds = [rules.split_ref(ref) for ref in input.inputs]
     people = {caller.person or "", *(r.person for r in reads), input.user_id}
     return {
@@ -279,7 +279,7 @@ async def _open(
         if newest is not None and rules.resumable(newest):
             # The opener wrote the references and reads them as stored.
             return KnowledgeCorrectionsOpenOutput(
-                correction=await _served_to(newest, caller), resumed=True
+                correction=await served_to(newest, caller), resumed=True
             )
         try:
             attempt = rules.next_attempt(newest)
@@ -295,7 +295,7 @@ async def _open(
             lease=rules.writer_lease_name(org),
             insert=corrections_store.insert_version,
         )
-    return KnowledgeCorrectionsOpenOutput(correction=await _served_to(row, caller), resumed=False)
+    return KnowledgeCorrectionsOpenOutput(correction=await served_to(row, caller), resumed=False)
 
 
 async def read_correction(
@@ -307,7 +307,7 @@ async def read_correction(
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         return KnowledgeCorrectionsGetOutput(found=False)
-    return KnowledgeCorrectionsGetOutput(found=True, correction=await _served_to(row, caller))
+    return KnowledgeCorrectionsGetOutput(found=True, correction=await served_to(row, caller))
 
 
 def _reads(row: dict[str, Any], caller: Caller) -> bool:
@@ -362,7 +362,7 @@ async def accept_refusal(row: dict[str, Any], caller: Caller) -> str:
     return await not_independent(row, reviewers, caller.person)
 
 
-async def _served_to(
+async def served_to(
     row: dict[str, Any],
     caller: Caller,
     checks: Sequence[Sequence[citation_passage.Passage]] | None = None,
@@ -454,7 +454,7 @@ def screened(text: str, field: str, most: int = rules.MAX_REASON_CHARS) -> str:
     return kept
 
 
-def _absent() -> NotFoundError:
+def absent() -> NotFoundError:
     """The answer for an id that does not exist, also given to a caller who may not read
     the correction."""
     return NotFoundError("no such correction")
@@ -472,7 +472,7 @@ async def _claimed(org: str, namespace: str, correction_id: str) -> AsyncIterato
             )
         row = await corrections_store.latest(org, namespace, correction_id)
         if row is None:
-            raise _absent()
+            raise absent()
         yield row
 
 
@@ -486,7 +486,7 @@ def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, An
         "state": "cancelled",
         "reason": reason,
         "decided_by": caller.person or "-",
-        "updated_at": _now_ms(),
+        "updated_at": now_ms(),
     }
     return record_writes.stamped(changed, caller.opener)
 
@@ -501,7 +501,7 @@ def _rejected(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any
         "plan_state": plan_rules.REJECTED,
         "decided_by": caller.person or "-",
         "decision_reason": reason,
-        "updated_at": _now_ms(),
+        "updated_at": now_ms(),
     }
     return record_writes.stamped(changed, caller.opener)
 
@@ -518,7 +518,7 @@ async def cancel_correction(
     started_s = int(time.time())
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
-        raise _absent()
+        raise absent()
     async with _claimed(org, namespace, correction_id) as row:
         if row["state"] != "cancelled" and row["plan_state"] != plan_rules.REJECTED:
             if "cancel" not in rules.actions(row)[0]:
@@ -538,7 +538,7 @@ async def cancel_correction(
                 lease=rules.writer_lease_name(org),
                 insert=corrections_store.insert_version,
             )
-    return KnowledgeCorrectionsCancelOutput(correction=await _served_to(row, caller))
+    return KnowledgeCorrectionsCancelOutput(correction=await served_to(row, caller))
 
 
 async def _own(
@@ -549,7 +549,7 @@ async def _own(
     `refusal`: a host's steps are the opener's alone."""
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
-        raise _absent()
+        raise absent()
     if not _opened(row, caller):
         raise AuthInsufficientError(refusal)
     return row
@@ -596,7 +596,7 @@ def _with_stage(
     reference as `found` read it, the cost with the server's `cost_source`, and every
     other column the one read. `people` gains the person each record read belongs to,
     as the open adds an input's."""
-    now = _now_ms()
+    now = now_ms()
     stage = {
         **asked,
         "inspected": [
@@ -667,7 +667,7 @@ async def _checkpoint(
                 lease=rules.writer_lease_name(org),
                 insert=corrections_store.insert_version,
             )
-    return KnowledgeCorrectionsCheckpointOutput(correction=await _served_to(row, caller))
+    return KnowledgeCorrectionsCheckpointOutput(correction=await served_to(row, caller))
 
 
 def _with_plan(row: dict[str, Any], submitted: plans.Submitted) -> dict[str, Any]:
@@ -721,7 +721,7 @@ async def close_correction(
                 "state": "closed",
                 "result": result,
                 "reason": reason,
-                "updated_at": _now_ms(),
+                "updated_at": now_ms(),
             }
             if submitted is not None:
                 closed |= _with_plan(row, submitted)
@@ -736,7 +736,7 @@ async def close_correction(
     # Only the close that stored the plan serves it from its own check: a repeat is
     # answered with the stored plan, which another request checked.
     checks = submitted.checks if fresh and submitted is not None else None
-    return KnowledgeCorrectionsCloseOutput(correction=await _served_to(row, caller, checks))
+    return KnowledgeCorrectionsCloseOutput(correction=await served_to(row, caller, checks))
 
 
 async def redact_item(
@@ -769,10 +769,12 @@ async def redact_item(
             "stages": json.dumps(stages),
             "reason": "",
             "decision_reason": "",
-            "updated_at": _now_ms(),
+            "updated_at": now_ms(),
         }
+        # The version keeps the `actor` it read: the redaction names nobody new, so
+        # everyone the row names stays in `people` or is its `decided_by`.
         await record_writes.fenced_insert(
-            record_writes.stamped(changed, writer_actor()),
+            changed,
             started_s,
             {*row["people"], row["decided_by"]},
             lease=rules.writer_lease_name(org),
@@ -780,7 +782,7 @@ async def redact_item(
         )
 
 
-async def _caller(org: str, namespace: str, *, reads: bool) -> Caller:
+async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
     """The caller from the token. A read by an admin whose person cannot be resolved goes
     on without one: an admin reads any correction, so only a filer match is lost."""
     admin = await record_writes.maintainer(org, namespace)
@@ -799,14 +801,14 @@ async def handle_knowledge_corrections_open(
 ) -> KnowledgeCorrectionsOpenOutput:
     # The fleet and the body are checked before the directory names the caller's person.
     await _admit(input)
-    return await _open(input, await _caller(input.org, input.namespace, reads=False))
+    return await _open(input, await token_caller(input.org, input.namespace, reads=False))
 
 
 async def handle_knowledge_corrections_get(
     input: KnowledgeCorrectionsGetInput,
 ) -> KnowledgeCorrectionsGetOutput:
     # The caller is resolved before the read, so a refusal never says whether the id exists.
-    caller = await _caller(input.org, input.namespace, reads=True)
+    caller = await token_caller(input.org, input.namespace, reads=True)
     return await read_correction(input.org, input.namespace, input.correction_id, caller)
 
 
@@ -824,7 +826,7 @@ async def handle_knowledge_corrections_cancel(
     # The fleet and the reason are checked before the directory names the caller's person.
     await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
     reason = screened(input.reason, "reason")
-    caller = await _caller(input.org, input.namespace, reads=False)
+    caller = await token_caller(input.org, input.namespace, reads=False)
     return await cancel_correction(input.org, input.namespace, input.correction_id, reason, caller)
 
 
@@ -833,7 +835,7 @@ async def handle_knowledge_corrections_checkpoint(
 ) -> KnowledgeCorrectionsCheckpointOutput:
     # The fleet and the body are checked before the directory names the caller's person.
     asked = await _admit_stage(input)
-    caller = await _caller(input.org, input.namespace, reads=False)
+    caller = await token_caller(input.org, input.namespace, reads=False)
     # A request never states who measured its cost: the op stores it as reported.
     return await _checkpoint(input, asked, caller, rules.COST_REPORTED)
 
@@ -847,7 +849,7 @@ async def handle_knowledge_corrections_close(
     if (input.result == plan_rules.RESULT) != (input.plan is not None):
         raise ValidationError("`plan` goes with the result awaiting_review, and only with it")
     plan = None if input.plan is None else plans.asked(input.org, input.namespace, input.plan)
-    caller = await _caller(input.org, input.namespace, reads=False)
+    caller = await token_caller(input.org, input.namespace, reads=False)
     return await close_correction(
         input.org, input.namespace, input.correction_id, input.result, reason, caller, plan
     )

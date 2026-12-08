@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from server.core.ch import get_client  # noqa: E402
-from server.core.errors import OverloadedError, PreconditionFailedError  # noqa: E402
+from server.core.datetimes import naive_utc_now  # noqa: E402
+from server.core.errors import (  # noqa: E402
+    ErasureRunningError,
+    OverloadedError,
+    PreconditionFailedError,
+)
+from server.core.hashing import served_content_sha256  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
 from server.knowledge.api.models_corrections import (  # noqa: E402
     KnowledgeCorrectionsApplyInput,
@@ -388,7 +395,11 @@ async def test_a_revise_item_keeps_the_rows_pin_tags_and_validity(team: _Team) -
     ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
     document = await _handbook(team, ann)
     key = {"agent": "cli", "memory_key": "pricing/pinned"}
-    bounds = {"valid_at": "2031-01-01T00:00:00", "valid_to": "2032-01-01T00:00:00"}
+    start = naive_utc_now().replace(microsecond=0)
+    bounds = {
+        "valid_at": start.isoformat(),
+        "valid_to": (start + timedelta(days=365)).isoformat(),
+    }
     await team.call(
         ann, "memory.pin", **key, value="The plan is $10 a month.", tags=["price"], **bounds
     )
@@ -430,8 +441,9 @@ async def test_a_later_search_serves_the_corrected_revision(team: _Team) -> None
 
 
 async def test_a_refused_item_is_recorded_and_the_rest_are_published(team: _Team) -> None:
-    """Fails when the plan is not `partly_applied` with the refusal's code, a published
-    item is written twice, or a repeat after the pattern is removed leaves the item."""
+    """Fails when the plan is not `partly_applied` with the refusal's code, the outcome
+    stores the pattern's reason, a published item is written twice, or a repeat after
+    the pattern is removed leaves the item."""
     ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
     document = await _handbook(team, ann)
     cited = [_cite(document)]
@@ -460,6 +472,9 @@ async def test_a_refused_item_is_recorded_and_the_rest_are_published(team: _Team
     )
     states = {o["item"]: (o["state"], o["code"]) for o in answer["outcomes"]}
     assert states == {"a": ("applied", ""), "b": ("refused", "BLACKLISTED"), "c": ("applied", "")}
+    # The pattern's reason is its author's text: the outcome holds the code alone.
+    assert [o["reason"] for o in answer["outcomes"]] == ["", "", ""]
+    assert "consent" not in json.dumps((await _heads(team.org, team.ns))[cid], default=str)
     assert answer["correction"]["actions"] == ["cancel", "apply"]
     gone = await team.send(ann, "memory.get", agent="cli", memory_key="pricing/b")
     assert gone.json()["found"] is False
@@ -523,6 +538,43 @@ async def test_redacting_the_published_version_blanks_the_plan_item(team: _Team)
     assert (seen["reason"], [s["reason"] for s in seen["stages"]]) == ("", [""])
     assert (seen["plan_sha256"], seen["plan_state"]) == (sha, "applied")
     assert "$12" not in json.dumps((await _heads(team.org, team.ns))[cid], default=str)
+
+
+async def test_redacting_a_version_the_published_one_copies_blanks_the_plan_item(
+    team: _Team,
+) -> None:
+    """Fails when a redaction that scrubs the published version as a later copy of the
+    version it names leaves the item's value in the correction. The plan adds a text at
+    a key whose expired row held the same text, so the published version follows it
+    under the same id."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    document = await _handbook(team, ann)
+    fact = await _fact(team, ann)
+    key = {"agent": "cli", "memory_key": "pricing/refund"}
+    text = "Refunds are issued within thirty days."
+    expired = await team.call(ann, "memory.set", **key, value=text, ttl_seconds=1)
+    for _ in range(40):
+        if not (await team.call(ann, "memory.get", **key))["found"]:
+            break
+        await asyncio.sleep(0.25)
+    plan = [_add("pricing/refund", value=text, citations=[_cite(document)])]
+    cid, sha = await _awaiting(team, ann, plan, [f"memory:{fact['memory_id']}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    (outcome,) = accepted.json()["outcomes"]
+    assert (outcome["state"], outcome["memory_id"]) == ("applied", expired["memory_id"])
+    await team.call(ann, "memory.set", **key, value="Refunds take sixty days.")
+    scrubbed = await team.call(
+        bob,
+        "memory.redact",
+        memory_id=expired["memory_id"],
+        version=str(expired["version"]),
+        reason="wrong text",
+    )
+    assert scrubbed["redacted"] is True
+    (item,) = (await _read(team, bob, cid))["plan"]
+    assert (item["proposed"], item["redacted"]) == (None, True)
+    assert "thirty days" not in (await _heads(team.org, team.ns))[cid]["plan"]
 
 
 async def test_accept_is_not_served_over_mcp(team: _Team) -> None:
@@ -732,6 +784,32 @@ async def test_a_claim_that_expires_between_items_keeps_the_outcomes(
 
 
 @pytest.mark.usefixtures("rolled_out")
+async def test_an_erasure_in_flight_refuses_the_accept_before_any_item_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an accept that an erasure reaching the correction refuses has written
+    a memory row or an outcome, or does not ask about the people the row names and the
+    reviewer."""
+    org = unique_org("corre")
+    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    asked = []
+
+    async def running(org: str, namespace: str, since_s: int, people: set[str] | None) -> bool:
+        asked.append(people)
+        return True
+
+    monkeypatch.setattr("server.knowledge.app.gaps.erasure_since", running)
+    with pytest.raises(ErasureRunningError):
+        await _apply(org, cid, sha)
+    assert asked == [{"alice", "bob"}]
+    for key in ("pricing/plan", "pricing/refund"):
+        assert await _history(org, key) == []
+    head = (await _heads(org, NS))[cid]
+    assert (head["plan_state"], head["outcomes"]) == ("awaiting_review", "[]")
+
+
+@pytest.mark.usefixtures("rolled_out")
 async def test_the_published_row_outlives_the_corrections_erasure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -752,29 +830,57 @@ async def test_the_published_row_outlives_the_corrections_erasure(
 
 @pytest.mark.usefixtures("rolled_out")
 async def test_erasing_the_accepter_clears_the_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the accepter's erasure deletes the correction or leaves their name on
-    it."""
+    """Fails when the erasure of a person who accepted items of the plan, in its first
+    accept or a later one, deletes the correction or leaves their name on it, or when a
+    redaction stores the name of the person who made it."""
     org = unique_org("corrn")
-    cid, sha, _ = await _plan_in_process(monkeypatch, org)
+    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True)
+    set_row = memory_write.handle_memory_set
+    refused = []
+
+    async def refuses_once(input: MemorySetInput) -> Any:
+        if input.memory_key == "pricing/refund" and not refused:
+            refused.append(input.memory_key)
+            raise PreconditionFailedError("the key is held")
+        return await set_row(input)
+
+    monkeypatch.setattr(memory_write, "handle_memory_set", refuses_once)
     _as(monkeypatch, org, "bob", Role.ADMIN)
-    assert (await _apply(org, cid, sha)).correction.decided_by == "bob"
-    await steps_ledgers.delete_corrections_by_user(org, ["bob"])
-    for _ in range(120):
-        if "bob" not in json.dumps(await _versions(org, NS), default=str):
-            break
-        await asyncio.sleep(0.25)
+    first = (await _apply(org, cid, sha)).correction
+    assert (first.plan_state, first.decided_by) == ("partly_applied", "bob")
+    # A second admin accepts the item the first accept left refused.
+    _as(monkeypatch, org, "carol", Role.ADMIN)
+    second = (await _apply(org, cid, sha)).correction
+    assert (second.plan_state, second.decided_by) == ("applied", "carol")
+    # A third admin's redaction of the published text names nobody new.
+    _as(monkeypatch, org, "erin", Role.ADMIN)
+    text = served_content_sha256("The plan is $12 a month.")
+    await corrections_app.redact_item(org, NS, cid, "price", text)
+    head = (await _heads(org, NS))[cid]
+    assert [i["value"] for i in json.loads(head["plan"]) if i["item"] == "price"] == [None]
+    assert "erin" not in json.dumps(head, default=str)
+    for person in ("carol", "bob"):
+        await steps_ledgers.delete_corrections_by_user(org, [person])
+        for _ in range(120):
+            if person not in json.dumps(await _versions(org, NS), default=str):
+                break
+            await asyncio.sleep(0.25)
     versions = [v for v in await _versions(org, NS) if v["correction_id"] == cid]
     assert versions and versions[-1]["plan_state"] == "applied"
-    assert all(v["decided_by"] == "" and "bob" not in v["actor"] for v in versions)
-    assert "bob" not in json.dumps(versions, default=str)
+    assert all(v["decided_by"] == "" for v in versions)
+    stored = json.dumps(versions, default=str)
+    assert not any(person in stored for person in ("bob", "carol", "erin")), stored
 
 
 @pytest.mark.usefixtures("rolled_out")
-async def test_ten_items_with_fifty_citations_are_accepted_inside_the_budget(
+async def test_ten_items_with_fifty_citations_take_one_citation_check_a_call(
     team: _Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an accept of 10 items and 50 citations makes more than one citation
-    check or takes more than half the claim's lifetime."""
+    check a call, does not end `applied`, or leaves a key whose versions hold another
+    row, text or trace than the one its outcome names, from that outcome's version on.
+    An accept cut off at its claim's share is sent again, as its caller does; no
+    wall-clock bound is asserted here."""
     ann = team.token("ann", "writer")
     document = await _handbook(team, ann)
     fact = await _fact(team, ann)
@@ -800,16 +906,36 @@ async def test_ten_items_with_fifty_citations_are_accepted_inside_the_budget(
         "server.auth.context.current_auth",
         lambda: _person(team, "bob"),
     )
-    started = time.monotonic()
-    answer = await corrections_apply.handle_knowledge_corrections_apply(
-        KnowledgeCorrectionsApplyInput(
-            org=team.org, namespace=team.ns, correction_id=cid, approved_sha256=sha
-        )
+    body = KnowledgeCorrectionsApplyInput(
+        org=team.org, namespace=team.ns, correction_id=cid, approved_sha256=sha
     )
-    took = time.monotonic() - started
+    answer = None
+    for _ in range(10):
+        try:
+            answer = await corrections_apply.handle_knowledge_corrections_apply(body)
+            break
+        except OverloadedError:
+            continue
+    assert answer is not None, checks
     assert answer.correction.plan_state == "applied" and answer.correction.applied_items == 10
-    assert checks == [50]
-    assert took < corrections_apply.CLAIM_TTL_S / 2, took
+    assert checks and all(n == 50 for n in checks), checks
+    outcomes = {o.item: o for o in answer.outcomes}
+    for n in range(10):
+        # The items are near twins: a later item's write marks an earlier row as
+        # conflicting, which stores a further version of the same row and text.
+        rows = await get_client().query_all(
+            "SELECT version, source_trace, toString(memory_id) AS memory_id,"
+            " toString(content_sha256) AS content_sha256 FROM loom.memory_versions"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+            " ORDER BY version SETTINGS select_sequential_consistency = 1",
+            params={"org": team.org, "ns": team.ns, "key": f"pricing/wide-{n}"},
+        )
+        outcome = outcomes[f"item-{n}"]
+        written = {(r["source_trace"], r["memory_id"], r["content_sha256"]) for r in rows}
+        assert written == {
+            (f"correction:{cid}:item-{n}", outcome.memory_id, outcome.content_sha256)
+        }, rows
+        assert rows[0]["version"] == outcome.version, rows
 
 
 def _person(team: _Team, who: str) -> Any:

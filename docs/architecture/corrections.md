@@ -462,7 +462,8 @@ while the key holds no row.
 | `stale`   | why the plan is stale, in `reason`                                                                 |
 
 A refusal of the write path (the blacklist, a lock, a pinned row, a precondition, a
-sensitivity rule) is recorded and the next item goes on. A write the store answers as
+sensitivity rule) is recorded and the next item goes on. A blacklist refusal is
+recorded with its `code` alone: its reason is the pattern author's text. A write the store answers as
 already stated under another key published no row with the trace: it is `refused` with
 `PRECONDITION_FAILED` and `reason: "already_stated"`. An error that is no refusal, such
 as a store failure, ends the call with that error; the outcomes stored so far stay.
@@ -473,33 +474,37 @@ as a store failure, ends the call with that error; the outcomes stored so far st
 | some are              | `partly_applied`; the same call tries the refused items |
 | none is               | `awaiting_review`, with the refusals in `outcomes`      |
 
-`applied_items` is the count, and `decided_by` is the person behind the first accept
-that stored an outcome, as a cancel stores its person. The answer is the correction and
+`applied_items` is the count, and `decided_by` is the person behind the accept that
+stored the latest outcome, as a cancel stores its person. The answer is the correction and
 its `outcomes`. The call is audited.
 
 ### Retries
 
 Nothing is published twice. A reply lost after an item's write, a process that stopped
 between a write and its outcome, and a second accept all reach the resume read, which
-finds the item's row by its trace and content hash. A version that keeps the published
-text keeps the trace. A revision that holds another text, a copy of the row and a
-restored row carry no correction trace, so only the plan's own write matches. An accept
-whose work passes the claim's share of its lifetime is cut off and answers 503
-`OVERLOADED`; the stored outcomes stay and the same call goes on from the resume read.
-An erasure that reaches a person the correction names refuses the outcome write, as it
+finds the item's row by its trace and content hash. A `memory.update` that keeps the
+published text keeps the trace. A `memory.set` or `memory.pin` of the row stores the
+trace its caller sends, which is never this one, and a revision that holds another text,
+a copy of the row and a restored row carry no correction trace, so only the plan's own
+write matches. An accept whose work passes the claim's share of its lifetime is cut off
+and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
+the resume read. An erasure that reaches a person the correction names, or the reviewer,
+refuses the accept before it publishes an item and refuses each outcome write, as it
 refuses every correction write; the rows already published are ordinary memory rows.
 
 ### Redacting a published version
 
 `memory.redact` of a version whose trace names a correction also removes that text from
-the correction. When the plan item's value has the redacted version's hash, one version
+the correction, and so does a redaction that scrubs such a version as a later copy of
+the version it names. When the plan item's value has the redacted version's hash, one version
 of the correction stores the item with no value and `redacted: true`, and empties every
 stage's `reason`, the closing `reason` and `decision_reason`, since each may quote the
 text. `plan_sha256` keeps naming what was approved. `knowledge.corrections.get` then
 serves `proposed: null` and `redacted: true` for the item. A redaction that cannot take
 the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
 row still serves the same text, the redaction of an older version leaves the plan, as it
-leaves a private draft of that text; redacting the head removes it.
+leaves a private draft of that text; a redaction made once the head holds another text,
+or the key is deleted, removes it.
 
 ## Listing
 

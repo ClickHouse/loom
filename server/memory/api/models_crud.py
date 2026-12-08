@@ -222,7 +222,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # imported | external; '' when not found.
     source_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
-    # A read-then-write sends it back to keep it on the new version.
+    # A read-then-write sends it back to keep it on the new version, unless it starts
+    # with a prefix `source_trace` refuses.
     source_trace: str = ""
     # The resource the fact was lifted from (memory.provenance cites it); '' when none.
     source_resource_id: str = ""
