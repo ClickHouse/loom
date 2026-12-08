@@ -454,7 +454,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     ["a caller with no claim there", {}, true],
     // A platform admin is offered no card: their reach admins every namespace.
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }, false],
-  ])("tells %s, with no row on a typed name, that a request that waits gives no access", async (_, claims, told) => {
+  ])("tells %s, with no row on a typed name, whether a request that waits gives access", async (_, claims, told) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     // list_mine lists no row for a claim capped at a grant that is no longer live.
     listMine.mockResolvedValue([]);

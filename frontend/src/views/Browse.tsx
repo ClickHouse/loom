@@ -1046,6 +1046,12 @@ function JoinDialog({
   // tell: the alert says nothing of its holder's access.
   const { claimed, uncapped } = claimStanding(whoami, target.ns);
   const capped = currentRole === "jwt" && claimed;
+  // What a waiting request leaves held; a capped claim's holder reads it in the notice below.
+  const meanwhile = holdsGrant
+    ? " You keep your current access meanwhile."
+    : capped || uncapped
+      ? ""
+      : " The request itself gives no access until an admin approves it.";
   const willPend = (r: JoinRole) => {
     // An elevation above the role held needs an admin's approval.
     if (holdsGrant && RANK[r] > RANK[currentRole]) return true;
@@ -1086,11 +1092,7 @@ function JoinDialog({
           text={
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
-              approved.
-              {/* A capped claim's holder reads what a request does to it in the notice below. */}
-              {holdsGrant
-                ? " You keep your current access meanwhile."
-                : !capped && !uncapped && " The request itself gives no access until an admin approves it."}
+              approved.{meanwhile}
             </>
           }
         />
@@ -1100,9 +1102,7 @@ function JoinDialog({
           className="mt-3"
           state="warning"
           size="small"
-          text={`This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed.${
-            capped || uncapped ? "" : " The request itself gives no access until an admin approves it."
-          }`}
+          text={`This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed.${meanwhile}`}
         />
       )}
       {capped && <ClaimCapNotice />}
