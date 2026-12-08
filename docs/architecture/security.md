@@ -312,8 +312,8 @@ gate's refusals of another org, of a namespace the token's claim and grants do n
 (a claim capped at a grant below the op's role included) and of a role short of the op's
 add it whenever the token holds the role, though wielding it does not pass every one:
 platform reach covers no blank, `-` or `*` org, and at writer or above no repository and
-no namespace outside the token's `ns_write` claim. The gate's refusal of a
-namespace-scoped token (one with `ns_roles`) carries none: no scoped token wields the
+no namespace outside the token's `ns_write` claim. A namespace-scoped token (one with
+`ns_roles`) refused on its role for a namespace gets none: no scoped token wields the
 role, and the refusal names the token to mint. The restricted gate (`_check_restricted`)
 adds it only where wielding the role would pass: on a repository read, which a token
 wielding the role reads on its own authority whether or not the claim names the
