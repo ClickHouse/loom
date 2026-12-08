@@ -249,9 +249,8 @@ async def test_user_id_erasure_deletes_a_graph_with_an_entity_name_past_a_form_f
         ).result_rows
         return bool(rows)
 
-    # Under Postgres authority the owner can still be unpublished, and the erasure's
-    # pg_memory.delete step removes an unpublished revision, so its row never reaches
-    # ClickHouse.
+    # graph_links.delete finds these links through the owner's loom.memory key, and under
+    # Postgres authority pg_memory.delete removes an owner revision not yet published there.
     await eventually(owner_visible, description="the graph's owner is visible in ClickHouse")
 
     ch_client.insert(
