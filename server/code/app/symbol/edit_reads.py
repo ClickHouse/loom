@@ -36,17 +36,26 @@ async def batch_read_sources(
     targets: list[CodeEditContextTarget],
 ) -> list[CodeEditReadSource]:
     """Only resolved targets in a batch can supply member-read anchors. A diff's batch reads
-    them for each eight targets in order, one round after another, each with the caps and
-    bound one call of eight names has; a definition an earlier round read is not read
-    again, and a source two rounds read is merged."""
+    them in rounds, one after another, of eight targets that bring definitions no target
+    before them brought, so each round has the caps and bound one call of eight names has;
+    a target whose definitions an earlier target brought starts no read, and a source two
+    rounds read is merged."""
     seen: set[int] = set()
     rounds: list[set[int]] = []
-    for start in range(0, len(targets), EDIT_CONTEXT_MAX_NAMES):
-        chunk = targets[start : start + EDIT_CONTEXT_MAX_NAMES]
-        new = {i for t in chunk if t.status == "resolved" for i in t.definition_indices} - seen
+    current: set[int] = set()
+    bringing = 0
+    for target in targets:
+        new = set(target.definition_indices) - seen if target.status == "resolved" else set()
+        if not new:
+            continue
         seen |= new
-        if new:
-            rounds.append(new)
+        current |= new
+        bringing += 1
+        if bringing == EDIT_CONTEXT_MAX_NAMES:
+            rounds.append(current)
+            current, bringing = set(), 0
+    if current:
+        rounds.append(current)
     # one round after another: a round holds as many pool slots as a call of eight does
     read = [await read_sources_for_definitions(org, ns, definitions, r) for r in rounds]
     merged: dict[tuple[str, str, int, str], CodeEditReadSource] = {}

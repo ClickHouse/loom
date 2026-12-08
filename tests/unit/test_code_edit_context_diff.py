@@ -1,6 +1,7 @@
 """code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
-diff's old side and read as one batch of `names`, eight at a time; past
-`code_edit_context_diff_names`, the rest are listed, not read."""
+diff's old side and read as one batch of `names`, eight at a time; every run in the first
+`code_edit_context_diff_reads` definitions is read, and one name per definition past them
+is listed, not read."""
 
 from __future__ import annotations
 
@@ -252,14 +253,63 @@ def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
     assert Counted.peak == 8
 
 
-def test_names_past_the_read_bound_are_listed_not_read(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
-    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
-    out = run_edit_context(
-        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
-    )
-    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 17, 2)]
-    assert out.names_not_read == ["pkg/a/x.py:17", "pkg/a/x.py:19"]
+def _definitions(count: int) -> list[dict]:
+    """`count` definitions in pkg/a/x.py, the n-th on lines 10n to 10n+5."""
+    return [
+        {
+            **edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"),
+            "start_line": 10 * n,
+            "end_line": 10 * n + 5,
+        }
+        for n in range(1, count + 1)
+    ]
+
+
+def _runs(lines: list[int]) -> str:
+    """A diff of pkg/a/x.py rewriting each of `lines`, one hunk each."""
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in lines)
+    return f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+
+
+def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -> None:
+    """The bound counts definitions, not runs: a run in a definition already read is read
+    wherever it falls, and a definition past the bound is listed once, by its first run."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    first = [10 * n + 1 for n in range(1, 13)]  # one run in each of twelve definitions
+    late = [12, 122, 13]  # f1 again, f12 again, f1 a third time
+    repo = EditRepo(_definitions(12))
+    out = run_edit_context(repo, diff=_runs(first + late))
+    read = [f"pkg/a/x.py:{n}" for n in first[:8] + [12, 13]]
+    assert [t.name for t in out.edit_targets] == read
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert [d.unit_id for d in out.definitions] == [f"f{n}" for n in range(1, 9)]
+    assert out.names_not_read == [f"pkg/a/x.py:{n}" for n in first[8:]]
+    assert not out.names_not_listed
+    assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(1, 9))
+
+
+def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> None:
+    """Forty runs in three definitions, past a bound of eight: one call reads them all."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    lines = [10 * (1 + n % 3) + n % 5 for n in range(40)]
+    out = run_edit_context(EditRepo(_definitions(3)), diff=_runs(sorted(set(lines))))
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert len(out.edit_targets) == len(set(lines)) and len(out.definitions) == 3
+    assert not out.names_not_read
+
+
+def test_a_run_in_no_definition_takes_none_of_the_bound(monkeypatch) -> None:
+    """A run outside every definition is read for the definitions near it, as a `names`
+    item is, and leaves the bound to the runs that are in one."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    outside = list(range(100, 140))  # past every definition below
+    inside = [10 * n + 1 for n in range(1, 9)]
+    repo = EditRepo(_definitions(8))
+    out = run_edit_context(repo, diff=_runs(outside + inside))
+    status = {t.name: t.status for t in out.edit_targets}
+    assert [status[f"pkg/a/x.py:{n}"] for n in inside] == ["resolved"] * 8
+    assert [status[f"pkg/a/x.py:{n}"] for n in outside] == ["not_found"] * 40
+    assert not out.names_not_read and len(out.definitions) == 8
 
 
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
@@ -281,7 +331,7 @@ def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
 
 
 def test_a_path_longer_than_a_name_is_refused_by_its_name(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
@@ -312,7 +362,7 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     assert changed_line_names(_changed("Makefile")) == []
     # nine docs hunks ahead of the code, past a bound of eight: the read still goes to the
     # code's line
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
     )
@@ -341,14 +391,16 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
         run_edit_context(EditRepo([]), diff=outside)
 
 
-def test_names_past_the_listed_bound_are_counted() -> None:
-    count = settings.code_edit_context_diff_names + DIFF_NAMES_LISTED + 5
-    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
+def test_runs_past_the_listed_bound_are_counted(monkeypatch) -> None:
+    """The call places the bound plus DIFF_NAMES_LISTED runs, so no more than that many
+    names are listed, and counts the runs past them."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    count = 8 + DIFF_NAMES_LISTED + 5
     out = run_edit_context(
-        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+        EditRepo(_definitions(count)), diff=_runs([10 * n + 1 for n in range(1, count + 1)])
     )
-    assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
-    assert out.model_dump()["names_not_listed"] == 5
+    assert len(out.edit_targets) == 8 and len(out.names_not_read) == DIFF_NAMES_LISTED
+    assert out.names_not_listed == 5 and out.model_dump()["names_not_listed"] == 5
 
 
 def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
@@ -425,9 +477,9 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
     assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
 
 
-def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(monkeypatch) -> None:
-    """Rounds follow the targets in order, as calls of eight names would: eight targets of
-    one definition are a round of one, not packed with the next targets' definitions."""
+def test_a_round_is_eight_targets_that_bring_new_definitions(monkeypatch) -> None:
+    """A target whose definitions earlier targets brought counts toward no round, so a
+    diff's rounds are as many as calls of eight names that each read eight new targets."""
     from server.code.api.models_symbol import CodeEditContextTarget
     from server.code.app.symbol import edit_reads
 
@@ -443,8 +495,9 @@ def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(mo
         CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[d])
         for n, d in enumerate(defs)
     ]
+    targets.insert(3, CodeEditContextTarget(name="a.py:99", status="not_found"))
     asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
-    assert rounds == [{0}, set(range(1, 9))]
+    assert rounds == [set(range(8)), {8}]
 
 
 def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:

@@ -21,6 +21,7 @@ from server.code.app.index import mirrors
 from server.code.app.symbol import lines_at
 from server.code.app.symbol import symbol as handler
 from server.core.errors import ValidationError
+from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 
@@ -251,6 +252,31 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     assert out.at_commit["names"] == [
         {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
     ]
+
+
+def test_a_diffs_unread_names_are_listed_under_the_diffs_own_names(mirror, monkeypatch) -> None:
+    """A name the batch leaves unread gets no target and is listed as the diff spells it,
+    to send with the same `at_commit`."""
+    limits: list[int | None] = []
+
+    async def batched(input: CodeEditContextInput, **kw: Any) -> CodeSymbolOutput:
+        limits.append(kw.get("read_limit"))
+        targets = [CodeEditContextTarget(name="steady.cc:1", status="not_found")]
+        return CodeSymbolOutput(
+            definitions=[], edit_targets=targets, names_not_read=["app/jobs.cc:5"]
+        )
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    diff = (
+        "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
+        "--- a/steady.cc\n+++ b/steady.cc\n@@ -1 +1 @@\n-s\n+S\n"
+    )
+    query = CodeEditContextInput(org="o", namespace="n", diff=diff, at_commit=mirror["old"])
+    out = asyncio.run(handler.handle_code_edit_context(query))
+    assert limits == [settings.code_edit_context_diff_reads]
+    assert [t.name for t in out.edit_targets] == ["steady.cc:1"]
+    assert out.names_not_read == ["app/jobs.cc:3"]
 
 
 def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:

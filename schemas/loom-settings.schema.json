@@ -1086,12 +1086,12 @@
           "type": "number",
           "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
         },
-        "code_edit_context_diff_names": {
+        "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
+          "description": "Definitions a `diff` code.edit_context reads in one call, eight at a time, with every run of changed lines in them; one name per definition past them is listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
