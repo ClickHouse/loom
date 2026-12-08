@@ -724,6 +724,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "memory.changes": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "memory.clear": (
         "sdk_method",
         "dashboard",

@@ -59,6 +59,8 @@ import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
 import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
+import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
+import { useUrlParam } from "../lib/useUrlParam";
 import { MemoriesAtTime } from "./MemoriesAtTime";
 
 /** No time chosen: the live list. */
@@ -102,6 +104,9 @@ export function Recent() {
   // whichever control wrote it: Show under a memory's History switches the list behind it.
   // The live list is not mounted beside it, so its 8-second refresh does not run.
   const [time, setTime] = usePastTime();
+  // `?changed_since=` shows what changed after that record time in place of a list.
+  const changedSince = useUrlParam(CHANGED_SINCE);
+  if (changedSince) return <MemoriesChanged since={changedSince} />;
   if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
   return <MemoryList onTime={setTime} />;
 }

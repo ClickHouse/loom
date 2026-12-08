@@ -364,11 +364,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role, writer unless "
         "role names another. Viewer on an "
-        "open namespace whose directory row is not restricted is granted at "
+        "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
-        "grants.approve. A closed namespace, one whose row is restricted where "
+        "grants.approve. A closed namespace, one that is restricted where "
         "the caller has no grant or request (unless a repository whose rule "
-        "resolves to approval), a collection and a repository writer join are "
+        "resolves to approval), a request on a restricted namespace with no admin, "
+        "a collection and a repository writer join are "
         "refused; to a closed or restricted namespace an admin adds a person "
         "with grants.invite or a service account with grants.create."
     ),

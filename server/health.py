@@ -67,8 +67,7 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    # the admin routes' rule: a scoped token's `ns_roles` is no deployment authority
-    return info if not info.has_ns_roles() and info.has_role(Role.PLATFORM_ADMIN) else None
+    return info if info.has_role(Role.PLATFORM_ADMIN) else None
 
 
 def _health_provider_fields(

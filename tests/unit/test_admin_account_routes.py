@@ -23,17 +23,21 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         seen.append(("plan", (domain, list(skip))))
         if "typo@acme.io" in skip:
             raise ValueError("no unlinked account at acme.io has email typo@acme.io")
-        return [{"email": "lee@acme.io", "skip": ""}]
+        return [{"email": "lee@acme.io", "org": "acme", "skip": ""}]
 
     async def adopt(plan: list[dict[str, Any]], *, by: str, keep_tokens: bool) -> int:
         seen.append(("adopt", by))
         return len(plan)
 
-    async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]:
+    async def unlink(
+        email: str, org: str = "", *, by: str, admit: Any = None
+    ) -> list[tuple[str, str]]:
         seen.append(("unlink", email))
         return [("acme", "lee")]
 
-    async def password_link(email: str, org: str = "", *, by: str) -> tuple[str, list[str]]:
+    async def password_link(
+        email: str, org: str = "", *, by: str, admit: Any = None
+    ) -> tuple[str, list[str]]:
         if email == "nobody@acme.io":
             raise ValueError("nobody@acme.io has no SSO account")
         return "the-code", ["u-lee-1"]
@@ -41,7 +45,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
     async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
         seen.append(("create", bot["name"]))
 
-    async def disable_bot(name: str, *, by: str) -> bool:
+    async def disable_bot(name: str, *, by: str, admit: Any = None) -> bool:
         seen.append(("disable", name))
         return True
 
@@ -232,6 +236,38 @@ def test_a_password_link_is_absolute_without_an_issuer_set(calls, monkeypatch) -
     assert link["url"] == "http://testserver/oauth/set-password?code=the-code"
 
 
+def test_a_bot_moved_to_another_org_during_its_disable_answers_a_retry(monkeypatch) -> None:
+    """A replace that moves the bot to another org after its org was admitted is a race the
+    client retries: 503 GRANT_BUSY with its wait, not a 422 that says the input is wrong."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import tenancy
+    from server.core.errors import register_exception_handler
+    from server.insights.app import admin_routes
+
+    bot = {"name": "triage", "org": "acme", "active": 1}
+
+    async def get(name: str, *, active_only: bool = True) -> dict[str, Any]:
+        return dict(bot)
+
+    async def admitted(org: str, auth: Any) -> None:
+        bot["org"] = "beta"  # a replace saves it in another org before the bot's lock
+
+    saved = AsyncMock()
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", saved)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", admitted)
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.include_router(admin_account_routes.router)
+    register_exception_handler(app)
+    r = TestClient(app).post("/v1/admin/bots.disable", json={"name": "triage"})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "GRANT_BUSY"
+    assert r.headers["retry-after"] == "1"
+    assert saved.await_count == 0
+
+
 def test_a_bot_whose_claim_was_never_had_hands_out_no_key(calls, monkeypatch) -> None:
     from server.auth.grant_claims import NotClaimed
     from server.core.errors import GrantBusyError
@@ -301,18 +337,20 @@ _REBINDS = [
 
 
 @pytest.mark.parametrize(
-    ("subject", "service_account", "session", "status"),
+    ("subject", "service_account", "session", "status", "admin"),
     [
-        ("sa:cp", True, {}, 403),  # a platform-admin bot's own token
-        ("ops", False, {"session_id": "s-1", "first_party": False}, 403),  # a third-party client's
-        ("ops", False, {"session_id": "s-1", "first_party": True}, 200),  # a person's `loom login`
+        ("sa:cp", True, {}, 403, True),  # a platform-admin bot's own token
+        # A third-party client's session counts the role as writer: no admin route admits it.
+        ("ops", False, {"session_id": "s-1", "first_party": False}, 403, False),
+        ("ops", False, {"session_id": "s-1", "first_party": True}, 200, True),  # `loom login`
     ],
 )
 def test_only_a_person_rebinds_how_an_account_signs_in(
-    calls, monkeypatch, subject: str, service_account: bool, session: Any, status: int
+    calls, monkeypatch, subject: str, service_account: bool, session: Any, status: int, admin: bool
 ) -> None:
     """A token refused a lasting platform-admin bot must not link an admin's account
-    to an address it holds either: signed in there as the admin, it would register one."""
+    to an address it holds either: signed in there as the admin, it would register one.
+    `admin`: whether the admin gate passes the token at all."""
     from server.insights.app import admin_routes
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
@@ -329,6 +367,7 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     # Refused, nothing is linked, so the provider's address signs in as no one.
     expected = ["link", "unlink", "plan", "adopt", "create"] if status == 200 else []
     assert [name for name, _ in calls] == expected
-    # The gate passes the token: a dry-run adoption, which writes nothing, still answers.
+    # Where the gate passes the token, a dry-run adoption, which writes nothing, answers.
     dry = c.post("/v1/admin/sso.adopt", json={"domain": "acme.io"}, headers=auth)
-    assert dry.status_code == 200 and dry.json()["applied"] is False
+    assert dry.status_code == (200 if admin else 403), dry.text
+    assert dry.json().get("applied") is (False if admin else None)
