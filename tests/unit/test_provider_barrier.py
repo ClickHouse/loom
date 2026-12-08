@@ -60,6 +60,9 @@ def setup(monkeypatch):
     monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
     monkeypatch.setattr(barrier, "_OWN", barrier._Own())
     monkeypatch.setattr(barrier, "_STALE", None)
+    monkeypatch.setattr(barrier, "_last_sweep", -float("inf"))
+    monkeypatch.setattr(barrier, "_sweep_after", None)
+    monkeypatch.setattr(barrier, "_sweep_stale", [])
     monkeypatch.setattr(barrier, "_last_prune", None)
     monkeypatch.setattr(barrier, "prune_retired", AsyncMock(return_value=0))
     return identity, transition, gate, record
@@ -330,10 +333,9 @@ async def test_sweep_retires_nobody_and_lists_what_blocks(setup, monkeypatch):
     assert barrier.stale_participants() is None
     await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
     record.assert_not_awaited()
-    assert [(p["participant_id"], p["reason"]) for p in barrier.stale_participants()] == [
-        (str(expired), "heartbeat_expired"),
-        (str(busy), "queries_running"),
-    ]
+    assert sorted(
+        (p["participant_id"], p["reason"]) for p in barrier.stale_participants()
+    ) == sorted([(str(expired), "heartbeat_expired"), (str(busy), "queries_running")])
     barrier.running_queries.reset_mock()
     await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0 + barrier.SWEEP_S / 2)
     barrier.running_queries.assert_not_awaited()  # throttled
@@ -344,6 +346,75 @@ async def test_the_sweep_deletes_long_retired_participants_hourly(setup):
     for t in (0.0, barrier.SWEEP_S, barrier.PRUNE_S):
         await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0 + t)
     assert barrier.prune_retired.await_count == 2
+
+
+def _expired_rows(count):
+    ids = sorted(uuid4() for _ in range(count))
+    return ids, [_row(i, expired=True) for i in ids]
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_the_deadline_cut_off_waits_the_interval_before_the_next(setup, monkeypatch):
+    _, rows = _expired_rows(3)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(side_effect=TimeoutError))
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    assert barrier.stale_participants() is None
+    barrier.participants.reset_mock()
+    await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0 + barrier.SWEEP_S - 1)
+    barrier.participants.assert_not_awaited()
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0 + barrier.SWEEP_S)
+    barrier.participants.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_next_sweep_resumes_after_the_last_row_checked_and_wraps(setup, monkeypatch):
+    ids, rows = _expired_rows(5)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=list(reversed(rows))))
+    checked: list[str] = []
+    cut_at: list[UUID] = [ids[2]]
+
+    async def running(participant, **_scope):
+        if cut_at and str(participant) == str(cut_at[0]):
+            cut_at.clear()
+            raise TimeoutError  # the deadline lands in this row's check
+        checked.append(str(participant))
+        return 0
+
+    monkeypatch.setattr(barrier, "running_queries", running)
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    assert checked == [str(i) for i in ids[:2]]
+    assert barrier.stale_participants() is None
+    # The row cut off is checked again first; the rest follow, and the pass is published.
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert checked[2:] == [str(i) for i in ids[2:]]
+    assert [p["participant_id"] for p in barrier.stale_participants()] == [str(i) for i in ids]
+    # The next pass wraps to the first row.
+    checked.clear()
+    await barrier.sweep_stopped(end=monotonic() + 1, now=3000.0)
+    assert checked == [str(i) for i in ids]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_vanished_between_sweeps_does_not_stop_the_resume(setup, monkeypatch):
+    ids, rows = _expired_rows(4)
+    cut = AsyncMock(side_effect=[0, 0, TimeoutError])
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    monkeypatch.setattr(barrier, "running_queries", cut)
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    # The row the cursor names is gone; the sweep still continues after its place.
+    second = AsyncMock(return_value=0)
+    monkeypatch.setattr(
+        barrier, "participants", AsyncMock(return_value=[rows[0], rows[2], rows[3]])
+    )
+    monkeypatch.setattr(barrier, "running_queries", second)
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert [c.args[0] for c in second.await_args_list] == [str(ids[2]), str(ids[3])]
+    assert barrier.stale_participants() is not None
 
 
 class _Running:

@@ -104,6 +104,8 @@ def ownership(settlement_world, monkeypatch):
     monkeypatch.setattr(barrier, "_default_client", lambda: world)
     monkeypatch.setattr(barrier, "_last_here", -float("inf"))
     monkeypatch.setattr(barrier, "_last_sweep", 0.0)
+    monkeypatch.setattr(barrier, "_sweep_after", None)
+    monkeypatch.setattr(barrier, "_sweep_stale", [])
     monkeypatch.setattr(barrier, "_last_prune", 1000.0)
     monkeypatch.setattr(barrier, "_STALE", None)
     monkeypatch.setattr(provider_process, "_boot_and_pidns", lambda: ("test-boot", "test-pidns"))
