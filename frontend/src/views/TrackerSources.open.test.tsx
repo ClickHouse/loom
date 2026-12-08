@@ -16,6 +16,7 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setSavedNamespace: vi.fn(),
   forgetSavedNamespace: vi.fn(),
+  listMine: vi.fn(async () => []),
 }));
 import { forgetSavedNamespace, setSavedNamespace } from "../api";
 
@@ -118,6 +119,8 @@ describe("opening a tracker source", () => {
       await new Promise((r) => window.addEventListener("popstate", r, { once: true }));
     });
     renderHook(() => useRecordActions("dev", async () => {}));
+    // The fresh list_mine names no grant on it, so nothing more is saved.
+    await act(async () => {});
     expect(vi.mocked(setSavedNamespace).mock.calls).toEqual([["tracker-clickhouse"], ["code-loom", true]]);
     useStore.setState({ whoami: null, myNamespaces: null });
   });

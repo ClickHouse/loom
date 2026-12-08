@@ -184,17 +184,16 @@ describe("HeaderSearch", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         posted.push(String(input));
-        return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        // A fresh list_mine decides whether a platform admin's pick is the server default.
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
     );
     const listed = [
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
     ] as never[];
     vi.mocked(sharedMine).mockResolvedValueOnce(listed);
-    // Boot stores the same list_mine rows the palette reads.
     useStore.setState({
       whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
-      myNamespaces: listed,
       reachedNamespaces: [
         {
           namespace: "coffee-ops",

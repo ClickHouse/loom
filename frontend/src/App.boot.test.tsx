@@ -681,11 +681,13 @@ describe("a link's namespace", () => {
       fireEvent.click(document.querySelector(`[data-nav="ns:${to}"]`) as Element);
       await until(() => useStore.getState().identity?.namespace === to);
     };
-    // A namespace the account's own grant names is the server default too.
+    // A namespace the account's own grant names is the server default too, once list_mine says so.
     await pick("group-b-shared", NS);
     await until(savedDefault);
     calls = [];
     await pick(NS, "group-b-shared");
+    await until(() => calls.some((c) => c.path === "namespace.list_mine"));
+    await new Promise((r) => setTimeout(r, 0));
     expect(localStorage.getItem("loom_namespace_v1")).toBe("group-b-shared");
     expect(savedDefault()).toBe(false);
   });
@@ -699,6 +701,33 @@ describe("a link's namespace", () => {
     render(<App />);
     await until(() => useStore.getState().identity?.namespace === "group-c-shared");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
+  });
+
+  // Another tab signs the same person in without the role before namespace.get answers.
+  const losingTheRole = (answer: unknown) => () => {
+    const w = useStore.getState().whoami;
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+    return answer;
+  };
+
+  it("keeps a link denied when its namespace.get fails after whoami lost the role", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": losingTheRole(500) });
+    render(<App />);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);
+    expect(useStore.getState()).toMatchObject({ deniedNamespace: "group-b-shared", reachRefused: null });
+    expect(calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared")).toBe(false);
+  });
+
+  it("passes over a saved pick namespace.get found after whoami lost the role", async () => {
+    localStorage.setItem("loom_namespace_v1", "group-b-shared");
+    serve(MINE, ["PLATFORM_ADMIN"], {
+      "group-b-shared": losingTheRole({ found: true, active: true, kind: "memory", visibility: "private" }),
+    });
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === NS));
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: NS }, reachedNamespaces: [] });
+    expect(calls.some((c) => c.path === "namespace.get" && c.body?.namespace === "group-b-shared")).toBe(true);
   });
 
   it("keeps and opens nothing namespace.get found once whoami lost the role while it was asked", async () => {

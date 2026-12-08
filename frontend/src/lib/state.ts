@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
-import { hasToken, isAuthDisabled, isProxyMode } from "../api";
+import { getSavedNamespace, hasToken, isAuthDisabled, isProxyMode, listMine, setSavedNamespace } from "../api";
 import { sameIdentity } from "./boot";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
@@ -773,14 +773,23 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 }));
 
-/** A platform admin's namespace that no claim or active grant names, which only platform reach
- *  opens: a pick of it is saved in this browser only (`setSavedNamespace`'s `browserOnly`). The
- *  tab's membership rows decide, so one joined since they were read counts until the next read. */
-export function reachOnly(ns: string): boolean {
-  const { whoami, myNamespaces, reachedNamespaces } = useStore.getState();
-  if (!hasPlatformAdminClaim(whoami)) return false;
-  const grants = myNamespaces && myNamespaces.filter((m) => !reachedNamespaces.includes(m));
-  return !canReadNamespace(ns, whoami?.namespaces ?? [], grants);
+/** Save a namespace pick: in this browser, and as the server-side default, which steers the
+ *  person's agent calls that name no namespace. A platform admin's pick becomes that default
+ *  only once a fresh list_mine shows a claim or active grant naming it, while it is still the
+ *  pick, so platform reach alone never moves those calls. A namespace the person has just
+ *  created, accepted or opened from their own tracker list is theirs: those callers save it
+ *  with `setSavedNamespace`. */
+export function savePick(ns: string): void {
+  const { whoami, identity } = useStore.getState();
+  if (!hasPlatformAdminClaim(whoami)) return setSavedNamespace(ns);
+  setSavedNamespace(ns, true);
+  if (!identity) return;
+  listMine(identity.org).then(
+    (rows) => {
+      if (getSavedNamespace() === ns && canReadNamespace(ns, whoami?.namespaces ?? [], rows)) setSavedNamespace(ns);
+    },
+    () => {}, // fail-quiet: the pick stays in this browser
+  );
 }
 
 /**

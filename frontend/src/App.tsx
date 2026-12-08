@@ -29,6 +29,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  reachableNamespaces,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -471,14 +472,16 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link no claim or active grant opens reads namespace.get first
-        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only that boot needs it,
-        // and a failed load leaves the link as the claims and grants decided.
-        if (known && hasPlatformAdminClaim(w)) {
-          const asked = readable;
+        // A platform admin's link no claim or active grant opens, and the saved pick the
+        // landing rule would pass over behind no link or a denied one, read namespace.get
+        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
+        // needs it, and a failed load leaves the link as the claims and grants decided.
+        const savedUnreached =
+          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
-            (m) => m.reachAtBoot(effectiveOrg, linked, saved, asked, claims, known),
-            () => asked,
+            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+            () => false,
           );
           mine = useStore.getState().myNamespaces ?? mine;
         }

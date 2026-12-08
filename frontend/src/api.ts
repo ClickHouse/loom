@@ -17,9 +17,7 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
-/** `browserOnly` saves the pick here and leaves the server-side default as it is: a
- *  namespace only platform reach opens (`reachOnly`) never steers the person's agent calls
- *  that name no namespace. */
+/** `browserOnly` saves the pick here alone, leaving the server-side default (`savePick`). */
 export function setSavedNamespace(ns: string, browserOnly = false): void {
   // Auth-disabled mode serves exactly one namespace: the SPA identity is
   // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same

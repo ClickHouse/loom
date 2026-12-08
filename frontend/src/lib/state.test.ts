@@ -1,12 +1,12 @@
 import { renderHook } from "../test/rtl";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
   navigationHref,
   pathnameView,
   pathToView,
-  reachOnly,
+  savePick,
   setViewParam,
   useIdentity,
   useStore,
@@ -573,34 +573,61 @@ describe("a navigation leaves a place for Back to restore", () => {
   });
 });
 
-describe("reachOnly: a pick only platform reach opens stays in the browser", () => {
-  const row = (namespace: string, status = "active") =>
-    ({ namespace, role: "writer", status, kind: "memory", visibility: "private", description: "" }) as never;
-  const reached = {
-    namespace: "group-b",
-    role: "jwt",
-    kind: "memory",
-    visibility: "private",
-    description: "",
-  } as never;
-  const as = (roles: string[], namespaces = ["own"]) =>
-    ({ authenticated: true, subject: "ada", org: "dev", namespaces, roles }) as never;
+describe("savePick: a pick only platform reach opens stays in the browser", () => {
+  const row = (namespace: string, status = "active") => ({ namespace, role: "writer", status, kind: "memory" });
+  const as = (roles: string[]) => ({ authenticated: true, subject: "ada", org: "dev", namespaces: ["own"], roles });
+  // list_mine answers `listed`; each me/set-default-namespace body is recorded.
+  const serve = (listed: unknown[]) => {
+    const posted: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) reads++;
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    return { posted, reads: () => reads };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+  });
 
-  it("is true for a platform admin's namespace no claim or active grant names, and false otherwise", () => {
-    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]), reachedNamespaces: [reached] });
-    useStore.setState({ myNamespaces: [row("joined"), row("waiting", "pending"), reached] });
-    expect(["own", "joined", "waiting", "group-b", "unlisted"].map(reachOnly)).toEqual([
-      false,
-      false,
-      true,
-      true,
-      true,
+  it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
+    const seen = serve([]);
+    useStore.setState({ whoami: as(["ADMIN"]) as never, identity: { org: "dev", namespace: "own", agent: "loom-ui" } });
+    savePick("unlisted");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([
+      "unlisted",
+      ["unlisted"],
+      0,
     ]);
-    // When the membership read failed, only a claim keeps the server default.
-    useStore.setState({ myNamespaces: null });
-    expect(["own", "joined"].map(reachOnly)).toEqual([false, true]);
-    // Without the role every pick is saved server-side, as before.
-    useStore.setState({ whoami: as(["ADMIN"]), myNamespaces: [row("joined")], reachedNamespaces: [] });
-    expect(["own", "unlisted"].map(reachOnly)).toEqual([false, false]);
+  });
+
+  it("saves a platform admin's pick server-side only where a fresh list_mine or a claim names it", async () => {
+    const seen = serve([row("joined"), row("waiting", "pending")]);
+    useStore.setState({
+      whoami: as(["PLATFORM_ADMIN"]) as never,
+      identity: { org: "dev", namespace: "own", agent: "loom-ui" },
+      // Read at boot: the grant on "left" has since been left or revoked.
+      myNamespaces: [row("left")] as never,
+    });
+    for (const ns of ["own", "joined", "waiting", "unlisted", "left"]) {
+      savePick(ns);
+      await settle();
+      expect(localStorage.getItem("loom_namespace_v1")).toBe(ns);
+    }
+    expect(seen.posted).toEqual(["own", "joined"]);
+    // A later pick before list_mine answers: the earlier one is not posted.
+    savePick("joined");
+    savePick("unlisted");
+    await settle();
+    expect(seen.posted).toEqual(["own", "joined"]);
   });
 });
