@@ -224,6 +224,7 @@ def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Any:
         value=value,
         if_match_sha256=if_match_sha256,
         pinned=pinned,
+        citations=[],
     )
 
 
