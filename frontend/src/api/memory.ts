@@ -6,6 +6,7 @@ import type {
   CopyToResult,
   Identity,
   MemoryById,
+  MemoryChangesResponse,
   MemoryDetail,
   MemoryListEntry,
   MemoryListResponse,
@@ -84,6 +85,28 @@ export async function listMemories(
     };
   }
   return out;
+}
+
+/** The keys of the namespace that changed after `since` (a record time), every agent's,
+ *  user's and session's the caller may read: no agent is sent, so none narrows the list.
+ *  `until` is the first page's when a later page is read, so every page reads one window. */
+export async function memoryChanges(
+  id: Identity,
+  since: string,
+  opts: { until?: string; cursor?: string; limit?: number } & RequestOpts = {},
+): Promise<MemoryChangesResponse> {
+  return post<MemoryChangesResponse>(
+    "/v1/memory.changes",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      since,
+      limit: opts.limit ?? 200,
+      ...(opts.until ? { until: opts.until } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
+    opts.signal,
+  );
 }
 
 /** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a

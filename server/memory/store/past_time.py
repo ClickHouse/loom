@@ -35,6 +35,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -727,3 +728,191 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
     if len(rows) >= NAMESPACES_PER_ID:
         return []
     return [str(r["namespace"]) for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeQuery:
+    """The keys of a namespace whose newest counted version differs between two record
+    bounds."""
+
+    org: str
+    namespace: str
+    # None on an axis reads every value of it the read scope allows.
+    agent: str | None
+    user_id: str | None
+    session_id: str | None
+    # A version is in the window when it counts at `until_ns` and not at `since_ns`.
+    since_ns: int
+    until_ns: int
+    # The retention window in force, in days, and the epoch second it is judged at;
+    # None for no window.
+    retention_days: int | None = None
+    now_s: int = 0
+    # The users an erasure's fence holds, lowercased: none of their keys is read, nor
+    # any key that holds a version a consolidation wrote.
+    fenced_users: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedKey:
+    """One key the change statement returned."""
+
+    key: KeyId
+    # `domain.past_time.change_kind` of the key, as the statement computed it.
+    kind: str
+    # The key's newest counted version at each bound; None for none at the earlier one.
+    version_before: int | None
+    version_after: int
+    # The `invalid_at` of the after version: when a judged retirement took effect.
+    retired_at: datetime | None
+    actor: str
+    source_class: str
+    source_trace: str
+    # The content hashes of the two versions differ.
+    text_changed: bool
+    versions_in_window: int
+
+
+def _changes(
+    query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, detail: bool = True
+) -> tuple[str, dict[str, Any]]:
+    """The statement that reduces the versions of the keys a window touches to one row
+    a changed key, with its kind, and its parameters.
+
+    A key is returned when a version of it counts at `until_ns` and not at `since_ns`
+    and its newest counted version differs between the two. The counted test is the
+    rule's (`_COUNTED`), so a judged retirement is dated by its `invalid_at`. The kind
+    is `domain.past_time.change_kind` written as a `multiIf` over the two versions.
+
+    The aggregate reads the mirror with `FINAL`, so rows that share a key and a version
+    are reduced to the one the mirror keeps, and it reads only the keys a narrow pass
+    over the same range found a version of in the window. `created_at` prunes the
+    partitions written after the later bound, as in `scope_reduction`. With a retention
+    window in force, a key whose newest row is due by the test a read by key applies to
+    the head (`app.past_time.window_due`) is not returned: the row's own expiry or the
+    window, and the day the versions of the key's current life leave together.
+
+    Without `detail` the two versions carry only what the kind is decided from: the
+    content hash and who wrote the after version are not read, which the counts do not
+    need (measured at half the bytes read over 1,000,000 version rows)."""
+    params: dict[str, Any] = {
+        "org": query.org,
+        "ns": query.namespace,
+        "since": int(query.since_ns),
+        "until": int(query.until_ns),
+        "k_settle": int(query.until_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "live": list(CHANGE_LIVE_STATUSES),
+    }
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value is not None:
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    where += scope_and(scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    having = ""
+    if query.fenced_users:
+        where += " AND lower(user_id) NOT IN {fenced:Array(String)}"
+        params["fenced"] = list(query.fenced_users)
+        having += " AND NOT consolidated"
+    if query.retention_days is not None:
+        due = "newest.2 + toIntervalDay({n:UInt32})"
+        judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
+        having += (
+            f"\n           AND coalesce(newest.1, {due}) > {judged_at} AND {due} > {judged_at}"
+        )
+        params |= {"n": int(query.retention_days), "now_s": int(query.now_s)}
+    at_since = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
+    at_until = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
+    before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
+    after_live = "has({live:Array(String)}, after.2)"
+    sha = ", content_sha256" if detail else ""
+    written = ", invalid_at, actor, toString(source_class), source_trace" if detail else ""
+    in_range = f"""org = {{org:String}} AND namespace = {{ns:String}}{where}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')"""
+    sql = f"""
+        SELECT {_KEY_COLS}, before, rows_before, after, versions_in_window,
+               multiIf(after.3, 'deleted',
+                       rows_before = 0, 'added',
+                       {after_live} AND (before.3 OR last_delete > before.1), 'restored',
+                       {after_live} AND NOT {before_live}, 'added',
+                       {before_live} AND NOT {after_live}, 'retired',
+                       'revised') AS kind
+        FROM (
+        SELECT {_KEY_COLS},
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at){sha}),
+                        version, {at_since}) AS before,
+               countIf({at_since}) AS rows_before,
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at){sha}{written}),
+                        version, {at_until}) AS after,
+               maxIf(version, {at_until} AND tombstoned_at IS NOT NULL) AS last_delete,
+               countIf({at_until} AND NOT ({at_since})) AS versions_in_window,
+               argMax((expires_at, created_at), version) AS newest,
+               max(has(tags, 'consolidated')) AS consolidated
+        FROM loom.memory_versions FINAL
+        WHERE {in_range}
+          AND ({_KEY_COLS}) IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE {in_range}
+                AND {at_until} AND NOT ({at_since}))
+        GROUP BY {_KEY_COLS}
+        HAVING versions_in_window > 0 AND (rows_before = 0 OR before.1 != after.1){having}
+        )"""
+    return sql, params
+
+
+def _changed_key(r: Any) -> ChangedKey:
+    before, after = r["before"], r["after"]
+    return ChangedKey(
+        key=_key_id(r),
+        kind=str(r["kind"]),
+        version_before=int(before[0]) if int(r["rows_before"]) else None,
+        version_after=int(after[0]),
+        retired_at=after[4],
+        actor=str(after[5]),
+        source_class=str(after[6]),
+        source_trace=str(after[7]),
+        text_changed=before[3] != after[3],
+        versions_in_window=int(r["versions_in_window"]),
+    )
+
+
+async def changed_keys(
+    query: ChangeQuery,
+    *,
+    scope: ReadFilters,
+    kinds: Sequence[str],
+    after: KeyId | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[ChangedKey]:
+    """The first `limit` keys that changed in the window of `query`, of `kinds` (every
+    kind when empty), in key order after `after`."""
+    ch = ch or _default_client()
+    sql, params = _changes(query, scope=scope, after=after)
+    if kinds:
+        sql += "\n        WHERE kind IN {kinds:Array(String)}"
+        params["kinds"] = list(kinds)
+    sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
+    params["page"] = int(limit)
+    return [_changed_key(r) for r in await ch.query_all(sql, params)]
+
+
+async def change_counts(
+    query: ChangeQuery, *, scope: ReadFilters, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many keys changed in the window of `query`, by kind; a kind with none is
+    absent."""
+    ch = ch or _default_client()
+    sql, params = _changes(query, scope=scope, after=None, detail=False)
+    rows = await ch.query_all(
+        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
+    )
+    return {str(r["kind"]): int(r["n"]) for r in rows}

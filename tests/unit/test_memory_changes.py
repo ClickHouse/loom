@@ -1,0 +1,442 @@
+"""memory.changes with a stubbed store: the bounds, the cursor, the erasure fence, and
+that a statement, a barrier or a ledger that fails fails the request with no partial
+answer. Each case names the defect that fails it."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core.errors import (
+    BackendUnavailableError,
+    KnownAsOfInFutureError,
+    ValidationError,
+)
+from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
+from server.memory.app import changes
+from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.store.past_time import ChangedKey, ChangeQuery
+
+SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
+UNTIL = SINCE + timedelta(hours=3)
+_VERSION = 1_900_000_000_000_000_000
+
+
+class _Down(RuntimeError):
+    pass
+
+
+def _input(**fields: Any) -> MemoryChangesInput:
+    return MemoryChangesInput(
+        **{"org": "o", "namespace": "ns", "since": SINCE, "until": UNTIL, **fields}
+    )
+
+
+def _key(user: str, name: str, kind: str = "added") -> ChangedKey:
+    return ChangedKey(
+        key=("a", user, "-", name),
+        kind=kind,
+        version_before=None,
+        version_after=_VERSION,
+        retired_at=None,
+        actor="svc",
+        source_class="asserted",
+        source_trace="",
+        text_changed=True,
+        versions_in_window=1,
+    )
+
+
+class _Store:
+    """A namespace that holds `held`; every statement and the ledger answer, except
+    `failing`, which raises. `erasures` is what each read of the ledger holds, the
+    last one for every read after."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        held: list[ChangedKey],
+        *,
+        failing: str = "",
+        erasures: list[Fence] | None = None,
+    ) -> None:
+        self.held = held
+        self.failing = failing
+        self.erasures = erasures or [Fence()]
+        self.queries: list[tuple[str, ChangeQuery]] = []
+        self.ledger_since: list[int] = []
+        for owner, name, stub in (
+            (changes, "_admit", self._admit),
+            (changes.store, "bounds_and_heads", self._directory),
+            (changes, "_history_start", self._history),
+            (changes.store, "changed_keys", self._page),
+            (changes.store, "change_counts", self._counts),
+            (changes, "_fence", self._fence),
+        ):
+            monkeypatch.setattr(owner, name, stub)
+
+    def _fail(self, name: str) -> None:
+        if self.failing == name:
+            raise _Down(name)
+
+    def _kept(self, query: ChangeQuery) -> list[ChangedKey]:
+        return [k for k in self.held if k.key[1].lower() not in query.fenced_users]
+
+    async def _admit(self, *_a: Any) -> None:
+        self._fail("admit")
+
+    async def _directory(self, *_a: Any, **_k: Any) -> Any:
+        self._fail("bounds_and_heads")
+        return {}, {}, None
+
+    async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
+        self._fail("history_start")
+        return HistoryStart()
+
+    async def _page(
+        self, query: ChangeQuery, *, scope: Any, kinds: Any, after: Any, limit: int, ch: Any = None
+    ) -> list[ChangedKey]:
+        self._fail("changed_keys")
+        self.queries.append(("page", query))
+        rows = [
+            k
+            for k in self._kept(query)
+            if (not kinds or k.kind in kinds) and (after is None or k.key > after)
+        ]
+        return rows[:limit]
+
+    async def _counts(self, query: ChangeQuery, *, scope: Any, ch: Any = None) -> dict[str, int]:
+        self._fail("change_counts")
+        self.queries.append(("counts", query))
+        out: dict[str, int] = {}
+        for k in self._kept(query):
+            out[k.kind] = out.get(k.kind, 0) + 1
+        return out
+
+    async def _fence(self, _org: str, _ns: str, started_s: int) -> Fence:
+        self._fail("ledger")
+        self.ledger_since.append(started_s)
+        return self.erasures[min(len(self.ledger_since), len(self.erasures)) - 1]
+
+
+_FOUR = [_key("bob", "k1"), _key("carol", "k2", "deleted"), _key("carol", "k3"), _key("dan", "k4")]
+
+
+async def test_changes_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The erasure ledger is read after the statements: when that read fails the
+    request fails, and no entry or count read before it is returned."""
+    _Store(monkeypatch, _FOUR, failing="ledger")
+    with pytest.raises(_Down, match="ledger"):
+        await changes.handle_memory_changes(_input())
+
+
+@pytest.mark.parametrize(
+    "failing", ["admit", "bounds_and_heads", "history_start", "changed_keys", "change_counts"]
+)
+async def test_changes_store_failure_is_503_no_partial(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """The barrier and each statement failing in turn fail the request: an answer built
+    from the statements that succeeded would be a page without its counts, or counts
+    without their page."""
+    _Store(monkeypatch, _FOUR, failing=failing)
+    with pytest.raises(_Down, match=failing):
+        await changes.handle_memory_changes(_input())
+
+
+async def test_the_page_and_the_counts_of_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page of two of four changed keys: the counts are of the whole window, the
+    coverage names `cut` with the keys of the asked kinds still to list, and the last
+    page names no gap. Counts taken per page, or a `cut` that counted the page's own
+    keys, fail this."""
+    store = _Store(monkeypatch, _FOUR)
+    first = await changes.handle_memory_changes(_input(limit=2))
+    assert [c.memory_key for c in first.changes] == ["k1", "k2"]
+    assert first.counts == {"added": 3, "revised": 0, "retired": 0, "deleted": 1, "restored": 0}
+    assert first.truncated and first.next_cursor
+    assert [(g.reason, g.count) for g in first.coverage.gaps] == [("cut", 2)]
+    assert not first.coverage.complete
+    second = await changes.handle_memory_changes(_input(limit=2, cursor=first.next_cursor))
+    assert [c.memory_key for c in second.changes] == ["k3", "k4"]
+    assert second.counts == first.counts
+    assert (second.truncated, second.next_cursor) == (False, None)
+    assert second.coverage.gaps == [] and second.coverage.complete
+    # The counts ride in the cursor: the second page sends the page statement alone.
+    assert [name for name, _ in store.queries] == ["page", "counts", "page"]
+
+
+async def test_kinds_narrow_the_page_and_never_the_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kinds` keeps the page to those kinds; the counts and the `cut` count are of the
+    window and of the asked kinds."""
+    _Store(monkeypatch, _FOUR)
+    out = await changes.handle_memory_changes(_input(kinds=["added"], limit=1))
+    assert [c.memory_key for c in out.changes] == ["k1"]
+    assert out.counts["deleted"] == 1 and out.counts["added"] == 3
+    assert [(g.reason, g.count) for g in out.coverage.gaps] == [("cut", 2)]
+
+
+async def test_a_later_page_resolves_as_the_first_page_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no `until` the first page reads at its own now, which is settled. A later
+    page reads that instant and answers the same `until`, `record_defaulted` and
+    settled coverage: a page that took the cursor's time for an `until` the request
+    named would call it unsettled and add a `pending` gap. An `until` sent inside the
+    settle window is `pending` on every page."""
+    store = _Store(monkeypatch, _FOUR)
+    asked = {"until": None, "since": datetime.now(UTC) - timedelta(days=1), "limit": 3}
+    first = await changes.handle_memory_changes(_input(**asked))
+    later = await changes.handle_memory_changes(_input(**asked, cursor=first.next_cursor))
+    assert later.until == first.until
+    assert first.coverage.record_defaulted and later.coverage.record_defaulted
+    assert later.coverage.precision.settled and later.coverage.gaps == []
+    assert {q.until_ns for _, q in store.queries} == {store.queries[0][1].until_ns}
+    # Every page reads the erasure ledger from the start of the first page.
+    assert len(set(store.ledger_since)) == 1
+
+    near = {"until": datetime.now(UTC) - timedelta(seconds=1), "limit": 3}
+    near["since"] = near["until"] - timedelta(days=1)
+    first = await changes.handle_memory_changes(_input(**near))
+    later = await changes.handle_memory_changes(_input(**near, cursor=first.next_cursor))
+    for page in (first, later):
+        assert "pending" in [g.reason for g in page.coverage.gaps]
+        assert not page.coverage.precision.settled and not page.coverage.record_defaulted
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"since": SINCE - timedelta(seconds=1)},
+        {"until": UNTIL + timedelta(seconds=1)},
+        {"until": None},
+        {"namespace": "other"},
+        {"agent": "a"},
+        {"user_id": "bob"},
+        {"session_id": "s"},
+        {"kinds": ["added"]},
+    ],
+)
+async def test_cursor_needs_its_bounds_and_filters(
+    monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+) -> None:
+    """A cursor is refused under another bound, axis, kind filter or namespace:
+    accepted, it would carry one read's counts and position into another's. `limit`
+    may change."""
+    _Store(monkeypatch, _FOUR)
+    first = await changes.handle_memory_changes(_input(limit=1))
+    again = await changes.handle_memory_changes(_input(limit=2, cursor=first.next_cursor))
+    assert [c.memory_key for c in again.changes] == ["k2", "k3"]
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor, **other))
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        await changes.handle_memory_changes(_input(cursor="bm90IGEgY3Vyc29y"))
+
+
+async def test_a_cursor_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The position is sealed: a cursor read without the deployment's secret names no
+    key and no count."""
+    import base64
+
+    _Store(monkeypatch, _FOUR)
+    first = await changes.handle_memory_changes(_input(limit=1))
+    assert first.next_cursor is not None
+    text = base64.urlsafe_b64decode(first.next_cursor.encode()).decode()
+    assert "k1" not in text and "bob" not in text and "added" not in text
+
+
+async def test_bounds_are_checked_before_anything_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bound in the future is 422 KNOWN_AS_OF_IN_FUTURE naming the field, and an
+    `until` at or before `since` is 422 VALIDATION_FAILED; neither reads the store."""
+    store = _Store(monkeypatch, _FOUR, failing="admit")
+    ahead = datetime.now(UTC) + timedelta(hours=1)
+    with pytest.raises(KnownAsOfInFutureError, match="^since is a record time in the future"):
+        await changes.handle_memory_changes(_input(since=ahead, until=None))
+    with pytest.raises(KnownAsOfInFutureError, match="^until is a record time in the future"):
+        await changes.handle_memory_changes(_input(until=ahead))
+    for until in (SINCE, SINCE - timedelta(seconds=1)):
+        with pytest.raises(ValidationError, match="until is at or before since") as refused:
+            await changes.handle_memory_changes(_input(until=until))
+        assert (refused.value.status_code, refused.value.code) == (422, "VALIDATION_FAILED")
+    assert store.queries == []
+
+
+async def test_an_erased_user_is_in_no_page_and_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger read after the statements names a user: the statements run again
+    without that user's keys, so neither the page nor the counts hold one, and the
+    answer says nothing of an erasure. An answer that only dropped the user's entries
+    from the page would still count them. A continuation counts again under the
+    fence: the first page's counts may hold the user's keys."""
+    store = _Store(monkeypatch, _FOUR)
+    before = await changes.handle_memory_changes(_input(limit=3))
+    assert before.counts["added"] == 3 and before.next_cursor
+
+    carol = Fence(users=frozenset({"carol"}))
+    store.erasures, store.ledger_since, store.queries = [carol], [], []
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k1", "k4"]
+    assert out.counts == {"added": 2, "revised": 0, "retired": 0, "deleted": 0, "restored": 0}
+    assert out.coverage.complete
+    # Read once without the fence, then again under the fence the ledger held.
+    assert [q.fenced_users for _, q in store.queries] == [(), (), ("carol",), ("carol",)]
+    assert len(store.ledger_since) == 2
+
+    store.queries = []
+    later = await changes.handle_memory_changes(_input(limit=3, cursor=before.next_cursor))
+    assert [c.memory_key for c in later.changes] == ["k4"]
+    assert later.counts == out.counts
+    assert ("counts", ("carol",)) in [(name, q.fenced_users) for name, q in store.queries]
+
+    # The answer is the one a namespace that never held the user's keys gives.
+    _Store(monkeypatch, [k for k in _FOUR if k.key[1] != "carol"])
+    assert out == await changes.handle_memory_changes(_input())
+
+
+async def test_an_erasure_of_the_namespace_answers_as_an_empty_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace or list erasure that may cover the namespace: no entry, zero counts
+    and the coverage of a namespace that holds no history, on a first page and on a
+    continuation. The answer of a namespace that never held a key is the same."""
+    store = _Store(monkeypatch, _FOUR)
+    before = await changes.handle_memory_changes(_input(limit=1))
+    store.erasures = [Fence(whole=True)]
+    erased = await changes.handle_memory_changes(_input())
+    continued = await changes.handle_memory_changes(_input(limit=1, cursor=before.next_cursor))
+    empty_store = _Store(monkeypatch, [])
+    empty = await changes.handle_memory_changes(_input())
+    assert erased == empty
+    assert continued.model_dump(exclude={"coverage"}) == empty.model_dump(exclude={"coverage"})
+    assert continued.coverage.gaps == [] and set(erased.counts.values()) == {0}
+    assert empty_store.queries
+
+
+async def test_a_read_whose_every_reading_meets_a_new_erasure_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Users are erased one after another: every read of the ledger holds a user the
+    statements did not run without. The statements run a bounded number of times and
+    the request is then refused with a 503 the caller retries."""
+    from server.memory.app.past_time import _PAGE_READINGS_MAX
+
+    store = _Store(
+        monkeypatch,
+        _FOUR,
+        erasures=[Fence(users=frozenset({f"u{n}"})) for n in range(_PAGE_READINGS_MAX + 2)],
+    )
+    with pytest.raises(BackendUnavailableError) as refused:
+        await changes.handle_memory_changes(_input())
+    assert (refused.value.status_code, refused.value.code) == (503, "BACKEND_UNAVAILABLE")
+    assert len(store.ledger_since) == _PAGE_READINGS_MAX
+
+
+def test_an_entry_and_the_answer_carry_no_value() -> None:
+    """The op returns no text: no field of an entry or of the answer holds a value, a
+    preview, a hash, a tag or an entity."""
+    from server.memory.api.models_temporal import MemoryChangesOutput
+
+    content = {
+        "value",
+        "value_text",
+        "value_json",
+        "preview",
+        "content_sha256",
+        "tags",
+        "entities",
+        "sensitivity",
+        "memory_type",
+        "confidence",
+    }
+    assert not content & set(MemoryChange.model_fields)
+    assert set(MemoryChangesOutput.model_fields) == {
+        "since",
+        "until",
+        "changes",
+        "counts",
+        "truncated",
+        "next_cursor",
+        "coverage",
+    }
+    assert MemoryChangesOutput.model_fields["coverage"].is_required()
+
+
+async def test_an_entry_dates_a_judged_retirement_by_its_own_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`changed_at` is the time a judged retirement names, else when the after version
+    was recorded; the versions also ride as decimal strings."""
+    from dataclasses import replace
+
+    retired_at = datetime(2030, 5, 1, 13, 0)
+    held = [
+        replace(_key("bob", "k1", "retired"), retired_at=retired_at, version_before=_VERSION - 5),
+        _key("bob", "k2"),
+    ]
+    _Store(monkeypatch, held)
+    out = await changes.handle_memory_changes(_input())
+    retired, added = out.changes
+    assert retired.changed_at == retired_at.replace(tzinfo=UTC)
+    assert added.changed_at == added.recorded_after
+    assert retired.version_before_text == str(_VERSION - 5)
+    assert (added.version_before, added.version_before_text, added.recorded_before) == (
+        None,
+        None,
+        None,
+    )
+    assert added.version_after_text == str(_VERSION)
+
+
+async def test_the_lean_result_keeps_the_counts_the_versions_and_the_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP the trimmed result keeps `coverage` whole, `counts` with its zeros and
+    both versions of an entry, and its text starts with the coverage sentence."""
+    from dataclasses import replace
+
+    from server.memory.api.models_temporal import MemoryChangesOutput
+    from server.transport.lean_results import keep_coverage, lean, tool_text
+
+    _Store(monkeypatch, [replace(_key("bob", "k1", "revised"), version_before=_VERSION - 5)])
+    out = await changes.handle_memory_changes(_input())
+    full = out.model_dump(mode="json")
+    leaned = keep_coverage(MemoryChangesOutput, full, lean(full, top=True))
+    assert leaned["coverage"] == full["coverage"]
+    assert leaned["counts"] == full["counts"] and leaned["counts"]["added"] == 0
+    entry = leaned["changes"][0]
+    assert (entry["version_before"], entry["version_after"]) == (_VERSION - 5, _VERSION)
+    assert tool_text(MemoryChangesOutput, leaned).startswith(out.coverage.summary)
+
+
+def test_the_statement_binds_every_value() -> None:
+    """The change statement carries no value of the request in its text: the scope, the
+    axes, the bounds, the kinds, the cursor, the fenced users and the window are bound."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import _changes
+
+    query = ChangeQuery(
+        org="org'x",
+        namespace="ns'x",
+        agent="agent'x",
+        user_id="user'x",
+        session_id="session'x",
+        since_ns=11,
+        until_ns=_VERSION,
+        retention_days=37,
+        now_s=1_900_000_123,
+        fenced_users=("fenced'x",),
+    )
+    sql, params = _changes(query, scope=WHOLE_NAMESPACE, after=("a'x", "u'x", "s'x", "k'x"))
+    assert "'x" not in sql and str(_VERSION) not in sql and "1900000123" not in sql
+    assert "37" not in sql
+    bound = [v for p in params.values() for v in (p if isinstance(p, list) else [p])]
+    for value in ("org'x", "ns'x", "agent'x", "user'x", "session'x", "k'x", "fenced'x", 37, 11):
+        assert value in bound, value
+    assert "FROM loom.memory_versions FINAL" in sql
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2

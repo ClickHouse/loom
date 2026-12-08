@@ -56,6 +56,14 @@ class HistoryVersion:
     lock_mode: str
     lock_reason: str
     lock_until: Any
+    # The world span the version states, the time its text anchors to, and when a
+    # judged retirement took effect.
+    valid_at: Any = None
+    valid_to: Any = None
+    temporal_anchor: Any = None
+    invalid_at: Any = None
+    # The next version of the key the history lists; None for the newest.
+    next_version: int | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryVersion:
@@ -87,6 +95,12 @@ class HistoryVersion:
             lock_mode=str(r.get("lock_mode") or ""),
             lock_reason=str(r.get("lock_reason") or ""),
             lock_until=r.get("lock_until"),
+            valid_at=r.get("valid_at"),
+            valid_to=r.get("valid_to"),
+            temporal_anchor=r.get("temporal_anchor"),
+            invalid_at=r.get("invalid_at"),
+            # leadInFrame answers 0 past the last row
+            next_version=int(r.get("_next") or 0) or None,
         )
 
 
@@ -145,10 +159,20 @@ async def list_history(
     *,
     scope: ReadFilters,
     limit: int = 100,
+    after_ns: int | None = None,
+    through_ns: int | None = None,
+    below: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out.
+
+    `after_ns` and `through_ns` keep the versions above the one and at or below the
+    other, and `below` those under a version a page before ended at. The three apply
+    after the re-emits are left out and each version is given the next one listed
+    (`next_version`), so the first version of a period is still compared with the
+    version before it, and its period ends at the next listed version whatever the
+    page holds.
 
     Reads loom.memory_versions — the append-only mirror a materialized view
     fills on every INSERT into loom.memory — UNIONed with the
@@ -174,7 +198,8 @@ async def list_history(
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
                sensitivity, verified_at, verified_by, verified_sha256,
-               lock_mode, lock_reason, lock_until"""
+               lock_mode, lock_reason, lock_until,
+               valid_at, valid_to, temporal_anchor, invalid_at"""
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -186,13 +211,27 @@ async def list_history(
     }
     # A wildcard-agent history spans writers, never users outside the read scope.
     ident_where += scope_and(scope, params)
+    page = ""
+    for name, test, bound in (
+        ("after_ns", "version > {after_ns:UInt64}", after_ns),
+        ("through_ns", "version <= {through_ns:UInt64}", through_ns),
+        ("below", "version < {below:UInt64}", below),
+    ):
+        if bound is not None:
+            page += f" AND {test}"
+            params[name] = int(bound)
     # A version that reads like the one before it, `entities` aside, is the entity
     # tagger's re-emit: a caller's write stamps `updated_at`, a re-emit carries it
     # forward. It is left out before the limit, so a run of them cannot hide an
     # older edit. Every other persisted column counts (_SAME_STATE_COLS).
     rows = await ch.query_all(
         f"""
-        SELECT {cols}
+        SELECT {cols}, _next
+        FROM (
+        SELECT {cols},
+               leadInFrame(version) OVER (
+                   PARTITION BY agent, user_id, session_id ORDER BY version
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS _next
         FROM (
             SELECT *,
                    lagInFrame(_state) OVER w AS _prev_state,
@@ -211,6 +250,8 @@ async def list_history(
                          ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
         )
         WHERE NOT (_n > 1 AND content_sha256 != '' AND _state = _prev_state)
+        )
+        WHERE true{page}
         ORDER BY version DESC
         LIMIT {{limit:UInt32}}
         """,

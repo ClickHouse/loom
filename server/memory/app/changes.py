@@ -1,0 +1,327 @@
+"""memory.changes: the keys of a namespace that changed between two record times.
+
+One statement over the version history (`server.memory.store.past_time.changed_keys`)
+names the keys whose newest counted version differs between the two times, with the
+kind of each change (`server.memory.domain.past_time.change_kind`, as SQL) and who
+wrote it; a second counts them by kind. No entry carries a value, a hash or a label,
+so the op reads no head and probes no refusal, and a delete stays listed after the
+deleted row itself is gone.
+
+The answer applies the erasure fence read after its content: when the ledger names a
+user, the statements run again without that user's keys and without any key that holds
+a version a consolidation wrote, so no page and no count holds them; when it names
+the namespace, the answer is the one an empty namespace gives. A read whose fence
+changed on each reading is refused with a 503.
+
+A read is paged by a cursor that holds the last key listed, the counts of the first
+page, how many keys the pages before listed and when the first page started, sealed
+with the deployment's secret and bound to the request's scope, bounds and kinds. A
+later page resolves the request as the first did: it takes the instant the first page
+read when `until` was not sent, and the first page's counts unless an erasure has
+since reached the namespace, when it counts again. Nothing is kept in a process.
+
+The op writes nothing but the exposure-ledger row of the keys a page named.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+
+from server.core.ch import caller_shaped, sequential_reads
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import BackendUnavailableError, KnownAsOfInFutureError, ValidationError
+from server.core.past_time import (
+    CLOCK_MARGIN_S,
+    Coverage,
+    Gap,
+    Instants,
+    KindCoverage,
+    bound_time,
+    build_coverage,
+    record_bound_ns,
+    resolve_instants,
+)
+from server.core.secrets_at_rest import open_sealed, seal
+from server.identity.app.request_scope import request_scope
+from server.memory.api.models_temporal import (
+    MemoryChange,
+    MemoryChangesInput,
+    MemoryChangesOutput,
+)
+from server.memory.app.past_time import (
+    _PAGE_READINGS_MAX,
+    Fence,
+    HistoryStart,
+    Window,
+    _admit,
+    _fence,
+    _history_start,
+    _window,
+)
+from server.memory.domain.past_time import CHANGE_KINDS
+from server.memory.store import past_time as store
+from server.memory.store.past_time import ChangedKey, ChangeQuery, KeyId
+
+# How a read that passes a ceiling of one request asks for less.
+_NARROW = "an agent, a user, a session or a shorter window"
+# What the position in a cursor is sealed for.
+_POSITION = "memory.changes position"
+_NOT_ISSUED = "cursor is not one this op issued for this request"
+
+
+@dataclass(frozen=True, slots=True)
+class _Position:
+    """What a cursor carries from the pages before it."""
+
+    # The last key listed.
+    after: KeyId
+    # The counts of the first page, by kind.
+    counts: dict[str, int]
+    # How many keys the pages before listed.
+    listed: int
+    # When the first page started: every page reads the erasure fence from then.
+    started_s: int
+
+
+def _sent(at: datetime | None) -> str:
+    return "" if at is None else as_aware_utc(at).isoformat()
+
+
+def _cursor_scope(input: MemoryChangesInput) -> list[str]:
+    """What a cursor of this request is bound to: the op, the namespace, the three axes,
+    the bounds as sent and the kinds. A cursor reads back only under them."""
+    return [
+        "memory.changes",
+        input.org,
+        input.namespace,
+        json.dumps([input.agent, input.user_id, input.session_id]),
+        _sent(input.since),
+        _sent(input.until),
+        ",".join(sorted(set(input.kinds))),
+    ]
+
+
+def _sealed(position: _Position) -> str:
+    """The position as a cursor carries it: sealed, so a cursor names no key and holds
+    only counts this deployment issued."""
+    return seal(
+        _POSITION,
+        json.dumps([list(position.after), position.counts, position.listed, position.started_s]),
+    )
+
+
+def _opened(extra: str) -> _Position:
+    """The position of a cursor. The cursor's MAC covers the sealed position, so one
+    that does not open or parse was not issued here."""
+    try:
+        after, counts, listed, started_s = json.loads(open_sealed(_POSITION, extra) or "")
+        agent, user_id, session_id, memory_key = after
+        return _Position(
+            (str(agent), str(user_id), str(session_id), str(memory_key)),
+            {str(kind): int(n) for kind, n in counts.items()},
+            int(listed),
+            int(started_s),
+        )
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError(_NOT_ISSUED) from None
+
+
+def _bounds(
+    input: MemoryChangesInput, now: datetime, read_at: datetime | None
+) -> tuple[int, Instants]:
+    """The record bound of `since` and the instants of `until`. `read_at` is the instant
+    the first page of this read used: a later page of a read that sent no `until` reads
+    that instant, settled, and not its own now."""
+    latest = record_bound_ns(now + timedelta(seconds=CLOCK_MARGIN_S))
+    for field, at in (("since", input.since), ("until", input.until)):
+        if at is not None and record_bound_ns(at) > latest:
+            raise KnownAsOfInFutureError(
+                f"{field} is a record time in the future; send an instant at or before now"
+            )
+    instants = resolve_instants(known_as_of=input.until, now=now)
+    if instants is None:
+        instants = Instants("record", record_bound_ns(read_at or now), record_defaulted=True)
+    since_ns = record_bound_ns(input.since)
+    if instants.record_ns <= since_ns:
+        raise ValidationError(
+            "until is at or before since; send a later until, or an earlier since"
+        )
+    return since_ns, instants
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """What the statements answered under the fence the ledger held after them."""
+
+    # At most one key more than the page holds.
+    rows: list[ChangedKey]
+    counts: dict[str, int]
+    # An erasure may cover the whole namespace: the answer is an empty namespace's.
+    erased: bool = False
+
+
+async def _read(
+    input: MemoryChangesInput, query: ChangeQuery, position: _Position | None, started_s: int
+) -> _Read:
+    """The page's keys and the window's counts, under one erasure fence. The fence is
+    read after the statements; when it holds a user the statements ran with, they run
+    again without that user's keys. The counts are the first page's unless a fence
+    holds a user, when they are counted again without that user's keys."""
+    scope = request_scope()
+    fence = Fence()
+    for _ in range(_PAGE_READINGS_MAX):
+        fenced = replace(query, fenced_users=tuple(sorted(fence.users)))
+        with sequential_reads(), caller_shaped(narrow=_NARROW):
+            rows = await store.changed_keys(
+                fenced,
+                scope=scope,
+                kinds=sorted(set(input.kinds)),
+                after=None if position is None else position.after,
+                limit=input.limit + 1,
+            )
+            if position is not None and not fence.users:
+                counts = position.counts
+            else:
+                counts = await store.change_counts(fenced, scope=scope)
+        held = await _fence(input.org, input.namespace, started_s)
+        if held.whole:
+            return _Read([], {}, erased=True)
+        if held == fence:
+            return _Read(rows, counts)
+        fence = held
+    raise BackendUnavailableError(
+        f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
+        "page; retry shortly",
+        operation="erasure_ledger",
+    )
+
+
+def _coverage(
+    instants: Instants,
+    namespace: str,
+    *,
+    history: HistoryStart,
+    window: Window | None,
+    remaining: int,
+) -> Coverage:
+    """What the page covers. `remaining` is the number of keys of the asked kinds the
+    read has not listed yet; above zero the page was cut."""
+    gaps: list[Gap] = []
+    if history.after_asked:
+        gaps.append(Gap(kind="memory", reason="before_retained_history"))
+    if window is not None and window.may_have_removed:
+        gaps.append(Gap(kind="memory", reason="retention_window"))
+    if not instants.settled:
+        gaps.append(Gap(kind="memory", reason="pending"))
+    if remaining:
+        gaps.append(Gap(kind="memory", reason="cut", count=remaining))
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[
+            KindCoverage(
+                kind="memory",
+                level="exact",
+                retained_from=bound_time(history.oldest) if history.oldest else None,
+            )
+        ],
+        gaps=gaps,
+        todays=["access"],
+        retention_days=None if window is None else window.days,
+    )
+
+
+def _change(row: ChangedKey) -> MemoryChange:
+    agent, user_id, session_id, memory_key = row.key
+    recorded_after = bound_time(row.version_after)
+    return MemoryChange(
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        memory_key=memory_key,
+        kind=row.kind,  # type: ignore[arg-type]
+        version_before=row.version_before,
+        recorded_before=None if row.version_before is None else bound_time(row.version_before),
+        version_after=row.version_after,
+        recorded_after=recorded_after,
+        changed_at=recorded_after if row.retired_at is None else as_aware_utc(row.retired_at),
+        actor=row.actor,
+        source_class=row.source_class,
+        source_trace=row.source_trace,
+        text_changed=row.text_changed,
+        versions_in_window=row.versions_in_window,
+    )
+
+
+async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutput:
+    """One page of the keys that changed after `since` and by `until`, in key order,
+    with the counts by kind for the whole window and what the answer covers.
+
+    Under the Postgres authority the read first waits at the barrier a read by key
+    waits at, or answers 503. The statements run under the ceilings of a caller-shaped
+    read: a window that passes one is refused, never read in part. A store or a ledger
+    that fails fails the request."""
+    from server.memory.app.query import _record_read_exposure
+
+    now, started_s = utc_now(), int(time.time())
+    cursor_scope = _cursor_scope(input)
+    position, read_at = None, None
+    if input.cursor is not None:
+        read_at, extra = decode_bound_cursor(input.cursor, cursor_scope)
+        position = _opened(extra)
+        started_s = position.started_s
+    since_ns, instants = _bounds(input, now, read_at)
+    await _admit(input.org, input.namespace)
+    scope = request_scope()
+    with sequential_reads(), caller_shaped(narrow=_NARROW):
+        _, _, registration = await store.bounds_and_heads(
+            input.org, input.namespace, [], instants.record_ns, scope=scope
+        )
+        window = _window(registration, now)
+        history = await _history_start(input.org, input.namespace, since_ns, held=False)
+    query = ChangeQuery(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        since_ns=since_ns,
+        until_ns=instants.record_ns,
+        retention_days=None if window is None else window.days,
+        now_s=int(now.timestamp()),
+    )
+    read = await _read(input, query, position, started_s)
+    if read.erased:
+        # As a namespace that holds no history answers.
+        history = HistoryStart()
+    truncated = len(read.rows) > input.limit
+    rows = read.rows[: input.limit]
+    counts: dict[str, int] = {kind: int(read.counts.get(kind, 0)) for kind in CHANGE_KINDS}
+    listed = (0 if position is None else position.listed) + len(rows)
+    next_cursor, remaining = None, 0
+    if truncated:
+        asked = set(input.kinds) or set(CHANGE_KINDS)
+        # At least the key that follows the page: counts taken again under an erasure
+        # may be below what the pages before listed.
+        remaining = max(sum(counts[kind] for kind in asked) - listed, 1)
+        next_cursor = encode_bound_cursor(
+            cursor_scope,
+            bound_time(instants.record_ns),
+            _sealed(_Position(rows[-1].key, counts, listed, started_s)),
+        )
+    _record_read_exposure("memory.changes", input, list(dict.fromkeys(row.key[3] for row in rows)))
+    return MemoryChangesOutput(
+        since=as_aware_utc(input.since),
+        until=bound_time(instants.record_ns),
+        changes=[_change(row) for row in rows],
+        counts=counts,
+        truncated=truncated,
+        next_cursor=next_cursor,
+        coverage=_coverage(
+            instants, input.namespace, history=history, window=window, remaining=remaining
+        ),
+    )

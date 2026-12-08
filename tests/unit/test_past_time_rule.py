@@ -343,3 +343,66 @@ def test_not_retained_needs_first_write_before_k() -> None:
         assert text(ask([], k(15), world, settled=False)) == "pending"
     # A counted row decides whatever the settle window says.
     assert text(ask(rows, k(21), settled=False)) == "B"
+
+
+def test_change_kind_table() -> None:
+    """The six rules of `change_kind`, one case each, and the ties between them: a
+    wrong order of the rules fails a tie."""
+    from server.memory.domain.past_time import CHANGE_KINDS, change_kind
+
+    def kind(
+        before: str | None,
+        after: str,
+        *,
+        before_deleted: bool = False,
+        after_deleted: bool = False,
+        deleted_between: bool = False,
+    ) -> str:
+        return change_kind(
+            before_status=before,
+            before_deleted=before_deleted,
+            after_status=after,
+            after_deleted=after_deleted,
+            deleted_between=deleted_between,
+        )
+
+    # 1. The after version is a delete, whatever came before.
+    assert kind("active", "tombstoned", after_deleted=True) == "deleted"
+    # 2. No counted version at the earlier time.
+    assert kind(None, "active") == "added"
+    assert kind(None, "proposed") == "added"
+    # 3. Live again after a delete: the before version, or one between the two.
+    assert kind("tombstoned", "active", before_deleted=True) == "restored"
+    assert kind("active", "conflicted", deleted_between=True) == "restored"
+    # 4. Live now, and not live before without a delete.
+    assert kind("proposed", "active") == "added"
+    assert kind("superseded", "conflicted") == "added"
+    # 5. Live before, not live now.
+    assert kind("active", "superseded") == "retired"
+    assert kind("conflicted", "duplicate") == "retired"
+    # 6. Otherwise.
+    assert kind("active", "active") == "revised"
+    assert kind("active", "conflicted") == "revised"
+    assert kind("proposed", "rejected") == "revised"
+
+    # Rule 1 before rule 2: a key written and deleted inside the window.
+    assert kind(None, "tombstoned", after_deleted=True) == "deleted"
+    # Rule 1 before rule 3: deleted, restored and deleted again.
+    assert kind("active", "tombstoned", after_deleted=True, deleted_between=True) == "deleted"
+    # Rule 2 before rule 3: a first write has no delete to be restored from.
+    assert kind(None, "active", deleted_between=True) == "added"
+    # Rule 3 before rule 4: a delete of a version that was not live.
+    assert kind("proposed", "active", deleted_between=True) == "restored"
+    # Rule 3 needs a live after version: a delete between two versions that are not live.
+    assert kind("active", "superseded", deleted_between=True) == "retired"
+    assert kind("tombstoned", "proposed", before_deleted=True) == "revised"
+    # A deleted before version is not live, whatever status its row carries.
+    assert kind("active", "superseded", before_deleted=True) == "revised"
+    assert {
+        kind(b, a, before_deleted=bd, after_deleted=ad, deleted_between=db)
+        for b in (None, "active", "proposed")
+        for a in ("active", "superseded")
+        for bd in (False, True)
+        for ad in (False, True)
+        for db in (False, True)
+    } == set(CHANGE_KINDS)
