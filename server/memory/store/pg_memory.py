@@ -328,11 +328,13 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
             "cannot store"
         )
     scopes = [*policy_scopes(org), (org, namespace)]
+    # NOT settled lets the planner read memory_deliveries_owed (018).
     rows = await pg.fetch(
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
-        f" WHERE d.org = g.org AND d.namespace = g.scope AND d.targets & {SEARCHED} <> 0 "
-        " AND d.lease_until <> 'infinity') AS published "
+        " WHERE d.org = g.org AND d.namespace = g.scope "
+        f" AND NOT d.settled AND d.lease_until <> 'infinity' AND d.targets & {SEARCHED} <> 0) "
+        "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
         [s[0] for s in scopes],
@@ -379,11 +381,12 @@ async def search_backlog(org: str, namespace: str, through: int, owed: int = SEA
     (its memory row or search document): what a check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
+    # NOT settled lets the planner read memory_deliveries_owed (018).
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries "
-            "WHERE org = $1 AND namespace = $2 AND seq <= $3 AND targets & $4 <> 0 "
-            "AND lease_until <> 'infinity')",
+            "WHERE org = $1 AND namespace = $2 AND seq <= $3 "
+            "AND NOT settled AND lease_until <> 'infinity' AND targets & $4 <> 0)",
             org,
             namespace,
             through,
@@ -445,7 +448,7 @@ async def unsearchable_through(
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND d.namespace = ANY($3::text[])"
-    # NOT d.settled spells out memory_deliveries_owed's predicate (018) for the planner.
+    # NOT settled lets the planner read memory_deliveries_owed (018).
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         "WHERE g.org = $1 AND g.scope IN ("

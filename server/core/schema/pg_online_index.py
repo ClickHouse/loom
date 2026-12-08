@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 _ID = r"[a-z_][a-z0-9_]{0,62}"
-# A partial index's predicate, on one line, as Postgres prints it (`pg_get_expr`), which
-# is what the catalog check compares. It holds no `;`, `"` or `-`, so no second statement
-# or comment can follow it.
-_PREDICATE = r"[A-Za-z0-9_ ()<>=':]+"
+# A text column names the C collation; a column of another type names none.
+_COLUMN = rf'{_ID}(?:\s+COLLATE\s+"C")?'
+# A partial index's predicate, on one line, words separated by single spaces. It holds no
+# `;`, `"` or `-`, so no second statement or comment can follow it.
+_WORD = r"[A-Za-z0-9_()<>=':]+"
+_PREDICATE = rf"{_WORD}(?: {_WORD})*"
 _DECLARATION = re.compile(
     rf"-- loom:online-index (?P<schema>{_ID})\.(?P<name>{_ID}) ON "
     rf"(?P<table_schema>{_ID})\.(?P<table>{_ID}) \((?P<columns>{_ID}(?:, {_ID})*)\)"
@@ -19,8 +21,8 @@ _DECLARATION = re.compile(
 _CREATE = re.compile(
     rf"CREATE\s+INDEX\s+CONCURRENTLY\s+(?P<name>{_ID})\s+ON\s+"
     rf"(?P<schema>{_ID})\.(?P<table>{_ID})\s+USING\s+btree\s*"
-    rf'\((?P<columns>{_ID}\s+COLLATE\s+"C"(?:\s*,\s*{_ID}\s+COLLATE\s+"C")*)\)'
-    rf"(?:\s+WHERE (?P<predicate>{_PREDICATE}))?\s*;\s*"
+    rf"\((?P<columns>{_COLUMN}(?:\s*,\s*{_COLUMN})*)\)"
+    rf"(?:\s+WHERE\s+(?P<predicate>{_PREDICATE}))?\s*;\s*"
 )
 
 
@@ -30,6 +32,7 @@ class OnlineIndex:
     name: str
     table: str
     columns: tuple[str, ...]
+    collations: tuple[str | None, ...]
     predicate: str | None
     sql: str
 
@@ -47,7 +50,8 @@ def parse(sql: str) -> OnlineIndex | None:
     if declaration is None or create is None:
         raise ValueError("invalid online-index migration declaration or SQL")
     columns = tuple(declaration["columns"].split(", "))
-    actual = tuple(part.split()[0] for part in create["columns"].split(","))
+    parts = [part.split() for part in create["columns"].split(",")]
+    actual = tuple(part[0] for part in parts)
     if (
         declaration["schema"] != declaration["table_schema"]
         or any(declaration[key] != create[key] for key in ("schema", "name", "table", "predicate"))
@@ -60,6 +64,7 @@ def parse(sql: str) -> OnlineIndex | None:
         declaration["name"],
         declaration["table"],
         columns,
+        tuple("C" if len(part) > 1 else None for part in parts),
         declaration["predicate"],
         sql[declaration.end() :],
     )
@@ -74,10 +79,11 @@ SELECT c.relkind::text AS relkind, tn.nspname AS table_schema, t.relname AS tabl
        ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
              ORDER BY k.n) AS columns,
-       ARRAY(SELECT co.collname::text FROM unnest(i.indcollation) WITH ORDINALITY k(oid, n)
-             JOIN pg_collation co ON co.oid = k.oid
-             JOIN pg_namespace ns ON ns.oid = co.collnamespace AND ns.nspname = 'pg_catalog'
-             ORDER BY k.n) AS collations,
+       ARRAY(SELECT CASE WHEN k.oid <> 0 THEN coalesce(
+                 (SELECT co.collname::text FROM pg_collation co
+                  JOIN pg_namespace ns ON ns.oid = co.collnamespace AND ns.nspname = 'pg_catalog'
+                  WHERE co.oid = k.oid), '') END
+             FROM unnest(i.indcollation) WITH ORDINALITY k(oid, n) ORDER BY k.n) AS collations,
        ARRAY(SELECT v FROM unnest(i.indoption) v) AS options,
        pg_get_expr(i.indpred, i.indrelid) AS predicate,
        ARRAY(SELECT op.opcdefault FROM unnest(i.indclass) WITH ORDINALITY k(oid, n)
@@ -95,6 +101,30 @@ WHERE n.nspname = $1 AND c.relname = $2
 """
 
 
+async def _printed(conn: Any, index: OnlineIndex) -> str | None:
+    """The declared predicate as this server prints it, from an index on an empty copy of
+    the table, so the comparison holds across Postgres versions. Rolled back."""
+    if index.predicate is None:
+        return None
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        await conn.execute(
+            f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
+        )
+        await conn.execute(
+            f"CREATE INDEX ON online_index_predicate ({', '.join(index.columns)}) "
+            f"WHERE {index.predicate}"
+        )
+        printed: str = await conn.fetchval(
+            "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
+            "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
+        )
+    finally:
+        await transaction.rollback()
+    return printed
+
+
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:
     """Absent, matching incomplete, or matching ready; foreign objects always refuse."""
     row = await conn.fetchrow(_CATALOG, index.schema, index.name)
@@ -107,9 +137,9 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "amname": "btree",
         "plain": True,
         "columns": list(index.columns),
-        "collations": ["C"] * len(index.columns),
+        "collations": list(index.collations),
         "options": [0] * len(index.columns),
-        "predicate": index.predicate,
+        "predicate": await _printed(conn, index),
         "default_opclasses": [True] * len(index.columns),
         "dependent": False,
     }

@@ -162,9 +162,6 @@ most 5 s for a table lock (`lock_timeout`, then retried), so an `ALTER` never qu
 every query of the table behind a long transaction. A build serves a ledger that holds a
 later build's files, with a warning naming them; a ledger file it does not carry
 numbered at or below its own last file, or one whose checksum changed, refuses the boot.
-So the Postgres and router journals leave no gap: a new file takes the number after
-`main`'s last, and of two open pull requests with one number, the one that merges second
-renumbers (`tests/unit/test_migration_numeric_order.py`).
 
 Ordinary files run in one transaction, so they build no index on a table that
 already ships: a transactional build blocks writes until it ends. An index on a
@@ -181,13 +178,15 @@ USING btree (cell COLLATE "C", org COLLATE "C");
 ```
 
 The declaration and statement must name the same schema, table, index and
-ordered columns. Only ordinary identifiers, a non-unique btree and C collations
-are accepted. A partial index ends the declaration and the statement with the
-same `WHERE` predicate, on one line and written as Postgres prints it
-(`pg_get_expr`), since the catalog check compares that text
-(`018_memory_deliveries_owed.sql`). Expressions, included columns and additional
-statements are refused before the ledger changes. This is not a general escape
-from transactional migrations.
+ordered columns. Only ordinary identifiers and a non-unique btree are accepted;
+a text column names the C collation and a column of another type names none. A
+partial index ends the declaration and the statement with the same `WHERE`
+predicate on one line (`018_memory_deliveries_owed.sql`), made of letters,
+digits, `_`, `(`, `)`, `<`, `>`, `=`, `'` and `:` between single spaces:
+comparisons, `NOT`, `AND`, `OR`, `IS NULL` and quoted or cast literals, but no
+`IN (...)`, negative constant or qualified name. Expressions, included columns
+and additional statements are refused before the ledger changes. This is not a
+general escape from transactional migrations.
 
 The runner takes session advisory locks by retrying `pg_try_advisory_lock`, with
 no transaction or snapshot between attempts. It releases the ordinary migration
@@ -199,15 +198,17 @@ ledger and commits a WAL-message fence. Later files wait for this ledger entry.
 
 Catalog validation checks the table, ordered columns and collations, btree
 method, predicate, absence of constraints and expressions, and valid/ready
-state. A matching incomplete index is dropped concurrently and rebuilt; a
-different same-named object refuses without being dropped. A recorded but absent
-or invalid index refuses as corruption. Even when every file is recorded, a
-build carrying an online file validates its index and acknowledges a fresh WAL
-fence: a primary-visible ledger row after a cancelled synchronous COMMIT is
-insufficient. An interrupted build, drop or ledger write is retried from
-catalogs and the existing ledger, without a separate job table. Cancellation
-terminates the migration session before asyncpg can wait indefinitely on
-rollback.
+state. The predicate is compared as the server prints it, the declared one from
+an index on an empty temporary copy of the table that is rolled back, so a
+Postgres major upgrade that prints it differently refuses nothing. A matching
+incomplete index is dropped concurrently and rebuilt; a different same-named
+object refuses without being dropped. A recorded but absent or invalid index
+refuses as corruption. Even when every file is recorded, a build carrying an
+online file validates its index and acknowledges a fresh WAL fence: a
+primary-visible ledger row after a cancelled synchronous COMMIT is insufficient.
+An interrupted build, drop or ledger write is retried from catalogs and the
+existing ledger, without a separate job table. Cancellation terminates the
+migration session before asyncpg can wait indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed

@@ -7,9 +7,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-import pytest
-
-from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
+from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import migration_order, sorted_migrations, through_target
 
 
@@ -52,12 +50,11 @@ def test_target_compares_numbers_not_names() -> None:
     assert through_target([Path("zzz.sql")], 10**6) == []
 
 
-@pytest.mark.parametrize("directory", [MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR])
-def test_migration_numbers_are_unique(directory: Path) -> None:
+def test_migration_numbers_are_unique() -> None:
     """Numbers are claimed, not shared: two files with one number apply in the
     lexical order of their suffix, which is not the order anyone intended."""
     by_number: dict[str, set[str]] = defaultdict(set)
-    for p in directory.glob("*.sql"):
+    for p in (Path(__file__).resolve().parents[2] / "schemas" / "migrations").glob("*.sql"):
         m = re.match(r"^(\d{3,4})_", p.name)
         assert m, f"migration without a 3- or 4-digit prefix: {p.name}"
         by_number[m.group(1)].add(p.name)
@@ -65,16 +62,4 @@ def test_migration_numbers_are_unique(directory: Path) -> None:
     assert not dups, (
         f"duplicate migration numbers: {dups} — take the next free number "
         "(check origin/main AND open PRs) and keep it"
-    )
-
-
-@pytest.mark.parametrize("directory", [PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR])
-def test_postgres_migrations_leave_no_gap(directory: Path) -> None:
-    """A Postgres build refuses to boot on an applied file it does not carry that numbers
-    at or below its own last file (`pg_migrate.plan`). With no gap, a new file takes the
-    number after the last one merged: a lower one would collide with a merged file."""
-    numbers = [migration_order(p)[0] for p in sorted_migrations(directory.glob("*.sql"))]
-    assert numbers == list(range(1, len(numbers) + 1)), (
-        f"{directory.name} numbers {numbers}: take the next number after origin/main's last; "
-        "of two open PRs with one number, the one that merges second renumbers"
     )

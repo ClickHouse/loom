@@ -1,6 +1,7 @@
-"""A search's barrier read of the memory deliveries, on a Postgres database of the test's
-own: it answers from the deliveries still owed and not parked, through their index, and a
-boot refuses an index of that name with another predicate."""
+"""A search's barrier and an admission's watermark and backlog reads of the memory
+deliveries, on a Postgres database of the test's own: they answer from the deliveries still
+owed and not parked, through their index, and a boot refuses an index of that name with
+another predicate."""
 
 from __future__ import annotations
 
@@ -19,8 +20,8 @@ pytestmark = pytest.mark.asyncio
 # The database is the test's own, so fixed org names cannot meet another test's rows.
 ORG, OTHER = "acme", "other"
 # Per org and namespace: (settled, parked, owed targets): the settled and parked rows are
-# what the barrier must not read. The other org owes other namespaces, at other
-# generations, so a read that lost an org filter would answer differently.
+# what the barrier and the admission reads skip. The other org owes other namespaces, at
+# other generations, so a read that lost an org filter would answer differently.
 _DELIVERIES = {
     ORG: {
         "a": (400, 40, [pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC]),
@@ -82,7 +83,7 @@ async def _seed(conn: Any) -> dict[tuple[str, str], int]:
     return generations
 
 
-async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
+async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncpg
@@ -90,7 +91,7 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     async with own_database() as dsn:
         conn = await asyncpg.connect(dsn)
         try:
-            generation = await _seed(conn)
+            generations = await _seed(conn)
             sent: list[str] = []
 
             async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -100,22 +101,34 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
                 assert len({r["scope"] for r in rows}) == len(rows), rows
                 return rows
 
+            async def fetchval(sql: str, *args: Any) -> Any:
+                sent.append(sql)
+                return await conn.fetchval(sql, *args)
+
             monkeypatch.setattr(pg, "fetch", fetch)
+            monkeypatch.setattr(pg, "fetchval", fetchval)
             assert await pg_memory.unsearchable_through(ORG, None) == {
-                "a": generation[ORG, "a"],
-                "c": generation[ORG, "c"],
+                "a": generations[ORG, "a"],
+                "c": generations[ORG, "c"],
             }
             assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {
-                "a": generation[ORG, "a"]
+                "a": generations[ORG, "a"]
             }
             assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
-                "a": generation[ORG, "a"]
+                "a": generations[ORG, "a"]
             }
             assert await pg_memory.unsearchable_through(OTHER, None) == {
-                "b": generation[OTHER, "b"]
+                "b": generations[OTHER, "b"]
             }
-            # The generic plan, which a prepared statement may settle on whatever its values:
-            # EXPLAIN takes no parameters, so a function runs it on the statement's text.
+            # The watermark stops below the first owed revision; "b" owes only its audit row.
+            settled, parked, _ = _DELIVERIES[ORG]["a"]
+            assert (await pg_memory.capture(ORG, "a"))[ORG, "a"] == settled + parked
+            assert (await pg_memory.capture(ORG, "b"))[ORG, "b"] == generations[ORG, "b"]
+            assert await pg_memory.search_backlog(ORG, "a", generations[ORG, "a"])
+            assert not await pg_memory.search_backlog(ORG, "a", settled + parked)
+            assert not await pg_memory.search_backlog(ORG, "b", generations[ORG, "b"])
+            # A prepared statement switches to the generic plan after five runs, whatever its
+            # values; EXPLAIN takes no parameters, so a function runs it on the statement's text.
             await conn.execute(
                 "CREATE FUNCTION pg_temp.generic_plan(q text) RETURNS SETOF text "
                 "LANGUAGE plpgsql AS $f$ BEGIN "
@@ -140,14 +153,25 @@ async def test_an_index_of_that_name_with_another_predicate_refuses_the_boot() -
             await conn.execute("DROP INDEX loom.memory_deliveries_owed")
             await conn.execute(
                 "CREATE INDEX memory_deliveries_owed ON loom.memory_deliveries "
-                '(org COLLATE "C", namespace COLLATE "C") WHERE NOT settled'
+                '(org COLLATE "C", namespace COLLATE "C", seq) WHERE NOT settled'
             )
 
             @contextlib.asynccontextmanager
             async def connect() -> AsyncIterator[Any]:
                 yield conn
 
-            with pytest.raises(ValueError, match="different definition"):
+            with pytest.raises(ValueError, match="different definition.*predicate"):
                 await pg_migrate.migrate(connect=connect)
         finally:
             await conn.close()
+        # Refused, not dropped: the foreign index is still there. The refusal ended the
+        # migration's session, so this reads on a new one.
+        conn = await asyncpg.connect(dsn)
+        try:
+            predicate = await conn.fetchval(
+                "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
+                "WHERE indexrelid = 'loom.memory_deliveries_owed'::regclass"
+            )
+        finally:
+            await conn.close()
+        assert predicate == "(NOT settled)"
