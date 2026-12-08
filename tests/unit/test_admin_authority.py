@@ -85,6 +85,9 @@ async def test_every_admin_route_admits_only_its_authority(
     with pytest.raises(HTTPException) as err:
         await gates[0](request)
     assert err.value.status_code == 403
+    # The role as minted shows in /v1/whoami, so the refusal says why it does not count.
+    held_only = "counts as WRITER" in str(err.value.detail)
+    assert held_only == (caller == "third-party-session")
 
 
 @pytest.mark.parametrize(

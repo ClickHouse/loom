@@ -184,10 +184,11 @@ restricted one, a mirror and a code store, and reads every repository without
 writing one, whatever its token names and with no grant there
 ([the gate](../architecture/security.md#the-gate)). That reach belongs to
 Loom's own sign-in: the dashboard and `loom login`. A third-party MCP client
-the person signs in to Loom holds the role as `writer`: it keeps the person's
+the person signs in to Loom counts the role as `writer`: it keeps the person's
 own namespaces and grants, and passes no check that admits `platform_admin` or
-`org_admin`, so it reaches no other org, no repository it is not a member of
-and no `/v1/admin` route
+`org_admin`, so it reaches no other org and no `/v1/admin` route, and reads a
+repository only as any member of the org does: one it was granted, or one its
+org opens to every member
 ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 A platform admin administers every org, so keep the group to as few people as

@@ -292,7 +292,7 @@ _CP_BODY = {
         ("sa:cp", True, {}, 403, True),  # a platform-admin bot's own hour-long token
         ("ops", True, {}, 403, True),  # a token minted from a person's session: a service account
         ("sa:cp", False, {}, 403, True),  # an `sa:` subject is a machine's, whatever it says
-        # A third-party client's session holds the role as writer: it registers no bot at all.
+        # A third-party client's session counts the role as writer: it registers no bot at all.
         ("ops", False, {"session_id": "s-1", "first_party": False}, 403, False),
         ("ops", False, {"session_id": "s-1", "first_party": True}, 200, True),  # `loom login`
         ("ops", False, {}, 200, True),  # a person signed in as a platform admin

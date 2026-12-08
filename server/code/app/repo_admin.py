@@ -63,7 +63,7 @@ def _require_self_service() -> None:
 
 def _is_platform_admin() -> bool:
     """Whether the caller is a platform admin, for the two rules below: a token that
-    wields the role (`AuthorizationClaims.held_roles`). A call without a principal
+    wields the role (`AuthorizationClaims.wielded_roles`). A call without a principal
     counts only where auth is off: no transport then asks for a token, so there is
     no caller to refuse. Where auth is on such a call is no platform admin's."""
     from server.auth.context import current_auth

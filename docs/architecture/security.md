@@ -280,8 +280,8 @@ Each op declares `required_role`.
 
 #### Who wields platform_admin
 
-`platform_admin` spans every org, so a token holds it only where its principal wields it
-itself (`AuthorizationClaims.held_roles` in `server/auth/jwt.py`): the token has no
+`platform_admin` spans every org, so it counts on a token only where its principal wields it
+itself (`AuthorizationClaims.wielded_roles` in `server/auth/jwt.py`): the token has no
 `ns_roles`, acts for no other subject (`X-Loom-On-Behalf-Of`), was made from no other
 token (no `creator` or `parents`), and was minted outside a sign-in session or in one of
 Loom's own (`first_party`: the dashboard, and the device grant `loom login` uses). An
@@ -291,12 +291,17 @@ role a sign-in carries without it: a third-party client's OAuth session
 (`oauth.issue_tokens` gives it the grant's roles with `first_party` false), a scoped or
 delegated token, and a subject a trusted caller acts for.
 
-`has_role` reads `held_roles`, so every check that admits `platform_admin`, or a role
+`has_role` reads `wielded_roles`, so every check that admits `platform_admin`, or a role
 below it such as `org_admin`, applies this one rule: the gate and its org check
 (`authz.may_act_in_org`), the repository read authority, the `/v1/admin` routes
 (`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`),
 the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a
-blacklist pattern of `org` or `global` scope. Such a token keeps its claim, at `writer`,
+blacklist pattern of `org` or `global` scope. The checks that read the token's own role
+read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
+`top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
+`/v1/whoami` lists the roles as minted, so a refusal of such a token says the role counts
+as `writer` and why. A trusted caller holding the role acts for subjects of its own org
+only, unless its token is org-wide (`*`). Such a token keeps its claim, at `writer`,
 and its subject's grants: through a third-party client a person reads and writes their
 own namespaces and administers what their grants let them administer. An admin reach
 over every org would let a client the person approved for their own memory grant lasting
@@ -677,9 +682,9 @@ it. Claim it again at once after such a restore.
 **Impersonation.** A subject in `LOOM_TRUSTED_CALLERS` may send `X-Loom-On-Behalf-Of` over
 HTTP to act as another principal. The header's subject becomes the effective subject, and
 `impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
-or deprovisioned, in any case and under any spelling it holds in the target org or the
-caller's own org (itself, and the handle and email of each active account of it whose email
-is verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
+or deprovisioned, in any case and under any spelling it holds in the org the request acts
+in (itself, and the handle and email of each active account of it whose email is
+verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
 any of its agents (a disable leaves their grants). Of the `sa:` subjects, only an active bot
 and its agents are acted for: any other is a token's own subject, whose direct grants belong
 to the token and must end with it, and a token ends in ways its directory row does not record

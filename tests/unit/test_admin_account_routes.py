@@ -304,7 +304,7 @@ _REBINDS = [
     ("subject", "service_account", "session", "status", "admin"),
     [
         ("sa:cp", True, {}, 403, True),  # a platform-admin bot's own token
-        # A third-party client's session holds the role as writer: no admin route admits it.
+        # A third-party client's session counts the role as writer: no admin route admits it.
         ("ops", False, {"session_id": "s-1", "first_party": False}, 403, False),
         ("ops", False, {"session_id": "s-1", "first_party": True}, 200, True),  # `loom login`
     ],

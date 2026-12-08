@@ -12,7 +12,7 @@ A namespace classified `restricted` is the one exception to
 `visibility=public`, a wildcard claim, a service account inheriting its
 creator's grant — is switched off there, and a read needs BOTH a token that
 names the namespace AND a live direct grant. A token that wields
-`platform_admin` (`AuthorizationClaims.held_roles`) may also read a configured
+`platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
 repository, subject to the restricted serving kill switch and classification
 availability, and covers every standard namespace of every tenant org but a
 repository, with no grant capping it (`_platform_covers`).
@@ -72,6 +72,22 @@ class _Unknown(Enum):
 _UNKNOWN_GRANT = _Unknown.GRANT
 
 
+UNWIELDED_NOTE = (
+    "This token's PLATFORM_ADMIN counts as WRITER: the role counts only on an unscoped"
+    " token its principal uses itself, such as a dashboard or `loom login` sign-in or an"
+    " operator token, never on a third-party client's session."
+)
+
+
+def with_unwielded_note(message: str, auth: AuthorizationClaims) -> str:
+    """A refusal's `message`, and for a token whose `platform_admin`, which `/v1/whoami`
+    lists as minted, counts as writer (`AuthorizationClaims.wielded_roles`), why it does
+    not count; `message` itself for any other token."""
+    if auth.wielded_roles == auth.roles:
+        return message
+    return f"{message.rstrip('.')}. {UNWIELDED_NOTE}"
+
+
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
     """Whether `auth` may act outside its own org: an org-wide (`*`) token or a platform
     admin, the cross-org part of `may_act_in_org`."""
@@ -104,7 +120,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
         return
     scope_org = auth.org if org is None else org
     if not may_act_in_org(auth, scope_org):
-        raise PermissionError("token is for another org")
+        raise PermissionError(with_unwielded_note("token is for another org", auth))
     try:
         refused = await scim.refuses_auth(auth, org=scope_org)
     except login.SignInUnavailable as e:
@@ -130,9 +146,9 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     if auth is None or not auth.impersonated_by or is_end_user(auth):
         return
     spellings: set[str] = {auth.subject}
-    for scope_org in {org or auth.org, auth.org} - {"", "*"}:
-        if may_act_in_org(auth, scope_org):  # an org it cannot act in is refused after this
-            spellings.update((await grant_cache.grant_map(scope_org, auth.subject)).held)
+    acting_org = org or auth.org  # one `_check_provisioning` let it act in
+    if acting_org not in ("", "*"):
+        spellings.update((await grant_cache.grant_map(acting_org, auth.subject)).held)
     folded = auth.subject.lower()  # bot names are lower-case; grants are read case-folded
     service_account = folded.startswith("sa:")
     bot = folded.removeprefix("sa:").partition(":")[0] if service_account else ""
@@ -367,7 +383,9 @@ async def _check_authorized_claims(
     # as the fan-out counts them. MCP refuses the rest up front (ORG_MISMATCH).
     if org is not None and not may_act_in_org(auth, org):
         raise PermissionError(
-            f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {org!r}"
+            with_unwielded_note(
+                f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {org!r}", auth
+            )
         )
 
     if auth.has_role(required_role) and (covered or namespace is None):
@@ -377,8 +395,12 @@ async def _check_authorized_claims(
     # surface the original failure.
     if org is None or namespace is None:
         if not auth.has_role(required_role):
-            held = [r.name for r in auth.held_roles]
-            raise PermissionError(f"role {required_role.name} required; principal has {held}")
+            wielded = [r.name for r in auth.wielded_roles]
+            raise PermissionError(
+                with_unwielded_note(
+                    f"role {required_role.name} required; principal has {wielded}", auth
+                )
+            )
         raise PermissionError(f"principal {auth.subject!r} cannot access {org}/{namespace}")
 
     # A caller that already read the principal's
@@ -414,10 +436,13 @@ async def _check_authorized_claims(
             namespace,
         )
     raise _refused(
-        f"role {required_role.name} required; "
-        f"principal has {[r.name for r in auth.held_roles]} "
-        f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
-        f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
+        with_unwielded_note(
+            f"role {required_role.name} required; "
+            f"principal has {[r.name for r in auth.wielded_roles]} "
+            f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
+            f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
+            auth,
+        ),
         org,
         namespace,
     )
@@ -688,7 +713,7 @@ async def _platform_covers(
     is not covered, and the registry row is read at the call; when that registry read
     fails it raises `ClassificationUnavailable`, which the gate answers with a 503 unless
     a grant admits the call. A blank, `-` or `*` org is no tenant. Only a token that
-    wields the role holds this authority (`AuthorizationClaims.held_roles`)."""
+    wields the role holds this authority (`AuthorizationClaims.wielded_roles`)."""
     if org in ORG_FREE or not auth.has_role(Role.PLATFORM_ADMIN):
         return False
     if required_role.value < Role.WRITER.value:
@@ -772,7 +797,7 @@ async def _check_restricted(
     2. the token names `namespace` (claim or ns_roles; no wildcard), and a
        write also needs it in the token's `ns_write` set when it has one;
     3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat roles it holds (`held_roles`) — reaches `required_role`;
+       flat roles it wields (`wielded_roles`) — reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
@@ -808,7 +833,7 @@ async def _check_restricted(
         raise refusal
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
-        own = max(auth.held_roles, default=None)
+        own = max(auth.wielded_roles, default=None)
     if own is None or own.value < required_role.value:
         raise refusal
     if grants is not None:

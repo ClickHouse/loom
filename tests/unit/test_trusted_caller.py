@@ -295,19 +295,23 @@ def test_a_cutoff_revocation_does_not_refuse_acting_for_the_subject(
     asyncio.run(authz.check_acted_for(_acting("bob"), "acme"))
 
 
-def test_an_acted_for_subject_is_checked_in_the_tokens_own_org(
-    monkeypatch: pytest.MonkeyPatch,
+def test_an_acted_for_subject_is_checked_in_the_org_the_request_acts_in(
+    monkeypatch: pytest.MonkeyPatch, _scim: set[str]
 ) -> None:
-    """A personal namespace is provisioned in the token's org: a spelling tied to a
-    revoked subject there refuses. The `platform_admin` a trusted caller holds is not the
-    subject's (it counts as writer), so the request acts in no other org."""
+    """The spellings come from the org the request acts in alone: one tied to a revoked
+    subject there refuses, one tied in the token's own org does not reach a request in
+    another. The `platform_admin` a trusted caller holds is not the subject's (it counts
+    as writer), so its request acts in its own org or is refused."""
     from dataclasses import replace
 
     from server.auth import authz, revocation
     from server.core import grant_cache
     from server.operations.base import Role
 
+    read: list[str] = []
+
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        read.append(org)
         tied = {"bob@corp.com", "bob"} if org == "clickhouse" else {subject}
         return grant_cache.GrantMap(ranks={}, held=tuple(tied))
 
@@ -319,6 +323,12 @@ def test_an_acted_for_subject_is_checked_in_the_tokens_own_org(
         asyncio.run(authz.check_acted_for(acting, "clickhouse"))
     with pytest.raises(PermissionError, match="token is for another org"):
         asyncio.run(authz.check_acted_for(acting, "acme"))
+    assert read == ["clickhouse"]
+    # A caller that does reach another org is checked there, never in its own.
+    monkeypatch.setattr(authz, "acts_in_other_orgs", lambda auth: True)
+    read.clear()
+    asyncio.run(authz.check_acted_for(acting, "acme"))
+    assert read == ["acme"]
 
 
 def test_an_end_user_token_is_not_checked_as_acted_for(monkeypatch: pytest.MonkeyPatch) -> None:

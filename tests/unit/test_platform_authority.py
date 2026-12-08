@@ -3,25 +3,32 @@ itself, minted outside a sign-in session or in Loom's own (the dashboard, `loom 
 `AuthorizationClaims.has_role` applies it, so every check that admits the role, or a role
 the role outranks, admits those tokens and refuses a third-party client's session, an
 impersonated subject and a scoped or delegated token holding the role, which count it as
-writer (docs/architecture/security.md, the gate)."""
+writer (`AuthorizationClaims.wielded_roles`; docs/architecture/security.md, who wields
+platform_admin). A check that reads the token's own role instead of asking `has_role`
+reads `wielded_roles` too."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz, context, sharing, tenancy
+from server.auth import authz, context, delegation, sharing, tenancy
+from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_admin
 from server.code.domain.index import repos
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+from server.core.grant_cache import GrantMap
 from server.erasure.app import handlers as erasure
 from server.knowledge.app import sources
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import blacklist
-from server.operations.base import Role
+from server.memory.app.search.request import _apply_top_k_ceiling
+from server.operations.base import Role, grant_rank
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -100,7 +107,7 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool]]] = {
     "collection gate": lambda a: _passes(sharing.check(a, Role.ADMIN, OTHER, "col-team")),
     "collection filter": _no_collection_filter,
     "erasure org-wide view": lambda a: _ok(erasure._org_wide_admin(a, OTHER)),
-    "erasure of a mirror": lambda a: _ok(erasure._is_flat_platform_admin(a)),
+    "erasure of a mirror": lambda a: _ok(erasure._is_platform_admin(a)),
     "global blacklist pattern": lambda a: _admits_as(
         a, lambda: blacklist._require_scope_authority("global", "add")
     ),
@@ -141,7 +148,7 @@ async def test_a_token_only_holding_the_role_passes_none(
 def test_a_role_held_without_authority_counts_as_writer(token: str) -> None:
     auth = HOLDS_ONLY[token]
     assert auth.roles == (Role.PLATFORM_ADMIN,)  # the claim as minted
-    assert auth.held_roles == (Role.WRITER,)
+    assert auth.wielded_roles == (Role.WRITER,)
     assert auth.has_role(Role.WRITER) and not auth.has_role(Role.ADMIN)
 
 
@@ -151,3 +158,67 @@ async def test_a_third_party_session_keeps_its_claim_at_writer() -> None:
     session = HOLDS_ONLY["third-party session"]
     await authz.check_authorized(session, Role.WRITER, HOME, "personal")
     assert not await _passes(authz.check_authorized(session, Role.ADMIN, HOME, "personal"))
+
+
+class _Restricted:
+    """Classifies the person's own namespace restricted."""
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        return namespace == "personal"
+
+
+async def _top_k_ceiling(auth: AuthInfo) -> int:
+    asked = MemorySearchInput(org=HOME, namespace="personal", agent="*", query="q", top_k=500)
+    with acting_as(auth):
+        return _apply_top_k_ceiling(asked)[1]
+
+
+async def _restricted_admin(auth: AuthInfo) -> bool:
+    grants = GrantMap(ranks={"personal": grant_rank("admin")})  # the grant factor passes
+    return await _passes(authz._check_restricted(auth, Role.ADMIN, HOME, "personal", grants))
+
+
+# Each check that reads the token's own role rather than asking `has_role`, asked on the
+# namespace the token's claim names.
+ROLE_READERS: dict[str, Callable[[AuthInfo], Awaitable[Any]]] = {
+    "delegation ceiling": lambda a: _ok(delegation.ceiling_role(a, HOME, "personal")),
+    "search top_k ceiling": _top_k_ceiling,
+    "restricted own-role factor": _restricted_admin,
+    "collection claim limit": lambda a: _ok(sharing._claim_ceiling(a, HOME, "personal")),
+}
+
+
+@pytest.fixture
+def role_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(directory_module, "_directory", _Restricted())
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    monkeypatch.setattr(settings, "memory_search_top_k_ceiling_viewer", 10)
+    monkeypatch.setattr(settings, "memory_search_top_k_ceiling_writer", 30)
+
+
+@pytest.mark.parametrize("site", list(ROLE_READERS))
+@pytest.mark.parametrize("token", list(HOLDS_ONLY))
+async def test_a_check_reading_the_tokens_own_role_reads_writer(
+    role_readers: None, site: str, token: str
+) -> None:
+    """A token only holding `platform_admin` gets what the same token minted with writer
+    gets: a delegation ceiling of writer, the writer's `top_k` ceiling, no admin through
+    the restricted gate's own-role factor and a writer's collection claim limit."""
+    auth = HOLDS_ONLY[token]
+    as_writer = replace(auth, roles=(Role.WRITER,))
+    assert await ROLE_READERS[site](auth) == await ROLE_READERS[site](as_writer)
+
+
+async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+    """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer."""
+    for auth in HOLDS_ONLY.values():
+        assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
+    for auth in WIELDS.values():
+        assert authz.with_unwielded_note("refused", auth) == "refused"
+    session = HOLDS_ONLY["third-party session"]
+    for org in (HOME, OTHER):  # the role refusal, and the refusal of another org
+        with pytest.raises(PermissionError) as refused:
+            await authz.check_authorized(session, Role.PLATFORM_ADMIN, org, None)
+        assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")

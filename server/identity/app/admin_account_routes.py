@@ -33,8 +33,8 @@ def _by(info: AuthInfo | None) -> str:
 
 def _only_a_person(info: AuthInfo | None, done: str, on_host: str) -> None:
     """Only a human admin may create lasting credentials or change human sign-in. A
-    third-party client's session never gets here: it holds no platform_admin
-    (`AuthorizationClaims.held_roles`), so `require_admin` refuses it."""
+    third-party client's session never gets here: it does not wield platform_admin
+    (`AuthorizationClaims.wielded_roles`), so `require_admin` refuses it."""
     if info is None:
         return
     if info.is_service_account or info.subject.startswith("sa:"):

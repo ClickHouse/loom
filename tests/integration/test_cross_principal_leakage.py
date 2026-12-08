@@ -1636,9 +1636,10 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
 def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_org(
     control_plane_url, seed
 ) -> None:
-    """A third-party client's sign-in session (`first_party` false) holds `platform_admin`
+    """A third-party client's sign-in session (`first_party` false) counts `platform_admin`
     as writer (security.md, who wields platform_admin): it reads no namespace of another
-    org and adopts none there. The same person's first-party session reads it."""
+    org, no org-wide rollup of it, and adopts no namespace there. The same person's
+    first-party session reads both."""
     from server.auth.jwt import mint_token
 
     claims: dict[str, Any] = {
@@ -1650,7 +1651,21 @@ def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_o
         "is_service_account": False,
         "session_id": f"leak-family-{uuid.uuid4().hex[:8]}",
     }
-    third_party = mint_token(**claims)
+    third_party, first_party = mint_token(**claims), mint_token(**claims, first_party=True)
+    # The org-wide rollup scopes by `context.resolve_org_scope`, which reads every
+    # namespace of the org for a token that counts the role; the first-party session
+    # shows the canary agent is there to see.
+    rollup = {"org": seed.org}
+    wait_until(
+        lambda: seed.leaked(
+            _past_own_pace(control_plane_url, first_party, "agents.connected", rollup).text
+        ),
+        max_wait=60,
+        interval=1,
+        description="the first-party session to see the canary agent org-wide",
+    )
+    r = _past_own_pace(control_plane_url, third_party, "agents.connected", rollup)
+    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
     read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
     r = _post(control_plane_url, third_party, "memory.get", read)
     assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
@@ -1663,7 +1678,7 @@ def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_o
         r = _post(control_plane_url, third_party, "admin/namespace.adopt", adopt)
         assert r.status_code == 403, r.text[:200]
         assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
-    r = _post(control_plane_url, mint_token(**claims, first_party=True), "memory.get", read)
+    r = _post(control_plane_url, first_party, "memory.get", read)
     assert r.status_code == 200, r.text[:200]
     assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
 

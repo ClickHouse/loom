@@ -137,7 +137,7 @@ class AuthorizationClaims:
     subject: str  # effective subject (post-impersonation if any)
     org: str
     namespaces: tuple[str, ...]  # readable namespaces (the `namespaces` claim)
-    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `held_roles`
+    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `wielded_roles`
     is_service_account: bool
     # `ns_write` claim. Empty => writable wherever readable. Set => the only
     # scope new rows may be written to, so read-down inheritance is safe (a
@@ -222,10 +222,10 @@ class AuthorizationClaims:
     signing_authority: SigningAuthority | None = field(default=None, repr=False)
 
     def has_role(self, required: Role) -> bool:
-        return any(r.value >= required.value for r in self.held_roles)
+        return any(r.value >= required.value for r in self.wielded_roles)
 
     @property
-    def held_roles(self) -> tuple[Role, ...]:
+    def wielded_roles(self) -> tuple[Role, ...]:
         """`roles` as every check counts them. `platform_admin` spans every org, so it
         counts only on a token whose principal wields it itself: an unscoped token (no
         `ns_roles`) that acts for no other subject and was made from no other token (no
