@@ -519,11 +519,11 @@ member's own namespace starts with the team's standing rules without asking for 
   proposed row, a row past its `expires_at` or its `valid_to`, the placeholder an
   `anonymize` expiry leaves, a high-sensitivity row, a transcript row, a row of a type an
   unfiltered search leaves out (session replays, profiles, reflections), and a row
-  outside the request's read scope. A pack that names a `user_id` is served each guide and, of the
-  pinned rows, only the ones filed under that user: none a teammate pinned under another
-  user or under no user. A token narrowed to one user or session gets no section at all.
-  When one of the section's reads fails the section is left out, the rest of the pack is
-  served, and `degraded` names `other_namespaces_dropped`.
+  outside the request's read scope. A pack that names a `user_id` is served each guide
+  and, of the pinned rows, only the ones filed under that user: none a teammate pinned
+  under another user or under no user. A token narrowed to one user or session gets no
+  section at all. When one of the section's reads fails the section is left out, the
+  rest of the pack is served, and `degraded` names `other_namespaces_dropped`.
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does

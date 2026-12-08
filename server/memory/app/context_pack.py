@@ -456,12 +456,9 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         user_id=named(input.user_id) or "*",
         session_id=_own_session(input) or "*",
     )
-    # Transcripts leave in the statement, before the limit: every session's tool calls
-    # would otherwise fill the window. So do the rows a search never serves (a duplicate,
-    # a superseded row, one on trial, one past its expiry or its validity, the shell an
-    # expiry left): each would take a listed row's place. Across sessions the recall also
-    # leaves out what an unfiltered memory.search does (session replays, profiles,
-    # reflections).
+    # Transcripts and every row a search never serves leave in the statement, before the
+    # limit, or they would take listed rows' places. Across sessions the recall also leaves
+    # out what an unfiltered memory.search does (session replays, profiles, reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
