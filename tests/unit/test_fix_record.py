@@ -1567,11 +1567,13 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         "git -c stash.showStat=false log -1; pytest -q tests",
         "git -C stash status; pytest -q tests",
         # an option other than `-C` and `-c` is read without a value, so the word after
-        # this one's value is not read as the command
+        # this one's value is not read as the command: the command does stash the change
+        # and is listed, a limit of the reading
         "git --work-tree .. stash; pytest -q tests",
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
-        # a loop that waits on the runner's name names the runner
+        # a loop that waits on the runner's name names the runner, so it is listed though
+        # it runs nothing: a limit of the reading
         "while pgrep -f pytest >/dev/null; do sleep 5; done; tail out.log",
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
@@ -1585,6 +1587,11 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         noted = _run(_PASS, f"{note}\npytest -q tests")
         activity = fix_record.session_activity([_edit(), noted])
         assert activity is not None and activity.commands == ("pytest -q tests",), note
+    # a comment line after a line that a backslash continues ends that line, as the shell
+    # reads it: the line after the comment is no part of the run
+    continued = _run(_PASS, "pytest -q tests \\\n# only the fast ones\n-k fast")
+    activity = fix_record.session_activity([_edit(), continued])
+    assert activity is not None and activity.commands == ("pytest -q tests # only the fast ones",)
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:

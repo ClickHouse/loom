@@ -70,8 +70,9 @@ _ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
 _SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
 # Where a line opens a here-document, and the word that ends it.
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
-# A comment line of a command: it runs nothing, names no runner and is not listed.
-_COMMENT = re.compile(r"^[ \t]*#.*\n?", re.M)
+# A comment line of a command: it runs nothing, names no runner and is not listed. One
+# after a line that a backslash continues is the end of that line, as the shell reads it.
+_COMMENT = re.compile(r"(?<!\\\n)^[ \t]*#.*\n?", re.M)
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
 _ERROR = re.compile(r"\nerror: (.*?)(?=\noutput: |\Z)", re.S)
 _OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
@@ -295,7 +296,7 @@ def _handed(command: str, unended: bool = False) -> str:
     """The script `command` runs: its lines (`_script`), with each script a shell is
     handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
     A handed script loses the space it opens with, so its first command follows the
-    words before the call (`timeout 60 bash -c '...'`)."""
+    words before the call (`timeout 60 bash -c '...'`). `unended` is `_script`'s."""
 
     def script(call: re.Match[str]) -> str:
         return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
