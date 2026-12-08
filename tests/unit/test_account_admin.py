@@ -402,9 +402,9 @@ def _save_outlives_its_claim(world, monkeypatch) -> None:
 
     async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
         world["bots"][m["name"]] = {**m, "active": active}
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.6)
 
-    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
     monkeypatch.setattr(machines, "save", slow)
 
 
@@ -480,11 +480,15 @@ def test_a_save_never_runs_past_its_claims(world, monkeypatch) -> None:
     """Run on past its change's bound, so its answer is heard, a save still ends two
     statement bounds before the first of its claims may be taken over: landing after a
     later create of the bot, on another replica that holds them by then, it would undo
-    that one. Cut off, its bot may be saved, and the old tokens are cut off all the same."""
+    that one. Cut off, it may still commit for its statement's bound, so its claims are
+    left to expire, never released for another change to take at once. Its bot may be
+    saved, and the old tokens are cut off all the same."""
     from server.auth import grant_claims
     from server.core import shielded
+    from tests.unit.claims_fake import MemoryClaims
 
     answered: list[str] = []
+    claims = MemoryClaims()
 
     async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
         world["bots"][m["name"]] = {**m, "active": active}
@@ -493,6 +497,7 @@ def test_a_save_never_runs_past_its_claims(world, monkeypatch) -> None:
 
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     monkeypatch.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.2)
+    monkeypatch.setattr(grant_claims, "take", claims.take)
     monkeypatch.setattr(machines, "save", slow)
 
     async def create() -> list[str]:
@@ -503,6 +508,7 @@ def test_a_save_never_runs_past_its_claims(world, monkeypatch) -> None:
     assert asyncio.run(create()) == []
     assert answered == []
     assert world["revoked"] == [("sa:triage", "bot replaced")]
+    assert claims.held == {'account:["acme", "triage"]', 'bot:"triage"'}  # left to expire
 
 
 def test_the_shutdown_drain_waits_for_a_replace_cancelled_in_its_save(world, monkeypatch) -> None:
@@ -858,6 +864,65 @@ def test_a_disable_audits_whatever_its_cutoff_did_then_waits_it_out(
         asyncio.run(account_admin.disable_bot("triage", by="ops"))
     waited = [] if refused else [world["cutoff"]]
     assert order == ["auth.machine_disabled", *waited]
+
+
+def test_a_disable_whose_bound_ran_out_once_its_save_answered_is_done(world, monkeypatch) -> None:
+    """The bound running out as a disable's save answers late leaves the bot disabled: the
+    cutoff is taken and waited out, one row written, and it answers as done. Answered as a
+    failure, a retry would write a second row."""
+    waited: list[Any] = []
+
+    async def wait(cutoff: Any) -> None:
+        waited.append(cutoff)
+
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    before = len(world["audited"])
+    _save_outlives_its_claim(world, monkeypatch)
+    monkeypatch.setattr(revocation, "wait_out", wait)
+    assert asyncio.run(account_admin.disable_bot("triage", by="ops")) is True
+    assert world["bots"]["triage"]["active"] is False
+    assert [e for e, _ in world["audited"][before:]] == ["auth.machine_disabled"]
+    assert world["revoked"] == [("sa:triage", "bot disabled")]
+    assert waited == [world["cutoff"]]
+
+
+def test_the_shutdown_drain_waits_for_a_disable_cancelled_in_its_save(world, monkeypatch) -> None:
+    """A disable cancelled while its save's answer is on its way releases its claim once the
+    save has answered, and only then writes its row: the drain at shutdown waits for the
+    disable, not only for its save."""
+    from server.core import shielded
+
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    _bot_claim_released_slowly(monkeypatch, 0.2)
+
+    async def scenario() -> tuple[list[str], list[str]]:
+        landed, answer = asyncio.Event(), asyncio.Event()
+        rows: list[str] = []
+
+        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+            world["bots"][m["name"]] = {**m, "active": active}
+            landed.set()
+            await answer.wait()  # committed; its answer is on its way
+
+        async def emit(event_type: str, **kw: Any) -> str:
+            rows.append(event_type)
+            return ""
+
+        monkeypatch.setattr(machines, "save", save)
+        monkeypatch.setattr(account_admin.audit, "emit", emit)
+        task = asyncio.create_task(account_admin.disable_bot("triage", by="ops"))
+        await landed.wait()
+        task.cancel()  # the server's, once its graceful wait is over
+        drained = asyncio.create_task(shielded.drain(timeout_s=5))
+        await asyncio.sleep(0.01)  # the drain has looked
+        answer.set()
+        left = await drained
+        written = list(rows)
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return left, written
+
+    assert asyncio.run(scenario()) == ([], ["auth.machine_disabled"])
 
 
 def test_a_disable_cancelled_while_its_save_answers_is_audited(world, monkeypatch) -> None:

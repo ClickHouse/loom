@@ -448,13 +448,12 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   have replaced, a cancelled request too. When another revocation of that bot
   holds the cutoff up, the answer says the old tokens are not yet cut off, or, for
   a request cancelled by then, the server logs
-  `bot <name>: its old tokens are not cut off`; `loom bot create --replace` or
-  `loom revoke-token --subject sa:<name>` then cuts them off. At shutdown the
-  server waits up to 5 s for these cutoffs, and one queued behind another
-  revocation of the same bot can wait 10 s for it: a cutoff still running then is
-  named in the `shutdown: writes left running` warning and logged as
-  `bot <name>: stopped before its cutoff and audit ended`, and those tokens stay
-  valid until they expire. Without a generated key, a create that failed
+  `bot <name>: its old tokens are not cut off`; `loom bot create --replace` then
+  cuts them off. At shutdown the server waits up to 5 s for these cutoffs, and one
+  queued behind another revocation of the same bot can wait 10 s for it: a cutoff
+  still running then is named in the `shutdown: writes left running` warning and
+  logged as `bot <name>: stopped before its cutoff and audit ended`, and those
+  tokens stay valid until they expire. Without a generated key, a create that failed
   once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
   `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
   without `replace` that did save answers 422, so its 503 says `retryable` false;

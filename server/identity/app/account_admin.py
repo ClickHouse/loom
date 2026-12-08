@@ -794,16 +794,21 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
 
     with drain_waits_for(f"bot-disable {name}"):  # its row goes in once its claim is released
         try:
-            async with bot_change(name):  # a replace running now must not save it active again
-                bot = await machines.get(name, active_only=False)
-                if bot is None:
-                    return False
-                if admitted is not None and bot["org"] != admitted:
-                    raise machines.moved(name)
-                # To its end, so a cancellation cannot hide that it landed.
-                await to_its_end_within_claims(save(bot), name=f"bot-disable-save {name}")
+            try:
+                async with bot_change(name):  # a replace running now must not save it active
+                    bot = await machines.get(name, active_only=False)
+                    if bot is None:
+                        return False
+                    if admitted is not None and bot["org"] != admitted:
+                        raise machines.moved(name)
+                    # To its end, so a cancellation cannot hide that it landed.
+                    await to_its_end_within_claims(save(bot), name=f"bot-disable-save {name}")
+            except Exception:
+                if disabled_in is None:
+                    raise
+                # Only the bound ran out once the save answered: the disable goes on.
             cutoff = await end_tokens(machines.subject(name), by=by, reason="bot disabled")
-        finally:  # disabled once saved so, whatever the cutoff did; before the wait a stop may cut
+        finally:  # a saved disable is audited whatever its cutoff did; a stop may cut the wait
             if disabled_in is not None:
                 subject = {"name": name}
                 disabled = audit.emit(

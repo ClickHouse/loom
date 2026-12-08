@@ -53,21 +53,30 @@ class NotClaimed(BackendUnavailableError):
     """The claim could not be taken: the change did not start."""
 
 
-# The monotonic time by which a write the change runs on past its bound must end: the
-# first of its claims may be taken over soon after (`_claimed_all`).
-_claims_end: ContextVar[float | None] = ContextVar("grant_claims_end", default=None)
+# The claims a change holds, and the monotonic time by which a write it runs on past its
+# bound must end: the first of them may be taken over soon after (`_claimed_all`).
+_held: ContextVar[tuple[float, tuple[Lease, ...]] | None] = ContextVar(
+    "grant_claims_held", default=None
+)
 
 
 async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     """`to_its_end` past the change's bound, so the caller learns whether `write` landed even
-    then, but not past the claims it holds: cut off there (TimeoutError), it never lands
-    after a later holder's write."""
-    end = _claims_end.get()
-    left = None if end is None else end - time.monotonic()
+    then, but not past the claims it holds: cut off there (TimeoutError), it may still
+    commit, so the claims are left to expire by their TTL, and it never lands after a later
+    holder's write."""
+    held = _held.get()
+    left = None if held is None else held[0] - time.monotonic()
 
     async def capped() -> T:
-        async with asyncio.timeout(left):
-            return await write
+        cap = asyncio.timeout(left)
+        try:
+            async with cap:
+                return await write
+        finally:
+            if cap.expired():
+                for lease in held[1] if held else ():
+                    lease.let_expire()
 
     return await to_its_end(capped(), name=name)
 
@@ -201,13 +210,15 @@ async def _claimed_all(
         # An insert sent just before this may still commit for its statement's bound, and
         # the replicas' clocks differ by less than another.
         end = held[0].renewed_at + TTL_S - 2 * statement_s
-        outer = _claims_end.get()
-        token = _claims_end.set(end if outer is None else min(outer, end))
+        outer = _held.get()
+        token = _held.set(
+            (end, (*held,)) if outer is None else (min(outer[0], end), (*outer[1], *held))
+        )
         try:
             async with _bounded(what, statement_s, min(CHANGE_S, work_left(held[0], TTL_S))):
                 yield
         finally:
-            _claims_end.reset(token)
+            _held.reset(token)
     finally:
         for lease in reversed(held):
             await release_shielded(lease)
