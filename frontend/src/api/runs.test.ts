@@ -50,12 +50,24 @@ describe("getRunReliance", () => {
     const answer = { found: true, items: [], truncated: false };
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await getRunReliance({ org: "dev", namespace: "team" }, "r-1")).toEqual(answer);
+    expect(await getRunReliance({ org: "dev", namespace: "team" }, "r-1", [])).toEqual(answer);
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.reliance$/);
+    const sent: unknown = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(sent).toMatchObject({ org: "dev", namespace: "team", run_id: "r-1" });
+    // A read that names no other namespace sends no list: a server a release behind names nothing ignored.
+    expect(sent).not.toHaveProperty("namespaces");
+  });
+
+  it("names the other namespaces whose reads of the run are listed", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ found: true, items: [], truncated: false }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getRunReliance({ org: "dev", namespace: "team" }, "r-1", ["platform", "research"]);
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
-      org: "dev",
       namespace: "team",
       run_id: "r-1",
+      namespaces: ["platform", "research"],
     });
   });
 });

@@ -1,5 +1,6 @@
 """`Agent.run.reliance` posts the run to `run.reliance` under the agent's org and
-namespace and returns the answer as the server sent it."""
+namespace and returns the answer as the server sent it. It sends `namespaces` only when
+the caller names some."""
 
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ from typing import Any
 from loom import Agent
 
 
-def test_reliance_posts_the_run_to_its_op() -> None:
+def _sent(*args: Any, **kwargs: Any) -> tuple[list[tuple[str, dict[str, Any]]], Any, Any]:
+    """What `agent.run.reliance(*args, **kwargs)` posts, its answer and the server's."""
     agent = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
     sent: list[tuple[str, dict[str, Any]]] = []
     answer = {"found": True, "items": [], "truncated": False}
@@ -20,9 +22,29 @@ def test_reliance_posts_the_run_to_its_op() -> None:
 
     agent.transport.post = fake_post  # type: ignore[method-assign]
     try:
-        out = asyncio.run(agent.run.reliance("r1"))
+        out = asyncio.run(agent.run.reliance(*args, **kwargs))
     finally:
         asyncio.run(agent.close())
+    return sent, out, answer
+
+
+def test_reliance_posts_the_run_to_its_op() -> None:
+    sent, out, answer = _sent("r1")
 
     assert sent == [("/v1/run.reliance", {"org": "o", "namespace": "n", "run_id": "r1"})]
     assert out is answer
+
+
+def test_reliance_sends_the_named_namespaces() -> None:
+    sent, _, _ = _sent("r1", namespaces=("team-kb", "@me"))
+
+    assert sent == [
+        (
+            "/v1/run.reliance",
+            {"org": "o", "namespace": "n", "run_id": "r1", "namespaces": ["team-kb", "@me"]},
+        )
+    ]
+    # No name is no field: a server that does not know it is sent today's body.
+    for nothing in (None, [], ()):
+        [(_, body)] = _sent("r1", namespaces=nothing)[0]
+        assert "namespaces" not in body
