@@ -85,7 +85,9 @@ stays when an earlier fact the step keeps has its key, so the write sees both st
 of that key. Every fact the step keeps goes on to the
 [write-time conflict check](conflicts-and-refusal.md).
 A fact the extractor gave a `valid_at`, a `valid_to` or a `foresight` window is compared
-with no stored memory, and an `append_only` namespace skips this read.
+with no stored memory, and an `append_only` namespace skips this read. A `valid_at` that
+is only the time of the turn the fact cites is not one the extractor gave: that fact is
+compared.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay

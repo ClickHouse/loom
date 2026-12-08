@@ -741,13 +741,17 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     user's in any session, of the capture's repository when its tags name one: what an
     earlier session may already have stored of this capture's claims. One `embed_many`
     call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_at`, `valid_to` or `foresight`:
-    the verifier compares text and sees no validity. The call's own `valid_at` default
-    is not read: a fact that takes its start from it is still compared. None under
+    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
+    of its own: the verifier compares text and sees no validity. A `valid_at` that is
+    the time of the turn the fact cites (`apply_message_timestamps`) says when it was
+    said, and the call's own `valid_at` default is not read: a fact that takes its
+    start from either is still compared. None under
     `append_only`, where every write is its own event, or under a policy that could not
     be read. Fail-open: with none, no fact is dropped as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
+    from server.memory.app.extract.dates import cited_turn_iso
+    from server.memory.app.extract.turns import _message_stamp
     from server.memory.app.handlers import nearest_existing_rows
     from server.memory.app.restore import served_now
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -762,11 +766,14 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         session_id=state.session_id,
     )
     tags = _repository_tags(state)
-    dated = ("valid_at", "valid_to", "foresight")
-    texts = [
-        "" if any(f.get(k) for k in dated) else str(f.get("value") or "").strip()[:1024]
-        for f in facts
-    ]
+    stamps = [_message_stamp(m) for m in state.messages or []]
+
+    def _dated(f: dict[str, Any]) -> bool:
+        said_at = cited_turn_iso(f.get("source_message_indices"), stamps)
+        own_start = f.get("valid_at") and f.get("valid_at") != said_at
+        return bool(own_start or f.get("valid_to") or f.get("foresight"))
+
+    texts = ["" if _dated(f) else str(f.get("value") or "").strip()[:1024] for f in facts]
     wanted = list(dict.fromkeys(t for t in texts if t))
     sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
 

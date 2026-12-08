@@ -13,6 +13,8 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+import pytest
+
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app.ask.rendering import _recorded_date
 from server.memory.app.extract import ExtractedFact
@@ -172,3 +174,70 @@ def test_chunk_lines_carry_the_turn_clock(monkeypatch) -> None:
         "[user @ 2024-10-01 08:10] The clock ticked loudly.",
         "[assistant] Go on.",
     ]
+
+
+def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin's capture sends each turn's time, so every fact it cites takes a
+    `valid_at`. That start says when the fact was said: the fact is still compared with
+    what is stored. A start the extractor chose, an end and a foresight window are not."""
+    import server.embedding as embedding
+    import server.memory.app.handlers as handlers
+    from server.memory.app import pipeline
+    from server.memory.app.pipeline_state import WorkflowState
+
+    messages = [
+        {"role": "user", "content": "why is the cache stale?", "timestamp": "2024-10-01T08:10"},
+        {"role": "assistant", "content": "`Binder.version` keys it."},
+    ]
+    extracted = apply_message_timestamps(
+        [
+            ExtractedFact(
+                "said_in_turn", "The cache is keyed by version.", source_message_indices=[0]
+            ),
+            ExtractedFact(
+                "own_start",
+                "The freeze began on the first.",
+                source_message_indices=[0],
+                temporal_anchor="2024-09-01T00:00:00",
+                valid_at="2024-09-01T00:00:00",
+            ),
+            ExtractedFact(
+                "ends", "Deploys are frozen.", source_message_indices=[0], valid_to="2024-10-04"
+            ),
+            ExtractedFact("unstamped", "The parser is recursive.", source_message_indices=[1]),
+        ],
+        messages,
+    )
+    assert extracted[0].valid_at == "2024-10-01T08:10:00"
+    facts = [
+        {
+            "key": f.memory_key,
+            "value": f.value,
+            "source_message_indices": f.source_message_indices,
+            "valid_at": f.valid_at,
+            "valid_to": f.valid_to,
+        }
+        for f in extracted
+    ]
+    asked: list[str] = []
+
+    class _Embedder:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            asked.extend(texts)
+            return [[0.0] for _ in texts]
+
+    async def _nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
+        return []
+
+    async def _policy(state: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(handlers, "nearest_existing_rows", _nearest)
+    monkeypatch.setattr(pipeline, "_conflict_policy", _policy)
+    state = WorkflowState(org="o", namespace="n", agent="a", messages=messages)
+    near = asyncio.run(pipeline._stored_neighbours(state, facts))
+    assert asked == ["The cache is keyed by version.", "The parser is recursive."]
+    assert near == [[], [], [], []]
