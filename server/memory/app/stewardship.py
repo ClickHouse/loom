@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -324,26 +324,65 @@ def _item(
     )
 
 
-async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
-    """Every item of the namespace is derived, whatever the filters: the counts are
-    over all of them, and the filters, the order and the cut apply afterwards."""
-    org, ns = input.org, input.namespace
+@dataclass(frozen=True)
+class Attention:
+    """What a namespace's items under stewardship ask of its people at one moment."""
+
+    items: tuple[StewardshipItem, ...] = ()
+    # The namespace's fallback steward, '' for none, and what keeps it from acting.
+    fallback: str = ""
+    fallback_problem: rules.Problem | None = None
+    # Items per state and per problem; a value with no item is left out.
+    by_state: dict[str, int] = field(default_factory=dict)
+    by_problem: dict[str, int] = field(default_factory=dict)
+    # Items that have a state and name nobody who can act.
+    nobody_to_act: int = 0
+    # Each account that should act, with how many of its items are not `current`.
+    should_act: dict[str, int] = field(default_factory=dict)
+    # The namespace holds more rows than one read derives; nothing else is filled.
+    too_large: bool = False
+
+
+async def attention(org: str, namespace: str, now: datetime) -> Attention:
+    """Every item of the namespace as of `now`, with the counts over all of them: the
+    one derivation the list and the reminder share, so what a reminder counts is what
+    the list shows."""
     with own_write_reads():
-        rows = await store.namespace_state(org, ns, _STATE_CAP)
+        rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:
-        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+        return Attention(too_large=True)
     fallback = next((str(r["steward"]) for r in rows if r["target_kind"] == "namespace"), "")
     listed = [r for r in rows if r["target_kind"] in _ITEM_KINDS]
     targets: list[_Target] = [
         (r["target_kind"], str(r["target_key"]), str(r["agent"])) for r in listed
     ]
-    heads = await _heads(org, ns, targets)
-    standing = await _standing(org, ns, [fallback, *(str(r["steward"]) for r in listed)])
-    now = naive_utc_now()
-    items = [
+    heads = await _heads(org, namespace, targets)
+    standing = await _standing(org, namespace, [fallback, *(str(r["steward"]) for r in listed)])
+    items = tuple(
         _item(target, _assignment(r), _newest_review(r), heads[target], standing, fallback, now)
         for r, target in zip(listed, targets, strict=True)
-    ]
+    )
+    return Attention(
+        items=items,
+        fallback=fallback,
+        fallback_problem=standing.problem(fallback) if fallback else None,
+        by_state=dict(Counter(i.state for i in items if i.state)),
+        by_problem=dict(Counter(i.problem for i in items if i.problem)),
+        nobody_to_act=sum(1 for i in items if i.state and not i.responsible),
+        should_act=dict(
+            Counter(i.responsible for i in items if i.responsible and i.state != "current")
+        ),
+    )
+
+
+async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
+    """Every item of the namespace is derived, whatever the filters: the counts are
+    over all of them, and the filters, the order and the cut apply afterwards."""
+    org, ns = input.org, input.namespace
+    derived = await attention(org, ns, naive_utc_now())
+    if derived.too_large:
+        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+    items = derived.items
     mine = await _caller_spellings(org) if input.mine else frozenset()
     matched = sorted(
         (i for i in items if _matches(i, input, mine)),
@@ -361,11 +400,12 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
         truncated=len(matched) > input.limit,
         counts=StewardshipCounts(
             total=len(items),
-            by_state=dict(Counter(i.state for i in items if i.state)),
-            by_problem=dict(Counter(i.problem for i in items if i.problem)),
+            by_state=derived.by_state,
+            by_problem=derived.by_problem,
+            nobody_to_act=derived.nobody_to_act,
         ),
-        fallback_steward=fallback,
-        fallback_problem=standing.problem(fallback) if fallback else None,
+        fallback_steward=derived.fallback,
+        fallback_problem=derived.fallback_problem,
     )
 
 

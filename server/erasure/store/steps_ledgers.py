@@ -809,9 +809,11 @@ _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 @asynccontextmanager
 async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
-    """The lease the org's budget-warning writer fences its `loom.task_events` rows with,
-    held for one erasure step: a warning in flight would land behind the step's mutation.
-    A caller's task write does not take it. Not held: the step is retried."""
+    """The lease Loom's own task writers fence their rows with, held for one erasure
+    step: the org's budget-warning writer (`loom.task_events`) and the reminder's post
+    and cancel (`loom.tasks` and its events). A write of theirs in flight would land
+    behind the step's mutation. A caller's task write does not take it. Not held: the
+    step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -819,7 +821,7 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         ch=ch,
     ) as held:
         if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+            raise BackendUnavailableError("Loom's task writes have not settled; retry erasure")
         yield
 
 

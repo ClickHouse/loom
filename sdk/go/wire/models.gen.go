@@ -14012,9 +14012,10 @@ type StewardshipAssignOutput struct {
 
 // StewardshipCounts is a model used by Loom operations.
 type StewardshipCounts struct {
-	Total     *int64            `json:"total,omitempty"`
-	ByState   *map[string]int64 `json:"by_state,omitempty"`
-	ByProblem *map[string]int64 `json:"by_problem,omitempty"`
+	Total       *int64            `json:"total,omitempty"`
+	ByState     *map[string]int64 `json:"by_state,omitempty"`
+	ByProblem   *map[string]int64 `json:"by_problem,omitempty"`
+	NobodyToAct *int64            `json:"nobody_to_act,omitempty"`
 }
 
 // StewardshipGetInput is the request to stewardship.get.

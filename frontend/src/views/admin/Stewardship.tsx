@@ -87,12 +87,14 @@ function targetKey(t: StewardTarget): string {
 const NONE_YET = <span className="text-text-muted">—</span>;
 
 /** The counts over every item of the namespace, whatever the filters: the total, then each
- *  state and each problem that holds an item. */
+ *  state and each problem that holds an item, then the items nobody can act on. */
 function countsLine(list: StewardshipList): string {
   const counts = list.counts ?? {};
+  const nobody = counts.nobody_to_act ?? 0;
   const parts = [
     ...Object.entries(counts.by_state ?? {}).map(([state, n]) => `${stateLabel(state)} ${fmtInt(n)}`),
     ...Object.entries(counts.by_problem ?? {}).map(([problem, n]) => `${problemLabel(problem)} ${fmtInt(n)}`),
+    ...(nobody > 0 ? [`Nobody to act ${fmtInt(nobody)}`] : []),
   ];
   const total = counts.total ?? 0;
   const lead = `In this namespace: ${fmtInt(total)} ${total === 1 ? "item" : "items"} under stewardship`;

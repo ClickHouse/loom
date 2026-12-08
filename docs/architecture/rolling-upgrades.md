@@ -2251,7 +2251,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      to the kind's rules: it is not edited or moved, its poster reads it only with a
      role on the inbox's namespace, and a user erasure deletes it when its
      `brief.accounts` lists the user. `REMINDER_MIGRATION` names the migration for a
-     writer that posts the kind only once every live replica holds it. No gate holds a
+     writer that posts the kind only once every live replica holds it. The worker
+     `namespace_reminder` holds each pass, reading nothing, until every live replica
+     has the migration. No gate holds a
      write of the setting ([reminders](stewardship.md#reminders)).
      `tests/unit/test_namespace_register_reminder_inbox.py` and
      `tests/unit/test_task_reminder_kind.py` check N's side, and the mixed-version gate

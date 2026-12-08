@@ -430,7 +430,11 @@ steward cannot act:
 `responsible` names who should act: the steward, or the fallback steward when the
 steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
 and `mine` (the items the caller is responsible for) as filters; its `counts` cover
-every item whatever the filters.
+every item whatever the filters. `counts.nobody_to_act` is the number of items that
+have a state and nobody responsible: no steward that can act and no fallback steward
+that can. A namespace that named a reminder inbox gets a
+[weekly reminder task](../../architecture/stewardship.md#reminders) while an item
+waits.
 
 An item reads `missing` when its memory was deleted or renamed, was superseded,
 rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,
