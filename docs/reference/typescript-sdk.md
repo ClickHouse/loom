@@ -158,8 +158,9 @@ const out = await loom.call("memory.search", { org, namespace, query: "deploy wi
 const same = await loom.memory.search({ org, namespace, query: "deploy window" });
 ```
 
-`memory.get`, `memory.get_by_id` and `memory.bulk_get` take `known_as_of` (record time)
-and `as_of` (world time). The answer then carries `verdict` and `coverage`
+`memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` take `known_as_of`
+(record time) and `as_of` (world time). The answer then carries `verdict` (on each entry
+of a list) and `coverage`
 ([past-time reads](../features/memory/past-time-reads.md)):
 
 ```ts

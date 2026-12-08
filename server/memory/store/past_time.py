@@ -7,24 +7,38 @@ that reads the aggregate (`bounds_and_heads`), which also reads the namespace's
 directory row for the retention window. One more statement reads the erasure ledger and
 the sizes of the refusal probe (`ledger_and_sizes`). Every statement is bounded to the
 caller's read scope and binds every value.
+
+A list names its keys with one more statement (`scope_reduction`): one row a key of the
+scope, in key order after a cursor, holding the head the history had at the record
+bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
+version rows and half again over 50,000: `tests/integration/test_past_time_list_scale.py`),
+so it flags a key whose head version holds rows that differ and leaves that key to the
+statements above, which do read with `FINAL`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks
+from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
+from server.core.tag_sql import TagFilter, tag_where
+from server.erasure.domain.ledger_sql import (
+    UNFINISHED_REACHING,
+    UNFINISHED_SINCE,
+    unfinished_reaching_params,
+)
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
+from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
 
 # not a setting: the most versions of one key the rule walks; a key with more is reported
 # as cut when the walk runs off them
@@ -58,6 +72,25 @@ _VERSIONS_SQL = (
           AND version <= {k:UInt64}
         ORDER BY version DESC
         LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key
+        """
+)
+
+# The same versions with the three value columns empty: the rule, the fence and the
+# item fields read no text, so a walk of many keys leaves every version's text unread.
+_TEXT_COLUMNS = _VERSION_PROJECTION[
+    _VERSION_PROJECTION.index(SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
+]
+_VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
+    _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
+)
+
+# Whole versions by key and version: the text of the versions a page serves.
+_VERSION_ROWS_SQL = (
+    _VERSION_PROJECTION
+    + """
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key, version)
+              IN {ids:Array(Tuple(String, String, String, String, UInt64))}/*scope*/
         """
 )
 
@@ -112,16 +145,12 @@ _DIRECTORY_LEG_SQL = """
         """
 
 # The erasures that may reach the namespace, in the four columns of the refusal store's
-# size legs (`refusal_store.read_size_legs`): `probe` -1 marks a row of this leg.
+# sizes leg (`refusal_store.read_sizes_leg`): an empty `kind` marks a row of this leg.
 _LEDGER_LEG_SQL = f"""
-        SELECT toInt32(-1) AS probe, toInt64(-1) AS units, scope_type, scope_value
+        SELECT toInt64(-1) AS units, scope_type, scope_value, '' AS kind
         FROM loom.erasure_requests FINAL
         WHERE {UNFINISHED_REACHING}
         """
-
-# not a setting: the most refusal probes whose size legs ride the statement that reads
-# the erasure ledger; a read with more groups of users sends the rest one at a time
-PROBES_PER_STATEMENT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,19 +209,49 @@ async def versions_at(
     record_ns: int,
     *,
     scope: ReadFilters,
+    text: bool = True,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, list[MemoryRow]]:
     """Each key's versions at or below `record_ns`, newest first, at most
-    `VERSIONS_PER_KEY` of them; a key with none is absent."""
+    `VERSIONS_PER_KEY` of them; a key with none is absent. With `text` off every row
+    has an empty value: the caller reads the text of the versions it serves with
+    `version_rows`."""
     if not ids:
         return {}
     ch = ch or _default_client()
     params = {**_base(org, namespace, ids), "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = _VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = (_VERSIONS_SQL if text else _VERSIONS_NO_TEXT_SQL).replace(
+        _SCOPE, scope_and(scope, params)
+    )
     out: dict[KeyId, list[MemoryRow]] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
         out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
+
+
+async def version_rows(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[KeyId, int]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[KeyId, int], MemoryRow]:
+    """Each of `versions`, a key and a version of it, whole and with its text; one the
+    history no longer holds is absent."""
+    if not versions:
+        return {}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "ids": [(*key, int(version)) for key, version in versions],
+    }
+    sql = _VERSION_ROWS_SQL.replace(_SCOPE, scope_and(scope, params))
+    return {
+        (_key_id(r), int(r["version"])): _hydrate(r)
+        for r in await query_all_sliced(ch, sql, params, "ids")
+    }
 
 
 def _key_bounds(r: Any) -> KeyBounds:
@@ -294,6 +353,220 @@ async def bounds_and_heads(
     return bounds, heads, registration
 
 
+@dataclass(frozen=True, slots=True)
+class HeadFilters:
+    """What a list about the record alone tests on each key's head at the record bound,
+    as the list with no time field tests it on the head of now."""
+
+    # The statuses the list serves (`domain.past_time.list_served_statuses`).
+    served: tuple[str, ...]
+    memory_type: str | None = None
+    tag_filter: TagFilter | None = None
+    source_trace: str | None = None
+    pinned_only: bool = False
+    conflicted_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeQuery:
+    """The keys of a namespace a list at a record bound reduces."""
+
+    org: str
+    namespace: str
+    # `*` on an axis drops it, as in the list with no time field.
+    agent: str
+    user_id: str
+    session_id: str
+    prefix: str | None = None
+    # None for a list about a world time: every key whose head at the bound is not a
+    # delete is a candidate, and the rule judges each over its versions.
+    head: HeadFilters | None = None
+
+
+# The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
+# at or below it, and a judged retirement only once its `invalid_at` second had come.
+_COUNTED = (
+    "version <= {k:UInt64} AND (invalid_at IS NULL"
+    " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
+)
+
+# The keys after a position, in the mirror's sort order. Written out column by column:
+# a tuple comparison does not narrow the primary-key range, and this form does.
+_AFTER = """
+          AND (agent > {c_agent:String} OR (agent = {c_agent:String}
+           AND (user_id > {c_user:String} OR (user_id = {c_user:String}
+            AND (session_id > {c_session:String} OR (session_id = {c_session:String}
+             AND memory_key > {c_key:String}))))))"""
+
+
+# The keys of a user whose erasure the read's fence holds, left out before they are
+# reduced: the fence drops every key of such a user (`app.past_time.Fence.drops`), and a
+# key it drops takes no place on a page. The ledger predicate is the fence's own. The
+# match is on the id as the erasure names it; another spelling of it is the fence's to
+# drop, after the reduction.
+_UNFENCED = f"""
+          AND user_id NOT IN (
+              SELECT scope_value FROM loom.erasure_requests FINAL
+              WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
+
+
+def _state(tested: Iterable[str]) -> str:
+    """A row's state, as one number: rows that share a key and a version and differ in
+    status, delete stamp, content hash or any of `tested`, the columns a list's head
+    filters test, differ in it. A row's state then covers every column the statement
+    judges a head by, at the cost of no column it does not read already. The delete
+    stamp goes in as two values that are never NULL: the hash of a NULL argument is
+    NULL, which compares as nothing."""
+    columns = "".join(f", {column}" for column in tested)
+    return (
+        "cityHash64(toString(status), isNull(tombstoned_at),"
+        f" ifNull(toUnixTimestamp(tombstoned_at), 0), content_sha256{columns})"
+    )
+
+
+def _head_of(column: str, order: str) -> str:
+    """`column` of the key's newest counted version. Where rows share that version, the
+    one with the highest `order`, so every column is read from one row."""
+    return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+
+
+def scope_reduction(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    limit: int,
+    since_s: int,
+    margin_s: int,
+) -> tuple[str, dict[str, Any]]:
+    """The statement that reduces a namespace's versions to the keys held at
+    `record_ns`, in key order after `after`, with each key's head version then, and its
+    parameters. It is the rule about the record alone (`domain.past_time.decide` with no
+    world time) written in SQL: a key is returned when its newest counted version is not
+    a delete and passes `query.head`. One aggregation over the namespace's range of the
+    mirror after the position, which no setting stops early; `created_at` prunes the
+    monthly partitions written after the bound, since a key's first write is never
+    later than the settle window after its first stamp. The keys of a user under an
+    erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
+
+    The mirror is read without `FINAL`, which costs the statement an eighth to a half
+    more time by the scope's size. Two rows may share a key and a version with different
+    state, so a key whose head version holds rows that differ in a column the statement
+    judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
+    is returned whatever its head passes: the caller judges it over the versions it
+    reads with `FINAL`."""
+    params: dict[str, Any] = {
+        "org": query.org,
+        "ns": query.namespace,
+        "k": int(record_ns),
+        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "page": int(limit),
+        "since": int(since_s),
+        "margin": int(margin_s),
+    }
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value != "*":
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    if query.prefix:
+        where += " AND startsWith(memory_key, {prefix:String})"
+        params["prefix"] = query.prefix
+    where += scope_and(scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    where += _UNFENCED
+    heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
+    having = ["counted_rows > 0", "NOT head_deleted"]
+    # The columns a head filter tests, beside the status and the delete stamp.
+    tested: dict[str, str] = {}
+    head = query.head
+    if head is not None:
+        heads["head_status"] = "toString(status)"
+        having.append("head_status IN {served:Array(String)}")
+        params["served"] = list(head.served)
+        if head.conflicted_only:
+            having.append("head_status = 'conflicted'")
+        if head.memory_type is not None:
+            tested["head_type"] = "toString(memory_type)"
+            having.append("head_type = {mt:String}")
+            params["mt"] = head.memory_type
+        if head.source_trace is not None:
+            tested["head_trace"] = "source_trace"
+            having.append("head_trace = {st:String}")
+            params["st"] = head.source_trace
+        if head.pinned_only:
+            tested["head_pinned"] = "pinned"
+            having.append("head_pinned = 1")
+        if head.tag_filter is not None:
+            tested["head_tags"] = "tags"
+            having.append(tag_where(head.tag_filter, params, "head_tags"))
+    state = _state(tested.values())
+    columns = ",\n               ".join(
+        f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
+    )
+    passes = " AND ".join(having[1:])
+    sql = f"""
+        SELECT {_KEY_COLS},
+               {columns},
+               {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
+               countIf({_COUNTED}) AS counted_rows
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+        GROUP BY {_KEY_COLS}
+        HAVING counted_rows > 0 AND (head_differs OR ({passes}))
+        ORDER BY {_KEY_COLS}
+        LIMIT {{page:UInt32}}
+        """
+    return sql, params
+
+
+@dataclass(frozen=True, slots=True)
+class ReducedKey:
+    """One key the reduction returned."""
+
+    key: KeyId
+    # The key's newest counted version at the bound.
+    head_version: int
+    # Rows of that version differ in state: the reduction did not test the key's head.
+    head_differs: bool
+
+
+async def keys_at(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    limit: int,
+    since_s: int,
+    margin_s: int,
+    ch: _CHClient | None = None,
+) -> list[ReducedKey]:
+    """The first `limit` keys `scope_reduction` returns after `after`."""
+    ch = ch or _default_client()
+    sql, params = scope_reduction(
+        query,
+        record_ns,
+        scope=scope,
+        after=after,
+        limit=limit,
+        since_s=since_s,
+        margin_s=margin_s,
+    )
+    return [
+        ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
+        for r in await ch.query_all(sql, params)
+    ]
+
+
 async def ledger_and_sizes(
     org: str,
     namespace: str,
@@ -305,26 +578,33 @@ async def ledger_and_sizes(
 ) -> tuple[list[tuple[str, str]], list[list[int]]]:
     """The erasures unfinished since `since_s` that may reach `namespace`, as
     `(scope_type, scope_value)`, and the sizes the refusal scope of each of `probes`
-    holds (`refusal_store.refused_sized` takes them), in one statement: the ledger leg
-    is the erasure fence's own predicate, and each probe's legs keep their scope clause.
-    At most `PROBES_PER_STATEMENT` probes. Read with sequential consistency, as the
-    fence and the probe each are when read apart; a leg that fails fails the statement."""
-    if len(probes) > PROBES_PER_STATEMENT:
-        raise ValueError(f"at most {PROBES_PER_STATEMENT} refusal probes ride one statement")
+    holds (`refusal_store.refused_sized` takes them), in one statement for any number
+    of probes: the ledger leg is the erasure fence's own predicate, and one leg reads
+    the refusal scopes of the probes' users, each probe then taking the rows of its
+    own scope. User ids past one parameter's size ride a further statement. Read with
+    sequential consistency, as the fence and the probe each are when read apart; a
+    leg that fails fails the statement."""
     ch = ch or _default_client()
-    params = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
-    sql = _LEDGER_LEG_SQL + refusal_store.read_size_legs(probes, params)
-    with sequential_reads():
-        rows = await ch.query_all(sql, params)
-    erasures: list[tuple[str, str]] = []
-    sizes: list[list[int]] = [[] for _ in probes]
-    for r in rows:
-        at = int(r["probe"])
-        if at < 0:
-            erasures.append((str(r["scope_type"]), str(r["scope_value"])))
-        else:
-            sizes[at].append(int(r["units"]))
-    return erasures, sizes
+    ledger = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
+    erasures: set[tuple[str, str]] = set()
+    held: list[tuple[str, str, str, int]] = []
+    # With no probe the one statement is the ledger alone.
+    for uids in list(chunks(sorted({probe.key[2] for probe in probes}))) or [[]]:
+        sql, params = _LEDGER_LEG_SQL, ledger
+        if uids:
+            leg, binds = refusal_store.read_sizes_leg(probes, uids)
+            if (binds["org"], binds["ns"]) != (org, namespace):
+                raise ValueError("a read's refusal probes are of the namespace it reads")
+            sql, params = sql + leg, ledger | binds
+        with sequential_reads():
+            rows = await ch.query_all(sql, params)
+        for r in rows:
+            scope, kind = (str(r["scope_type"]), str(r["scope_value"])), str(r["kind"])
+            if kind:
+                held.append((*scope, kind, int(r["units"])))
+            else:
+                erasures.add(scope)
+    return sorted(erasures), refusal_store.sizes_of(probes, held)
 
 
 async def holders_at(

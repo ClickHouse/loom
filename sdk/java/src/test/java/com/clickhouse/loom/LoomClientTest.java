@@ -180,9 +180,10 @@ class LoomClientTest {
     assertTrue(client(null).get("seat_pref").found());
     // An op whose answer has no coverage block keeps its as_of, through the generic call.
     answer(200, "{\"results\":[]}");
-    JsonNode listed = client(null).call("memory.list", Map.of("as_of", "2030-01-01T00:00:00Z"));
+    JsonNode listed =
+        client(null).call("memory.search", Map.of("query", "q", "as_of", "2030-01-01T00:00:00Z"));
     assertEquals(0, listed.get("results").size());
-    assertEquals("/v1/memory.list", seen.get(1).path());
+    assertEquals("/v1/memory.search", seen.get(1).path());
     assertEquals("dev", seen.get(1).body().get("org").asText());
   }
 

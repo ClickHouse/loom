@@ -355,23 +355,22 @@ def _probe_params(key: tuple[str, str, str], inspected: list[Any]) -> dict[str, 
     }
 
 
-def _size_legs(in_scope: str, lead: str = "") -> str:
+def _size_legs(in_scope: str) -> str:
     """The two legs that read a scope's sizes: each literal length it holds, and 0 when it
-    holds an anchor. `lead` goes before each leg's columns: a statement that carries the
-    legs of several probes tags them with it."""
+    holds an anchor."""
     # A literal too long to look for everywhere is found through its anchor once it
     # carries the `anchored` mark (`refusals.literal`). The filter names the table's
     # `units`: the bare name is the Int64 output alias.
     return (
         # Named apart from the table's columns: an alias would shadow `scope_value` in WHERE.
-        f"SELECT DISTINCT {lead}toInt64(units) AS units, '' AS erasure_type, "
+        "SELECT DISTINCT toInt64(units) AS units, '' AS erasure_type, "
         f"'' AS erasure_value {in_scope} AND kind='literal' "
         "AND memory_refusals.units <= {max:UInt32} AND (memory_refusals.units <= "
         "{anchor:UInt32} OR (scope_kind, scope_value, user_id, memory_refusals.units, "
         "digest) NOT IN (SELECT scope_kind, "
         f"scope_value, user_id, units, digest {in_scope} AND kind='anchored' "
         "AND units <= {max:UInt32})) "
-        f"UNION ALL SELECT {lead}toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
+        "UNION ALL SELECT toInt64(0) AS units, '' AS erasure_type, '' AS erasure_value "
         f"FROM (SELECT 1 {in_scope} AND kind='anchor' AND units <= {{max:UInt32}} LIMIT 1) "
     )
 
@@ -703,37 +702,179 @@ def read_probe(
     return ReadProbe(key, erasure_only, tuple(refusals.inspect(v) for v in values))
 
 
-def read_size_legs(probes: Sequence[ReadProbe], params: dict[str, Any]) -> str:
-    """The size legs of each of `probes` as ` UNION ALL` legs for a statement of four
-    columns (`probe`, `units` and two strings), each leg tagged with its probe's
-    position; what they bind is added to `params`. Every probe keeps its own scope
-    clause and its own bound on `units`. `params` already binds `org` and `ns` to the
-    probes' own: every probe of one read is of one namespace."""
-    legs = ""
+# The refusal scopes of the users `{uids}` of one namespace: each user's own rows, the
+# rows of a deletion of the user everywhere, and the namespace's own scope, which reaches
+# every user. One range of the table for any number of users.
+_IN_SCOPES = (
+    "FROM loom.memory_refusals WHERE org={org:String} AND ("
+    "(scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
+    "AND user_id IN {uids:Array(String)}) "
+    "OR (scope_kind='namespace' AND scope_value={ns:String}) "
+    "OR (scope_kind='user_id' AND scope_value IN {uids:Array(String)}))"
+)
+# Whose scope a row lies in: '' for the namespace's own, else the user. Named apart from
+# the table's columns: an alias would shadow `scope_value` in WHERE.
+_HOLDER = (
+    "toString(scope_kind) AS held_kind, multiIf(scope_kind = 'namespace', '', "
+    "scope_kind = 'user_id', scope_value, user_id) AS holder"
+)
+
+# The `units` of the row that says a probe's scope holds the hash of a whole value. It
+# is no length, so the digest match reads it as neither a size nor an anchor.
+WHOLE_VALUE = -2
+
+
+def _reached(probes: Sequence[ReadProbe], held_kind: str, holder: str) -> Iterator[int]:
+    """The positions of the probes whose scope holds a row of `held_kind` under `holder`
+    (`_HOLDER`): the twin of `_CH_SCOPE` and `_CH_ERASURE_SCOPE` for a row `_IN_SCOPES`
+    read. A point deletion's row (`identity`) lies outside an erasure-only probe."""
     for at, probe in enumerate(probes):
-        own = _probe_params(probe.key, list(probe.inspected))
-        if (params.get("org"), params.get("ns")) != (own["org"], own["ns"]):
-            raise ValueError("a read's refusal probes are of the namespace it reads")
-        params |= {f"uid_{at}": own["uid"], f"max_{at}": own["max"], "anchor": own["anchor"]}
-        scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE
-        legs += " UNION ALL " + _size_legs(_in_scope(scope), f"toInt32({at}) AS probe, ").replace(
-            "{uid:String}", f"{{uid_{at}:String}}"
-        ).replace("{max:UInt32}", f"{{max_{at}:UInt32}}")
-    return legs
+        if held_kind == "namespace" or (
+            holder == probe.key[2] and (held_kind != "identity" or not probe.erasure_only)
+        ):
+            yield at
 
 
-async def refused_sized(ch: _CHClient, probe: ReadProbe, sizes: Sequence[int]) -> bool:
-    """Whether the policy matches any value of `probe`, for a caller that has read the
-    sizes of the probe's scope with `read_size_legs`: the rest of the digest match
-    `refused_values` runs."""
-    if not probe.inspected:
-        return False
-    inspected = list(probe.inspected)
-    scope = _CH_ERASURE_SCOPE if probe.erasure_only else _CH_SCOPE
-    with sequential_reads():
-        return await _matches_sizes(
-            ch, _in_scope(scope), _probe_params(probe.key, inspected), inspected, list(sizes)
+def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str, Any]:
+    """What `_IN_SCOPES` binds for `probes`, all of one namespace, under the users `uids`."""
+    scopes = {probe.key[:2] for probe in probes}
+    if len(scopes) != 1:
+        raise ValueError("a read's refusal probes are of the namespace it reads")
+    org, ns = next(iter(scopes))
+    longest = max(_max_units(list(probe.inspected)) for probe in probes)
+    return {"org": org, "ns": ns, "uids": list(uids), "max": longest, "anchor": refusals.ANCHOR}
+
+
+def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
+    """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
+    and what it binds: each literal length, anchor and whole-value hash the refusal
+    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
+    each of `probes` the rows of its own scope. The leg reads one range of the table
+    for any number of users: a leg for each probe costs a page of many users more
+    than its other statements together."""
+    # A literal too long to look for everywhere is found through its anchor once it
+    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
+    # `units`: the bare name is the Int64 output alias.
+    leg = (
+        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+        f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
+        "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
+        "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
+        "memory_refusals.units, digest) NOT IN (SELECT scope_kind, scope_value, user_id, "
+        f"units, digest {_IN_SCOPES} AND kind='anchored' AND units <= {{max:UInt32}}))"
+    )
+    return leg, _scopes_params(probes, uids)
+
+
+def sizes_of(
+    probes: Sequence[ReadProbe], rows: Sequence[tuple[str, str, str, int]]
+) -> list[list[int]]:
+    """The sizes each of `probes` finds in its own scope, from the rows `read_sizes_leg`
+    read, each `(held_kind, holder, kind, units)`: every literal length no longer than
+    the probe's longest text, 0 when the scope holds an anchor that short, and
+    `WHOLE_VALUE` when it holds the hash of a whole value, which no size names. A probe
+    with no size has nothing in its scope that any text could match, and its digest
+    match need not run."""
+    longest = [_max_units(list(probe.inspected)) for probe in probes]
+    sizes: list[set[int]] = [set() for _ in probes]
+    for held_kind, holder, kind, units in rows:
+        for at in _reached(probes, held_kind, holder):
+            if kind == "value":
+                sizes[at].add(WHOLE_VALUE)
+            elif units <= longest[at]:
+                sizes[at].add(0 if kind == "anchor" else units)
+    return [sorted(own) for own in sizes]
+
+
+async def _found_in_scopes(
+    ch: _CHClient,
+    probes: Sequence[ReadProbe],
+    params: dict[str, Any],
+    candidates: Sequence[Sequence[refusals.Fingerprint]],
+) -> set[int]:
+    """The positions of the probes whose scope holds one of the probe's own
+    `candidates`: one statement for all the probes, and one more for each further
+    64 KB of fingerprints. A fingerprint only another probe's scope holds is no match."""
+    own = [set(mine) for mine in candidates]
+    found: set[int] = set()
+    for batch in chunks(sorted(set().union(*own))):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT {_HOLDER}, toString(kind) AS held, toInt64(units) AS size, "
+            f"toString(digest) AS hash {_IN_SCOPES} AND (kind, memory_refusals.units, digest) "
+            "IN {candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
+            params={**params, "candidates": batch},
         )
+        for r in rows:
+            fingerprint = (str(r["held"]), int(r["size"]), str(r["hash"]))
+            found.update(
+                at
+                for at in _reached(probes, str(r["held_kind"]), str(r["holder"]))
+                if fingerprint in own[at]
+            )
+    return found
+
+
+async def _matched_in_scopes(
+    ch: _CHClient,
+    probes: Sequence[ReadProbe],
+    params: dict[str, Any],
+    scans: Sequence[list[refusals.Scan]],
+) -> set[int]:
+    """The positions of the probes one of whose `scans` matches in the scopes `params`
+    binds: the candidates of every probe in one statement, then the anchors of those
+    still unmatched and the passages the anchors found."""
+    found = await _found_in_scopes(ch, probes, params, [_candidates(own) for own in scans])
+    unmatched = [[] if at in found else own for at, own in enumerate(scans)]
+    hits: list[set[tuple[int, str]]] = [set() for _ in probes]
+    for batch in chunks(sorted({digest for own in unmatched for digest in _anchors(own)})):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT {_HOLDER}, toInt64(units) AS size, toString(digest) AS anchor "
+            f"{_IN_SCOPES} AND kind='anchor' AND memory_refusals.units <= {{max:UInt32}} "
+            "AND digest IN {anchors:Array(FixedString(64))}",
+            params={**params, "anchors": batch},
+        )
+        for r in rows:
+            for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
+                hits[at].add((int(r["size"]), str(r["anchor"])))
+    return found | await _found_in_scopes(
+        ch,
+        probes,
+        params,
+        [_passages(own, hits[at]) if own else [] for at, own in enumerate(unmatched)],
+    )
+
+
+async def refused_sized(
+    ch: _CHClient, reads: Sequence[tuple[ReadProbe, Sequence[int]]]
+) -> list[bool]:
+    """For each `(probe, sizes)`, whether the policy matches any value of the probe, for
+    a caller that has read the sizes of the probes' scopes with `read_sizes_leg`: the
+    rest of the digest match `refused_values` runs, in one statement for every probe,
+    and two more when a scope holds an anchor. No statement is sent when no scope
+    returned a row. User ids past one parameter's size are matched a batch at a time,
+    each batch for the probes of its own users: a probe's scope is its user's rows and
+    the namespace's, which every batch reads."""
+    scans = {
+        at: _scans(list(probe.inspected), list(sizes))
+        for at, (probe, sizes) in enumerate(reads)
+        if probe.inspected and sizes
+    }
+    if not scans:
+        return [False] * len(reads)
+    probes = [reads[at][0] for at in scans]
+    found: set[int] = set()
+    with sequential_reads():
+        for uids in chunks(sorted({probe.key[2] for probe in probes})):
+            batch = set(uids)
+            own = [
+                scan if probe.key[2] in batch else []
+                for probe, scan in zip(probes, scans.values(), strict=True)
+            ]
+            found |= await _matched_in_scopes(ch, probes, _scopes_params(probes, uids), own)
+    matched = [False] * len(reads)
+    for at, position in enumerate(scans):
+        matched[position] = at in found
+    return matched
 
 
 async def without_forgotten[T](

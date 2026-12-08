@@ -59,7 +59,8 @@ public final class LoomClient {
       Map.of(
           "memory.get", List.of("known_as_of", "as_of", "version"),
           "memory.get_by_id", List.of("known_as_of", "as_of"),
-          "memory.bulk_get", List.of("known_as_of", "as_of"));
+          "memory.bulk_get", List.of("known_as_of", "as_of"),
+          "memory.list", List.of("known_as_of", "as_of"));
 
   private final URI baseUrl;
   private final String token;

@@ -24,7 +24,7 @@ from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import as_of_predicate, served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
@@ -1330,7 +1330,6 @@ async def list_by_namespace(
     limit: int = 200,
     offset: int = 0,
     include_tombstoned: bool = False,
-    as_of: datetime | None = None,
     ch: _CHClient | None = None,
     preview: bool = False,
     exclude_high_sensitivity: bool = False,
@@ -1418,9 +1417,6 @@ async def list_by_namespace(
     if exclude_memory_types:
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
-    if as_of is not None:
-        where.append(as_of_predicate("valid_time"))
-        params["as_of"] = as_of
 
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
@@ -1634,7 +1630,6 @@ async def count_by_namespace(
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
     include_tombstoned: bool = False,
-    as_of: datetime | None = None,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
     include_duplicates: bool = True,
@@ -1684,9 +1679,6 @@ async def count_by_namespace(
     if contains:
         where.append(CONTAINS_PREDICATE)
         params["contains"] = contains
-    if as_of is not None:
-        where.append(as_of_predicate("valid_time"))
-        params["as_of"] = as_of
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

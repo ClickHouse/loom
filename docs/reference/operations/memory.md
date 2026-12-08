@@ -1395,7 +1395,10 @@ List memory keys under this identity, optionally filtered.
 | `include_duplicates` | `bool` | `False` | `status='duplicate'` rows are skipped (their canonical is in the same scan) unless asked for. |
 | `include_superseded` | `bool` | `False` | `status='superseded'` rows (a later write replaced them) are skipped unless asked for; a served entry carries its `status`. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial) are skipped unless asked for; `memory.proposals` lists them with their graded counts. |
-| `as_of` | `datetime \| None` | `None` | Only rows whose content had started by this time (`coalesce(valid_at, created_at) <= as_of`), among the rows held now: a filter on today's rows, which does not read the version history as memory.get's `as_of` does. |
+| `as_of` | `datetime \| None` | `None` | World time: for each key, the version whose content held on that date, among those held at `known_as_of` (now when it is not sent), read from the version history as memory.get's `as_of` reads it. |
+| `known_as_of` | `datetime \| None` | `None` | Record time: the keys a list with no time field would have returned at that instant, from the version history, in key order. |
+| `stated_dates_only` | `bool` | `False` | With a time field: leave out an entry whose world start was not stated by its writer (the coverage counts it). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
@@ -1407,7 +1410,7 @@ List memory keys under this identity, optionally filtered.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `entries` | `list[_MemoryListEntry]` | The matching rows in the requested order; empty on an `unchanged` poll. |
-| `truncated` | `bool` | true if more entries exist beyond `limit` |
+| `truncated` | `bool` | true when more rows matched than `limit`, or, on a list at another time, when the page ended before the end of the scope |
 | `rows_read` | `int` | Rows this page read from `offset` before the authority dropped any: the next page's offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
@@ -1415,6 +1418,8 @@ List memory keys under this identity, optionally filtered.
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
+| `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
 
 ## `memory.lock`
 
