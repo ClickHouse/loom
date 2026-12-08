@@ -112,6 +112,12 @@ class _KnowledgeCH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         params = dict(params or {})
         self.calls.append((sql, params))
+        if "sum(df)" in sql:  # one row per term, summed over the namespaces in ClickHouse
+            summed = {
+                term: sum(self.dfs.get((ns, term), 0) for ns in params["nss"])
+                for term in params["terms"]
+            }
+            return [{"term": term, "df": df} for term, df in summed.items() if df]
         if "loom.chunk_term_freq" in sql:
             return [
                 {"namespace": ns, "term": term, "df": self.dfs[ns, term]}
@@ -232,9 +238,55 @@ async def test_the_frequency_cache_is_bounded_and_keyed_by_org_and_namespace(
         ("other", "a", "fox"),
     ]
     monkeypatch.setattr(knowledge_bm25, "_CACHE_MAX", 4)
-    terms = [f"term{i}" for i in range(6)]
+    terms = [f"term{i}" for i in range(4)]
     ch.dfs = {("a", term): i + 1 for i, term in enumerate(terms)}
-    # The answer is whole even when one read holds more pairs than the cache keeps.
+    # A read that fills the cache pushes out every older entry.
     got = await knowledge_bm25.idfs_for(ch, org="o", namespaces=["a"], tokens=terms, n_docs=10)
-    assert got == [idf(i + 1, 10) for i in range(6)]
-    assert list(knowledge_bm25._DF_CACHE) == [("o", "a", term) for term in terms[2:]]
+    assert got == [idf(i + 1, 10) for i in range(4)]
+    assert list(knowledge_bm25._DF_CACHE) == [("o", "a", term) for term in terms]
+    # A token longer than a cache key may hold is answered on each search and not stored.
+    long = "x" * (knowledge_bm25._CACHED_TERM_CHARS + 1)
+    ch.dfs, sent = {("a", long): 2, ("a", "term0"): 1}, len(ch.calls)
+    for _ in range(2):
+        got = await knowledge_bm25.idfs_for(
+            ch, org="o", namespaces=["a"], tokens=[long, "term0"], n_docs=10
+        )
+        assert got == [idf(2, 10), idf(1, 10)]
+    assert [c[1]["terms"] for c in ch.calls[sent:]] == [[long], [long]]
+    assert list(knowledge_bm25._DF_CACHE) == [("o", "a", term) for term in terms]
+
+
+@pytest.mark.asyncio
+async def test_a_search_wider_than_the_frequency_cache_is_summed_in_clickhouse_and_not_stored(
+    knowledge_bm25, monkeypatch
+) -> None:
+    """Fails when a search with more (namespace, term) pairs than the cache keeps is
+    stored: it evicts its own entries, so every such search reads them again and pushes
+    out what narrower searches cached."""
+    from server.core.bm25 import idf
+
+    monkeypatch.setattr(knowledge_bm25, "_CACHE_MAX", 4)
+    ch = _KnowledgeCH({}, {("a", "fox"): 2, ("b", "fox"): 3, ("c", "dog"): 1})
+    narrow = await knowledge_bm25.idfs_for(ch, org="o", namespaces=["a"], tokens=["fox"], n_docs=40)
+    assert narrow == [idf(2, 40)]
+    cached = list(knowledge_bm25._DF_CACHE)
+    assert cached == [("o", "a", "fox")]
+    for _ in range(2):  # three namespaces by two terms: six pairs, two more than the bound
+        got = await knowledge_bm25.idfs_for(
+            ch, org="o", namespaces=["a", "b", "c"], tokens=["fox", "dog", "fox"], n_docs=40
+        )
+        assert got == [idf(5, 40), idf(1, 40), idf(5, 40)]
+    wide = ch.calls[1:]
+    assert len(wide) == 2 and all("sum(df)" in sql for sql, _ in wide)
+    assert all(
+        params == {"org": "o", "nss": ["a", "b", "c"], "terms": ["fox", "dog"]}
+        for _, params in wide
+    )
+    assert list(knowledge_bm25._DF_CACHE) == cached
+    # Four pairs fit: the same namespaces with one term less are cached.
+    for _ in range(2):
+        got = await knowledge_bm25.idfs_for(
+            ch, org="o", namespaces=["a", "b"], tokens=["fox", "dog"], n_docs=40
+        )
+        assert got == [idf(5, 40), idf(0, 40)]
+    assert len(ch.calls) == 4 and "sum(df)" not in ch.calls[3][0]

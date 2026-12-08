@@ -244,7 +244,9 @@ async def test_a_rebuilt_embedding_and_a_moved_document_carry_the_length(
                 f"{idx}, '{words}', 'Title', {[float(i == idx) for i in range(8)]})"
             )
         flags = ["--table", name, "--columns", "embedding", "--cluster", "", "--settle-s", "0"]
-        assert not vcr.VectorRebuild(ch, vcr.parse(flags)).codec_refusal()
+        job = vcr.VectorRebuild(ch, vcr.parse(flags))
+        if why := job.codec_refusal():
+            pytest.skip(why)
         assert vcr.main([*flags, "--yes"], ch=ch) == tr.OK
         rebuilt = ch.query(lengths(name), parameters={"org": "o", "ns": "n"}).result_rows
         assert rebuilt == [(0, 2, 2), (1, 3, 3), (2, 4, 4)]

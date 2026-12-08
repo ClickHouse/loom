@@ -732,6 +732,12 @@ the search after its first upload reads it again. The cache is bounded, the olde
 entries leave first, and it holds nothing another replica needs: a process that
 restarts reads the numbers again.
 
+The frequency cache keeps 50,000 entries, one for each namespace and term. A search with
+more pairs of namespace and term than that, such as six terms over 10,000 namespaces,
+would push out its own entries, so it is not cached: its frequencies are summed in
+ClickHouse on each search, in one statement that returns one row a term. A term longer
+than 64 characters is not cached either and is read on each search.
+
 The `code_chunks` 3-gram index answers substring grep: it narrows granules and the exact
 `position()` or `match()` predicate decides. The query must carry a
 `lower(content) LIKE '%…%'` guard; a literal under three characters cannot use it.

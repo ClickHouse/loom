@@ -8,9 +8,10 @@ stored length of `loom.chunks` (`doc_len`), Okapi BM25 (`server.core.bm25`)
 scored in SQL over the query tokens, fused with the vector leg by reciprocal
 rank. Each namespace's corpus size and average length, and each of its terms'
 document frequency, is cached in this process for `knowledge_bm25_corpus_ttl_s`
-and summed over the namespaces a search reads. Tokenisation here must match the
-views: lower-cased `splitByNonAlpha` runs, digits included, of at least
-`bm25.MIN_TERM_LEN` bytes.
+and summed over the namespaces a search reads; a search with more (namespace,
+term) pairs than the cache keeps sums them in ClickHouse and stores none.
+Tokenisation here must match the views: lower-cased `splitByNonAlpha` runs,
+digits included, of at least `bm25.MIN_TERM_LEN` bytes.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ _CORPUS_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int, float]] = Ord
 _DF_CACHE: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
 # Entries each cache keeps; the oldest go past this many.
 _CACHE_MAX = 50_000  # not a setting: an in-process cache's memory bound
+# Characters of a term a frequency key holds, at most; a longer term is read on each search.
+_CACHED_TERM_CHARS = 64  # not a setting: bounds the bytes one cache key holds
 
 
 def _remember[V](
@@ -92,10 +95,9 @@ async def corpus_stats(
             params={"org": org, "nss": missing, "model": embedding_model},
         )
         for r in rows:
-            ns, n = str(r["namespace"]), int(r["n"] or 0)
-            if n > 0:
-                stats[ns] = (n, float(r["avgdl"] or 0.0))
-                _remember(_CORPUS_CACHE, (org, ns, embedding_model), (now, *stats[ns]))
+            ns = str(r["namespace"])
+            stats[ns] = (int(r["n"] or 0), float(r["avgdl"] or 0.0))
+            _remember(_CORPUS_CACHE, (org, ns, embedding_model), (now, *stats[ns]))
     n = sum(count for count, _ in stats.values())
     words = sum(count * avgdl for count, avgdl in stats.values())
     return n, (words / n if n else 0.0)
@@ -108,11 +110,28 @@ async def idfs_for(
     `namespaces`; a token absent from the view has df 0 and gets the maximum
     IDF (rare term, if it matches at all). Each (namespace, term) frequency is cached
     for `knowledge_bm25_corpus_ttl_s`, 0 included, and the ones missing are read in one
-    statement."""
-    if not tokens or not namespaces:
-        return [bm25.idf(0, n_docs) for _ in tokens]
-    now = time.time()
+    statement. A term over `_CACHED_TERM_CHARS` is read on each search. A search with
+    more (namespace, term) pairs than the cache keeps would evict its own entries: its
+    frequencies are summed in ClickHouse, one row a term, and none is stored."""
     terms = list(dict.fromkeys(tokens))
+    if len(namespaces) * len(terms) > _CACHE_MAX:
+        rows = await ch.query_all(
+            """
+            SELECT term, sum(df) AS df
+            FROM (
+                SELECT term, namespace, uniqExactMerge(df_state) AS df
+                FROM loom.chunk_term_freq
+                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+                  AND term IN {terms:Array(String)}
+                GROUP BY term, namespace
+            )
+            GROUP BY term
+            """,
+            params={"org": org, "nss": namespaces, "terms": terms},
+        )
+        summed = {str(r["term"]): int(r["df"] or 0) for r in rows}
+        return [bm25.idf(summed.get(t, 0), n_docs) for t in tokens]
+    now = time.time()
     dfs: dict[tuple[str, str], int] = {}
     for ns in namespaces:
         for term in terms:
@@ -136,7 +155,8 @@ async def idfs_for(
         for ns in missing_nss:
             for term in missing_terms:
                 dfs[ns, term] = read.get((ns, term), 0)
-                _remember(_DF_CACHE, (org, ns, term), (now, dfs[ns, term]))
+                if len(term) <= _CACHED_TERM_CHARS:
+                    _remember(_DF_CACHE, (org, ns, term), (now, dfs[ns, term]))
     return [bm25.idf(sum(dfs[ns, t] for ns in namespaces), n_docs) for t in tokens]
 
 
