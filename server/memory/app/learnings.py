@@ -24,7 +24,10 @@ from server.memory.api.models_learnings import (
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.app import blacklist_guard, curator_draft_review
 from server.memory.app.definition_queue import writing
-from server.memory.app.learning_access import private_candidates_visible
+from server.memory.app.learning_access import (
+    private_candidates_visible,
+    private_candidates_visible_in,
+)
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import (
@@ -185,7 +188,7 @@ async def _private_quality_namespaces(
     if input.namespace:
         return None if await private_candidates_visible(input.org, input.namespace) else []
     names = await learnings_repo.private_candidate_namespaces(where, params)
-    return [name for name in names if await private_candidates_visible(input.org, name)]
+    return await private_candidates_visible_in(input.org, names)
 
 
 async def handle_learnings_review(

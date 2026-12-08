@@ -27,8 +27,12 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
-# the index table's partitions: a drop in every mode, never a row delete
-_CHUNK_VECTORS = ("chunk_vectors.drop", (("DROP PARTITION", "loom.chunk_vectors"),))
+# the index table's partitions: a drop in every mode, never a row delete. A user
+# erasure writes a reset request before the drop and after it; a namespace erasure
+# deletes the namespace's index state after the drop, lightweight under a purge too.
+_DROP = ("DROP PARTITION", "loom.chunk_vectors")
+_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
+_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -138,7 +142,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
-    _CHUNK_VECTORS,
+    _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
         (
@@ -267,7 +271,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
-    _CHUNK_VECTORS,
+    _CHUNK_VECTORS_NS,
     (
         "documents.tombstone",
         (
@@ -414,7 +418,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
-    _CHUNK_VECTORS,
+    _CHUNK_VECTORS_NS,
     (
         "documents.tombstone",
         (
@@ -612,7 +616,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
-    _CHUNK_VECTORS,
+    _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
         (

@@ -667,6 +667,32 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement on the index table's state and every index insert made inside
+    ClickHouse."""
+    from server.knowledge.store import vector_index as V
+
+    await V.read_state(ORG, ch=ch)
+    await V.declared_width(ch=ch)
+    await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
+    await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
+    await V.pending_drops(ORG, ch=ch)
+    await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
+    await V.copy_revision_rows(
+        ORG,
+        NS,
+        "doc://a",
+        revision=2,
+        upto_version=5,
+        to_namespace="n2",
+        to_version=7,
+        model="m",
+        dim=8,
+        ch=ch,
+    )
+    await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+
+
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A citation check's identifier read. Under the Postgres authority it reads deleted
     rows too and then asks Postgres for the heads, which this drive answers with none."""
@@ -1891,6 +1917,7 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case(
             "knowledge_revision_heads",
             "server.knowledge.store.documents",
