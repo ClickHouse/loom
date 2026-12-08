@@ -3,7 +3,15 @@ import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { getMemory, type Coverage, type CoverageGap, type Identity, type MemoryDetail } from "../api";
+import {
+  getMemory,
+  namespaceHistoryCoverage,
+  type Coverage,
+  type CoverageGap,
+  type CoverageKind,
+  type Identity,
+  type MemoryDetail,
+} from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
 import { setViewParam, useStore } from "../lib/state";
@@ -56,22 +64,68 @@ function gapLine(gap: CoverageGap): string {
   return gap.count == null ? words : `${words} (${gap.count})`;
 }
 
+const LEVEL_WORDS: Record<string, string> = {
+  exact: "as held then",
+  identified: "which items, with today's content",
+  today_only: "today's state",
+  none: "not read at another time",
+};
+
+function kindLine(kind: CoverageKind): string {
+  const level = LEVEL_WORDS[kind.level] ?? kind.level;
+  return kind.retained_from ? `${kind.kind}: ${level}, kept from ${kind.retained_from}` : `${kind.kind}: ${level}`;
+}
+
+/** What a read of the namespace at `time` can answer for, asked before any content is
+ *  read; null while no time is chosen, no namespace is named, or the server did not
+ *  answer (a server without the op: the content answer's own block is then all there is). */
+function useStatedCoverage(scope: { org: string; namespace: string } | null, time: PastTime): Coverage | null {
+  const [stated, setStated] = useState<Coverage | null>(null);
+  const org = scope?.org ?? "";
+  const namespace = scope?.namespace ?? "";
+  const { knownAsOf, asOf } = time;
+  useEffect(() => {
+    setStated(null);
+    if (!org || !namespace || (knownAsOf === null && asOf === null)) return;
+    const abort = new AbortController();
+    namespaceHistoryCoverage(org, namespace, {
+      known_as_of: knownAsOf ?? undefined,
+      as_of: asOf ?? undefined,
+      signal: abort.signal,
+    })
+      .then((answer) => {
+        if (!abort.signal.aborted && answer.coverage) setStated(answer.coverage);
+      })
+      .catch(() => {
+        // No pre-read sentence: the content answer carries its own block.
+      });
+    return () => abort.abort();
+  }, [org, namespace, knownAsOf, asOf]);
+  return stated;
+}
+
 /**
  * The two inputs of a read of the past, "As recorded at" and "About the date", and what
  * the answer shown covers: the coverage sentence, a "complete" or "incomplete" mark, and
- * the gaps in a popover.
+ * the gaps and the kinds of content in a popover. With `scope`, the control asks what the
+ * namespace can answer for at the chosen time before the page reads any content, and
+ * shows that sentence and mark until the content answer's own block replaces them.
  */
 export function PastTimeControl({
   time,
   onChange,
   coverage,
+  scope = null,
 }: {
   time: PastTime;
   onChange: (next: PastTime) => void;
   /** The coverage block of the answer shown; null while none is. */
   coverage?: Coverage | null;
+  /** The namespace the page reads, for the statement of what it can answer for. */
+  scope?: { org: string; namespace: string } | null;
 }) {
   const id = useId();
+  const stated = useStatedCoverage(scope, time);
   const [knownAsOf, setKnownAsOf] = useState(time.knownAsOf ?? "");
   const [asOf, setAsOf] = useState(time.asOf ?? "");
   // The address moved under the form (Back, a link): show its times.
@@ -79,7 +133,12 @@ export function PastTimeControl({
     setKnownAsOf(time.knownAsOf ?? "");
     setAsOf(time.asOf ?? "");
   }, [time.knownAsOf, time.asOf]);
-  const gaps = coverage?.gaps ?? [];
+  const shown = coverage ?? stated;
+  const gaps = shown?.gaps ?? [];
+  // Every kind is named by the statement alone: an answer of content names memory.
+  const kinds = stated?.kinds ?? [];
+  const earliest = (stated?.kinds ?? shown?.kinds ?? []).find((kind) => kind.kind === "memory")?.retained_from ?? null;
+  const beforeHistory = gaps.some((gap) => gap.reason === "before_retained_history");
   return (
     <div className="space-y-2">
       <form
@@ -108,30 +167,47 @@ export function PastTimeControl({
           )}
         </div>
       </form>
-      {coverage && (
+      {shown && (
         <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="past-time-coverage">
           <Badge
             size="sm"
-            state={coverage.complete ? "success" : "warning"}
-            text={coverage.complete ? "complete" : "incomplete"}
+            state={shown.complete ? "success" : "warning"}
+            text={shown.complete ? "complete" : "incomplete"}
           />
-          <span className="text-text-muted">{coverage.summary}</span>
-          {gaps.length > 0 && (
+          <span className="text-text-muted">{shown.summary}</span>
+          {(gaps.length > 0 || kinds.length > 0) && (
             <Popover>
               <PopoverTrigger>
                 <Button type="empty" htmlType="button">
-                  {gaps.length === 1 ? "1 gap" : `${gaps.length} gaps`}
+                  {gaps.length === 0 ? "What is covered" : gaps.length === 1 ? "1 gap" : `${gaps.length} gaps`}
                 </Button>
               </PopoverTrigger>
-              <Popover.Content align="start" aria-label="What the answer may leave out" className="max-w-[360px]">
-                <ul className="space-y-1 text-sm">
-                  {gaps.map((gap) => (
-                    <li key={`${gap.kind}:${gap.reason}`}>{gapLine(gap)}</li>
-                  ))}
-                </ul>
+              <Popover.Content align="start" aria-label="What the answer covers" className="max-w-[360px]">
+                {gaps.length > 0 && (
+                  <ul className="space-y-1 text-sm" aria-label="What the answer may leave out">
+                    {gaps.map((gap) => (
+                      <li key={`${gap.kind}:${gap.reason}`}>{gapLine(gap)}</li>
+                    ))}
+                  </ul>
+                )}
+                {kinds.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-sm text-text-muted" aria-label="Kinds of content">
+                    {kinds.map((kind) => (
+                      <li key={kind.kind}>{kindLine(kind)}</li>
+                    ))}
+                  </ul>
+                )}
               </Popover.Content>
             </Popover>
           )}
+        </div>
+      )}
+      {shown && beforeHistory && earliest && (
+        <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="past-time-earliest">
+          <span className="text-text-muted">{GAP_WORDS["before_retained_history"]}</span>
+          <Button type="secondary" htmlType="button" onClick={() => onChange({ knownAsOf: earliest, asOf: time.asOf })}>
+            {`Earliest recorded: ${earliest}`}
+          </Button>
         </div>
       )}
     </div>

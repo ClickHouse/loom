@@ -103,7 +103,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 ## `knowledge.corrections.apply`
 
-Accept a change plan by its hash: each item is published as your own memory write, under the target row's identity, with the correction as its trace.
+Accept a change plan by its hash: each item is published as your own write, under the target row's identity, with the correction as its trace: a memory row through `memory.set`, a definition then…
 
 `POST /v1/knowledge.corrections.apply` · not served over MCP · role `admin` · idempotent · audited
 

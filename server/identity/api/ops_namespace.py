@@ -13,6 +13,8 @@ from server.identity.api.models import (
     NamespaceDeleteOutput,
     NamespaceGetInput,
     NamespaceGetOutput,
+    NamespaceHistoryCoverageInput,
+    NamespaceHistoryCoverageOutput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
     NamespaceLeaveInput,
@@ -85,6 +87,9 @@ from server.identity.app.namespace_guide import (
     handle_namespace_guide_get,
     handle_namespace_guide_history,
     handle_namespace_guide_set,
+)
+from server.identity.app.namespace_history_coverage import (
+    handle_namespace_history_coverage,
 )
 from server.identity.app.namespace_inventory import handle_namespace_inventory
 from server.identity.app.namespace_membership import (
@@ -285,6 +290,18 @@ namespace_rollback = Operation(
 )
 
 
+namespace_history_coverage = Operation(
+    name="namespace.history_coverage",
+    maturity="experimental",
+    input_model=NamespaceHistoryCoverageInput,
+    output_model=NamespaceHistoryCoverageOutput,
+    handler=handle_namespace_history_coverage,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+
 namespace_taxonomy = Operation(
     name="namespace.taxonomy",
     input_model=NamespaceTaxonomyInput,
@@ -477,6 +494,7 @@ OPERATIONS: list[Operation] = [
     namespace_snapshot,
     namespace_restore,
     namespace_rollback,
+    namespace_history_coverage,
     namespace_taxonomy,
     namespace_register_category,
     namespace_list_categories,

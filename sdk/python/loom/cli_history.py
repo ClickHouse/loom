@@ -1,6 +1,6 @@
-"""`loom history get`, `list`, `changes` and `versions`: read what one memory key, or a
-whole namespace, held at another time, what changed between two times, and the
-revisions of one key.
+"""`loom history get`, `list`, `changes`, `versions` and `coverage`: read what one memory
+key, or a whole namespace, held at another time, what changed between two times, the
+revisions of one key, and what a read at another time can answer for.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -13,6 +13,8 @@ revisions of one key.
   loom history versions deploy_window --namespace team --since 2030-01-01
   loom history versions deploy_window --namespace team --diff 1893456000000000000 \
       1893542400000000000
+  loom history coverage --namespace team --known-as-of 2030-01-01T09:00:00Z
+  loom history coverage --namespace team --since 2029-12-01 --fail-incomplete
 
 `--known-as-of` is a record time: the answer is what a read at that instant would have
 returned. `--as-of` is a world time: the answer is what memory says held on that date.
@@ -55,13 +57,24 @@ revisions recorded in that period. `--diff A B` reads the two versions with
 `memory.get`, prints who wrote each and when, and a unified diff of the two texts, or
 says which side is redacted or withheld.
 
+`loom history coverage` says what a read of the namespace at another time can answer
+for, with `namespace.history_coverage`, and reads no content: one line a kind of
+content (the kind, the level it is answered at, when its history is retained from, and
+why the level is not exact), what the answer would leave out, and the coverage
+sentence last. `--known-as-of` and `--as-of` name one instant; with neither the
+instant is now. `--since`, with `--until` (now when it is not given), names a period:
+what is left out is listed for each end, then the counts of the keys that changed in
+it by kind, then the sentence of the start and the sentence of the end.
+
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
 `ignored_args`: it did not answer for the time asked. Exit 2 when no time is named:
 `loom call memory.get` and `loom call memory.list` read today's state, and a change
-list needs `--since`. Exit 3 with `--fail-incomplete` when the coverage of the answer,
-or of any page of a list, is not complete, or it carries none; for a change list, when
-the last page is not complete or any page names a gap other than `cut`.
+list needs `--since`; `loom history coverage` with no time reads now. Exit 3 with
+`--fail-incomplete` when the coverage of the answer, or of any page of a list, is not
+complete, or it carries none; for a change list, when the last page is not complete or
+any page names a gap other than `cut`; for `coverage`, when the block of the instant,
+or of either end of a period, is not complete.
 """
 
 from __future__ import annotations
@@ -83,6 +96,7 @@ GET_BY_ID_OP = "memory.get_by_id"
 LIST_OP = "memory.list"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
+COVERAGE_OP = "namespace.history_coverage"
 CHANGE_KINDS = ("added", "revised", "retired", "deleted", "restored")
 # The characters of an entry's text one line of `loom history list` shows.
 _TEXT_CHARS = 80
@@ -176,6 +190,12 @@ def add_parser(sub: Any) -> None:
         help="exit 3 when the last page is not complete, or a page names a gap other than cut",
     )
     _session_options(changes)
+    _add_versions(actions)
+    _add_coverage(actions)
+
+
+def _add_versions(actions: Any) -> None:
+    """The `versions` command: the revisions of one key, or a diff of two."""
     versions = actions.add_parser(
         "versions",
         help="the revisions of one key, or a diff of two of them",
@@ -200,6 +220,34 @@ def add_parser(sub: Any) -> None:
         help="compare the texts of the revisions with these two version stamps",
     )
     _session_options(versions)
+
+
+def _add_coverage(actions: Any) -> None:
+    """The `coverage` command: one instant, a period, or neither for now."""
+    coverage = actions.add_parser(
+        "coverage",
+        help="what a read of a namespace at another time can answer for, with no content",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    coverage.add_argument("--namespace", required=True, help="the namespace asked about")
+    coverage.add_argument(
+        "--known-as-of", metavar="TIME", help="record time of the instant (default: now)"
+    )
+    coverage.add_argument("--as-of", metavar="TIME", help="world time of the instant")
+    coverage.add_argument(
+        "--since", metavar="TIME", help="record time a period opens after, in place of an instant"
+    )
+    coverage.add_argument(
+        "--until", metavar="TIME", help="record time the period closes at (default: now)"
+    )
+    coverage.add_argument("--json", action="store_true", help="print the operation's answer")
+    coverage.add_argument(
+        "--fail-incomplete",
+        action="store_true",
+        help="exit 3 when the block, or either block of a period, is not complete",
+    )
+    _session_options(coverage)
 
 
 def _shared_options(p: argparse.ArgumentParser) -> None:
@@ -576,9 +624,65 @@ def run_versions(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+def coverage_request(args: argparse.Namespace) -> dict[str, Any]:
+    """The arguments of `loom history coverage`: the time fields given, and none for
+    the instant now."""
+    names = ("known_as_of", "as_of", "since", "until")
+    return {name: getattr(args, name) for name in names if getattr(args, name)}
+
+
+def render_kind(kind: Mapping[str, Any]) -> str:
+    """One kind on one line: the kind, its level, when its history is retained from
+    and why the level is not exact; `-` for what the answer does not state."""
+    parts = (kind.get("kind"), kind.get("level"), kind.get("retained_from"), kind.get("reason"))
+    return "  ".join(_line(part or "-") for part in parts)
+
+
+def render_coverage(answer: Mapping[str, Any]) -> str:
+    """The answer as lines: one a kind, what each end leaves out, the counts of a
+    period, and the coverage sentence last, after the start's for a period."""
+    end = answer.get("coverage") or {}
+    start = answer.get("coverage_start")
+    lines = [render_kind(kind) for kind in end.get("kinds") or []]
+    if isinstance(start, Mapping):
+        lines += [line.replace(":", " at the start:", 1) for line in _gap_lines(start)]
+    lines += _gap_lines(end)
+    if isinstance(answer.get("changes"), Mapping):
+        lines.append(render_counts(answer["changes"]))
+    if isinstance(start, Mapping):
+        lines.append(_line(start.get("summary") or ""))
+    lines.append(_line(end.get("summary") or ""))
+    return "\n".join(lines)
+
+
+async def _coverage(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    async with _session(args, base_url) as agent:
+        body = {"org": agent.org, "namespace": args.namespace, **coverage_request(args)}
+        answer: dict[str, Any] = await agent.transport.post(f"/v1/{COVERAGE_OP}", body)
+        return answer
+
+
+def run_coverage(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history coverage`."""
+    answer = asyncio.run(_coverage(args, base_url))
+    blocks = [answer.get("coverage"), answer.get("coverage_start")]
+    if not isinstance(blocks[0], Mapping):
+        print(
+            "loom history coverage: the server's answer carries no coverage, so it does "
+            "not say what a read at the time asked can answer for",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(answer, indent=2, default=str) if args.json else render_coverage(answer))
+    incomplete = any(isinstance(b, Mapping) and not b.get("complete") for b in blocks)
+    return 3 if args.fail_incomplete and incomplete else 0
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run a `loom history` command; a request the server refuses raises, as every
     command's does, and the caller exits 1."""
+    if args.action == "coverage":
+        return run_coverage(args, base_url)
     if args.action == "list":
         return run_list(args, base_url)
     if args.action == "changes":

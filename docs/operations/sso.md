@@ -431,9 +431,13 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. On a
+  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
+  `bots.create` whose name is a bot's in another org, active or disabled, moves
+  it out of that org, so the admin must be allowed to act there too. On a
   [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
-  calls answer 503 (at once for an org the server has not seen held); on the host,
+  calls answer 503 for an org the server has not seen held and 409 `WRONG_CELL` for
+  one it knows is placed in another cell, and every call answers 503 once the outage
+  lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
   `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
   5 s, and both wait that out (about 6 s) before they return. Replica clocks
