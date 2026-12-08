@@ -1278,6 +1278,23 @@ async def _rank_by_fan_in(
     return code_fan_in.order_by_fan_in(units) if input.sort_by == "fan_in" else units
 
 
+def _unverified_clues(
+    input: CodeSymbolInput, org: str, ns: str, started: float, op_name: str
+) -> CodeSymbolOutput:
+    """The answer when a matched definition's source does not hold the caller's file
+    clues: no definition, traced and counted as an abstention."""
+    route = "file_clues_unverified"
+    trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
+    set_code_span_attributes(
+        route=route,
+        results=0,
+        abstain=True,
+        retrieval_risk="abstain",
+        consumer=input.consumer,
+    )
+    return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+
+
 async def handle_code_symbol(
     input: CodeSymbolInput,
     *,
@@ -1337,16 +1354,7 @@ async def handle_code_symbol(
         units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
-            route = "file_clues_unverified"
-            trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
-            set_code_span_attributes(
-                route=route,
-                results=0,
-                abstain=True,
-                retrieval_risk="abstain",
-                consumer=input.consumer,
-            )
-            return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+            return _unverified_clues(input, org, ns, started, op_name)
 
         # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
         # every definition when the weekly stats are enabled, and an explicit filter/sort
