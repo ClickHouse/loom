@@ -205,6 +205,7 @@ def test_the_journal_files() -> None:
         "156_instance_transfers.sql",
         "157_knowledge_schema_checks.sql",
         "158_query_history_sources_query_log.sql",
+        "160_copy_rule_schedule.sql",
     ]
 
 

@@ -549,6 +549,35 @@ describe("CopyRules: past runs", () => {
     await waitFor(() => expect(vi.mocked(listAuditLog)).toHaveBeenCalledTimes(2));
   });
 
+  // Fails when a withheld count reads as 0 or as a blank cell, or when the cells that
+  // record a write into this namespace are lost with the source's counts.
+  it("Past runs prints withheld in the Proposed and Held back cells of a withheld preview", async () => {
+    const scoped = {
+      rule_id: "runbooks",
+      revision: 3,
+      conditions_sha256: "c".repeat(64),
+      from_namespace: "ops",
+      pending: 1,
+      source_counts: "withheld",
+    };
+    vi.mocked(listAuditLog).mockResolvedValueOnce({
+      rows: [
+        record("2026-03-05T12:00:00", PAVEL, { ...scoped, dry_run: true, applied: 0, failed: 0 }),
+        record("2026-03-05T11:00:00", OLGA, { ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] }),
+      ],
+      next_cursor: null,
+    });
+    const user = userEvent.setup();
+    const { container } = page();
+    await openPast(user);
+    expect(await pastRows()).toEqual([
+      ["runbooks revision 3", PAVEL, "Preview", "withheld", "withheld", "0"],
+      // A run's proposals were written here, so their count stays.
+      ["runbooks revision 3", OLGA, "Run", "4", "withheld", "1"],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails when a column is wrong, a preview is listed as a run, or a record whose subject
   // cannot be read breaks the list or reads as a row of zeros.
   it("lists previews and runs with their counts", async () => {

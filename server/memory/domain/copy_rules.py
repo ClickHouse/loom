@@ -9,6 +9,7 @@ conditions that remain would select more than its owner saved.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -39,6 +40,47 @@ STOPPED_LISTED = 100
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
 UNCOPIED_TYPES = frozenset({"profile", "definition"})
+
+# The event type of the audit row a preview or a run of a rule leaves in the
+# destination namespace.
+RUN_EVENT = "memory.copy_rule.run"
+# The fields of that row's subject that record a write into the destination, and who
+# and what made the run: every reader of the destination reads them.
+RUN_SUBJECT_KEPT = (
+    "rule_id",
+    "revision",
+    "conditions_sha256",
+    "from_namespace",
+    "dry_run",
+    "applied",
+    "failed",
+    "pending",
+    "applied_rows",
+    "trigger",
+    "executed_as",
+    "authorized_by",
+)
+# The fields that count the source namespace's memories: read only by a caller who
+# reads the source.
+RUN_SUBJECT_WITHHELD = (
+    "matched",
+    "would_apply",
+    "noop",
+    "refused",
+    "already_copied",
+    "truncated",
+    "reasons",
+)
+
+
+def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A run's audit subject for a caller who does not read the rule's source: the kept
+    fields it holds, as stored, and the mark that the source counts are withheld. A
+    field in neither tuple is dropped, so one a later change adds is withheld until it
+    is classed."""
+    kept = {name: subject[name] for name in RUN_SUBJECT_KEPT if name in subject}
+    return {**kept, "source_counts": "withheld"}
+
 
 _Text = Annotated[str, Field(min_length=1, max_length=256)]
 
@@ -116,6 +158,19 @@ def stored_conditions(text: str) -> tuple[dict[str, Any], bool]:
     except ValidationError:
         return body, False
     return body, True
+
+
+def schedule_live(row: Mapping[str, Any]) -> bool:
+    """Whether the stored rule `row` may run unattended: it holds a schedule its owner
+    consented to at the revision the rule is at, and the rule is enabled and not
+    deleted. A row with hours and no consent time holds no schedule."""
+    return (
+        int(row["schedule_hours"]) > 0
+        and int(row["schedule_revision"]) == int(row["revision"])
+        and row["schedule_consented_at"] is not None
+        and bool(row["enabled"])
+        and row["tombstoned_at"] is None
+    )
 
 
 def updated_since(conditions: CopyRuleConditions, now: datetime) -> datetime | None:

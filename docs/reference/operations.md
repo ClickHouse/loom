@@ -557,7 +557,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.copy_rule.delete`](operations/memory.md#memorycopy_ruledelete) | Delete a copy rule. | writer | idempotent | hidden | yes |
 | [`memory.copy_rule.list`](operations/memory.md#memorycopy_rulelist) | List the namespace's copy rules by id, or the one named. | viewer | read | no |  |
 | [`memory.copy_rule.run`](operations/memory.md#memorycopy_rulerun) | Preview a copy rule memory by memory, or with `dry_run: false` propose each new match. | writer | write | no | yes |
-| [`memory.copy_rule.set`](operations/memory.md#memorycopy_ruleset) | Save a copy rule in the namespace it writes into; a field left out stores its default. | writer | idempotent | hidden | yes |
+| [`memory.copy_rule.set`](operations/memory.md#memorycopy_ruleset) | Save a copy rule in the namespace it writes into, or consent to its schedule; a field left out stores its default, except `schedule_hours`, which keeps the schedule. | writer | idempotent | hidden | yes |
 | [`memory.copy_to`](operations/memory.md#memorycopy_to) | Self-service copy of a memory into another namespace. | writer | write | no | yes |
 | [`memory.cross_promote`](operations/memory.md#memorycross_promote) | Cross-namespace promotion with provenance. | viewer | write | no | yes |
 | [`memory.dedup_collapse`](operations/memory.md#memorydedup_collapse) | Collapse every duplicate pair of a namespace onto its canonical — no LLM, every key kept, nothing tombstoned. | writer | idempotent | hidden | yes |

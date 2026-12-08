@@ -7655,6 +7655,15 @@ export interface CopyRule {
   created_at: string; // date-time
   updated_at: string; // date-time
   readable?: boolean;
+  schedule?: CopyRuleSchedule | null;
+  executed_as?: string;
+}
+
+export interface CopyRuleSchedule {
+  every_hours: number;
+  revision: number;
+  consented_at: string; // date-time
+  live: boolean;
 }
 
 export interface MemoryCopyRuleListOutput {
@@ -7718,6 +7727,8 @@ export interface MemoryCopyRuleSetInput {
   from_namespace: string;
   conditions: CopyRuleConditions;
   enabled?: boolean;
+  schedule_hours?: number | null;
+  schedule_revision?: number | null;
 }
 
 export interface MemoryCopyRuleSetOutput {

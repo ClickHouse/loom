@@ -3016,7 +3016,10 @@ CREATE TABLE IF NOT EXISTS loom.memory_copy_rules
     `created_at` DateTime64(3),
     `updated_at` DateTime64(3),
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `schedule_hours` UInt16 DEFAULT 0,
+    `schedule_revision` UInt32 DEFAULT 0,
+    `schedule_consented_at` Nullable(DateTime64(3)) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, rule_id)
