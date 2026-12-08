@@ -457,9 +457,9 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
         pytest.param(
             _scoped(MEMORY_NS, "viewer"),
             "writer",
-            f"this token's claim on {ORG}/{MEMORY_NS} goes no further than the grant held "
-            "there, which does not allow WRITER. To hold it, the grant held there and the "
-            "token's own role must both allow WRITER.",
+            # The grant allows the role: the token's own role is what refuses.
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants VIEWER there. "
+            f"{SCOPED_HOW.format(role='WRITER')}",
             id="scoped_with_a_grant",
         ),
         pytest.param(

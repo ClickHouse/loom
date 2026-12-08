@@ -590,7 +590,7 @@ async def _check_delegated(
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
                 and await _grant() is None
-                and await _creator_join_admits_member(org, namespace, auth)
+                and await _creator_join_admits_member(auth, org, namespace)
             ):
                 raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
             raise PermissionError(denied)
@@ -610,7 +610,7 @@ async def _check_delegated(
     )
 
 
-async def _creator_join_admits_member(org: str, namespace: str, auth: AuthorizationClaims) -> bool:
+async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """Whether the member rule's grant read for this delegated token's subject
     (`_lookup_grant`) passes once its creator joins `namespace`: the subject is the
     creator, inherits the creator's grants, or holds a grant there (its own or one it
@@ -821,10 +821,12 @@ def _scoped_refusal(
             org,
             namespace,
         )
-    if cap is not None and own is not None:
-        # Either the grant or the token's own role may be the lower one here, and
-        # raising one alone admits nothing while the other stays below the role. A join
-        # helps only with no live grant there and a token whose own role reaches the op.
+    live = rank_role(cap) if cap is not None else None
+    if cap is not None and own is not None and (live is None or live < required_role):
+        # The grant is below the role or not live, and the token's own role may be below it
+        # too: raising one alone admits nothing while the other stays below. A join helps
+        # only with no live grant there and a token whose own role reaches the op. Where
+        # the grant allows the role, the token's own role is what refuses (the text below).
         return _refused(
             f"{_capped_message(org, namespace, required_role)} To hold it, the grant held "
             f"there and the token's own role must both allow {required_role.name}.",
