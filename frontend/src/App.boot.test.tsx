@@ -329,8 +329,8 @@ describe("boot order", () => {
 describe("a link's namespace", () => {
   const JOINED = { ...MINE[0], namespace: "joined", role: "writer" };
   let calls: { path: string; body: Record<string, unknown> | null }[];
-  // `got`: what namespace.get answers per namespace (a body, or a status), for a platform
-  // admin's link.
+  // `got`: what namespace.get answers per namespace (a body, a status, or a function
+  // returning either), for a platform admin's link or saved pick.
   function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}) {
     calls = [];
     vi.stubGlobal(

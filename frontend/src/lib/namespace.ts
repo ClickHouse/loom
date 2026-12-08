@@ -116,7 +116,7 @@ export function needsMemoryNamespace(view: View): boolean {
   return MEMORY_VIEWS.has(view);
 }
 
-/** The set the picker may switch into: real claims plus list_mine rows. */
+/** The set the picker may switch into: real claims plus the membership rows. */
 export function reachableNamespaces(claims: readonly string[], mine: readonly MyNamespaceEntry[]): Set<string> {
   const allowed = new Set(claims.filter((ns) => ns !== WILDCARD_NAMESPACE && ns !== ""));
   for (const m of mine) {
