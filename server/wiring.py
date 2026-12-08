@@ -39,7 +39,7 @@ def wire() -> None:
     pg_publish.use_writer(provenance.writer_actor)
     refusals.use_writer(provenance.writer_actor)
     suite_gate.use_reader(
-        lambda org, namespace, pairs: suite_holds.read_required(org, namespace, pairs)
+        lambda org, namespace, pairs, ch: suite_holds.read_required(org, namespace, pairs, ch=ch)
     )
     blacklist_policy.use_policy(
         blacklist_policy.BlacklistPolicy(

@@ -625,7 +625,7 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
 
-    async def _none_covered(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+    async def _none_covered(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
 
     before = suite_gate._reader

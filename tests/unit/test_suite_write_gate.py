@@ -148,6 +148,26 @@ async def test_an_unwired_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.suite_gate
+async def test_a_commit_reads_the_suites_through_the_client_it_writes_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a commit given a client reads the suites through another: where the
+    process's own client is not connected, every write of new text would be refused."""
+    head = _row(value=_OLD)
+    _reads(monkeypatch, head)
+    given: list[Any] = []
+
+    async def _reader(org: str, namespace: str, pairs: Any, ch: Any) -> SuiteAnswer:
+        given.append(ch)
+        return SuiteAnswer(frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    monkeypatch.setattr(gate_read, "_reader", _reader)
+    ch = _CH()
+    await store.insert_memory_versions([_next(head, value=_NEW)], ch=ch)
+    assert given == [ch] and len(ch.rows) == 1
+
+
+@pytest.mark.suite_gate
 async def test_a_read_that_raises_refuses_new_content_and_writes_a_pin(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -365,7 +385,7 @@ async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serve
     namespaces is asked in one read scoped to neither."""
     asked: list[tuple[str, str, list[tuple[str, str]]]] = []
 
-    async def _reader(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+    async def _reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         asked.append((org, namespace, list(pairs)))
         return SuiteAnswer(frozenset((org, namespace, k, sha) for k, sha in pairs))
 
