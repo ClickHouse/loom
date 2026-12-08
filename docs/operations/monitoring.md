@@ -238,7 +238,8 @@ extracting a deferred batch, indexing a commit.
 - `/v1/admin/workers.status` lists every registered worker, disabled ones included, with
   its interval and last pass. It merges this process's registry with `loom.worker_status`
   (kept 30 days), so a web-only container shows the passes the workers container ran.
-  The dashboard's admin **Health** view shows the same.
+  It admits a platform admin's token alone, and the dashboard's **Health** view shows the
+  same to a platform admin.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds
   the deployment's workers lease (`workers_supervisor` in ClickHouse).
 - Metrics: `loom.worker.consecutive_failures{worker}` and

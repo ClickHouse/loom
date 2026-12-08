@@ -18,45 +18,41 @@ import type { NamespaceRole } from "./namespaceRole";
  * the whoami claims and the caller's role on the current namespace
  * (`roleOnNamespace`) — and never from a probe request.
  *
- * Two kinds of gate, because the server has two:
- * - `namespace`: a registry op (`server/operations/*.py`, `required_role`).
- *   The transport refuses it with AUTH_INSUFFICIENT unless the principal
- *   reaches the role AND may access the namespace (a grant, or a token
- *   naming it — `server/auth/authz.py::check_authorized`). The role on the
- *   namespace is the only client-side fact that covers both; `null` means
- *   the client does not know, and an unknown role makes no request.
- * - `claim`: a `/v1/admin/*` handler (`server/insights/app/admin_routes.py::require_admin`)
- *   that checks the JWT's flat roles claim and nothing else, so only
- *   `hasAdminClaim` counts — an admin grant row does not open it.
+ * Each entry is a registry op (`server/operations/*.py`, `required_role`).
+ * The transport refuses it with AUTH_INSUFFICIENT unless the principal
+ * reaches the role AND may access the namespace (a grant, or a token
+ * naming it — `server/auth/authz.py::check_authorized`). The role on the
+ * namespace is the only client-side fact that covers both; `null` means
+ * the client does not know, and an unknown role makes no request.
+ *
+ * A `/v1/admin/*` handler is not here: its router admits the token's flat
+ * claim alone (`server/insights/app/admin_routes.py`), so a page reading
+ * one gates on the claim predicate in `lib/role.ts` its router names.
  *
  * `OP_MIN_ROLE` mirrors the registry; `canCall.test.ts` checks every
- * `namespace` entry against `sdk/typescript/src/generated/ops.ts`, which
+ * entry against `sdk/typescript/src/generated/ops.ts`, which
  * `scripts/codegen/sdk_ts_gen.py` writes from the same registry.
  */
 export type MinRole = "viewer" | "writer" | "admin";
 
 export interface OpGate {
   readonly min: MinRole;
-  readonly by: "namespace" | "claim";
 }
 
 // One shared object per gate: the table sits in the index chunk, and a literal per entry
 // costs bytes on every page load.
-// Each keeps its literal type, so `NamespaceOp` can tell the two kinds of gate apart.
-const VIEWER = { min: "viewer", by: "namespace" } as const satisfies OpGate;
-const WRITER = { min: "writer", by: "namespace" } as const satisfies OpGate;
-const ADMIN = { min: "admin", by: "namespace" } as const satisfies OpGate;
-const ADMIN_CLAIM = { min: "admin", by: "claim" } as const satisfies OpGate;
+const VIEWER = { min: "viewer" } as const satisfies OpGate;
+const WRITER = { min: "writer" } as const satisfies OpGate;
+const ADMIN = { min: "admin" } as const satisfies OpGate;
 
 export const OP_MIN_ROLE = {
-  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector conflict chips,
-  // Health's workers panel. This table loads at boot: an op only `callReason` or `needsLine`
-  // is asked about goes in callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with the pages.
+  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector conflict chips.
+  // This table loads at boot: an op only `callReason` or `needsLine` is asked about goes in
+  // callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with the pages.
   "conflicts.list": VIEWER,
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
-  "admin/workers.status": ADMIN_CLAIM,
   // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are
@@ -94,11 +90,6 @@ export const OP_MIN_ROLE = {
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;
 
-/** The ops gated on the caller's role on a namespace (not on the token's flat claim). */
-export type NamespaceOp = {
-  [K in GatedOp]: (typeof OP_MIN_ROLE)[K]["by"] extends "namespace" ? K : never;
-}[GatedOp];
-
 export const RANK: Record<MinRole, number> = { viewer: 1, writer: 2, admin: 3 };
 
 /**
@@ -110,10 +101,8 @@ export const RANK: Record<MinRole, number> = { viewer: 1, writer: 2, admin: 3 };
  */
 export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
   if (hasAdminClaim(whoami)) return true;
-  const gate = OP_MIN_ROLE[op];
-  if (gate.by === "claim") return false;
   if (role === null) return false;
-  return RANK[role] >= RANK[gate.min];
+  return RANK[role] >= RANK[OP_MIN_ROLE[op].min];
 }
 
 // The flat claims, lowercased: org and platform admin reach no more than admin here.

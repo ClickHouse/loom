@@ -7,14 +7,22 @@ barrier. Nothing of the transport runs, so a report writes no usage row, no audi
 and no read receipt, and with no principal its read scope is the whole namespace. A
 report that raises or runs out of time is skipped by its name and the others are kept
 (docs/architecture/curator.md).
+
+The readers of the stored counts start here: `scheduled` says whether a namespace's
+counts are stored from now on, `history` reads the stored days as one caller may see
+them, and `alert` reads the newest stored row for the weekly reminder.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
 
+from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
     NamespaceAuditOutput,
@@ -25,11 +33,14 @@ from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.namespace_validate import handle_namespace_validate
 from server.identity.app.request_scope import request_scope
-from server.memory.app import worklist
+from server.memory.app import curator_gates, worklist
 from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
+from server.memory.domain import finding_history
 from server.memory.domain.finding_counts import SOURCES, Counts
 from server.memory.domain.worklist import Caller, Waiting
+from server.memory.store import finding_counts as store
+from server.settings import settings
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -127,3 +138,88 @@ async def reports(org: str, namespace: str) -> Counts:
         _bounded(_WORKLIST, org, namespace, _waiting(org, namespace)),
     )
     return fold(audit, validate, waiting)
+
+
+async def scheduled(org: str, namespace: str) -> bool:
+    """Whether the namespace's counts are stored from now on: the curator worker is
+    among the enabled workers and the namespace's curator mode is not `off`. It says
+    nothing about the days already stored."""
+    return await curator_gates.deployment_on() and await curator_gates.mode_on(org, namespace)
+
+
+@dataclass(frozen=True)
+class History:
+    """A namespace's stored days as one caller reads them."""
+
+    # Every code an answered day counted, once, by source and code.
+    codes: list[finding_history.Code]
+    # The stored days, newest first, as `store.stored_days` answers them.
+    days: list[dict[str, Any]]
+    # The keys of the worklist kinds the caller's role may not list, which the days
+    # read held: they are in no day and no code.
+    not_shown: list[str]
+
+
+async def history(org: str, namespace: str, *, since: date, days: int, caller: Caller) -> History:
+    """The namespace's stored days from `since` on, `days` at most, as `caller` may
+    read them: the key of a worklist kind above the caller's role is withheld from every
+    day before it is compared with the day before it."""
+    rows = await store.stored_days(
+        org,
+        namespace,
+        since=since,
+        limit=days,
+        shown_worklist=finding_history.shown_worklist(caller),
+    )
+    # The same list on every day read: the keys hidden from the whole read.
+    return History(finding_history.codes(rows), rows, rows[0]["not_shown"] if rows else [])
+
+
+@dataclass(frozen=True)
+class Alert:
+    """What the newest stored row of a namespace says to the weekly reminder."""
+
+    # The audit findings graded `critical`, as the report's `criticals`; None when the
+    # row holds no audit key: the audit did not run in that pass.
+    audit_critical: int | None
+    # The rows flagged by checks of severity `error`, as the validation's `errors`; None
+    # when the row holds no validation key.
+    validate_errors: int | None
+    # The newest row is older than two cadences: its counts are not today's.
+    stale: bool
+
+
+def _of(source: str, row: Mapping[str, Any], severity: str) -> list[str] | None:
+    """The keys of `source` the row stored under `severity`; None when the row counted
+    no key of the source."""
+    ran = [key for key in row["ran"] if key.startswith(f"{source}.")]
+    if not ran:
+        return None
+    return [key for key in ran if row["severity"].get(key) == severity]
+
+
+async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
+    """The critical audit findings and the validation errors of the namespace's newest
+    stored row, as of `now`. None when counts are not meant to be stored (the table is
+    not read) or when the namespace never stored one. A row older than two cadences is
+    stale and its counts are not read. A warning, an info finding and a worklist kind
+    are in neither number. A mode or a row that cannot be read raises."""
+    if not await scheduled(org, namespace):
+        return None
+    since = to_naive_utc(now).date() - timedelta(days=store.RETENTION_DAYS)
+    rows = await store.stored_days(org, namespace, since=since, limit=1)
+    if not rows:
+        return None
+    (row,) = rows
+    oldest = to_naive_utc(now) - timedelta(seconds=2 * settings.curator_cadence_seconds)
+    if to_naive_utc(row["computed_at"]) < oldest:
+        return Alert(None, None, stale=True)
+    critical = _of(_AUDIT, row, "critical")
+    errors = _of(_VALIDATE, row, "error")
+    return Alert(
+        audit_critical=None if critical is None else len(critical),
+        validate_errors=(
+            None if errors is None else sum(int(row["counts"].get(key, 0)) for key in errors)
+        ),
+        stale=False,
+    )

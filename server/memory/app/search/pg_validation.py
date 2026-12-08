@@ -187,10 +187,9 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `stale_dropped` and
-    `stale_versions` on `ctx`. The page as it is without the Postgres authority or
-    under an `as_of` replay."""
+    `stale_versions` on `ctx`. The page as it is without the Postgres authority."""
     page: list[Any] = ctx.final_hits
-    if not pg.enabled() or ctx.input.as_of is not None:
+    if not pg.enabled():
         return page
     tail = ctx.page_tail[: len(page)]
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, page + tail)

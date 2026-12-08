@@ -193,6 +193,8 @@ _FILL_INERT = frozenset(
         "_namespace_inventory",
         # window_days and limit are bound parameters.
         "_namespace_worklist",
+        # days sets two bound parameters, the first day and the row limit.
+        "_namespace_findings_history",
     }
 )
 
@@ -224,6 +226,7 @@ HANDLER_MODULES = (
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
     ("_namespace_worklist", "server.identity.app.namespace_worklist"),
+    ("_namespace_findings_history", "server.identity.app.namespace_findings_history"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -453,6 +456,24 @@ _HANDLER_ROWS = rows_by_substring(
                 "served_agents": 0,
                 "last_served_at": None,
                 "total": 1,
+            }
+        ],
+        # namespace.findings_history: one stored day, so the answer builds a code and a
+        # day from the row.
+        "FROM loom.namespace_finding_counts FINAL": [
+            {
+                "day": _DT.date(),
+                "computed_at": _DT,
+                "complete": 1,
+                "counts": {"audit.hash_keys": 2},
+                "ran": ["audit.hash_keys"],
+                "severity": {"audit.hash_keys": "warning"},
+                "rule_versions": {"audit.hash_keys": 1},
+                "rules_skipped": [],
+                "rose": ["audit.hash_keys"],
+                "rule_changed": [],
+                "not_run": [],
+                "not_shown": [],
             }
         ],
         "count()": [{"n": 1}],

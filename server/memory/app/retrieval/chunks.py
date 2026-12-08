@@ -66,33 +66,21 @@ def _chunk_candidates_sql(agent_pred: str) -> str:
 
 
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Share the fact leg's status and time rules without depending on a vector projection."""
-    from server.memory.domain.temporal_sql import (
-        as_of_predicate,
-        status_predicate,
-        tombstone_predicate,
-    )
+    """Share the fact leg's status rules without depending on a vector projection."""
+    from server.memory.domain.temporal_sql import served_status_sql
 
-    replaying = q.as_of is not None
     identity = ["org = {org:String}", "namespace = {ns:String}"]
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
     state = [
-        tombstone_predicate(q.as_of_basis, replaying=replaying),
-        status_predicate(
-            q.as_of_basis,
-            replaying=replaying,
+        "tombstoned_at IS NULL",
+        served_status_sql(
             include_duplicates=q.include_duplicates,
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         ),
     ]
-    if replaying:
-        params["as_of"] = q.as_of
-        state.append(
-            as_of_predicate(q.as_of_basis, invalid_col="invalid_at", tomb_col="tombstoned_at")
-        )
     return identity, state
 
 
@@ -694,7 +682,7 @@ async def _search_memory_chunks(
         # Over-fetch for anchors + neighbor-expansion headroom.
         "chunk_limit": min(200, int(q.top_k) * 3),
     }
-    # Identity terms here; the read's tag filter, `as_of` and served statuses
+    # Identity terms here; the read's tag filter and served statuses
     # are carried through the parent row.
     chunk_agent_pred = _chunk_identity_pred(q, chunk_params)
     if parent_pred := _chunk_parent_pred(q, chunk_params):
@@ -895,7 +883,7 @@ def _chunk_neighbor_sql(
         "model": base_params["model"],
     }
     # Every parameter the leg's identity and parent predicates name (agent, run_id, user,
-    # session, session set, tags, as_of) — bound from the stage statements' own params.
+    # session, session set, tags) — bound from the stage statements' own params.
     for k in set(re.findall(r"\{(\w+):", chunk_agent_pred)):
         neighbor_params[k] = base_params[k]
     for i, (sess, idx) in enumerate(anchor_keys):

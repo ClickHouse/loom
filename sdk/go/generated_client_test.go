@@ -468,7 +468,7 @@ func TestOpWithoutCoverageDoesNotRaise(t *testing.T) {
 	in := map[string]any{
 		"org": "acme", "namespace": "support", "query": "q", "as_of": "2030-01-01T00:00:00Z",
 	}
-	if err := newClient(listed).call(ctx, "memory.search", in, &out); err != nil {
-		t.Errorf("memory.search with as_of: %v", err)
+	if err := newClient(listed).call(ctx, "memory.search_trace", in, &out); err != nil {
+		t.Errorf("memory.search_trace with as_of: %v", err)
 	}
 }

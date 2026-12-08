@@ -7136,6 +7136,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,
+    # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
+    "namespace.findings_history": 300,
     "namespace.get": 30,
     "namespace.guide_get": 40,
     "namespace.guide_history": 60,

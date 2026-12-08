@@ -467,6 +467,38 @@ def _head_of(column: str, order: str) -> str:
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
 
 
+def _reduction_params(
+    query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
+) -> dict[str, Any]:
+    """The parameters every reduction of a scope binds."""
+    return {
+        "org": query.org,
+        "ns": query.namespace,
+        "k": int(record_ns),
+        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "since": int(since_s),
+        "margin": int(margin_s),
+    }
+
+
+def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) -> str:
+    """The identity and prefix of `query` and the caller's read scope, as `AND` clauses
+    on the key columns; their values are set in `params`."""
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value != "*":
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    if query.prefix:
+        where += " AND startsWith(memory_key, {prefix:String})"
+        params["prefix"] = query.prefix
+    return where + scope_and(scope, params)
+
+
 def scope_reduction(
     query: ScopeQuery,
     record_ns: int,
@@ -493,28 +525,9 @@ def scope_reduction(
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
     reads with `FINAL`."""
-    params: dict[str, Any] = {
-        "org": query.org,
-        "ns": query.namespace,
-        "k": int(record_ns),
-        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
-        "page": int(limit),
-        "since": int(since_s),
-        "margin": int(margin_s),
-    }
-    where = ""
-    for column, name, value in (
-        ("agent", "agent", query.agent),
-        ("user_id", "uid", query.user_id),
-        ("session_id", "sid", query.session_id),
-    ):
-        if value != "*":
-            where += f" AND {column} = {{{name}:String}}"
-            params[name] = value
-    if query.prefix:
-        where += " AND startsWith(memory_key, {prefix:String})"
-        params["prefix"] = query.prefix
-    where += scope_and(scope, params)
+    params = _reduction_params(query, record_ns, since_s, margin_s)
+    params["page"] = int(limit)
+    where = _key_filters(query, scope, params)
     if after is not None:
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))

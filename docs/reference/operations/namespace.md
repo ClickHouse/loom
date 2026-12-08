@@ -91,6 +91,29 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
 
+## `namespace.findings_history`
+
+Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
+
+`POST /v1/namespace.findings_history` · MCP `loom_namespace_findings_history` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The organization that holds the namespace. |
+| `namespace` | `str` | required | The namespace whose stored finding counts are read. |
+| `days` | `int` | `30` | How many UTC days, ending today, to answer; 1 to 90, default 30. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The organization that holds the namespace. |
+| `namespace` | `str` | The namespace the counts are of. |
+| `window_days` | `int` | The `days` the call asked for. |
+| `scheduled` | `bool` | Whether a count is stored from now on: the curator worker runs and the namespace's curator mode is not `off`. |
+| `cadence_seconds` | `int` | The seconds between two scheduled passes of a namespace. |
+| `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
+| `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
+| `not_shown` | `list[str]` | The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. |
+
 ## `namespace.get`
 
 Fetch one namespace's metadata + settings (owner, visibility, feature flags, retention).

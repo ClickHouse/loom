@@ -2762,6 +2762,12 @@ type NamespaceDeleteOutput = wire.NamespaceDeleteOutput
 // NamespaceEntry is a model used by Loom operations.
 type NamespaceEntry = wire.NamespaceEntry
 
+// NamespaceFindingsHistoryInput is the request to namespace.findings_history.
+type NamespaceFindingsHistoryInput = wire.NamespaceFindingsHistoryInput
+
+// NamespaceFindingsHistoryOutput is the response from namespace.findings_history.
+type NamespaceFindingsHistoryOutput = wire.NamespaceFindingsHistoryOutput
+
 // NamespaceGetInput is the request to namespace.get.
 type NamespaceGetInput = wire.NamespaceGetInput
 
@@ -3628,6 +3634,12 @@ type StewardshipReviewOutput = wire.StewardshipReviewOutput
 
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow = wire.StewardshipReviewRow
+
+// StoredFindingCode is a model used by Loom operations.
+type StoredFindingCode = wire.StoredFindingCode
+
+// StoredFindingDay is a model used by Loom operations.
+type StoredFindingDay = wire.StoredFindingDay
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -8705,6 +8717,19 @@ func (s NamespaceService) Delete(ctx context.Context, namespace string, opts ...
 	return callOperation[NamespaceDeleteOutput](s.client, ctx, "namespace.delete", in)
 }
 
+// FindingsHistory calls namespace.findings_history.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) FindingsHistory(ctx context.Context, opts ...Option[NamespaceFindingsHistoryInput]) (*NamespaceFindingsHistoryOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceFindingsHistoryOutput](s.client, ctx, "namespace.findings_history", in)
+}
+
 // Get calls namespace.get.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Get(ctx context.Context, opts ...Option[NamespaceGetInput]) (*NamespaceGetOutput, error) {
@@ -10861,6 +10886,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.browse":                   {idempotent: true, readOnly: true},
 	"namespace.cancel_request":           {idempotent: true, readOnly: false},
 	"namespace.delete":                   {idempotent: true, readOnly: false},
+	"namespace.findings_history":         {idempotent: true, readOnly: true},
 	"namespace.get":                      {idempotent: true, readOnly: true},
 	"namespace.guide_get":                {idempotent: true, readOnly: true},
 	"namespace.guide_history":            {idempotent: true, readOnly: true},
@@ -10998,9 +11024,12 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.search":              {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"search.query":               {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

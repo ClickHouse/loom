@@ -360,6 +360,7 @@ OpName = Literal[
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -812,6 +813,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -4758,6 +4760,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "namespace.findings_history": OpSpec(
+        "namespace.findings_history",
+        "NamespaceFindingsHistoryInput",
+        "NamespaceFindingsHistoryBody",
+        "NamespaceFindingsHistoryOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
     "namespace.get": OpSpec(
         "namespace.get",
         "NamespaceGetInput",
@@ -6349,6 +6363,13 @@ OPS: dict[str, OpSpec] = {
 # for another time, and the answer field that holds the block. A request that
 # sent one of the fields and got no block was not answered for that time.
 PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
+    "memory.ask": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
     "memory.bulk_get": (
         (
             "known_as_of",
@@ -6378,7 +6399,21 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "memory.search": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
     "namespace.history_coverage": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "search.query": (
         (
             "known_as_of",
             "as_of",
@@ -16345,8 +16380,10 @@ class MemoryAskInput(TypedDict, total=False):
     summary_cap: NotRequired[Optional[int]]
     rrf_adaptive_lexical: NotRequired[Optional[bool]]
     personalization: NotRequired[Literal["full", "none"]]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
     include_superseded: NotRequired[bool]
     precedents: NotRequired[Optional[bool]]
     llm_cache: NotRequired[Optional[bool]]
@@ -16418,8 +16455,10 @@ class MemoryAskBody(TypedDict, total=False):
     summary_cap: NotRequired[Optional[int]]
     rrf_adaptive_lexical: NotRequired[Optional[bool]]
     personalization: NotRequired[Literal["full", "none"]]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
     include_superseded: NotRequired[bool]
     precedents: NotRequired[Optional[bool]]
     llm_cache: NotRequired[Optional[bool]]
@@ -16449,6 +16488,7 @@ class MemoryAskBody(TypedDict, total=False):
 
 class MemoryAskOutput(TypedDict, total=False):
     answer: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
     source: NotRequired[
         Literal["synthesized", "retrieval_only", "abstained", "record", "precedent"]
     ]
@@ -16518,6 +16558,96 @@ class MemoryAskOutput(TypedDict, total=False):
     count_recomputed: NotRequired[bool]
 
 
+class Coverage(TypedDict, total=False):
+    "What an answer about the past covers, and what it may leave out."
+
+    clock: Required[Literal["record", "world", "both"]]
+    known_as_of: Required[str]  # date-time as ISO-8601 text
+    record_defaulted: Required[bool]
+    as_of: Required[Optional[str]]
+    namespace: Required[str]
+    complete: Required[bool]
+    kinds: Required[list["KindCoverage"]]
+    gaps: Required[list["Gap"]]
+    todays: Required[list[str]]
+    precision: Required["Precision"]
+    retention_days: Required[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+    summary: Required[str]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
+
+
 class MemorySearchHit(TypedDict, total=False):
     memory_key: Required[str]
     memory_type: Required[str]
@@ -16547,6 +16677,15 @@ class MemorySearchHit(TypedDict, total=False):
     status: NotRequired[str]
     superseded_by: NotRequired[Optional[str]]
     superseded_at: NotRequired[Optional[str]]
+    matched_on: NotRequired[Optional[Literal["vector", "words"]]]
+    recorded_at: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed"]]]
+    status_dated: NotRequired[Optional[bool]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     version: NotRequired[int]
     version_text: NotRequired[str]
     created_at: NotRequired[str]
@@ -16877,96 +17016,6 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
-
-
-class Coverage(TypedDict, total=False):
-    "What an answer about the past covers, and what it may leave out."
-
-    clock: Required[Literal["record", "world", "both"]]
-    known_as_of: Required[str]  # date-time as ISO-8601 text
-    record_defaulted: Required[bool]
-    as_of: Required[Optional[str]]
-    namespace: Required[str]
-    complete: Required[bool]
-    kinds: Required[list["KindCoverage"]]
-    gaps: Required[list["Gap"]]
-    todays: Required[list[str]]
-    precision: Required["Precision"]
-    retention_days: Required[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-    summary: Required[str]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -19999,8 +20048,10 @@ class MemorySearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -20089,12 +20140,15 @@ class MemorySearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
     reader_instructions: NotRequired[str]
@@ -20235,8 +20289,10 @@ class MemorySearchTraceInput(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
@@ -20325,8 +20381,10 @@ class MemorySearchTraceBody(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):
@@ -21277,6 +21335,59 @@ class NamespaceDeleteOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     sources_retired: NotRequired[list[str]]
+
+
+class NamespaceFindingsHistoryInput(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: Required[str]
+    namespace: Required[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryBody(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryOutput(TypedDict, total=False):
+    "A namespace's stored finding counts, newest day first. Each count was computed by"
+
+    org: Required[str]
+    namespace: Required[str]
+    window_days: Required[int]
+    scheduled: Required[bool]
+    cadence_seconds: Required[int]
+    codes: Required[list["StoredFindingCode"]]
+    days: Required[list["StoredFindingDay"]]
+    not_shown: Required[list[str]]
+
+
+class StoredFindingCode(TypedDict, total=False):
+    "One code the answered days counted."
+
+    key: Required[str]
+    source: Required[str]
+    code: Required[str]
+    severity: Required[str]
+    meaning: Required[str]
+    rule_version: Required[int]
+
+
+class StoredFindingDay(TypedDict, total=False):
+    "One stored day: the counts of the newest pass that started on it."
+
+    day: Required[str]  # date as ISO-8601 text
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    complete: Required[bool]
+    counts: Required[dict[str, int]]
+    not_run: Required[list[str]]
+    rules_skipped: Required[list[str]]
+    rose: Required[list[str]]
+    rule_changed: Required[list[str]]
 
 
 class NamespaceGetInput(TypedDict, total=False):
@@ -23838,7 +23949,9 @@ class SearchQueryInput(TypedDict, total=False):
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
-    namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -23858,7 +23971,9 @@ class SearchQueryBody(TypedDict, total=False):
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
-    namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -23871,6 +23986,7 @@ class SearchQueryBody(TypedDict, total=False):
 class SearchQueryOutput(TypedDict, total=False):
     'The sections, each `{"results": [...], ...}` as its plane\'s search'
 
+    coverage: NotRequired[Optional["Coverage"]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     memory: NotRequired["SearchSection"]

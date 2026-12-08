@@ -288,6 +288,14 @@ setting keeps its stored value. A person's own namespace takes only `off`, and a
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
 
+The finding counts the scheduled pass stored once a day, with the codes that rose
+against the previous stored day
+([stored findings](../features/namespaces-and-sharing.md#stored-findings)):
+
+```bash
+loom call namespace.findings_history namespace=<ns> days:=30
+```
+
 ## What waits for a decision
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as

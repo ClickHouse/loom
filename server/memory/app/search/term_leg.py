@@ -53,10 +53,10 @@ class TermLeg:
 def leg_on(input: MemorySearchInput) -> bool:
     """Whether the leg runs: not for a page handle or a pass another search merges, nor
     for a field that asks for other content than a definition (a type, a hard tag or
-    category filter, a replay, a body floor, rows placed first)."""
+    category filter, a body floor, rows placed first)."""
     if input._merged_into_parent:
         return False
-    if input.page or input.memory_type is not None or input.as_of is not None:
+    if input.page or input.memory_type is not None:
         return False
     if (input.tags and not input.tags_soft) or (input.category and not input.category_soft):
         return False
