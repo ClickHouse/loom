@@ -15,6 +15,8 @@ ClickHouse.
 - A database and a role that owns it (Loom creates the `loom` schema in it).
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
+- The role may create temporary tables (`TEMP` on the database; an owner can by default):
+  each boot checks a partial index's predicate on an empty temporary copy of its table.
 - For `LOOM_PG_DURABILITY=synchronous` (the default): at least one synchronous standby
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself

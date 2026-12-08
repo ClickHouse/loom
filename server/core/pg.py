@@ -24,7 +24,7 @@ import logging
 import os
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
 from uuid import UUID
@@ -977,6 +977,24 @@ async def wait_out(leases_left_s: list[float]) -> None:
     if wait > 0:
         log.info("waiting %.0f s for the publishers of removed deliveries to stop", wait)
         await asyncio.sleep(wait)
+
+
+# Tries before a migration step fails on a table lock held past `lock_timeout`.
+_LOCK_ATTEMPTS = 5
+
+
+async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, `_LOCK_ATTEMPTS`
+    tries in all; the last one's error is raised."""
+    import asyncpg
+
+    for n in range(1, _LOCK_ATTEMPTS):
+        try:
+            return await attempt()
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning("%s waited too long for a lock; retrying", what)
+            await asyncio.sleep(n)
+    return await attempt()
 
 
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key

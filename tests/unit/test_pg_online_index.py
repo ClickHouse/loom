@@ -153,7 +153,7 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg_online_index, "sleep", _no_sleep)
+    monkeypatch.setattr(pg_online_index.pg.asyncio, "sleep", _no_sleep)
     index = pg_online_index.parse(_partial("NOT settled"))
     assert index is not None
     conn = _BusyTable(busy, _catalog_row())

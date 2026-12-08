@@ -314,4 +314,4 @@ async def _apply(conn: Any, name: str, sql: str, digest: str, *, schema: str = "
             await conn.execute(sql)
             await conn.execute(record, name, digest)
 
-    await pg_online_index.retry_lock_waits(f"Postgres migration {name}", _attempt)
+    await pg.retry_lock_waits(f"Postgres migration {name}", _attempt)
