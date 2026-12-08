@@ -9,7 +9,6 @@ import {
   defaultNamespace,
   isProxyMode,
   isAuthDisabled,
-  listGrants,
   setToken,
   hasToken,
   clearToken,
@@ -42,6 +41,8 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
+import { allGrants } from "./lib/grantPages";
+import { mySpellings, namesMe } from "./lib/grantSubject";
 import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
@@ -563,13 +564,13 @@ export default function App() {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
               // A token's claim, or a row platform reach added (`reachedNamespaces`), is no grant.
               if (!row || row.role === "jwt") continue;
-              // The row's granter, which only grants.list names; unread, an approval is announced
-              // without it and a grant below the request says nothing.
-              const granter = await listGrants({ org: effectiveOrg, namespace: ns }).then(
-                (r) => (r.rows || []).find((g) => g.subject === me)?.granted_by ?? "",
-                () => "",
-              );
-              if (granter && granter === me) continue;
+              // The row's granter, which only grants.list names, on any of its pages and under any
+              // of the person's spellings, as the gate matches them; unread, an approval is
+              // announced without it and a grant below the request says nothing.
+              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
+              const spellings = grants ? mySpellings(me, grants.rows) : [];
+              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
+              if (spellings.includes(granter.toLowerCase())) continue;
               const word = (role: string) => roleWord(row.kind, role);
               if (RANK[row.role] >= RANK[asked as MinRole]) {
                 toast(

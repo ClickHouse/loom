@@ -288,6 +288,21 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     },
   );
 
+  it("tells a platform admin, whose access no grant caps, that a request keeps it", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"], namespaces: ["alpha"] },
+    });
+    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
+    expect(dialog).toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("a grant here caps it");
+  });
+
   it("offers no Leave where the caller's access is the token's claim", async () => {
     listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
     const user = userEvent.setup();
@@ -368,7 +383,7 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
     await waitFor(() => expect(upgrade).toHaveAccessibleDescription("You're a writer — request admin"));
   });
 
-  it.each<[string, MyNamespaceEntry[], string[], string]>([
+  it.each<[string, MyNamespaceEntry[], string[], string, string[]?]>([
     [
       "a member",
       [{ ...entry("active"), pending_role: "writer" }],
@@ -387,8 +402,15 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
       ["alpha"],
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
     ],
-  ])("tells %s what withdrawing leaves", async (_, rows, named, said) => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: named } });
+    [
+      "a platform admin whose token names the namespace",
+      [entry("pending")],
+      ["alpha"],
+      "The admins stop seeing it. You can ask again any time.",
+      ["platform_admin"],
+    ],
+  ])("tells %s what withdrawing leaves", async (_, rows, named, said, roles = []) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles, namespaces: named } });
     listMine.mockResolvedValue(rows);
     const user = userEvent.setup();
     render(<Browse />);

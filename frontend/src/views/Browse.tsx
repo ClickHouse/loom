@@ -20,6 +20,7 @@ import {
 } from "../lib/namespace";
 import { RANK } from "../lib/canCall";
 import { canEditGuide, roleOnNamespace } from "../lib/namespaceRole";
+import { hasPlatformAdminClaim } from "../lib/role";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";
@@ -359,7 +360,10 @@ export function Browse() {
       !(await confirmAction({
         title: `Withdraw your request on ${ns}?`,
         // The role map holds roles held only, so a row whose request is all the caller has is absent.
-        message: withdrawWords({ held: myRole.has(ns), claimed: !!whoami?.namespaces?.includes(ns) }),
+        message: withdrawWords({
+          held: myRole.has(ns),
+          claimed: !hasPlatformAdminClaim(whoami) && !!whoami?.namespaces?.includes(ns),
+        }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -1017,6 +1021,7 @@ function JoinDialog({
   onConfirm: (role: JoinRole) => void;
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
+  const capped = useStore((s) => currentRole === "jwt" && !hasPlatformAdminClaim(s.whoami));
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
@@ -1067,9 +1072,9 @@ function JoinDialog({
             <>
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
               approved.
-              {/* The claim's holder reads what a request does to the claim in the notice below. */}
-              {currentRole !== "jwt" &&
-                (holdsGrant
+              {/* A capped claim's holder reads what a request does to it in the notice below. */}
+              {!capped &&
+                (holdsGrant || currentRole === "jwt"
                   ? " You keep your current access meanwhile."
                   : " The request itself gives no access until an admin approves it.")}
             </>
@@ -1084,7 +1089,7 @@ function JoinDialog({
           text="This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed."
         />
       )}
-      {currentRole === "jwt" && <ClaimCapNotice />}
+      {capped && <ClaimCapNotice />}
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={onCancel}>
           Cancel
@@ -1098,7 +1103,8 @@ function JoinDialog({
 }
 
 /** For a caller whose access is their token's claim on the namespace: any grant row there,
- *  a join's or a request's, caps that claim. */
+ *  a join's or a request's, caps that claim. Not for a platform admin: no grant caps their
+ *  platform authority. */
 function ClaimCapNotice() {
   return (
     <Alert

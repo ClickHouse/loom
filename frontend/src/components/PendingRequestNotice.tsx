@@ -8,6 +8,7 @@ import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime, sentenceCase } from "../lib/format";
 import { roleWord, withdrawWords } from "../lib/namespace";
+import { hasPlatformAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/waitingRequests";
 
@@ -24,7 +25,8 @@ export function PendingRequestNotice({
 }) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const named = useStore((s) => s.whoami?.namespaces);
+  // No grant caps a platform admin's platform authority, which reads every namespace.
+  const named = useStore((s) => (hasPlatformAdminClaim(s.whoami) ? undefined : s.whoami?.namespaces));
 
   if (dismissed) return null;
 

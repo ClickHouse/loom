@@ -245,12 +245,13 @@ describe("boot order", () => {
   });
 
   /** Boot with these membership rows (or list_mine failing with that status), `grants`
-   *  answering alice's row (or a refusal's status) per namespace, and the waiting list saved
+   *  answering alice's row (or a refusal's status) per namespace, stored under `as` and, when
+   *  `later`, on a second page behind someone else's newer grant, and the waiting list saved
    *  at the last visit (none written when empty: under a key shared by every org, an empty
    *  write would clear the list a test saved for another org), signed in as `subject`. */
   function bootWith(
     rows: object[] | number,
-    grants: Record<string, { role: string; by: string } | number>,
+    grants: Record<string, { role: string; by: string; as?: string; later?: boolean } | number>,
     saved: string[],
     subject = "alice",
   ) {
@@ -272,12 +273,13 @@ describe("boot order", () => {
           ? new Response("{}", { status: rows })
           : json({ ...GENERIC, rows: [...MINE, ...rows] });
       if (path === "grants.list") {
-        const g = grants[JSON.parse(String(init?.body)).namespace as string];
+        const body = JSON.parse(String(init?.body));
+        const g = grants[body.namespace as string];
         if (typeof g !== "object") return new Response(JSON.stringify({ error: "refused" }), { status: g ?? 403 });
-        return json({
-          ...GENERIC,
-          rows: [{ subject, role: g.role, status: "active", granted_by: g.by, granted_at: "" }],
-        });
+        const row = { subject: g.as ?? subject, role: g.role, status: "active", granted_by: g.by, granted_at: "" };
+        if (g.later && !body.cursor)
+          return json({ ...GENERIC, rows: [{ ...row, subject: "zed", granted_by: "ann" }], next_cursor: "p2" });
+        return json({ ...GENERIC, rows: [row] });
       }
       return json(GENERIC);
     });
@@ -451,6 +453,22 @@ describe("boot order", () => {
   it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
     bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
     expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
+  });
+
+  it("finds the caller's grant on a later page and under another spelling", async () => {
+    const read = bootWith(
+      [member("lab", "writer"), member("ops", "writer")],
+      {
+        lab: { role: "writer", by: "ann", later: true },
+        // alice's own join, stored in another case: hers, so no approval.
+        ops: { role: "writer", by: "Alice", as: "ALICE" },
+      },
+      ["lab::writer", "ops::writer"],
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    await until(() => grantsRead(read, "ops"));
+    await settle();
+    expect(screen.queryByText(/ on ops\b/)).toBeNull();
   });
 
   it("names a repository's roles in its own words", async () => {
