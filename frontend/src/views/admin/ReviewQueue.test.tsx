@@ -286,6 +286,32 @@ describe("ReviewQueue", () => {
     );
   });
 
+  it("ignores an older audit page returned after a same-namespace reload", async () => {
+    let finishOld: (page: { rows: []; next_cursor: string | null }) => void = () => {};
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: false, affected_memory_ids: [] });
+    vi.mocked(listAuditLog)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "old" })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ rows: [], next_cursor: "fresh" })
+      .mockResolvedValueOnce({ rows: [], next_cursor: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(3), WAIT);
+    await act(async () => finishOld({ rows: [], next_cursor: "stale" }));
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(4), WAIT);
+    expect(vi.mocked(listAuditLog).mock.calls[3][1]).toMatchObject({ cursor: "fresh" });
+  });
+
   it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
     const hashA = "a".repeat(64);
     const hashB = "b".repeat(64);

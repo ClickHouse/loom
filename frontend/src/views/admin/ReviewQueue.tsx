@@ -534,6 +534,12 @@ function ConflictsPanel({
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
   // a namespace switch is dropped.
   const [reload, setReload] = useState(0);
+  const resolverGeneration = useRef(0);
+  const resolverLive = useRef<() => boolean>(() => false);
+  const resolverCursorNow = useRef<string | null>(null);
+  const resolverLoadingNow = useRef(false);
+  const reloadNow = useRef(reload);
+  reloadNow.current = reload;
   // The reload keeps what is on screen until it answers; another namespace starts over,
   // during render, so the old queue (and its decision buttons) never paints under it. The
   // count and the cursor are the queue's too: none of them carries over.
@@ -589,6 +595,11 @@ function ConflictsPanel({
 
   useAbortableEffect(
     (signal, live) => {
+      resolverGeneration.current += 1;
+      resolverLive.current = live;
+      resolverCursorNow.current = null;
+      resolverLoadingNow.current = false;
+      setLoadingResolver(false);
       focusAdded.current = null;
       setError(null);
       setResolverEvents([]);
@@ -620,13 +631,14 @@ function ConflictsPanel({
         },
       )
         .then((r) => {
-          if (live()) {
+          if (live() && reloadNow.current === reload && queueNow.current === queueKey) {
             setResolverEvents(r.rows || []);
+            resolverCursorNow.current = r.next_cursor ?? null;
             setResolverCursor(r.next_cursor ?? null);
           }
         })
         .catch(() => {
-          if (live()) setResolverEvents([]);
+          if (live() && reloadNow.current === reload && queueNow.current === queueKey) setResolverEvents([]);
         });
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
@@ -827,9 +839,20 @@ function ConflictsPanel({
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
 
   const loadOlderSuggestions = async () => {
-    if (!resolverCursor || loadingResolver) return;
+    if (!resolverCursor || resolverLoadingNow.current || resolverCursorNow.current !== resolverCursor) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
+    const myReload = reload;
+    const myGeneration = resolverGeneration.current;
+    const myCursor = resolverCursor;
+    const current = () =>
+      resolverLive.current() &&
+      resolverGeneration.current === myGeneration &&
+      reloadNow.current === myReload &&
+      resolverCursorNow.current === myCursor &&
+      visit.current === myVisit &&
+      queueNow.current === myQueue;
+    resolverLoadingNow.current = true;
     setLoadingResolver(true);
     try {
       const page = await listAuditLog(
@@ -838,16 +861,26 @@ function ConflictsPanel({
           limit: 500,
           event_type: "memory.conflict_resolver",
           fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
-          cursor: resolverCursor,
+          cursor: myCursor,
         },
       );
-      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (!current()) return;
       setResolverEvents((events) => [...events, ...page.rows]);
+      resolverCursorNow.current = page.next_cursor ?? null;
       setResolverCursor(page.next_cursor ?? null);
     } catch (e) {
-      if (visit.current === myVisit && queueNow.current === myQueue) toastError("Couldn't load older suggestions", e);
+      if (current()) toastError("Couldn't load older suggestions", e);
     } finally {
-      if (visit.current === myVisit && queueNow.current === myQueue) setLoadingResolver(false);
+      if (
+        resolverLive.current() &&
+        resolverGeneration.current === myGeneration &&
+        reloadNow.current === myReload &&
+        visit.current === myVisit &&
+        queueNow.current === myQueue
+      ) {
+        resolverLoadingNow.current = false;
+        setLoadingResolver(false);
+      }
     }
   };
 
