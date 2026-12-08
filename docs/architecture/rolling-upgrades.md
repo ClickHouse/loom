@@ -1753,10 +1753,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
      lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, or with history
-     verdict `regressions` without `history_named`, keys N-1 does not read and every merged
-     build of N writes (the change that raises the version deletes them and these rebuilds);
-     N-1 serves a brief of N's higher version as it is, answering its verdict (where N-1 has
+     merged brief of its own version stored drifted without `drift_placed`, or without
+     `history_ranked` with history verdict `regressions` or a `not_read` history cause; any
+     other brief keeps the read order it was stored with. Every merged build of N writes
+     these keys (the change that raises the version deletes them and these rebuilds). N also
+     writes `history_named`, which a build before `history_ranked` checks in its place, so
+     such a build serves N's briefs as stored; the release after N deletes that write. N-1
+     serves a brief of N's higher version as it is, answering its verdict (where N-1 has
      one) by its own rules, and never rewrites a row of its own version or higher, or one a
      newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
      of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
