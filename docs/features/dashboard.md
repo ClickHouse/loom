@@ -971,7 +971,7 @@ Usage warns when the namespace is over its 24-hour cap, Agents counts clients ne
 24 hours. The header
 carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant
 requests the person can decide; for an org admin, also those on a namespace with no admin,
-marked "no admin"). The phone's More sheet lists the same admin entries with the same badges; a
+marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries with the same badges; a
 badge whose read fails is hidden.
 
 ### The Review queue

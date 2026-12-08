@@ -302,6 +302,63 @@ async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
 
 
 @pytest.mark.asyncio
+async def test_a_platform_admin_whose_own_claim_covers_a_repository_is_shown_its_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In their own org, a platform admin's `*` claim admits them as the repository's
+    admin, as `grants.approve` does, without their platform authority."""
+    from server.auth.directory import directory
+
+    async def _is_repository(org: str, namespace: str) -> bool:
+        return namespace == "repo"
+
+    _wire(
+        monkeypatch,
+        _token(subject="ops", roles=(Role.PLATFORM_ADMIN,)),
+        [_TEAM, _request("repo", "dan", datetime(2026, 9, 18, 13))],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    monkeypatch.setattr(directory(), "is_repository", _is_repository)
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [(r.namespace, r.has_admin) for r in out.rows] == [("repo", False), ("team", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_the_gate_could_not_verify_marks_the_poll_the_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The directory unreadable for a namespace with no admin: the gate refuses its
+    request, and the poll counts as the server's failure (`fail_closed`), not a clean
+    answer."""
+    from server.auth import fail_closed
+    from server.auth.directory import ClassificationUnavailable, directory
+    from server.core import request_work
+
+    async def _is_restricted(org: str, namespace: str) -> bool:
+        if namespace == "unread":
+            raise ClassificationUnavailable("no snapshot")
+        return False
+
+    _wire(
+        monkeypatch,
+        _token(),
+        [
+            _TEAM,
+            _request("unread", "dan", datetime(2026, 9, 18, 13)),
+            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
+        ],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    monkeypatch.setattr(directory(), "is_restricted", _is_restricted)
+    request_work.begin()
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [r.namespace for r in out.rows] == ["orphan", "team"]
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
 async def test_refused_rows_filling_the_first_window_do_not_hide_older_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

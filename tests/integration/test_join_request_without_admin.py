@@ -5,7 +5,7 @@ A namespace registered by its first write has an owner row and no grant, so no
 namespace admin can decide a request there. The request waits on the org's admins:
 `grants.pending_for_me` lists it to an org admin of the same org, marked
 `has_admin: false`, and their `grants.approve` takes it. A namespace with an admin keeps
-its requests with that admin, as before, and an org admin of another org sees nothing.
+its requests with that admin, and an org admin of another org sees nothing.
 A revoked admin grant is no admin, and a namespace restricted or deactivated since a
 request leaves the list. A restricted namespace, which no org authority reaches, refuses
 a request while it has no admin.

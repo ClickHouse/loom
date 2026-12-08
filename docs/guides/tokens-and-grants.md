@@ -561,8 +561,8 @@ If the classification cannot be read, access is denied.
   admin (a token naming it and a direct admin grant), so an org admin cannot adopt a
   restricted namespace that has no admin. Adopting a name with no directory row, or one
   whose classification cannot be read, gets the same answer.
-- `grants.pending_for_me` never lists a request on a restricted namespace to an org admin,
-  and `namespace.join` refuses a request on a restricted namespace with no admin
+- `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
+  an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
   ([let people join](#let-people-join-a-namespace)).
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 

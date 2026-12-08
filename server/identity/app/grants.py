@@ -433,7 +433,7 @@ async def _decidable(
     caller's own namespaces, which need no gate. One `CachedGate` hands every check the
     caller's grants from the cached grant map, and one registry read answers a window's
     platform admin checks of whether a namespace is a repository."""
-    from server.auth import authz
+    from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 
     gate = authz.CachedGate(auth, org)
@@ -453,7 +453,11 @@ async def _decidable(
         with repositories_read_once(sorted(unchecked)):
             for r in rows:
                 if not r.has_admin and r.namespace not in admitted:
+                    # A refusal for want of a read marks the request the server's.
+                    fail_closed.reset()
                     admitted[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
+                    if not admitted[r.namespace]:
+                        fail_closed.refused_unverified()
                 if r.has_admin or admitted[r.namespace]:
                     kept.append(r)
                     if len(kept) >= limit:
