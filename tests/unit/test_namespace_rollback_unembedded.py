@@ -530,7 +530,7 @@ async def test_under_postgres_a_reinstated_rows_stub_goes_with_the_publish(
             rows=rows, audits=[], seqs=seqs, targets=list(targets), deadline=time.monotonic() + 60
         )
 
-    async def _published(committed: Any, *, documents: Any = (), **_: Any) -> None:
+    async def _published(_committed: Any, *, documents: Any = (), **_: Any) -> None:
         published.extend(documents)
 
     async def _complete(seqs: list[Any], done: int, **_: Any) -> None:
@@ -621,15 +621,15 @@ async def test_under_postgres_a_version_redacted_since_comes_back_as_the_authori
     assert "a value" not in str(row["value"]) and row["redacted_at"] is not None
 
 
-async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced_and_left_owed(
+async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced(
     calls: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The follow-ups never start, so the reinstated delete's tombstone stub is not
-    inserted: the batch is announced all the same, and its document stays owed for the
-    delivery worker."""
+    inserted: the batch is announced all the same, and the live row's stub still goes
+    with the publish."""
     from server.memory.store import pg_memory, pg_publish
 
-    settled: list[Any] = []
+    published: list[Any] = []
 
     async def _commit(rows: list[Any], *, targets: Any, **_: Any) -> Any:
         seqs = [("test", "personal", i) for i in range(len(rows))]
@@ -637,17 +637,13 @@ async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced_and_left_
             rows=rows, audits=[], seqs=seqs, targets=list(targets), deadline=time.monotonic() - 1
         )
 
-    async def _published(*_a: Any, **_k: Any) -> None:
-        return None
-
-    async def _complete(seqs: list[Any], done: int, **_: Any) -> None:
-        settled.append(seqs)
+    async def _published(_committed: Any, *, documents: Any = (), **_: Any) -> None:
+        published.extend(documents)
 
     announced = await _announced_into(monkeypatch)
     _authority_holds(monkeypatch, calls)
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _published)
-    monkeypatch.setattr(pg_memory, "complete", _complete)
     calls["historical"].append(_row("deleted", 13, tombstoned_at=_NOW - timedelta(days=2)))
     plan = RollbackPlan(
         reinstate=[_action("plain", "reinstate", 10), _action("deleted", "reinstate", 13)],
@@ -657,7 +653,8 @@ async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced_and_left_
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
     assert announced == ["memory.revised", "memory.tombstoned"]
-    assert calls["stubs"] == [] and settled == []
+    assert calls["stubs"] == []
+    assert [d["memory_key"] for d in published] == ["plain"]
 
 
 async def test_under_postgres_a_reinstated_revision_is_rechecked_as_unredacted(
