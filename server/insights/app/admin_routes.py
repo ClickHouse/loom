@@ -1011,10 +1011,22 @@ def refuse_browser_reach(request: Request, what: str) -> None:
 async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     """An admin acts inside its own org, a platform admin in any, and on a cell only in
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
-    org it acts in admits it here before anything else."""
+    org it acts in admits it here before anything else. As at the op gate, the subject
+    the token acts for is checked in that org first (`authz.check_acted_for`), so one
+    the gate refuses there learns nothing of where the org is placed, nor records it."""
     from server.auth import tenancy
+    from server.auth.authz import check_acted_for
+    from server.core.cell import ORG_FREE
 
     refuse_foreign_org(info, org, action)
+    try:
+        # A body naming no org ("every org") is checked in the token's own, as the gate does.
+        await check_acted_for(info, None if org in ORG_FREE else org)
+    except PermissionError as e:
+        message = f"cannot {action} org {org!r}: the subject this token acts for is refused there"
+        raise HTTPException(
+            status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
+        ) from e
     await tenancy.ensure_held(org, info)
 
 

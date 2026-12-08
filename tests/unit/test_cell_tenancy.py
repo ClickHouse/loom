@@ -358,6 +358,105 @@ def test_admit_org_refuses_a_foreign_org_before_the_tenancy_check(
     assert checked == ["acme"]
 
 
+async def _acted_for_refused(auth: Any, org: Any) -> None:
+    from server.auth.authz import ActedForRefused
+
+    raise ActedForRefused("the subject is deprovisioned")
+
+
+@pytest.mark.parametrize(("mode", "org"), [("enforced", "placed-elsewhere"), ("recording", "new")])
+def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
+) -> None:
+    """A platform admin the op gate refuses in an org (`check_acted_for`) is refused there by
+    the admin routes too, before the cell's check: it learns nothing of where the org is
+    placed, and records nothing for it."""
+    from fastapi import HTTPException
+
+    from server.auth import authz
+    from server.insights.app.admin_routes import admit_org
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(admit_org(admin, org, "mint a token for"))
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(refused.value.detail)
+    assert calls == [] and cell_pg.writes == []
+
+
+# Each platform-admin account route that acts in the org its body names, and that body.
+_ACCOUNT_ROUTE_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
+    "sso_adopt": ("AdoptInput", {"domain": "example.com", "org": "beta"}),
+    "sso_link": ("LinkInput", {"email": "a@example.com", "org": "beta", "namespace": "ns"}),
+    "sso_unlink": ("EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "sso_password_link": ("EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "bots_create": ("BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "revoke_subject": ("RevokeSubjectInput", {"org": "beta", "subject": "a@example.com"}),
+}
+
+
+class _CellChecked(Exception):
+    pass
+
+
+@pytest.mark.parametrize("route", sorted(_ACCOUNT_ROUTE_BODIES))
+def test_an_admin_account_route_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from fastapi import HTTPException
+
+    from server.auth import authz
+    from server.identity.app import admin_account_routes as routes
+
+    async def _held(org: Any, auth: Any) -> None:
+        raise _CellChecked(org)
+
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    model, body = _ACCOUNT_ROUTE_BODIES[route]
+    args: list[Any] = [getattr(routes, model)(**body), _auth("ops", Role.PLATFORM_ADMIN)]
+    if route == "sso_password_link":
+        args.append(None)  # the request, read only after the checks
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(getattr(routes, route)(*args))
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+
+
+@pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
+def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """`GET /v1/task/watch` checks the subject the token acts for, then the org's cell, as
+    the op gate does: a refused subject learns nothing of where the org is placed, and
+    gets no stream of the tasks it posted in an org this cell holds."""
+    from fastapi import HTTPException
+
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.tasks.app import watch_routes
+
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    token = _auth(org)
+
+    async def _watch_posted() -> Any:
+        set_current_auth(token)
+        return await watch_routes._resolve_key(org, "", True, "", token)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(_watch_posted())
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(refused.value.detail)
+    assert cell_pg.writes == []
+
+
 @pytest.mark.asyncio
 async def test_the_middleware_checks_a_raw_routes_token_org(
     monkeypatch: pytest.MonkeyPatch,
