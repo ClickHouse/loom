@@ -2591,21 +2591,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
      `019_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
      memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
-     leaves the head's row alone; N-1's fold still merges them into the row. N's head
-     reads serve the greater of the two, so N loses nothing either fold raised. N-1's
-     head reads see the row alone: while an N replica leads the fold, a count it raised
-     is missing from an N-1 head read and from a revision N-1 builds from that head; N's
-     reads of that head still serve it. Delivered, that revision's `loom.memory` row
-     holds the lower counts at a newer version, and `memory.list`'s score order and the
-     auto-promote gate read them until the fold next folds the memory, at its next usage
-     event. `memory.get`, `memory.list` and `memory.bulk_get` on either build lay
-     ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
-     its row last held until N-1's fold next folds the memory, at its next usage event.
-     An N-1 erasure leaves the scope's counter rows: they hold no content, no head reads
-     them, and N's sweep of their ids' deletion evidence removes them (after N-1's
-     sweep, the next N erasure of the namespace does).
-     `tests/integration/test_pg_authority.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
+     serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
+     see the row alone: while an N replica leads the fold, a count it raised is missing from
+     an N-1 head read and from a revision N-1 builds from that head; N's reads of that head
+     still serve it. Delivered, that revision's `loom.memory` row holds the lower counts at
+     a newer version, and `memory.list`'s score order and the auto-promote gate read them
+     until the fold's next pass, which finds the lower counts against the usage totals and
+     raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
+     lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
+     its row last held until N-1's fold next folds the memory, at its next usage event. An
+     N-1 erasure leaves the scope's counter rows: they hold no content, no head reads them,
+     and N's sweep of their ids' deletion evidence removes them (after N-1's sweep, the next
+     N erasure of the namespace does). `tests/integration/test_pg_authority.py` checks N's
+     side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

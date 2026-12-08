@@ -5,13 +5,11 @@ watermark reconciliation (query_one, every pass) → per batch: the
 pending-mutations probe (query_one, unseeded reads as 0), totals (query_all),
 then one identity read (query_all) per size chunk of its keys.
 A batch below the cap ends the pass; a full batch is followed by another
-batch, from its pending-mutations probe unless an earlier batch of the pass
-found the backlog over the cap (it then reads only the totals).
+batch, from its pending-mutations probe.
 """
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -699,13 +697,11 @@ async def test_one_statement_per_table_across_many_namespaces() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_mutation_cap_skips_the_clickhouse_writes_and_holds_the_watermark(
-    pg_folds,
-) -> None:
-    """A mutation backlog on loom.memory skips the pass's ClickHouse writes and its
-    identity read, not the Postgres counters, which need no ClickHouse mutation."""
+async def test_pending_mutation_cap_skips_the_pass_and_holds_the_watermark(pg_folds) -> None:
+    """A mutation backlog on loom.memory skips the whole pass, the Postgres counters
+    included, and holds the watermark for the pass after it clears."""
     ch = StubCH()
-    _seed_active_pass(ch, totals=[_totals_row(recall=3)], idents=[_ident_row()])
+    ch.query_one_returns += [{"hwm": T0}, {"first_unfolded": T0}]
     # the backpressure probe (loom.memory, the one mutation target left) is
     # the query_one after the watermark probes
     ch.query_one_returns.append({"n": settings.memory_usage_fold_max_pending_mutations + 1})
@@ -716,47 +712,8 @@ async def test_pending_mutation_cap_skips_the_clickhouse_writes_and_holds_the_wa
     assert ch.insert_calls == []
     probe_sql, probe_params = ch.query_one_calls[-1]
     assert "system.mutations" in probe_sql and probe_params["t"] == "memory"
-    assert len(ch.query_all_calls) == 1  # the totals only
-    assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
-    assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
-
-
-async def test_a_held_pass_pages_every_batch_into_postgres(pg_folds) -> None:
-    """Over the mutation cap the pass keeps paging the totals for Postgres alone: a
-    memory past the first batch is folded too, while the watermark and the saved cursor
-    stay for the ClickHouse writes of a later pass."""
-    from server.workers import pass_context
-
-    later = T0 + timedelta(minutes=5)
-    ch = StubCH()
-    ch.query_one_returns += [
-        {"hwm": later},
-        {"first_unfolded": T0},
-        {"n": settings.memory_usage_fold_max_pending_mutations + 1},
-    ]
-    ch.query_all_returns += [
-        [_totals_row(recall=3)],
-        [_totals_row(memory_id=MID2, recall=4, bumped=later, last_recalled=later)],
-        [],
-    ]
-    ctx = pass_context.begin("usage_fold")
-    try:
-        result = await run_pass(cfg=UsageFoldConfig(max_memories_per_pass=1), ch=ch)
-        assert json.loads(ctx.cursor)[1:] == ["", "", ""]  # the start, not a held batch's
-    finally:
-        pass_context.clear()
-    assert result.batches == 2 and result.folded == 0
-    assert pg_folds == [
-        [(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))],
-        [(*_key(MID2), 1, 4, later.replace(tzinfo=UTC))],
-    ]
-    # one backpressure probe, three totals pages, the second after the first's cursor
-    assert len(ch.query_one_calls) == 3 and len(ch.query_all_calls) == 3
-    assert ch.query_all_calls[1][1]["after"] == (
-        T0.replace(tzinfo=UTC),
-        *usage_fold._cursor_identity(*_key(MID)),
-    )
-    assert ch.execute_calls == [] and ch.insert_calls == []
+    assert ch.query_all_calls == []
+    assert pg_folds == []
     assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 

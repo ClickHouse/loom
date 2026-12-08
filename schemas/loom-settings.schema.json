@@ -5862,7 +5862,7 @@
           "default": 20,
           "minimum": 1,
           "type": "integer",
-          "description": "Backpressure: a pass skips its ClickHouse writes, not the Postgres counters, and holds its watermark while `loom.memory` already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
+          "description": "Backpressure: a pass is skipped — watermark untouched — while the destination table already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
         },
         "memory_usage_fold_pass_time_budget_s": {
           "default": 120.0,

@@ -168,8 +168,8 @@ class UsageFoldResult:
     batches: int = 0
     statements: int = 0
     watermark: datetime = UNIX_EPOCH
-    # Unfinished mutations seen on loom.memory when the pass skipped its ClickHouse
-    # writes for backpressure (0 = the pass ran).
+    # Unfinished mutations seen on loom.memory when the pass was skipped for
+    # backpressure (0 = the pass ran).
     skipped_pending_mutations: int = 0
     # The `acted` derivation of this pass — (run, key) pairs
     # the join found, events emitted, the statement's wall clock.
@@ -327,6 +327,17 @@ def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
     }
 
 
+def _counters(row: dict[str, Any]) -> tuple[int, int, datetime | None]:
+    """A totals row's evidence_count, recall_count and last_recalled_at (None when never
+    recalled): the targets of both the ClickHouse UPDATE and the Postgres counter rows."""
+    last_recalled = _utc(row.get("last_recalled"))
+    return (
+        _u32(1 + int(row.get("evidence_total") or 0)),
+        _u32(int(row.get("recall_total") or 0)),
+        None if last_recalled <= UNIX_EPOCH else last_recalled,
+    )
+
+
 def _targets(
     rows: list[dict[str, Any]], by_id: dict[tuple[str, str, str], list[dict[str, Any]]]
 ) -> list[_Target]:
@@ -339,7 +350,8 @@ def _targets(
         evidence_total = int(row.get("evidence_total") or 0)
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
-        last_recalled = _utc(row.get("last_recalled"))
+        evidence, recall, recalled_at = _counters(row)
+        last_recalled = recalled_at or UNIX_EPOCH
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
         for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["memory_id"]), []):
@@ -377,8 +389,8 @@ def _targets(
                     agent=str(ident["agent"]),
                     user_id=str(ident["user_id"]),
                     memory_key=str(ident["memory_key"]),
-                    evidence=_u32(1 + evidence_total),
-                    recall=_u32(recall_total),
+                    evidence=evidence,
+                    recall=recall,
                     last_recalled=last_recalled,
                     # Harm subtracts, floored at the write-time base: a memory the
                     # agent relied on in failed runs loses the reinforcement it
@@ -432,20 +444,9 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
     from server.memory.store import pg_memory
 
     for part in _chunks(rows, chunk):
-        targets = []
-        for r in part:
-            last_recalled = _utc(r.get("last_recalled"))
-            targets.append(
-                (
-                    str(r["org"]),
-                    str(r["namespace"]),
-                    str(r["memory_id"]),
-                    _u32(1 + int(r.get("evidence_total") or 0)),
-                    _u32(int(r.get("recall_total") or 0)),
-                    None if last_recalled <= UNIX_EPOCH else last_recalled,
-                )
-            )
-        await pg_memory.fold_usage(targets)
+        await pg_memory.fold_usage(
+            [(str(r["org"]), str(r["namespace"]), str(r["memory_id"]), *_counters(r)) for r in part]
+        )
 
 
 async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
@@ -610,21 +611,19 @@ async def _fold_batch(
     """Fold one batch; return its tie-break cursor if more rows may remain."""
     global _watermark
     # Backpressure: while loom.memory already carries a queue of unfinished mutations,
-    # folding more only lengthens it. The rest of the pass then folds Postgres alone and
-    # holds the watermark, so the next pass folds the same rows into ClickHouse.
-    if not result.skipped_pending_mutations:
-        pending = await _pending_mutations(ch, "loom.memory")
-        if pending > settings.memory_usage_fold_max_pending_mutations:
-            result.skipped_pending_mutations = pending
-            log.warning(
-                "usage_fold: %d unfinished mutations on loom.memory "
-                "(cap %d); skipping its ClickHouse writes, watermark held at %s",
-                pending,
-                settings.memory_usage_fold_max_pending_mutations,
-                _watermark.isoformat(),
-            )
-            if not pg.enabled():
-                return None  # no Postgres counters to fold either
+    # folding more only lengthens it. Skip the pass, Postgres included; the watermark
+    # stays, so the first pass after the backlog clears folds the same rows into both.
+    pending = await _pending_mutations(ch, "loom.memory")
+    if pending > settings.memory_usage_fold_max_pending_mutations:
+        result.skipped_pending_mutations = pending
+        log.warning(
+            "usage_fold: %d unfinished mutations on loom.memory "
+            "(cap %d); skipping this pass, watermark held at %s",
+            pending,
+            settings.memory_usage_fold_max_pending_mutations,
+            _watermark.isoformat(),
+        )
+        return None
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
@@ -660,13 +659,6 @@ async def _fold_batch(
     # (`_derive_watermark`), so a Postgres failure must stop the batch before ClickHouse
     # takes it.
     await _fold_postgres_counters(rows, cfg.update_chunk_rows)
-    cursor = max(
-        (_utc(r["bumped"]), *_cursor_identity(r["org"], r["namespace"], r["memory_id"]))
-        for r in rows
-    )
-    more = cursor if len(rows) >= int(cfg.max_memories_per_pass) else None
-    if result.skipped_pending_mutations:
-        return more  # page on for Postgres alone; the watermark stays
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
     # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is
@@ -689,10 +681,14 @@ async def _fold_batch(
     # Advance the watermark only after every fold in the batch landed — a
     # partial batch re-folds from the old watermark, which is safe because
     # targets are absolute.
+    cursor = max(
+        (_utc(r["bumped"]), *_cursor_identity(r["org"], r["namespace"], r["memory_id"]))
+        for r in rows
+    )
     # Every batch retains the boundary second for the next pass. The cursor
     # makes progress within this pass without dropping ties past the LIMIT.
     _watermark = max(UNIX_EPOCH, cursor[0] - timedelta(seconds=1))
-    return more
+    return cursor if len(rows) >= int(cfg.max_memories_per_pass) else None
 
 
 def _resume_after(watermark: datetime) -> _Cursor:
@@ -1005,9 +1001,7 @@ async def run_pass(
                     pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
                 break
             after = cursor
-            # A held pass keeps the cursor of its last ClickHouse batch for a new leader.
-            if not result.skipped_pending_mutations:
-                pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
+            pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
             if time.monotonic() - started >= float(cfg.pass_time_budget_seconds):
                 log.info("usage fold: time budget spent, resuming next pass")
                 break
