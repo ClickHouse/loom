@@ -102,7 +102,7 @@ def native(monkeypatch, request):
         assert (org, subject) == ("org", "canonical@example.test")
         return state.sources
 
-    async def ensure(*, recent):
+    async def ensure():
         private("latch")
 
     class Authority:

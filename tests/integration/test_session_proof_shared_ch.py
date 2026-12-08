@@ -132,15 +132,16 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when the session gate refuses an undeclared call at either rate, when a
-    hundred calls a second run a proof each, or when more proofs run at once than the
-    gate has slots: with `S` the seconds one proof takes, the proofs a second are at most
-    `PROOF_SLOTS / S` in each server process.
+    hundred calls a second start more than one proof a window or a call is not answered
+    once, or when more proofs run at once than the gate has slots: with `S` the seconds
+    one proof takes, the proofs a second are at most `PROOF_SLOTS / S` in each server
+    process.
 
     Ten a second are searches over HTTP. A hundred a second are the gate's own calls in a
     child process: a hundred whole requests a second are more than one server process
     answers on a small machine, and a process that busy has no time for a proof either,
     which is the store's limit and not the gate's. The child holds each Keeper statement
-    100 ms, so four slots cannot run a proof for every call."""
+    20 ms, so every proof is slow enough to count."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
     probes = 0
@@ -300,70 +301,32 @@ def _child(ch_client: Any, mode: str) -> dict[str, Any]:
 
 
 @pytest.mark.slow
-def test_a_latch_set_mid_run_refuses_every_later_call(ch_client: Any) -> None:
-    """Fails when a call without `recent`, which runs a proof that starts after it
-    arrived, is admitted after the latch write was acknowledged: a proof that started
-    before the write answered it."""
+def test_a_latch_set_elsewhere_refuses_every_call_a_window_after_it(ch_client: Any) -> None:
+    """Fails when a call is admitted although it arrived `KEPT_SECONDS` or more after
+    another client's latch write was acknowledged: an absence was kept past its window,
+    or a proof that started before the write answered it."""
     measured = _child(ch_client, "latch_set")
     assert measured["after_the_set"] >= 20 and measured["admitted_before"] >= 1
-
-
-@pytest.mark.slow
-def test_a_latch_set_elsewhere_refuses_every_recent_call_a_window_after_it(
-    ch_client: Any,
-) -> None:
-    """Fails when a `recent` call, as the session gate makes, is admitted although it
-    arrived `KEPT_SECONDS` or more after another client's latch write was acknowledged:
-    an absence was kept past its window."""
-    measured = _child(ch_client, "latch_set_recent")
-    assert measured["after_the_set"] >= 20 and measured["admitted_before"] >= 1
-
-
-@pytest.mark.slow
-def test_a_hundred_recent_calls_a_second_run_one_proof_a_window(ch_client: Any) -> None:
-    """Fails when `recent` calls at a hundred a second are refused, are not each answered
-    once (by a proof they waited for or by the kept one), or start more than one proof a
-    window."""
-    measured = _child(ch_client, "hundred_a_second_recent")
-    assert measured["calls"] == measured["admitted"] == 100 * SECONDS
 
 
 @pytest.mark.slow
 def test_a_black_holed_coordination_connection_refuses_one_deadline_of_arrivals_and_recovers(
     ch_client: Any,
 ) -> None:
-    """Fails when a connection that stops answering admits a call, refuses with anything
-    but the retryable refusal, keeps a proof slot so that later calls are refused too, or
-    refuses a call that arrived more than one deadline after the connection came back."""
+    """Fails when a connection that stops answering admits a call that arrived
+    `KEPT_SECONDS` or more after the fault began and ended its wait inside the fault,
+    refuses with anything but the retryable refusal, makes a call wait past its deadline,
+    keeps a proof slot so that later calls are refused too, or refuses a call that
+    arrived more than one deadline after the connection came back."""
     measured = _child(ch_client, "black_hole")
     assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
 
 
 @pytest.mark.slow
-def test_a_black_holed_coordination_connection_refuses_recent_calls_and_recovers(
-    ch_client: Any,
-) -> None:
-    """As the case above, with `recent` calls: fails when a call that arrived
-    `KEPT_SECONDS` or more after the fault began and ended its wait inside the fault is
-    admitted, when a call waits past its deadline, or when a call that arrived more than
-    one deadline after the fault ended is refused."""
-    measured = _child(ch_client, "black_hole_recent")
-    assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
-
-
-@pytest.mark.slow
 def test_a_slow_keeper_refuses_and_recovers(ch_client: Any) -> None:
-    """Fails when proofs whose KeeperMap statements take longer than the deadline allows
-    admit a call or refuse with anything but the retryable refusal, or when calls are
-    still refused one deadline after those statements are fast again."""
+    """As the case above, with proofs whose KeeperMap statements take longer than the
+    deadline allows."""
     measured = _child(ch_client, "slow_keeper")
-    assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
-
-
-@pytest.mark.slow
-def test_a_slow_keeper_refuses_recent_calls_and_recovers(ch_client: Any) -> None:
-    """As the case above, with `recent` calls and the bounds of the black-holed case."""
-    measured = _child(ch_client, "slow_keeper_recent")
     assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
 
 
@@ -450,19 +413,15 @@ class _Call:
     took: float = 0.0
 
 
-async def _calls(
-    client: CHClient, rate: float, seconds: float, out: list[_Call], *, recent: bool = False
-) -> None:
+async def _calls(client: CHClient, rate: float, seconds: float, out: list[_Call]) -> None:
     """`mirror_latch.enabled` at `rate` a second: `absent` admits, `set` and the two
-    refusals do not. With `recent` each call may take the kept proof's answer, as the
-    session gate's do."""
+    refusals do not."""
 
     async def one() -> None:
         call = _Call(time.monotonic())
         out.append(call)
         try:
-            latched = await mirror_latch.enabled(ch=client, recent=recent)
-            call.answer = "set" if latched else "absent"
+            call.answer = "set" if await mirror_latch.enabled(ch=client) else "absent"
         except mirror_latch.LatchUnreadable:
             call.answer = "unreadable"
         except mirror_latch.LatchUnavailable:
@@ -487,12 +446,11 @@ async def _drained(client: CHClient) -> bool:
     return False
 
 
-async def _hundred_a_second(client: CHClient, relay: _Relay, recent: bool) -> dict[str, Any]:
-    # Five held statements make a proof at least 0.5 s: four slots then run at most
-    # eight proofs a second, so calls share proofs however fast the store is. With
-    # `recent` the window shares them, and the calls waiting on a proof that runs past
-    # `KEPT_WAIT_SECONDS` start proofs of their own, so its statements are held 20 ms.
-    relay.keeper_delay = 0.02 if recent else 0.1
+async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
+    # The window shares the proofs; the calls waiting on a proof that runs past
+    # `KEPT_WAIT_SECONDS` start proofs of their own, so its five statements are held
+    # 20 ms each, a tenth of that wait.
+    relay.keeper_delay = 0.02
     proofs: list[tuple[str, int, float]] = []
     kept: list[str] = []
     record, count_kept = mirror_latch._record, mirror_latch._count_kept
@@ -512,7 +470,7 @@ async def _hundred_a_second(client: CHClient, relay: _Relay, recent: bool) -> di
     mirror_latch._count_kept = took_kept  # type: ignore[assignment]
     calls: list[_Call] = []
     began = time.monotonic()
-    await _calls(client, 100, SECONDS, calls, recent=recent)
+    await _calls(client, 100, SECONDS, calls)
     for _ in range(100):
         if not client.proof_tasks:
             break
@@ -526,10 +484,9 @@ async def _hundred_a_second(client: CHClient, relay: _Relay, recent: bool) -> di
     # Every call was answered once: by a proof it waited for, or by the kept proof.
     answered = sum(members for outcome, members, _ in proofs if outcome == "absent")
     assert answered + kept.count("absent") == len(calls), (answered, kept.count("absent"))
-    if recent:
-        # A proof starts only for a call that arrived a window after the kept proof's
-        # latest call.
-        assert len(proofs) <= int(SECONDS / mirror_latch.KEPT_SECONDS) + 1, len(proofs)
+    # A proof starts only for a call that arrived a window after the kept proof's latest
+    # call.
+    assert len(proofs) <= int(SECONDS / mirror_latch.KEPT_SECONDS) + 1, len(proofs)
     assert relay.delayed > 0
     # The proofs together held at most `PROOF_SLOTS` slots for the whole window.
     proof_seconds = sum(seconds for _, _, seconds in proofs)
@@ -547,25 +504,22 @@ async def _hundred_a_second(client: CHClient, relay: _Relay, recent: bool) -> di
     }
 
 
-async def _latch_set(client: CHClient, relay: _Relay, recent: bool) -> dict[str, Any]:
+async def _latch_set(client: CHClient, relay: _Relay) -> dict[str, Any]:
     calls: list[_Call] = []
-    seconds = 3 + mirror_latch.KEPT_SECONDS + 4 if recent else 8
-    load = asyncio.create_task(_calls(client, 20, seconds, calls, recent=recent))
+    load = asyncio.create_task(_calls(client, 20, 3 + mirror_latch.KEPT_SECONDS + 4, calls))
     await asyncio.sleep(3)
-    # With `recent` the latch is set by another client, as by another process: this
-    # client's kept proof says nothing of it.
-    writer = CHClient() if recent else client
+    # The latch is set by another client, as by another process: this client's kept
+    # proof says nothing of it.
+    writer = CHClient()
     try:
-        if recent:
-            await writer.connect()
+        await writer.connect()
         await mirror_latch.ensure(ch=writer)
         acknowledged = time.monotonic()
     finally:
-        if recent:
-            await writer.disconnect()
+        await writer.disconnect()
     await load
     # A kept absence answers calls up to one window after the acknowledgement.
-    since = acknowledged + (mirror_latch.KEPT_SECONDS if recent else 0)
+    since = acknowledged + mirror_latch.KEPT_SECONDS
     after = [call for call in calls if call.arrived >= since]
     # A call a busy machine refused retryably is not admitted either.
     assert not [call for call in after if call.answer == "absent"]
@@ -582,14 +536,12 @@ async def _latch_set(client: CHClient, relay: _Relay, recent: bool) -> dict[str,
     }
 
 
-async def _fault(client: CHClient, relay: _Relay, mode: str, recent: bool) -> dict[str, Any]:
+async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     calls: list[_Call] = []
-    # With `recent` the fault lasts a window and a deadline more: calls that arrive a
-    # window after it began, and end their wait inside it, cannot take a kept absence.
-    held = mirror_latch.KEPT_SECONDS + DEADLINE + 2 if recent else 6
-    load = asyncio.create_task(
-        _calls(client, 10, 3 + held + 2 * DEADLINE + 4, calls, recent=recent)
-    )
+    # The fault lasts a window and a deadline: calls that arrive a window after it
+    # began, and end their wait inside it, cannot take a kept absence.
+    held = mirror_latch.KEPT_SECONDS + DEADLINE + 2
+    load = asyncio.create_task(_calls(client, 10, 3 + held + 2 * DEADLINE + 4, calls))
     await asyncio.sleep(3)
     began = time.monotonic()
     if mode == "black_hole":
@@ -606,9 +558,9 @@ async def _fault(client: CHClient, relay: _Relay, mode: str, recent: bool) -> di
     refused = [call for call in calls if call.answer != "absent"]
     # A proof that cannot finish refuses retryably and admits nobody; no latch is set.
     assert {call.answer for call in refused} == {"unreadable"}, {c.answer for c in refused}
-    # Nobody whose whole wait fell inside the fault was admitted. With `recent`, a call
-    # that arrived within a window of the fault's start may take an absence read before it.
-    first = began + (mirror_latch.KEPT_SECONDS if recent else 0)
+    # Nobody whose whole wait fell inside the fault was admitted, except a call that
+    # arrived within a window of the fault's start: it may take an absence read before it.
+    first = began + mirror_latch.KEPT_SECONDS
     inside = [call for call in calls if first <= call.arrived < ended - DEADLINE]
     assert inside and not [call for call in inside if call.answer == "absent"]
     # No call waits past its deadline, a wait for a stalled kept proof included.
@@ -658,6 +610,8 @@ async def _statements(client: CHClient, relay: _Relay) -> dict[str, Any]:
     marks.append(await now())
     await mirror_latch.ensure(ch=client)
     marks.append(await now())
+    # Forget the kept `set`: this call runs a proof of its own.
+    client.latch_proof = None
     assert await mirror_latch.enabled(ch=client)
     marks.append(await now())
     await client.execute("SYSTEM FLUSH LOGS query_log")
@@ -683,17 +637,14 @@ async def _main(mode: str) -> None:
         await client.execute(LOCK_DDL)
         migration = MIGRATIONS_DIR / "108_knowledge_mirror_latch.sql"
         await client.execute(migration.read_text(encoding="utf-8"))
-        # A `_recent` mode makes its calls with `recent`, as the session gate does.
-        recent = mode.endswith("_recent")
-        mode = mode.removesuffix("_recent")
         if mode == "hundred_a_second":
-            measured = await _hundred_a_second(client, relay, recent)
+            measured = await _hundred_a_second(client, relay)
         elif mode == "latch_set":
-            measured = await _latch_set(client, relay, recent)
+            measured = await _latch_set(client, relay)
         elif mode == "statements":
             measured = await _statements(client, relay)
         else:
-            measured = await _fault(client, relay, mode, recent)
+            measured = await _fault(client, relay, mode)
         print(json.dumps(measured, sort_keys=True))
     finally:
         await client.disconnect()

@@ -534,15 +534,15 @@ async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
         await execute(sql, params)
 
     monkeypatch.setattr(world, "execute", held_release)
-    first = asyncio.create_task(mirror_latch.enabled(recent=True))
+    first = asyncio.create_task(mirror_latch.enabled())
     await holding.wait()
     world.enabled = True
     # Too late to take the first proof's answer: this request starts a proof of its own.
     kept_clock.advance(mirror_latch.KEPT_SECONDS)
-    assert await mirror_latch.enabled(recent=True)
+    assert await mirror_latch.enabled()
     released.set()
     assert not await first
-    assert await mirror_latch.enabled(recent=True)
+    assert await mirror_latch.enabled()
     assert world.counts["head"] == 2 and not world.leases
 
 

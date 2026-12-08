@@ -7,10 +7,11 @@ every statement of the proof that answers a request is sent after that request a
 The window: the client keeps the proof that began last, running or done, the heartbeat's
 `ensure` included.
 
-A `recent` request takes the kept proof's answer, absent or set, when the latest request
-that proof was started for arrived less than `KEPT_SECONDS` before it. After
-`KEPT_WAIT_SECONDS` of waiting for a kept proof still running, it joins a proof of its
-own, which answers it. A refusal is never kept.
+A request takes the kept proof's answer, absent or set, when the latest request that
+proof was started for arrived less than `KEPT_SECONDS` before it; `ensure(fresh=True)`,
+the heartbeat's, always writes. After `KEPT_WAIT_SECONDS` of waiting for a kept proof
+still running, a request joins a proof of its own, which answers it. A refusal is never
+kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -338,30 +339,30 @@ class _Group:
         self.task: asyncio.Task[None] | None = None
 
 
-async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
-    """Whether the latch is set, from a proof that starts after this call, or with
-    `recent` from the kept proof inside its window (module docstring)."""
-    return await _member(ch or get_client(), "enabled", recent=recent) == "set"
+async def enabled(*, ch: CHClient | None = None) -> bool:
+    """Whether the latch is set, from the kept proof inside its window or from a proof
+    that starts after this call (module docstring)."""
+    return await _member(ch or get_client(), "enabled", fresh=False) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
-    """Set the real positive state; a racing identical insert is confirmed afresh. With
-    `recent`, a kept `set` inside its window is enough."""
-    await _member(ch or get_client(), "ensure", recent=recent)
+async def ensure(*, ch: CHClient | None = None, fresh: bool = False) -> None:
+    """Set the real positive state; a racing identical insert is confirmed afresh. A
+    kept `set` inside its window is enough, unless `fresh` asks for the write."""
+    await _member(ch or get_client(), "ensure", fresh=fresh)
 
 
-async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
-    """One request's answer, `absent` or `set`, from a proof that started after the
-    request arrived, or with `recent` from the kept proof. A proof that reached no
-    decision, or distrusted what it read, kept or the request's own, is followed by one
-    more for a request with time left; a set latch is final."""
+async def _member(ch: CHClient, proof: str, *, fresh: bool) -> str:
+    """One request's answer, `absent` or `set`, from the kept proof, or with `fresh` or
+    outside the window from a proof that started after the request arrived. A proof that
+    reached no decision, or distrusted what it read, kept or the request's own, is
+    followed by one more for a request with time left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept = _kept(ch, arrived) if recent else None
+    kept = None if fresh else _kept(ch, arrived)
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context. The wait for the
     # kept proof is a stage of its own, so a refusal after it says so.
@@ -468,7 +469,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
     def begun() -> None:
         # From here the proof's statements are sent: a request that arrives now waits
-        # for the next proof, or with `recent` takes the kept one's answer.
+        # for the next proof, or takes the kept one's answer.
         _close(ch, proof, group)
         ch.latch_proof = group
 

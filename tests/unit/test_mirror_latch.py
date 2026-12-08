@@ -360,9 +360,9 @@ async def test_the_proof_instruments_have_units_and_buckets_that_tell_proofs_apa
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     try:
         world = KeeperWorld()
-        assert not await store.enabled(ch=world, recent=True)
+        assert not await store.enabled(ch=world)
         # The kept proof answers this one.
-        assert not await store.enabled(ch=world, recent=True)
+        assert not await store.enabled(ch=world)
         exported = [
             metric
             for resource in reader.get_metrics_data().resource_metrics
@@ -530,12 +530,19 @@ async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operatio
         assert not world.enabled and not world.leases
 
 
-async def test_enabled_without_recent_never_reuses_an_absence():
+async def test_an_absence_is_reused_only_inside_its_window(monkeypatch):
+    """Fails when an absence answers a call that arrives `KEPT_SECONDS` after the call
+    its proof was started for: a latch set by another process would stay unseen."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(store, "monotonic", clock.monotonic)
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
     assert not world.leases and world.counts["barrier"] == 1
     # Another process enables after the first decision; this follower has not seen it.
     world.enabled = True
+    assert not await store.enabled(ch=world)
+    assert world.counts["barrier"] == 1
+    clock.advance(store.KEPT_SECONDS)
     assert await store.enabled(ch=world)
     assert not world.leases and world.counts["barrier"] == 2
 
@@ -549,12 +556,12 @@ async def test_ensure_takes_only_a_kept_set(monkeypatch):
     counted = []
     monkeypatch.setattr(store, "_count_kept", lambda proof, outcome: counted.append(proof))
     world = KeeperWorld()
-    assert not await store.enabled(ch=world, recent=True)
-    await store.ensure(ch=world, recent=True)
+    assert not await store.enabled(ch=world)
+    await store.ensure(ch=world)
     assert world.counts["set"] == 1 and world.enabled
     # The `set` that write confirmed is kept for both.
-    await store.ensure(ch=world, recent=True)
-    assert await store.enabled(ch=world, recent=True)
+    await store.ensure(ch=world)
+    assert await store.enabled(ch=world)
     assert world.counts["set"] == 1 and world.counts["barrier"] == 1 and not world.leases
     assert counted == ["ensure", "enabled"]
 
@@ -570,9 +577,9 @@ async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch
     monkeypatch.setattr(store, "_count_kept", lambda *args: counted.append(args))
     world = KeeperWorld()
     heads = HeldHeads(monkeypatch, world, 2)
-    kept = asyncio.create_task(store.enabled(ch=world, recent=True))
+    kept = asyncio.create_task(store.enabled(ch=world))
     await heads.began(1)
-    ensured = asyncio.create_task(store.ensure(ch=world, recent=True))
+    ensured = asyncio.create_task(store.ensure(ch=world))
     await heads.began(2)
     heads.releases[0].set()
     assert not await kept
@@ -769,7 +776,8 @@ async def test_positive_enablement_is_confirmed_without_a_negative_barrier(racin
     await store.ensure(ch=world)
     assert world.enabled and world.visible[A]
     assert world.counts["set"] == 1 and not world.counts["barrier"]
-    await store.ensure(ch=world)
+    # The heartbeat's ensure writes again inside the window.
+    await store.ensure(ch=world, fresh=True)
     assert world.counts["set"] == 2
 
 

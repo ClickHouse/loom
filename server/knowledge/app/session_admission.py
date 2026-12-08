@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 async def reassert_local_switch(ch: CHClient) -> None:
     """A process observes its on switch only with durable protection in place."""
     if settings.knowledge_mirrored_sources_enabled:
-        await mirror_latch.ensure(ch=ch)
+        await mirror_latch.ensure(ch=ch, fresh=True)
 
 
 async def require(auth: AuthInfo | None) -> None:
@@ -25,10 +25,10 @@ async def require(auth: AuthInfo | None) -> None:
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:
-            await mirror_latch.ensure(recent=True)
+            await mirror_latch.ensure()
             if declared:
                 return
-        elif declared or not await mirror_latch.enabled(recent=True):
+        elif declared or not await mirror_latch.enabled():
             return
     except mirror_latch.LatchUnreadable:
         # Refused like any failed proof, but as a 503: an operator's fix ends the 409, and
