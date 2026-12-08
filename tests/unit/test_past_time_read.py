@@ -522,15 +522,23 @@ async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_hol
     assert notes == {(MEMORY, "ns", "k"): {version: Noted(version, "", withheld=True)}}
 
 
+@pytest.mark.parametrize("scope_kind", ["namespace", "own_user"])
 async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, scope_kind: str
 ) -> None:
     """Under the Postgres authority a write answers at its commit, before ClickHouse's
     history holds its version. A read by id sent a moment later waits at the barrier a
-    read by key waits at, then resolves the id's key with sequential consistency. Fails
-    when the key is read before the barrier: the history holds no version of the id
-    yet, and the read answers it as an id never written."""
+    read by key waits at, then resolves the id's key with sequential consistency. A
+    token narrowed to one user waits there too, once its scoped head read has found the
+    id. Fails when the key is read before the barrier: the history holds no version of
+    the id yet, and the read answers it as an id never written."""
+    import server.memory.store as memory_repo
     from server.core.ch import sequential_reads_active
+    from server.identity.domain.read_scope import (
+        WHOLE_NAMESPACE,
+        ReadFilters,
+        read_filters_bound,
+    )
     from server.memory.api.models_crud import MemoryGetByIdInput
     from server.memory.app import handlers, id_namespace, read_receipts
     from server.memory.app.search import pg_validation
@@ -541,11 +549,21 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     coverage = past_time._coverage(
         INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=None
     )
+    scope = (
+        WHOLE_NAMESPACE
+        if scope_kind == "namespace"
+        else ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    )
     delivered: list[tuple[str, list[str], int]] = []
+    heads: list[Any] = []
 
     async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
         delivered.append((org, namespaces, owed))
         return True
+
+    async def _head_in_scope(*_a: Any, **kw: Any) -> MemoryRow:
+        heads.append(kw["scope"])
+        return _row(version)
 
     async def _key_of_id(*_a: Any, **_k: Any) -> Any:
         # ClickHouse holds the version once the barrier's wait has ended.
@@ -558,17 +576,21 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
         return past_time.PastRead({"k": answer}, coverage)
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head_in_scope)
     monkeypatch.setattr(past_time.store, "key_of_id", _key_of_id)
     monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
     monkeypatch.setattr(past_time, "read_keys", _read)
     asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
     token = read_receipts._notes.set({})
     try:
-        out = await handlers._memory_get_by_id_at(asked, INSTANTS)
+        with read_filters_bound(None, scope):
+            out = await handlers._memory_get_by_id_at(asked, INSTANTS)
     finally:
         read_receipts._notes.reset(token)
     assert (out.found, out.verdict, out.memory_key) == (True, "value", "k")
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
+    # Only the narrowed token reads the head under its scope before the barrier.
+    assert heads == ([scope] if scope.narrowed else [])
 
 
 @pytest.mark.parametrize("live", [True, False])
