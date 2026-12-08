@@ -443,8 +443,8 @@ _ADMIN_WRITES = (
     "next probe writes the analyst user, and later builds keep it current. Or, in a "
     "server's environment, run `loom ch-setup --apply-analyst-sql` with existing "
     "access-management credentials now, and again after each upgrade and each change to "
-    "the insights.query caps: no finding says when a build grants new columns or "
-    "changes a policy, or when the caps change."
+    "the insights.query caps: the probe does not report entities older than this "
+    "build's, so an upgrade or a caps change can need it with no finding."
 )
 # ClickHouse's own socket timeout and network error: no answer reached it.
 _NETWORK_CODES = frozenset({209, 210})
