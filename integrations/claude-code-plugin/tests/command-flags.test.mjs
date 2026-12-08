@@ -1260,7 +1260,6 @@ test("a session's runs are noted after its bug report read the row, and its end 
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  const quiet = { code: 0, stdout: "", stderr: "" };
   await begin(box);
   assert.deepEqual(kept(box), OPEN);
   // The session's bug report finds no row, and prints no line.
@@ -1270,16 +1269,16 @@ test("a session's runs are noted after its bug report read the row, and its end 
     [WIRE.requests["memory.get"]],
   );
   const text = () => fs.readFileSync(box.runs, "utf8");
-  assert.deepEqual(await afterCommand(box, ADDS[0]), quiet);
+  assert.deepEqual(await afterCommand(box, ADDS[0]), QUIET);
   const first = text();
   // mypy exits non-zero where it reports an error: a failed call is noted too.
-  assert.deepEqual(await afterCommand(box, ADDS[1], { failed: true }), quiet);
-  assert.deepEqual(await afterCommand(box, ADDS[2]), quiet);
+  assert.deepEqual(await afterCommand(box, ADDS[1], { failed: true }), QUIET);
+  assert.deepEqual(await afterCommand(box, ADDS[2]), QUIET);
   // Each command added one line after the ones the state held, and rewrote none.
   const noted = text();
   assert.deepEqual([noted.startsWith(first), noted.split("\n").length], [true, 5]);
   // A command that holds no run leaves the state as it is.
-  assert.deepEqual(await afterCommand(box, "cat t.py | head -5"), quiet);
+  assert.deepEqual(await afterCommand(box, "cat t.py | head -5"), QUIET);
   assert.equal(text(), noted);
   assert.deepEqual(sessionCounts(kept(box)), { mypy: { [FLAG]: "converged" } });
   assert.equal(noted.includes("t.py"), false);
@@ -1287,7 +1286,7 @@ test("a session's runs are noted after its bug report read the row, and its end 
   // Nothing of it has left the machine before the session ends.
   assert.deepEqual(server.sent("memory.set"), []);
 
-  assert.deepEqual(await endSession(box), quiet);
+  assert.deepEqual(await endSession(box), QUIET);
   await arrived(server, box, "memory.set");
   // The session's read was a miss: the server writes only where there is no row.
   assert.deepEqual(

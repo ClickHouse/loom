@@ -136,8 +136,8 @@ export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
     // A bug report's test cost and command conventions lines need neither the
-    // code plane nor the pointers: they follow the pointer block, with or without
-    // one.
+    // code plane nor the pointers: they come after the pointer block, or alone
+    // where there is none.
     { script: "loom-prompt-rows", planes: ["memory"], on: (env) => promptContextOn(env) && testReportOn(env) },
     { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],

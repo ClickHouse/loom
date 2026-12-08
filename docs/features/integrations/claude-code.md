@@ -1237,8 +1237,8 @@ text sent with its lines, without the code it pastes.
 A variable outranks its option. Codex and a hand-wired client have no install option
 and set the variable.
 
-A prompt that reads as a bug report also gets the lines of two memory rows of the
-checkout's repository: the test cost line
+A prompt that reads as a bug report (twelve words or more, or the vocabulary of a failure)
+also gets the lines of two memory rows of the checkout's repository: the test cost line
 ([what a whole run costs](#what-a-whole-run-costs)) and the command conventions lines
 ([command conventions](#command-conventions)). A script of their own reads the rows by key
 (`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code
@@ -2073,11 +2073,11 @@ What it does not do:
 - it is pytest under Claude Code only: Codex names no file for the result-file option.
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note and
-the write, `LOOM_PROMPT_CONTEXT=off` the line and with it the write, and [`code`
-mode](#modes) all three. `LOOM_PROMPT_PACK=off` stops none of them, and `memory` mode
-keeps all three. What a session noted and the row it read are removed from its private
-state when it ends, whatever it stores, and a day after their last write where it has not
-ended by then. `memory.delete` on the row's key removes the row.
+the write, `LOOM_PROMPT_CONTEXT=off` the line and with it the write, and
+[`code` mode](#modes) all three. `LOOM_PROMPT_PACK=off` stops none of them, and `memory`
+mode keeps all three. What a session noted and the row it read are removed from its
+private state when it ends, whatever it stores, and a day after their last write where it
+has not ended by then. `memory.delete` on the row's key removes the row.
 
 ### Command conventions
 

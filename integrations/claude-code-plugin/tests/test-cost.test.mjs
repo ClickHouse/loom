@@ -1394,11 +1394,10 @@ test("a slow whole run and a filtered one are noted, and the session's end store
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  const quiet = { code: 0, stdout: "", stderr: "" };
   // The session's bug report finds no row.
   assert.equal(context(await ask(box)), BLOCK);
-  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), quiet);
-  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), quiet);
+  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), QUIET);
+  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), QUIET);
   assert.deepEqual(readJsonFile(box.runs, null), {
     files: { [box.file]: { whole: { tests: 8000, seconds: 140 }, filtered: [[12, 2]] } },
   });
@@ -1407,7 +1406,7 @@ test("a slow whole run and a filtered one are noted, and the session's end store
   assert.deepEqual(server.sent("memory.set"), []);
   assert.equal(server.sent("memory.get").length, 1);
 
-  assert.deepEqual(await endSession(box), quiet);
+  assert.deepEqual(await endSession(box), QUIET);
   await arrived(server, box, "memory.set");
   const [stored] = server.sent("memory.set");
   assert.equal(server.sent("memory.set").length, 1);

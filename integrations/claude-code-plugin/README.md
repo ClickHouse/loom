@@ -452,9 +452,9 @@ claude plugin install loom@loom --config "server_url=https://<loom>/mcp?toolset=
 Optional: `--config local_first=true` (or `LOOM_CODE_LOCAL_FIRST=on` in your environment) is the one switch for "I work from my local tree": the code shunt stands down entirely and grep/Read run on your working tree, whatever commit you are on. Off by default: the index answers every file you have not modified, however far behind upstream your checkout is, and only your modified files are read or grepped locally.
 
 Optional: `--config prompt_pack=off` stops the code index's pointers, which a prompt gets
-where its checkout is indexed, and nothing else: a bug report keeps the repository's
-test cost and command conventions lines. `--config prompt_context=false` stops everything
-the plugin adds to a prompt, those lines too ([what a prompt gets](#what-a-prompt-gets)).
+where its checkout is indexed, and nothing else: a bug report keeps the repository's test
+cost and command conventions lines. `--config prompt_context=false` stops everything the
+plugin adds to a prompt, those lines too ([what a prompt gets](#what-a-prompt-gets)).
 
 Optional: `--config test_report=false` stops the plugin from adding its result-file
 option to `PYTEST_ADDOPTS` in the session's shell commands
@@ -557,12 +557,13 @@ starts neither lookup.
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: the first qualifying prompt of a session is searched in memory. `on`: every qualifying prompt. `off`: none, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows.                                                                                    |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever the two rows above say. A bug report gets no test cost or command conventions line either.                                                                                                                                                       |
 
-A prompt that reads as a bug report also gets the repository's test cost line
-and command conventions lines (**What a whole run costs** and **Command
-conventions**, above). Their script reads the two rows from memory by key,
-sends no prompt text and needs no code index: `prompt_pack` off removes only
-the pointer block, `mode=memory` keeps the lines, and `prompt_context` off
-removes them too.
+A prompt that reads as a bug report (twelve words or more, or the vocabulary
+of a failure) also gets the repository's test cost line and command
+conventions lines (**What a whole run costs** and **Command conventions**,
+above). Their script reads the two rows from memory by key, sends no prompt
+text and needs no code index: `prompt_pack` off removes only the pointer
+block, `mode=memory` keeps the lines, and `prompt_context` off removes them
+too.
 
 - **At the default, `auto`, a prompt goes only to the index of the checkout's
   own repository.** That is the repository at the checkout's `origin` remote,
