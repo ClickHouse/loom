@@ -233,21 +233,42 @@ async def test_a_check_reading_the_tokens_own_role_reads_writer(
     assert await ROLE_READERS[site](auth) == await ROLE_READERS[site](as_writer)
 
 
-async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
-    """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer."""
+async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer,
+    beside a grant below the role too: its own sign-in would be admitted."""
     for auth in HOLDS_ONLY.values():
         assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
     for auth in WIELDS.values():
         assert authz.with_unwielded_note("refused", auth) == "refused"
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return Role.WRITER if namespace == "granted" else None
+
+    async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
+        return grant_rank("writer") if namespace == "personal" else None
+
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    monkeypatch.setattr(authz, "claim_cap", _cap)
     session = HOLDS_ONLY["third-party session"]
     gate = {  # the role refusal, the refusal of another org, a namespace it does not cover
-        "role": (Role.PLATFORM_ADMIN, HOME, None),
-        "org": (Role.PLATFORM_ADMIN, OTHER, None),
-        "namespace": (Role.VIEWER, HOME, "team"),
+        "role": (Role.PLATFORM_ADMIN, HOME, None, "role PLATFORM_ADMIN required"),
+        "org": (Role.PLATFORM_ADMIN, OTHER, None, "token is for another org"),
+        "namespace": (Role.VIEWER, HOME, "team", "(JWT namespaces + no grant)"),
+        # a writer grant on a namespace the claim does not cover, and one that caps the claim
+        "grant below the role": (
+            Role.ADMIN,
+            HOME,
+            "granted",
+            "through a grant, which does not allow ADMIN",
+        ),
+        "capped claim": (Role.ADMIN, HOME, "personal", "goes no further than the grant held there"),
     }
-    for role, org, namespace in gate.values():
+    for role, org, namespace, said in gate.values():
         with pytest.raises(PermissionError) as refused:
             await authz.check_authorized(session, role, org, namespace)
+        assert said in str(refused.value)
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
 
 
