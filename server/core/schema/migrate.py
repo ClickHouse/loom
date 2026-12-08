@@ -1118,6 +1118,14 @@ def main(
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
+    replicated = False
+    if not args.dry_run:
+        try:
+            replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+        except ValueError as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
+
     if not to_apply:
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1
@@ -1139,14 +1147,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return fence(
-            lambda: _apply_under_lease(
-                ch,
-                files,
-                to_apply,
-                replicated=ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree),
-            )
-        )
+        return fence(lambda: _apply_under_lease(ch, files, to_apply, replicated=replicated))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1

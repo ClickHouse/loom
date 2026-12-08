@@ -38,6 +38,7 @@ def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]],
     recorded: list[str] = []
     reads = list(applied_reads)
     monkeypatch.setattr(mig, "client", lambda: object())
+    monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(
         mig, "applied_migrations", lambda ch: reads.pop(0) if len(reads) > 1 else reads[0]
     )
