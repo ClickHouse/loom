@@ -288,7 +288,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     },
   );
 
-  it("tells a platform admin, whose access no grant caps, that a request keeps it", async () => {
+  it("says nothing of a platform admin's access, which no grant caps, and shows no cap notice", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"], namespaces: ["alpha"] },
     });
@@ -299,14 +299,15 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     const dialog = screen.getByRole("dialog");
     await user.click(await screen.findByRole("radio", { name: "Writer" }));
     expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
-    expect(dialog).toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("The request itself gives no access");
     expect(dialog).not.toHaveTextContent("a grant here caps it");
   });
 
   it.each([
     ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
-  ])("tells %s with no row that a request keeps their access", async (_, claims) => {
+  ])("says nothing of the access of %s with no row", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
@@ -315,7 +316,36 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     const dialog = screen.getByRole("dialog");
     await user.click(await screen.findByRole("radio", { name: "Writer" }));
     expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
-    expect(dialog).toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("The request itself gives no access");
+  });
+
+  it("tells a `*` claim that names the namespace, with no row, that a request gives no access", async () => {
+    // A withdrawn request leaves its row capping the claim at nothing, and no `jwt` row.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["writer"], namespaces: ["*", "alpha"] },
+    });
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(dialog).toHaveTextContent("The request itself gives no access until an admin approves it.");
+  });
+
+  it("shows the cap notice to a `*` claim that names the namespace, beside its `jwt` row", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["writer"], namespaces: ["*", "alpha"] },
+    });
+    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(dialog).toHaveTextContent("Your access here comes from your token, and a grant here caps it");
+    expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
     expect(dialog).not.toHaveTextContent("The request itself gives no access");
   });
 

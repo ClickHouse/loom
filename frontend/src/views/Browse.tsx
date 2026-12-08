@@ -1022,10 +1022,8 @@ function JoinDialog({
   onConfirm: (role: JoinRole) => void;
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
-  // No grant caps a platform admin's platform authority, nor a `*` claim where the token
-  // does not name the namespace (one that does has a `jwt` row): a request leaves either.
   const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
-  const wildcard = useStore((s) => !!s.whoami?.namespaces?.includes(WILDCARD_NAMESPACE));
+  const named = useStore((s) => s.whoami?.namespaces);
   const capped = currentRole === "jwt" && !platform;
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
@@ -1036,6 +1034,10 @@ function JoinDialog({
   // Only the roles above the one held: asking for one held changes nothing.
   const visibleRoles = holdsGrant ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
+  // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
+  // neither reaches a restricted namespace, which this page cannot tell: the alert says
+  // nothing of their access.
+  const uncapped = platform || (!!named?.includes(WILDCARD_NAMESPACE) && !named.includes(target.ns));
   const willPend = (r: JoinRole) => {
     // An elevation above the role held needs an admin's approval.
     if (holdsGrant && RANK[r] > RANK[currentRole]) return true;
@@ -1078,10 +1080,9 @@ function JoinDialog({
               Your <strong>{role}</strong> request waits in the admin queue — you'll get a notification once it's
               approved.
               {/* A capped claim's holder reads what a request does to it in the notice below. */}
-              {!capped &&
-                (holdsGrant || platform || wildcard
-                  ? " You keep your current access meanwhile."
-                  : " The request itself gives no access until an admin approves it.")}
+              {holdsGrant
+                ? " You keep your current access meanwhile."
+                : !capped && !uncapped && " The request itself gives no access until an admin approves it."}
             </>
           }
         />

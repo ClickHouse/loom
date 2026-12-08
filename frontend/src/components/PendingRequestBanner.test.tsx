@@ -100,20 +100,29 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["alerts"],
     ],
+    // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
+    // neither reaches a restricted namespace: the notice says nothing of their access.
     [
-      "a platform admin's request beside the token's claim says they keep their access: no grant caps their authority",
+      "a platform admin's request beside the token's claim says nothing of their access",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "You keep your current access meanwhile.",
+      "",
       "The admins stop seeing it. You can ask again any time.",
       ["alerts"],
       ["platform_admin"],
     ],
     [
-      "a request beside a `*` claim says they keep their access: a grant caps only a claim naming the namespace",
+      "a request beside a `*` claim that does not name the namespace says nothing of their access",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "You keep your current access meanwhile.",
+      "",
       "The admins stop seeing it. You can ask again any time.",
       ["*"],
+    ],
+    [
+      "a request beside a `*` claim that names the namespace says there is no access yet: the grant caps that claim",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "The request itself gives no access until an admin approves it.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
+      ["*", "alerts"],
     ],
   ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = []) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles, namespaces: named } });
@@ -122,8 +131,9 @@ describe("PendingRequestBanner", () => {
     const user = userEvent.setup();
     render(<PendingRequestBanner />);
     await settle();
-    expect(await screen.findByText(/request on/)).toHaveTextContent(
-      `Your writer request on alerts is awaiting approval. ${said}`,
+    const line = await screen.findByText(/request on/);
+    expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      `Your writer request on alerts is awaiting approval. ${said}`.trim(),
     );
     await user.click(screen.getByRole("button", { name: "Withdraw request" }));
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);

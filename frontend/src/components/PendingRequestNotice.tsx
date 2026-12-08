@@ -25,7 +25,6 @@ export function PendingRequestNotice({
 }) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  // No grant caps a platform admin's platform authority.
   const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
   const named = useStore((s) => s.whoami?.namespaces);
 
@@ -37,8 +36,10 @@ export function PendingRequestNotice({
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
   const claimed = !!named?.includes(entry.namespace);
-  // A grant caps only a claim that names the namespace: a `*` claim that does not keeps its access.
-  const keeps = platform || (!claimed && !!named?.includes(WILDCARD_NAMESPACE));
+  // No grant caps platform authority, nor a `*` claim that does not name the namespace, but
+  // neither reaches a restricted namespace, which this row cannot tell: the notice says
+  // nothing of their access.
+  const uncapped = platform || (!claimed && !!named?.includes(WILDCARD_NAMESPACE));
   const admins = entry.pending_admins || [];
   const since = entry.pending_since || entry.joined_at;
 
@@ -78,8 +79,8 @@ export function PendingRequestNotice({
               awaiting approval.{" "}
               {held
                 ? `You keep your ${word(entry.role)} access meanwhile.`
-                : keeps
-                  ? "You keep your current access meanwhile."
+                : uncapped
+                  ? null
                   : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
             </p>
             {admins.length > 0 && (
