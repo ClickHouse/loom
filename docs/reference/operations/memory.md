@@ -1714,7 +1714,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
-| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written, to the second, and within one second by its last write: `newest` (the default) or `oldest`, the proposals that waited longest. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written, to the second, then by its last write, then by id: `newest` (the default) or `oldest`, the proposals that waited longest. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |

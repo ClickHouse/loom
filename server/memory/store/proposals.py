@@ -91,11 +91,11 @@ async def locate_pending(
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
     the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
-    nanosecond of a row's last write, orders those of one second in the same direction,
-    and the id, ascending, those of one version. Each comes without its text: the key, the
-    id (`mid`), the version, the stored hash, agent, actor, type, sensitivity, tags,
-    `created`, `conflict_with`, the namespace in its lineage (`copied_from`) and
-    `source_trace`."""
+    nanosecond of a row's last write (one for a whole batch a Loom pass rewrites), orders
+    those of one second in the same direction, and the id, ascending, those of one
+    version. Each comes without its text: the key, the id (`mid`), the version, the
+    stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
+    namespace in its lineage (`copied_from`) and `source_trace`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
     direction = "ASC" if oldest_first else "DESC"
