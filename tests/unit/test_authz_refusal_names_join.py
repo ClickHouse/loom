@@ -8,11 +8,10 @@ grant there is a member already, whose remedy is a raised grant; for a delegated
 grant is its creator's. A join does not help a scoped token whose own role refuses any
 other op, or a delegated token whose ceiling refuses any op but a member's write its claim
 reaches. Their refusals say nothing of it, nor does a refusal on an ordinary memory
-namespace or a restricted one. A role
-refusal on a repository or a memory namespace also says how the role is held. Pure unit:
-the repo config and the grant lookup are patched; no CH (the scoped-resolve path is
-CH-free by invariant and this pins that it makes no read: the fake CH client raises on
-any use)."""
+namespace or a restricted one. A role refusal on a repository or a memory namespace also
+says how the role is held. Pure unit: the repo config and the grant lookup are patched; no
+CH (the scoped-resolve path is CH-free by invariant and this pins that it makes no read:
+the fake CH client raises on any use)."""
 
 from __future__ import annotations
 
@@ -35,6 +34,8 @@ NO_WRITE_HOW = (
     "To hold it: a token minted with {role} on that namespace and in its write claim; a grant "
     "does not raise a scoped token."
 )
+# The grant read the plane fixture replaces, for a test that reads through inheritance.
+_LOOKUP_GRANT = authz._lookup_grant
 # A member's own write on a repository (`member_writes.CODE_MEMBER_WRITE_OPS`); each takes writer.
 MEMBER_SET = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
 MEMBER_WRITES = pytest.mark.parametrize(
@@ -148,10 +149,11 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     op: SimpleNamespace,
 ) -> None:
     """A join admits a repository member's own write (`member_writes`), so a scoped token's
-    memory.set, memory.update or memory.delete on the repository it names is refused with the join, and admitted once it
-    holds a grant, through the transports' gate. Capped at a grant that is gone, it holds
-    no access there whatever role it was minted with, and so would a token minted anew:
-    only a token whose subject never held a grant there is told to mint one."""
+    memory.set, memory.update or memory.delete on the repository it names is refused with
+    the join, and admitted once it holds a grant, through the transports' gate. Capped at a
+    grant that is gone, it holds no access there whatever role it was minted with, and so
+    would a token minted anew: only a token whose subject never held a grant there is told
+    to mint one."""
     joined = False
 
     async def _cap(*_a: object) -> int | None:
@@ -330,6 +332,47 @@ async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_no
         else:
             await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == f"principal {auth.subject!r} cannot access {ORG}/{CODE_NS}"
+
+
+@pytest.mark.asyncio
+async def test_a_child_account_s_member_write_names_the_creator_s_join_through_its_parent(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service account made with another service account's token reads its grants
+    through that account (`_lookup_grant`): where the parent holds a grant on the
+    repository, the member rule admits the child's write once the token's creator joins,
+    so its refusal says the creator can join."""
+    joined = False
+
+    async def _creator_grant(*_a: object, **_k: object) -> Role | None:
+        return Role.VIEWER if joined else None
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _grant_for(org: str, ns: str, subject: str) -> Role | None:
+        return Role.VIEWER if subject == "sa:parent" else None
+
+    async def _inherits(org: str, subject: str, **_k: object) -> str | None:
+        return "sa:parent" if subject == "sa:child" else None
+
+    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "_check_creator", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _LOOKUP_GRANT)
+    monkeypatch.setattr(authz, "grant_role_for", _grant_for)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    auth = _delegated(subject="sa:child")
+    with pytest.raises(PermissionError) as ei:
+        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        "the account that created this token can join it from the dashboard's "
+        "Repositories page."
+    )
+
+    joined = True
+    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    assert member_writes.admitted_as_code_member()
 
 
 @pytest.mark.asyncio
