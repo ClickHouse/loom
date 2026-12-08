@@ -452,3 +452,26 @@ def test_a_write_the_build_does_not_answer_fails_the_gate_though_it_landed() -> 
     scenario.links_in_projection = lambda pair, want: True  # type: ignore[method-assign]
     scenario.links_by_fact_maintained()
     assert scenario.failures == ["N-1 answers memory.set"] * 2
+
+
+def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build keeps the probe column in its lists until its next schema poll: fails
+    when the gate goes on to the next write without waiting for the acknowledgements."""
+    steps: list[str] = []
+
+    def sql(_port: int, statement: str, *_a: object, **_k: object) -> str:
+        steps.append(statement.split(" loom.")[0])
+        return "kept"
+
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.builds = {"N": None}  # type: ignore[dict-item]
+    scenario.call = lambda *_a: {}  # type: ignore[method-assign]
+    scenario.await_carry_acks = lambda: steps.append("acks")  # type: ignore[method-assign]
+    scenario.unknown_column_survives({"N": "id"})
+    assert scenario.failures == []
+    assert steps[0] == "ALTER TABLE" and steps[2] == "acks"
+    assert steps[-2:] == ["ALTER TABLE", "acks"], steps

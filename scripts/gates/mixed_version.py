@@ -966,6 +966,8 @@ class Scenario:
             probe = sql(self.ch_port, f"SELECT gate_probe FROM loom.memory FINAL WHERE {where}")
             self.check(probe == "kept", f"{label}'s version write keeps a column it does not know")
         sql(self.ch_port, "ALTER TABLE loom.memory DROP COLUMN gate_probe")
+        # A build names the column in its next version write until it reads its lists again.
+        self.await_carry_acks()
 
     def await_carry_acks(self) -> None:
         """Every live `loom.carry_acks` row has loom.memory's current columns
@@ -988,7 +990,7 @@ class Scenario:
             if not behind:
                 return
             if time.monotonic() > deadline:
-                raise RuntimeError(f"carrying processes never acknowledged the column: {behind}")
+                raise RuntimeError(f"carrying processes never acknowledged the columns: {behind}")
             time.sleep(0.5)
 
     def newer_ledger_warns(self) -> None:
