@@ -531,12 +531,11 @@ publish, after the row in the flush that settles it: the embedding worker judges
 by ClickHouse's head, which holds the old version until the row lands. A rollback that
 applies first waits at the barrier for the namespace's rows and search documents, since
 the stub takes the resolver mark of the vector row it replaces; a dry run waits for the
-rows alone. A period digest's
-row, which rechecks no head, writes its document the same way
-(`lifecycle.insert_documented_versions`), and links its lineage only when the row and its
-document reached ClickHouse at its commit, where a user erasure reaches the lineage
-through it; a row left pending, or whose document was refused, goes without its lineage
-until a rewrite.
+rows alone. A period digest's row, which rechecks no head, writes its document the same
+way (`lifecycle.insert_documented_versions`), and links its lineage only when the row
+and its document reached ClickHouse at its commit, where a user erasure reaches the
+lineage through it; a row left pending, or whose document was refused, goes without its
+lineage until a rewrite.
 `memory.reject` and `memory.clear` write their changes as revisions, and their vectors
 are re-emitted at the revision's version (a search document a writer still owes, at an
 older version, lands under them). The table TTL a retention setting puts on
@@ -1062,13 +1061,13 @@ so a head that moved answers 503 with the earlier batches written, which its aud
 counts. A retry plans again from the heads as they are: a key an earlier batch already
 returned to its old content is written again, as a new version of the same content.
 Under Postgres it plans from ClickHouse's history once ClickHouse holds every memory row
-the namespace committed, and for a rollback that applies every search document too (503
-`PROJECTION_BEHIND` past the wait), so a key written just before is planned too, and it reads each version it reinstates from the authority's
-revisions, which a redaction scrubs before ClickHouse's copies, and its commit refuses
-(503) one a redaction scrubbed since it read it. A version held redacted comes back
-redacted, with no search document. A reinstated version is a new version of the key: a
-later redaction of the old one does not reach it, so delete the key, then redact that
-version.
+the namespace committed, and, for a rollback that applies, every search document too
+(503 `PROJECTION_BEHIND` past the wait), so a key written just before is planned too,
+and it reads each version it reinstates from the authority's revisions, which a
+redaction scrubs before ClickHouse's copies, and its commit refuses (503) one a
+redaction scrubbed since it read it. A version held redacted comes back redacted, with
+no search document. A reinstated version is a new version of the key: a later redaction
+of the old one does not reach it, so delete the key, then redact that version.
 
 A `memory.restore` that undoes a retirement starts from the status of the key's newest
 earlier version that is not `superseded` (`memory_repo.status_before`), matched by the

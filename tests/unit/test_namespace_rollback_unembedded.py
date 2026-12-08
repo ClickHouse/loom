@@ -270,6 +270,24 @@ async def test_the_marks_read_answers_by_the_live_private_row_of_the_model() -> 
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
 
 
+async def test_the_marks_read_of_long_keys_binds_a_form_field_at_a_time() -> None:
+    """500 long keys exceed one form field (ClickHouse refuses it: "Field value too
+    long"): the marks read sends them in statements whose six key lists each fit."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+
+    sent: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params)
+            return []
+
+    keys = [("o", "n", "a", "-", "-", "project/" + "x" * 400 + f"/{i}") for i in range(500)]
+    assert await store.conflict_marks(keys, model="m", ch=_CH()) == {}  # type: ignore[arg-type]
+    assert len(sent) > 1 and [k for p in sent for k in p["k"]] == [k[5] for k in keys]
+    assert all(len(format_bind_value(p[c]).encode()) <= FIELD_BYTES for p in sent for c in "onausk")
+
+
 # The mirror's columns, less those a stub fills itself: its excerpt, time and `verified`.
 _MIRRORED = tuple(
     dict.fromkeys(

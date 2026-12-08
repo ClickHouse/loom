@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch_params import chunks
 from server.core.ch_writes import committed_insert_settings, partition_blocks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -475,8 +476,8 @@ async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
 ) -> dict[IdentityKey, tuple[str, datetime | None]]:
     """The content hash and conflict resolver mark of each identity key's live private
-    row of `model`, the row a stub of the key replaces (absent when there is none),
-    `_HEAD_READ_BATCH` keys per statement."""
+    row of `model`, the row a stub of the key replaces (absent when there is none), at
+    most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
     marks: dict[IdentityKey, tuple[str, datetime | None]] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):
@@ -510,30 +511,33 @@ async def _live_rows_for_keys(
     columns: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """Every live memory_embeddings row of the given identity keys (only its `columns` when
-    named), in one keyed FINAL read (the key tuple in PREWHERE, see `EMB_KEY_PREWHERE`)."""
+    named), in keyed FINAL reads (the key tuple in PREWHERE, see `EMB_KEY_PREWHERE`) of
+    as many keys as one form field carries: a key's rendered tuple is wider than any of
+    its six columns, so each column's list fits too."""
     from server.memory.store.sql import _SEQUENTIAL
 
-    if not keys:
-        return []
-    cols = list(zip(*keys, strict=True))
-    return await ch.query_all(
-        f"""
-        SELECT {", ".join(columns) or "*"} FROM loom.memory_embeddings FINAL
-        PREWHERE (org, namespace, agent, user_id, session_id, memory_key) IN arrayZip(
-            {{o:Array(String)}}, {{n:Array(String)}}, {{a:Array(String)}},
-            {{u:Array(String)}}, {{s:Array(String)}}, {{k:Array(String)}})
-        WHERE tombstoned_at IS NULL
-        {_SEQUENTIAL if sequential else ""}
-        """,
-        params={
-            "o": list(cols[0]),
-            "n": list(cols[1]),
-            "a": list(cols[2]),
-            "u": list(cols[3]),
-            "s": list(cols[4]),
-            "k": list(cols[5]),
-        },
-    )
+    rows: list[dict[str, Any]] = []
+    for part in chunks(keys):
+        cols = list(zip(*part, strict=True))
+        rows += await ch.query_all(
+            f"""
+            SELECT {", ".join(columns) or "*"} FROM loom.memory_embeddings FINAL
+            PREWHERE (org, namespace, agent, user_id, session_id, memory_key) IN arrayZip(
+                {{o:Array(String)}}, {{n:Array(String)}}, {{a:Array(String)}},
+                {{u:Array(String)}}, {{s:Array(String)}}, {{k:Array(String)}})
+            WHERE tombstoned_at IS NULL
+            {_SEQUENTIAL if sequential else ""}
+            """,
+            params={
+                "o": list(cols[0]),
+                "n": list(cols[1]),
+                "a": list(cols[2]),
+                "u": list(cols[3]),
+                "s": list(cols[4]),
+                "k": list(cols[5]),
+            },
+        )
+    return rows
 
 
 def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> dict[str, Any]:
