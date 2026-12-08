@@ -166,7 +166,7 @@ async def test_self_cancelled_close_is_terminal_even_when_abort_fails(monkeypatc
     started = time.monotonic()
     result = await outcome(owner.close)
     assert result is first
-    assert time.monotonic() - started < owner.exit_s / 2
+    assert time.monotonic() - started < SELF_CANCEL_EXIT_S / 2
     assert calls == ["close", "abort"]
 
 
