@@ -499,7 +499,10 @@ the correction, and so does a redaction that scrubs such a version as a later co
 the version it names. When the plan item's value has the redacted version's hash, one version
 of the correction stores the item with no value and `redacted: true`, and empties every
 stage's `reason`, the closing `reason` and `decision_reason`, since each may quote the
-text. `plan_sha256` keeps naming what was approved. `knowledge.corrections.get` then
+text. `plan_sha256` keeps naming what was approved. That version keeps the `actor` and
+`source_class` of the version before it: a redaction adds no name to the correction, so
+an erasure finds everyone a version names in `people` or `decided_by`.
+`knowledge.corrections.get` then
 serves `proposed: null` and `redacted: true` for the item. A redaction that cannot take
 the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
 row still serves the same text, the redaction of an older version leaves the plan, as it
@@ -618,7 +621,8 @@ partition and no TTL: a correction is the record of why a later revision exists.
 table is in ClickHouse under either storage authority; a correction is not live memory.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
-the server stamped on the write. `people` holds the persons the row rests on: the person
+the server stamped on the write; the version a redaction stores keeps those of the
+version before it. `people` holds the persons the row rests on: the person
 behind the opener's token and the filer of each report among the inputs, each folded onto
 one spelling, and, as stored, the user of each memory row or reflection among the inputs
 that is stored for one user and the row's own `user_id`. The version that stores a
