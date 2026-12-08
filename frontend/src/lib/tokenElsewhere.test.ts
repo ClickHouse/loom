@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../api";
 import { useStore } from "./state";
+import { tokenChangedElsewhere } from "./tokenElsewhere";
 
 // Another tab signs the same person in again: their new whoami decides the page's roles,
 // though the membership read after it fails.
@@ -20,8 +21,6 @@ vi.mock("./sharedReads", () => ({
     throw new Error("list_mine is down");
   },
 }));
-
-const { tokenChangedElsewhere } = await import("./tokenElsewhere");
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
