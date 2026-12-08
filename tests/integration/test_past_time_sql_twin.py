@@ -110,6 +110,9 @@ def _insert(
         "expires_at",
         "redacted_at",
         "redaction_reason",
+        "tags",
+        "source_trace",
+        "pinned",
     ]
     data = [
         [
@@ -120,7 +123,7 @@ def _insert(
             "-",
             key,
             str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{user_id}/{key}")),
-            "semantic",
+            getattr(r, "memory_type", "semantic"),
             "" if r.redacted_at else f"text {r.version}",
             r.version,
             r.created_at,
@@ -130,6 +133,9 @@ def _insert(
             r.expires_at,
             r.redacted_at,
             r.redaction_reason,
+            getattr(r, "tags", []),
+            getattr(r, "source_trace", ""),
+            getattr(r, "pinned", 0),
         ]
         for key, rows in histories.items()
         for r in rows
@@ -309,6 +315,102 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             assert differs[key] is True, (key, differs)
         else:
             assert not differs.get(key), (key, differs)
+
+
+async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagged(
+    store_client, ch_client
+) -> None:
+    """Two rows of a key's head version differ only in a column a head filter tests:
+    its type, its tags, its `source_trace` or its pin. Under a filter on that column,
+    whichever value it asks for, the key is returned and flagged, so the caller judges
+    it over the versions it reads with FINAL and counts it under `below_precision`; a
+    statement whose row state left the column out would test one of the two rows and
+    drop the key with no gap. Under no filter on the column the statement does not
+    judge the head by it and flags nothing. A merge may fold the two rows into one:
+    the test asserts on the rows the history held at the call."""
+    from server.core.tag_sql import TagFilter
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.past_time import list_served_statuses
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, keys_at
+
+    org = unique_org("past-differs-filtered")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    version = _stamp(start)
+
+    def row(**columns: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            version=version,
+            invalid_at=None,
+            tombstoned_at=None,
+            expires_at=None,
+            created_at=start,
+            status="active",
+            redacted_at=None,
+            redaction_reason="",
+            **columns,
+        )
+
+    # One insert a row: rows of one insert are folded before they are stored.
+    for histories in (
+        {
+            "type": [row(memory_type="semantic")],
+            "tags": [row(tags=["red"])],
+            "trace": [row(source_trace="trace-one")],
+            "pin": [row(pinned=1)],
+        },
+        {
+            "type": [row(memory_type="procedural")],
+            "tags": [row(tags=["blue"])],
+            "trace": [row(source_trace="trace-two")],
+            "pin": [row(pinned=0)],
+        },
+    ):
+        _insert(ch_client, org, histories)
+
+    def held() -> dict[str, int]:
+        rows = ch_client.query(
+            "SELECT memory_key, count() FROM loom.memory_versions WHERE org = {org:String}"
+            " GROUP BY memory_key",
+            parameters={"org": org},
+        ).result_rows
+        return {str(key): int(n) for key, n in rows}
+
+    served = list_served_statuses()
+
+    async def flagged(**filters: Any) -> tuple[dict[str, int], dict[str, bool]]:
+        """The rows each key held at the call, and whether each key returned differs."""
+        query = ScopeQuery(org, "twin", "a", "-", "-", head=HeadFilters(served, **filters))
+        for _ in range(5):
+            before = held()
+            got = await keys_at(
+                query,
+                version + 999,
+                scope=WHOLE_NAMESPACE,
+                after=None,
+                limit=10,
+                **_FENCE,
+                ch=store_client,
+            )
+            if before == held():  # no merge folded rows while the statement ran
+                break
+        return before, {r.key[3]: r.head_differs for r in got}
+
+    before, differs = await flagged()
+    assert differs == dict.fromkeys(("pin", "tags", "trace", "type"), False)
+    for key, filters in (
+        ("type", {"memory_type": "semantic"}),
+        ("type", {"memory_type": "procedural"}),
+        ("tags", {"tag_filter": TagFilter(("red",), "folded_any")}),
+        ("tags", {"tag_filter": TagFilter(("blue",), "folded_any")}),
+        ("trace", {"source_trace": "trace-one"}),
+        ("trace", {"source_trace": "trace-two"}),
+        ("pin", {"pinned_only": True}),
+    ):
+        before, differs = await flagged(**filters)
+        if before[key] == 2:
+            assert differs.get(key) is True, (key, filters, differs)
+        else:
+            assert not differs.get(key), (key, filters, differs)
 
 
 async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(

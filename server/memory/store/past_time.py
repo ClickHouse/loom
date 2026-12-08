@@ -410,16 +410,21 @@ _UNFENCED = f"""
               WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
 
 
-# A row's state, as one number: rows that share a key and a version and differ in status,
-# delete stamp or content hash differ in it. The delete stamp goes in as two values that
-# are never NULL: the hash of a NULL argument is NULL, which compares as nothing.
-_STATE = (
-    "cityHash64(toString(status), isNull(tombstoned_at),"
-    " ifNull(toUnixTimestamp(tombstoned_at), 0), content_sha256)"
-)
+def _state(tested: Sequence[str] = ()) -> str:
+    """A row's state, as one number: rows that share a key and a version and differ in
+    status, delete stamp, content hash or any of `tested`, the columns a list's head
+    filters test, differ in it. A row's state then covers every column the statement
+    judges a head by, at the cost of no column it does not read already. The delete
+    stamp goes in as two values that are never NULL: the hash of a NULL argument is
+    NULL, which compares as nothing."""
+    columns = "".join(f", {column}" for column in tested)
+    return (
+        "cityHash64(toString(status), isNull(tombstoned_at),"
+        f" ifNull(toUnixTimestamp(tombstoned_at), 0), content_sha256{columns})"
+    )
 
 
-def _head_of(column: str, order: str = _STATE) -> str:
+def _head_of(column: str, order: str) -> str:
     """`column` of the key's newest counted version. Where rows share that version, the
     one with the highest `order`, so every column is read from one row."""
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
@@ -447,9 +452,10 @@ def scope_reduction(
 
     The mirror is read without `FINAL`, which costs the statement an eighth to a half
     more time by the scope's size. Two rows may share a key and a version with different
-    state, so a key whose head version holds rows that differ (`head_differs`) is
-    returned whatever its head passes: the caller judges it over the versions it reads
-    with `FINAL`."""
+    state, so a key whose head version holds rows that differ in a column the statement
+    judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
+    is returned whatever its head passes: the caller judges it over the versions it
+    reads with `FINAL`."""
     params: dict[str, Any] = {
         "org": query.org,
         "ns": query.namespace,
@@ -478,6 +484,8 @@ def scope_reduction(
     where += _UNFENCED
     heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
     having = ["counted_rows > 0", "NOT head_deleted"]
+    # The columns a head filter tests, beside the status and the delete stamp.
+    tested: dict[str, str] = {}
     head = query.head
     if head is not None:
         heads["head_status"] = "toString(status)"
@@ -486,25 +494,28 @@ def scope_reduction(
         if head.conflicted_only:
             having.append("head_status = 'conflicted'")
         if head.memory_type is not None:
-            heads["head_type"] = "toString(memory_type)"
+            tested["head_type"] = "toString(memory_type)"
             having.append("head_type = {mt:String}")
             params["mt"] = head.memory_type
         if head.source_trace is not None:
-            heads["head_trace"] = "source_trace"
+            tested["head_trace"] = "source_trace"
             having.append("head_trace = {st:String}")
             params["st"] = head.source_trace
         if head.pinned_only:
-            heads["head_pinned"] = "pinned"
+            tested["head_pinned"] = "pinned"
             having.append("head_pinned = 1")
         if head.tag_filter is not None:
-            heads["head_tags"] = "tags"
+            tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    columns = ",\n               ".join(f"{_head_of(c)} AS {name}" for name, c in heads.items())
+    state = _state(list(tested.values()))
+    columns = ",\n               ".join(
+        f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
+    )
     passes = " AND ".join(having[1:])
     sql = f"""
         SELECT {_KEY_COLS},
                {columns},
-               {_head_of(_STATE)} != {_head_of(_STATE, f"bitNot({_STATE})")} AS head_differs,
+               {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
                countIf({_COUNTED}) AS counted_rows
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}

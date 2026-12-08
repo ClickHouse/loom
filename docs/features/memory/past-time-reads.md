@@ -94,7 +94,11 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                               |
 | `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.      |
 
-A gap of a list carries `count`, the number of the page's keys it applies to.
+A gap of a list carries `count`, the number of the page's keys it applies to. A list
+counts a key under `below_precision` when the two rows differ in status, delete stamp
+or content hash, or in what a filter of the request tests: `memory_type`, `tags`,
+`source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
+either row alone.
 
 `retained_from` is the time of the oldest version the namespace holds. Computing it reads
 the namespace's whole version range, so a server reports it only with
