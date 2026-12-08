@@ -1108,8 +1108,8 @@ function JoinDialog({
 }
 
 /** For a caller whose access is their token's claim on the namespace: any grant row there,
- *  a join's or a request's, caps that claim. Not for a platform admin or a service account,
- *  whose access no row of theirs may cap (`claimStanding`). */
+ *  a join's or a request's, caps that claim. Not for a platform admin or a service account
+ *  (an `sa:` subject), whose access no row of theirs may cap (`claimStanding`). */
 function ClaimCapNotice() {
   return (
     <Alert

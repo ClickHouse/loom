@@ -417,8 +417,16 @@ describe("claimStanding: whether a grant row caps what the token reaches", () =>
   it.each([
     ["platform authority", { roles: ["platform_admin"] }],
     // A delegated token always, and an inheriting account's where its own row grants nothing live.
-    ["a service account, which may read through its creator's grant", { is_service_account: true }],
+    ["a service account, which may read through its creator's grant", { subject: "sa:bot", is_service_account: true }],
   ])("%s is uncapped and never claimed", (_, extra) => {
     expect(claimStanding(who(["team"], extra), "team")).toEqual({ claimed: false, uncapped: true });
+  });
+
+  it("a person's token is capped whatever its `sa` claim says, as `loom mint-token` sets it", () => {
+    // The server reads a creator only for an `sa:` subject (`service_accounts.read_sa_creator`).
+    expect(claimStanding(who(["team"], { is_service_account: true }), "team")).toEqual({
+      claimed: true,
+      uncapped: false,
+    });
   });
 });

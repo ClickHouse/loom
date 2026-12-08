@@ -384,18 +384,21 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   });
 
   it.each([
-    ["a person's token", false, true],
+    ["a person's token", "alice", false, true],
+    // The server reads a creator only for an `sa:` subject, so a person's token is capped
+    // whatever its `sa` claim says (`loom mint-token` sets it unless told otherwise).
+    ["a person's token marked a service account's", "alice", true, true],
     // A service account reads through its creator's live grant, a delegated token always and an
     // account that inherits its creator's grants where its own row grants nothing live, which no
     // token shows.
-    ["a service account's token", true, false],
+    ["a service account's token", "sa:bot", true, false],
   ])(
     "shows %s beside its `jwt` row the cap notice only where a row caps it, in the join dialog and on the Request access card",
-    async (_, sa, capped) => {
+    async (_, subject, sa, capped) => {
       useStore.setState({
         whoami: {
           authenticated: true,
-          subject: sa ? "sa:bot" : "alice",
+          subject,
           org: "acme",
           roles: ["writer"],
           namespaces: ["alpha", "secret-ops"],

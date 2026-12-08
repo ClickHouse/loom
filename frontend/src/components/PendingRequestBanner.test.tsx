@@ -149,7 +149,7 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. You can ask again any time.",
       ["alerts"],
       [],
-      true,
+      "sa:bot",
     ],
     [
       "a service account member's request says it keeps its current access",
@@ -158,31 +158,48 @@ describe("PendingRequestBanner", () => {
       "Keeps your current access; the request just leaves the admin queue.",
       ["alerts"],
       [],
+      "sa:bot",
+    ],
+    // The server reads a creator only for an `sa:` subject, so a person's token is capped
+    // whatever its `sa` claim says (`loom mint-token` sets it unless told otherwise).
+    [
+      "a person's request under a token marked a service account's says there is no access yet, and that withdrawing gives none back",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "The request itself gives no access until an admin approves it.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
+      ["alerts"],
+      [],
+      "alice",
       true,
     ],
-  ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = [], sa = false) => {
-    useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: sa ? "sa:bot" : "alice",
-        org: "dev",
-        roles,
-        namespaces: named,
-        is_service_account: sa,
-      },
-    });
-    vi.mocked(listMine).mockResolvedValue([entry]);
-    vi.mocked(confirmAction).mockResolvedValue(false);
-    const user = userEvent.setup();
-    render(<PendingRequestBanner />);
-    await settle();
-    const line = await screen.findByText(/request on/);
-    expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      `Your writer request on alerts is awaiting approval. ${said}`.trim(),
-    );
-    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
-    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
-  });
+  ])(
+    "%s",
+    async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = [], subject = "alice", sa = subject.startsWith(
+      "sa:",
+    )) => {
+      useStore.setState({
+        whoami: {
+          authenticated: true,
+          subject,
+          org: "dev",
+          roles,
+          namespaces: named,
+          is_service_account: sa,
+        },
+      });
+      vi.mocked(listMine).mockResolvedValue([entry]);
+      vi.mocked(confirmAction).mockResolvedValue(false);
+      const user = userEvent.setup();
+      render(<PendingRequestBanner />);
+      await settle();
+      const line = await screen.findByText(/request on/);
+      expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        `Your writer request on alerts is awaiting approval. ${said}`.trim(),
+      );
+      await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+      expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
+    },
+  );
 
   it.each([
     ["", []],

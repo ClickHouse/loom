@@ -1,5 +1,5 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { parseChTime } from "./format";
+import { isServiceSubject, parseChTime } from "./format";
 import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
@@ -55,12 +55,14 @@ export const roleWord = (kind: string | undefined, role: string) => (kind === "c
  *  token names `ns`, and a row there caps all it reaches. `uncapped`: it may reach what no row
  *  of its own caps, which the dashboard cannot see: platform authority (a platform admin reads
  *  a restricted repository), a `*` claim that does not name `ns` (none reads a restricted
- *  namespace), or a service account's token, which reads through its creator's live grant: a
- *  delegated one always (`authz._check_delegated`), and one whose account inherits its
- *  creator's grants wherever its own row grants nothing live (`authz._grant_role`), which no
- *  token shows. */
+ *  namespace), or a service account's (an `sa:` subject), which reads through its creator's
+ *  live grant: a delegated token always (`authz._check_delegated`; every one a client holds
+ *  has such a subject), and an account that inherits its creator's grants wherever its own
+ *  row grants nothing live (`authz._grant_role`), which no token shows. The server reads a
+ *  creator for no other subject, so a person's token is capped whatever its `sa` claim says
+ *  (`loom mint-token` sets it unless told otherwise). */
 export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
-  const unseen = hasPlatformAdminClaim(whoami) || !!whoami?.is_service_account;
+  const unseen = hasPlatformAdminClaim(whoami) || isServiceSubject(whoami?.subject);
   const named = whoami?.namespaces ?? [];
   const names = named.includes(ns);
   return { claimed: !unseen && names, uncapped: unseen || (!names && named.includes(WILDCARD_NAMESPACE)) };
