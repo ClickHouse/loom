@@ -863,9 +863,11 @@ process runs the next pass:
    a changed method, and writes the cursor and the fill start.
 4. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the drop, walk the
-   namespace again and copy what a write left out, until one walk copies nothing. A
-   walk that copied rows and ran out of the pass's budget copies the rest in the next
-   pass, and the catch-up then starts again at the first address. The
+   namespace again and copy what a write left out, until one walk copies nothing. The
+   `build` row holds the copied count a walk began with, so whether a walk copied rows
+   is read from the row: a walk that a pass's budget cut, or that a pass ended in the
+   middle of, goes on from its cursor in the next pass, and one that copied rows in
+   any of its passes is followed by another from the first address. The
    walk also counts the index: for each batch of addresses the rows, the distinct keys
    and the dead rows, and after the last address that holds a chunk every row that
    follows. No statement counts a whole partition.
@@ -900,13 +902,15 @@ process runs the next pass:
 
 A build that failed the recall check is left as it is until a newer `reset`: the index
 itself fell short. A build that failed for the cache takes its checks again on every
-pass, because the room the other namespaces' graphs take and the size of the cache
-change with no reset of this namespace. While the graphs do not fit, the row says
-`failed` with the figures of the last check and no search reads the index; once they
-fit, the build goes on to the recall check. The check counts every ready index of a
-namespace whose method is `hnsw`, one whose turn comes later in the pass among them, so
-of two builds that fit only apart the first to reach its checks is `ready` and the
-other `failed`.
+pass that has budget left at its turn, because the room the other namespaces' graphs
+take and the size of the cache change with no reset of this namespace. A pass whose
+budget an earlier turn used leaves the row as it is. While the graphs do not fit, the
+row says `failed` with the figures of the last check and no search reads the index;
+once they fit, the build goes on to the recall check. The check counts every ready
+index of a namespace whose method is `hnsw`, one whose turn comes later in the pass
+among them, and every index that has been ready and is catching up from a stale stamp:
+that one keeps its graph and says `ready` again without the check. So of two indexes
+that fit only apart the first to reach its checks is `ready` and the other `failed`.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -949,9 +953,18 @@ or checks, before that pass's `ready` row or after it, is newer than the reset t
 names: the row then vouches for nothing, and the next pass builds from an empty
 partition, or waits while the reset is an erasure's with its drop to come. A `ready`
 row written after the method was turned off stands beside a method that is not `hnsw`
-until the pass drops the partitions and writes `off`. A method set to `hnsw` again
-before that drop needs a `reset` beside it: the index lacks the chunks written while
-the method was off, and only a reset makes the row name an older one. A pass
+until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
+row without reading the age of the `method` row, so the build relies on one rule of the
+method's writer: every `method` row that says `hnsw` is written after a `reset` of the
+namespace, never before its reset and never without one. The reset is then newer than
+the one any `ready` row names, and no pass between the two rows finds the method `hnsw`
+beside a row it would stamp. The rule covers two cases. A method set to `hnsw` again
+before the drop finds an index that lacks the chunks written while the method was off.
+A namespace erasure that deletes the state rows while a pass is at its checks leaves
+that pass's `ready` row behind until the hourly sweep deletes it. With no `reset` row
+left the namespace's newest reset reads as none, which is what the row of a build begun
+before any reset names, so a `method` row written alone inside the ten minutes would
+stand beside a row that vouches for a dropped partition. A pass
 verifies a ready index in this order. A process below the state table's migration
 writes chunks with no index row and erases without the partition drop, so while one is
 live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no

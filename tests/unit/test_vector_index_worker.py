@@ -10,7 +10,10 @@ erasure's reset, an index called ready before a catch-up walk copied nothing, a 
 without a graph counted as if it had one, a duplicate key, a graph larger than
 ClickHouse's cache or a recall under the floor called ready, an index vouched for after
 a process below the migration was live, a stale stamp renewed without a catch-up or
-sent through the build's checks again, a missing chunk the audit does not copy or
+sent through the build's checks again, a build called ready in the room of an index
+that is catching up, a failed build written `building` by a pass with no budget for
+its check, a walk read as one that copied nothing after a pass ended in the middle of
+it, a missing chunk the audit does not copy or
 count, dead rows left past their bound or past the last address that holds a chunk, a
 count that reads the whole partition in one statement, a recall check that starts at
 its first vector in every pass, one that goes on with another sample than the one it
@@ -728,6 +731,39 @@ def _written_of(ch: _CH, namespace: str) -> list[str]:
     return [p["value"] for p in written if p["ns"] == namespace]
 
 
+async def test_a_failed_build_is_left_as_it_is_by_a_pass_with_no_budget_for_the_check(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check is work a pass starts only inside its budget. When an earlier
+    namespace's fill used it, the row that failed for the cache is not written: it
+    keeps `failed`, its reason and both figures of the last check."""
+    filling = (ORG, "a")  # its turn comes first, in the order of the read
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.settling()
+    ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 801}
+    await build.run_once()
+    failed = ch.state()
+    assert (failed.build, failed.detail["reason"]) == (vi.FAILED, vi.CACHE_TOO_SMALL)
+    ch.add(1, 2, scope=filling)
+    ch.method(vi.HNSW, scope=filling)
+    clock = ManualClock()
+    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
+    ch.after_fill = lambda: clock.advance(1000)
+    ch.elapse(60)
+
+    await build.run_once()
+
+    assert ch.index[filling] == _doc(1) + _doc(2)  # the fill that used the budget
+    assert _written_of(ch, NS) == [vi.FAILED]
+    state = ch.state()
+    assert (state.build, state.build_age_ms, state.detail) == (vi.FAILED, 60_000, failed.detail)
+    # A pass with budget takes the check again.
+    ch.after_fill = None
+    await build.run_once()
+    assert _written_of(ch, NS) == [vi.FAILED, vi.FAILED] and ch.state().build_age_ms == 0
+
+
 async def test_a_build_failed_for_room_an_index_built_again_gives_back_goes_on(
     ch: _CH,
 ) -> None:
@@ -786,6 +822,33 @@ async def test_two_builds_that_together_pass_the_cache_share_are_not_both_ready(
 
     assert (ch.state(first).build, ch.state(second).build) == (vi.OFF, vi.READY)
     assert "reason" not in ch.state(second).detail
+
+
+async def test_a_stale_index_keeps_its_room_in_the_cache_while_it_catches_up(ch: _CH) -> None:
+    """An index that has been ready says `ready` again when its catch-up ends, with no
+    cache check. Its graph is the one it had, so the row that says `building` in
+    between still takes its room: a build that failed for that room stays failed."""
+    early, late = (ORG, "a"), (ORG, "b")  # the turns of one pass, in the order of the read
+    ch.add(1, scope=early)
+    ch.method(vi.HNSW, scope=early)
+    ch.settling(scope=early)  # a build at its checks
+    ch.add(7, scope=late)
+    ch.method(vi.HNSW, scope=late)
+    ch.ready(scope=late, age_s=vi.STAMP_FRESH_SECONDS + 1, graph_bytes=700)
+    ch.add(8, scope=late)  # written while nobody vouched
+    ch.cache_bytes, ch.graph_bytes = 1000, {early: 300, late: 700}
+
+    await build.run_once()
+    assert (ch.state(early).build, ch.state(late).build) == (vi.FAILED, vi.BUILDING)
+    assert set(_doc(8)) <= set(ch.index[late])
+    for _ in range(3):
+        ch.elapse(60)
+        await build.run_once()
+        assert (ch.state(early).build, ch.state(late).build) == (vi.FAILED, vi.READY)
+        assert ch.state(early).detail["graph_bytes"] == 1000
+
+    assert vi.READY not in _written_of(ch, "a")
+    assert _written_of(ch, "b")[:3] == [vi.BUILDING, vi.BUILDING, vi.READY]
 
 
 async def test_an_index_being_built_again_takes_no_room_in_the_cache(ch: _CH) -> None:
@@ -1177,10 +1240,10 @@ async def test_a_stamp_older_than_ten_minutes_catches_up_first(ch: _CH) -> None:
 async def test_a_stale_catch_up_cut_by_the_budget_counts_every_row_it_copied(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A catch-up walk that copied rows and ran out of budget copies the rest in the
-    next pass and then walks again from the first address: the index is `ready` only
-    after a walk that copied nothing, and its audit row counts the rows of every walk
-    since the last one."""
+    """A catch-up walk that copied rows and ran out of budget goes on from its cursor
+    in the next pass, and is followed by another from the first address: the index is
+    `ready` only after a walk that copied nothing, and its audit row counts the rows
+    of every walk since the last one."""
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.add(1, 2)
     ch.method(vi.HNSW)
@@ -1195,18 +1258,64 @@ async def test_a_stale_catch_up_cut_by_the_budget_counts_every_row_it_copied(
     assert state.build == vi.BUILDING and state.detail["cursor"] == "doc://003"
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
     ch.after_fill = None
+    await build.run_once()  # copies the rest, from the cursor
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_CATCH_UP)
+    assert (state.detail["cursor"], state.detail["inserted"]) == ("", 6)
+    assert sorted(ch.index[SCOPE]) == sorted(key for n in range(1, 6) for key in _doc(n))
     counts = (repo.COUNTS, repo.COUNTS_TAIL)
     held = len(ch.calls)
     await build.run_once()
 
     state = ch.state()
     assert state.build == vi.READY and state.detail["missing"] == 6
-    assert sorted(ch.index[SCOPE]) == sorted(key for n in range(1, 6) for key in _doc(n))
     # The walk that ends the catch-up starts at the first address and copies nothing.
     after = [(sql, p) for _, sql, p, _ in ch.calls[held:] if sql in (repo.FILL, *counts)]
-    last_fill = max(i for i, (sql, _) in enumerate(after) if sql == repo.FILL)
-    assert after[last_fill + 1][0] in counts and after[last_fill + 1][1]["after"] == ""
+    assert after[0][0] in counts and after[0][1]["after"] == ""
+    assert repo.FILL not in [sql for sql, _ in after]
     assert _drops(ch) == 0
+
+
+async def test_a_catch_up_walk_that_ended_after_its_second_fill_is_walked_again(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether a walk copied rows is read from the `build` row, which holds the copied
+    count the walk began with. A pass that ends right after a walk's second fill
+    leaves a row with the first fill's count, so the next pass, which finds nothing
+    missing from the cursor on, walks again from the first address before `ready`."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
+    ch.add(3, 4)  # written while nobody vouched
+    fills: list[int] = []
+
+    def the_second_fill_is_the_pass_s_last() -> None:
+        fills.append(len(ch.index[SCOPE]))
+        if len(fills) == 2:
+            raise RuntimeError("the client dropped the statement after it committed")
+
+    ch.after_fill = the_second_fill_is_the_pass_s_last
+
+    assert (await build.run_once())["errors"] == 1
+    state = ch.state()
+    assert (state.build, state.detail["cursor"]) == (vi.BUILDING, "doc://003")
+    assert sorted(ch.index[SCOPE]) == sorted(key for n in range(1, 5) for key in _doc(n))
+    ch.after_fill = None
+    await build.run_once()  # nothing is missing from the cursor on
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_CATCH_UP)
+    assert state.detail["cursor"] == "" and vi.READY not in ch.written()
+    held = len(ch.calls)
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and len(fills) == 2
+    assert "walk_from" not in state.detail and "inserted" not in state.detail
+    counts = (repo.COUNTS, repo.COUNTS_TAIL)
+    walked = [p["after"] for _, sql, p, _ in ch.calls[held:] if sql in counts]
+    assert walked == ["", "doc://001", "doc://002", "doc://003", "doc://004"]
 
 
 async def test_the_audit_fills_a_missing_chunk_and_counts_it(ch: _CH) -> None:

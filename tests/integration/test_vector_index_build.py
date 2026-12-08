@@ -216,7 +216,7 @@ class _Namespace:
         state = await self.state()
         assert state.build == vi.READY
         old = (await get_client().query_all(_HOURS_AGO, {"h": 2}))[0]["t"]
-        walk = {"phase": vi.PHASE_CATCH_UP, "cursor": "", "inserted": 0}
+        walk = {"phase": vi.PHASE_CATCH_UP, "cursor": "", "inserted": 0, "walk_from": 0}
         await repo.write_build(
             self.org,
             self.ns,
