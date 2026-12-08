@@ -443,6 +443,20 @@ def test_guarded_apply_refusal_is_actionable_without_stdout(monkeypatch, capsys)
     assert out.err.strip() == "✗ row policies Loom did not write are on the analysis tables"
 
 
+def test_guarded_apply_prints_the_access_management_refusal_whole(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    monkeypatch.setattr(app, "lease", _NoLease)
+    monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    assert capsys.readouterr().err.rstrip().endswith("set to a user with access management")
+
+
 def test_rewrite_before_the_first_boot_says_to_run_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

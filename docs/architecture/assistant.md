@@ -296,8 +296,9 @@ stored key. Elsewhere an admin uses one of two commands:
   still there, it refuses: until the rotation of [analysis key rotation](#analysis-key-rotation-limits), the recovery is
   to drop the analyst user and run it again.
 - `loom ch-setup --apply-analyst-sql`, run in a server's environment (it writes that
-  environment's `insights.query` caps) with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to
-  a user with access management, applies only the analyst entities under the same
+  environment's `insights.query` caps and opens and seals the secrets with its
+  `LOOM_JWT_SECRET`) with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+  access management, applies only the analyst entities under the same
   lease and lost-key rules. It reads the native policy definitions for Loom's
   database before writing the policies and grants. The setup creates the analyst
   login on first use and keeps its existing password on later writes.
@@ -473,20 +474,21 @@ that writes the entities itself writes them again under the lease after a check 
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
 passed since the row's stored time, as `loom doctor` does, since a server still applying
-a rotation looks the same), a grant outside the allowlist. On a server whose
-`LOOM_CH_USER` cannot manage access entities, such a finding adds that the server never
-writes the analyst user, and its fix names an admin's two ways: give `LOOM_CH_USER`
-access management, so the next probe writes the analyst user and later builds keep it
-current, or run `loom ch-setup --apply-analyst-sql` in a server's environment, with
-`LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access management, now and
-again after each upgrade and each change to the `insights.query` caps. The probe flags
-neither an older stored version nor changed caps, so an upgrade or a caps change can
-need it with no finding. A policy Loom did not write, which a write cannot remove, is
-left to an admin: `loom doctor` reports it, and the server log names it where Loom's
-user can list policies, or the table that admits rows in the reserved scope where it
-cannot. The canary shows only that its own policy has the key; a single table's policy
-under another key, which only a hand edit leaves, shows as empty answers from that
-table.
+a rotation looks the same), a grant outside the allowlist. A policy Loom did not write,
+which a write cannot remove, is left to an admin: `loom doctor` reports it, and the
+server log names it where Loom's user can list policies, or the table that admits rows
+in the reserved scope where it cannot. The canary shows only that its own policy has the
+key; a single table's policy under another key, which only a hand edit leaves, shows as
+empty answers from that table.
+
+On a server whose `LOOM_CH_USER` cannot manage access entities, a finding a write
+repairs adds that the server never writes the analyst user, and its fix names an admin's
+two ways: give `LOOM_CH_USER` access management, so the next probe writes the analyst
+user and later builds keep it current, or run `loom ch-setup --apply-analyst-sql` in a
+server's environment, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+access management, now and again after each upgrade and each change to the
+`insights.query` caps. The probe flags neither an older stored version nor changed caps,
+so an upgrade or a caps change can need it with no finding.
 
 Between a policy dropped by hand and the next probe, ClickHouse by default lets the
 analyst read every row of that table. The ClickHouse that Loom configures itself (the
