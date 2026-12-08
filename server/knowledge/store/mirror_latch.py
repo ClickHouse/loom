@@ -318,17 +318,15 @@ async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
 async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     """One request's answer, `absent` or `set`, from a proof that started after the
     request arrived, or with `recent` from the proof that began last. A proof that
-    reached no decision, or distrusted what it read, is followed by one more for a
-    request with time left; a set latch is final."""
+    reached no decision, or distrusted what it read, kept or the request's own, is
+    followed by one more for a request with time left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept = ch.latch_proof if recent else None
-    # `ensure` needs the latch set: a kept absence still sends the write.
-    usable = ("absent", "set") if proof == "enabled" else ("set",)
+    kept = _kept(ch, arrived) if recent else None
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context.
     waited = _ProofProgress(proof + ".wait")
@@ -336,15 +334,17 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
-            outcome = ""
-            if kept is not None and arrived - kept.latest < STATE_SECONDS:
-                # Shielded: the proof answers other requests too.
+            if kept is not None:
+                # Shielded: the kept proof answers other requests too.
                 outcome = await asyncio.shield(kept.answer)
-            # A refusal is never kept: this request waits for a proof of its own.
-            if outcome not in usable:
-                outcome = await _answer(ch, proof, arrived)
-                if outcome in ("unreadable", "unavailable"):
+                if outcome == "absent" and proof == "ensure":
+                    # `ensure` needs the latch set: a kept absence still sends the write.
                     outcome = await _answer(ch, proof, arrived)
+            else:
+                outcome = await _answer(ch, proof, arrived)
+            # A refusal, the kept proof's or this request's own, gets one more proof.
+            if outcome in ("unreadable", "unavailable"):
+                outcome = await _answer(ch, proof, arrived)
     except TimeoutError as error:
         _log_unavailable(waited, error, deadline)
         raise LatchUnreadable() from None
@@ -356,6 +356,15 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     if outcome == "unavailable":
         raise LatchUnavailable()
     return outcome
+
+
+def _kept(ch: CHClient, arrived: float) -> _Group | None:
+    """The proof that began last, when the latest request it answers arrived less than
+    `STATE_SECONDS` before `arrived`."""
+    kept: _Group | None = ch.latch_proof
+    if kept is not None and arrived - kept.latest < STATE_SECONDS:
+        return kept
+    return None
 
 
 async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
@@ -398,7 +407,7 @@ def _ended(ch: CHClient, proof: str, group: _Group, task: asyncio.Task[None]) ->
     if ch.proof_waiting.get(proof) is group:
         del ch.proof_waiting[proof]
     if not group.answer.done():
-        group.answer.set_result("lost")
+        _settle(ch, group, "lost")
     if not task.cancelled() and (error := task.exception()) is not None:
         with contextlib.suppress(Exception):
             log.warning("Session protection proof was lost: %s", type(error).__name__)
@@ -429,8 +438,16 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     if ch.proof_waiting.get(proof) is group:
         del ch.proof_waiting[proof]
     members = group.members
-    group.answer.set_result(outcome)
+    _settle(ch, group, outcome)
     _record(proof, outcome, progress, members)
+
+
+def _settle(ch: CHClient, group: _Group, outcome: str) -> None:
+    """Answers the requests of `group`. A refusal is never kept: a request that arrives
+    after it runs a proof of its own."""
+    if outcome not in ("absent", "set") and ch.latch_proof is group:
+        ch.latch_proof = None
+    group.answer.set_result(outcome)
 
 
 def _starting(

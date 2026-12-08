@@ -305,7 +305,7 @@ async def test_a_refused_proof_is_never_kept(monkeypatch, mirror_latch_world):
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(op, None)
         # The proof that distrusted the engines, and the one more the request was due.
-        assert world.calls == ["head", "head"]
+        assert world.calls == ["head", "head"] and world.latch_proof is None
         world.fault = ""
         await gates.session_content(op, None)
         assert world.counts["barrier"] == 1
@@ -314,6 +314,76 @@ async def test_a_refused_proof_is_never_kept(monkeypatch, mirror_latch_world):
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(op, None)
     assert world.counts["head"] == 3 and not world.leases
+
+
+def _held_first_head(world):
+    """Holds the first proof's head read until `release` is set; `reading` is set once
+    that proof has begun."""
+    query_one, reading, release = world.query_one, asyncio.Event(), asyncio.Event()
+
+    async def held_head(sql, params=None):
+        if not reading.is_set():
+            reading.set()
+            await release.wait()
+        return await query_one(sql, params)
+
+    world.query_one = held_head
+    return reading, release
+
+
+async def test_a_request_waiting_on_a_kept_proof_that_refuses_runs_one_proof_of_its_own(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a request that took the refusal of the kept proof it waited for runs
+    two proofs of its own: its refusal from that proof is its first."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    world = mirror_latch_world
+    reading, release = _held_first_head(world)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": []}):
+        first = asyncio.create_task(gates.session_content(op, None))
+        await reading.wait()
+        clock.advance(0.5)
+        waiting = asyncio.create_task(gates.session_content(op, None))
+        await asyncio.sleep(0)
+        world.fault = "wrong_engine"
+        release.set()
+        for request in (first, waiting):
+            with pytest.raises(SessionProtectionRequiredError):
+                await request
+    # The kept proof, then one more that both requests share.
+    assert world.counts["head"] == 2 and world.latch_proof is None and not world.leases
+
+
+async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryably(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a request waiting on the kept proof that a disconnect cancelled starts
+    a proof of its own, which the disconnecting client refuses with the 409 a client does
+    not resend, where the proof's own requests answer the retryable 503."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    world = mirror_latch_world
+    reading, _ = _held_first_head(world)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": []}):
+        first = asyncio.create_task(gates.session_content(op, None))
+        await reading.wait()
+        clock.advance(0.5)
+        waiting = asyncio.create_task(gates.session_content(op, None))
+        await asyncio.sleep(0)
+        # What `CHClient.disconnect` does: refuse new sessions, cancel every proof.
+        world.coordination_refused = lambda: True
+        proofs = list(world.proof_tasks)
+        for proof in proofs:
+            proof.cancel()
+        await asyncio.gather(*proofs, return_exceptions=True)
+        for request in (first, waiting):
+            with pytest.raises(BackendUnavailableError) as caught:
+                await request
+            assert classified(caught.value.to_detail(), 503) == UNREADABLE
+    assert world.sessions == 1 and not world.proof_tasks and world.latch_proof is None
 
 
 async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(

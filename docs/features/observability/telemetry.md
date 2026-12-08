@@ -455,8 +455,8 @@ its own, and requests that wait at the same time share that proof ([the session
 rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
-the requests to such an op, declared or not, it runs `ensure` the same way, except that
-only a kept `set` answers a request: a kept `absent` still runs `ensure`.
+the requests to such an op, declared or not, a `set` its last proof read answers on the
+same 5-second terms; otherwise the request runs `ensure`.
 
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
