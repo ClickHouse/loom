@@ -2031,6 +2031,36 @@ test("a bug report carries the cost line with the code pointers off, in memory m
   assert.deepEqual(question, QUIET);
 });
 
+test("a session with the code pointers off, in memory mode or in a checkout no index holds stores the first row", {
+  skip: WINDOWS,
+}, async (t) => {
+  for (const [name, setup] of [
+    ["the pointers off", () => ({ LOOM_PROMPT_PACK: "off" })],
+    ["memory mode", (server) => memoryMode(server)],
+    ["a checkout no index holds", (server, box) => unindexed(box, server)],
+  ]) {
+    const server = await loom(t);
+    const box = sandbox(t, server);
+    const extra = setup(server, box);
+    // The session's bug report reads the row and finds none.
+    assert.deepEqual(await ask(box, { extra }), QUIET, name);
+    assert.deepEqual(
+      server.sent("memory.get").map((r) => r.body.memory_key),
+      [KEY],
+      name,
+    );
+    assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, extra), QUIET, name);
+    assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED, extra), QUIET, name);
+    assert.deepEqual(await endSession(box, extra), QUIET, name);
+    await arrived(server, box, "memory.set");
+    assert.deepEqual(
+      server.sent("memory.set").map((r) => [r.body.memory_key, r.body.value, r.body.if_match_sha256]),
+      [[KEY, BOTH, "absent"]],
+      name,
+    );
+  }
+});
+
 test("the prompt's context off stops the cost line, with the code pointers on or off", { skip: WINDOWS }, async (t) => {
   const server = await loom(t, { get: row() });
   const box = sandbox(t, server);
@@ -2060,7 +2090,7 @@ test("the row hook started alone reads no row in code mode: the rows are the mem
   assert.deepEqual(server.sent("memory.get"), []);
 });
 
-test("a checkout with no remote, and a folder outside a checkout, have no row to read", {
+test("a folder outside a checkout has no row to read, and a checkout with no remote has one only where LOOM_REPO_REMOTE names a remote", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t, { get: row() });
@@ -2069,6 +2099,12 @@ test("a checkout with no remote, and a folder outside a checkout, have no row to
   assert.deepEqual(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
   assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
   assert.deepEqual(server.sent("memory.get"), []);
+  // With the remote named, the folder still reads nothing and the checkout reads that
+  // repository's row.
+  const named = { LOOM_PROMPT_PACK: "off", LOOM_REPO_REMOTE: ORIGIN };
+  assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: named }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(context(await ask(box, { extra: named })), LINE);
 });
 
 test("the pointer hook alone reads no row and prints no line, and the row hook alone prints the line and no pointers", {

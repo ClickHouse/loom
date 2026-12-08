@@ -1250,6 +1250,8 @@ index, so each switch does one thing:
 - `prompt_context` off removes the lines too, and with them the count;
 - `test_report` off removes the lines and leaves the two lookups as they are.
 
+`prompt_pack` has three values:
+
 - **At `auto`, the default, a prompt goes only to the index of the checkout's own
   repository.** The hook reads what the last repository lookup found for the checkout:
   the entry the SessionStart hook writes, which the hooks around a read, a search or an
