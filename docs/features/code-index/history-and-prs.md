@@ -228,18 +228,21 @@ op's 300-character name bound; a record of another file's definition is `unknown
 A row whose counts make the section `regressions` carries that record's `regression_prs`,
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
 brief stored by an earlier build has the counts without it. The rows are ordered by what
-the PR changed. A regression PR that last touched lines this PR changes in the row's file
-carries `lines_blamed`, the `blame` section's count, and comes first in its row, and a row
-with one comes first. A function whose name is called from at least
-`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests, counting the busiest definition of
-the name (a symbols row carries that count as `fan_in_name` when it exceeds the row's own),
-is marked `hub`: its record holds fixes made for its callers, so its history is read after
-the other functions', and a hub row that traces no issue and shares no changed line comes
-last. When a tracker namespace a
-record may rest on, the one bound to the code namespace or the one the record says it
-read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
-that tracker out of its `qa` section. When its classification cannot be read, the brief
-leaves them out too and is not stored, so the next read builds it again.
+the PR changed. A regression PR that last touched replaced lines in the row's file
+carries `lines_blamed`, the `blame` section's count, and comes first in its row, and a
+row with one comes first. That count is a floor: the `blame` section reads the largest
+replaced ranges only, the PRs that last touched most of their lines, and no added line,
+and a blamed line in another function of the file counts too. A function whose name is
+called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests, counting the
+busiest definition of the name (a symbols row carries that count as `fan_in_name` when it
+exceeds the row's own), is marked `hub`. Its record holds fixes made for its callers, so
+its history is read after the other functions': a hub past the section's cap of touched
+functions is not read, its issues included, and is counted in `not_read`. A hub row that
+traces no issue and shares no changed line comes last. When a tracker namespace a record
+may rest on, the one bound to the code namespace or the one the record says it read, is
+restricted, the brief carries the counts without `regression_prs`, as it leaves that
+tracker out of its `qa` section. When its classification cannot be read, the brief leaves
+them out too and is not stored, so the next read builds it again.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict

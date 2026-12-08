@@ -949,6 +949,38 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert impact_body["diff"] == rb.reversed_diff(DIFF)
 
 
+@pytest.mark.asyncio
+async def test_a_hubs_history_is_read_after_the_others_and_its_row_ranks_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a threshold of 45, loadDataParts' name fan-in (45; its own 31) makes it a hub:
+    read after Settings::dump although it has more hop-1 callers, and, its record tracing
+    no issue and no blamed line, ranked last. Past the cap it is not read."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 45)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump", "loadDataParts"]
+    rows = payload["sections"]["history"]["rows"]
+    assert [(r["qualified_name"], r.get("hub")) for r in rows] == [
+        ("DB::Settings::dump", None),
+        ("DB::MergeTreeData::loadDataParts", True),
+    ]
+
+    monkeypatch.setattr(review_brief_build, "MAX_HISTORY_SYMBOLS", 1)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump"]
+    assert f"{rb.NOT_READ}:1" in payload["sections"]["history"]["causes"]
+
+
 class _CoChangedCalls(_Calls):
     """Every coverage claim is `covered_by` on a test file that changed with the source."""
 

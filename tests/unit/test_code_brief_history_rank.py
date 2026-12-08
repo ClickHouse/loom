@@ -56,7 +56,7 @@ def test_a_quiet_hub_goes_after_the_other_rows():
     assert [r["qualified_name"] for r in history["rows"]] == ["DB::f", "DB::Exception::Exception"]
 
 
-def test_blame_in_another_file_does_not_rank_a_pr(monkeypatch):
+def test_blame_in_another_file_does_not_rank_a_pr():
     row = _row("DB::f", "src/f.cpp", [31, 32])
     history = {"rows": [row]}
     review_brief_build._rank_history(history, _blame("src/g.cpp", {32: 4}), set())

@@ -195,7 +195,8 @@ async def build_brief(
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     hubs = _hubs(ranked)
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
-    # a hub's record holds the fixes of everything that calls it: the others are read first
+    # A hub's record holds the fixes of everything that calls it: the others are read first,
+    # so a hub past the cap goes unread, issues and all, and is counted in `not_read`.
     defs.sort(key=lambda d: d in hubs)
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
@@ -1160,7 +1161,7 @@ def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
     as (qualified name, path)."""
     from server.settings import settings
 
-    threshold = int(settings.code_symbol_uses_hub_fan_in)
+    threshold = settings.code_symbol_uses_hub_fan_in
     return {
         (str(r["qualified_name"]), str(r["path"]))
         for r in rows
