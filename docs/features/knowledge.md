@@ -3057,8 +3057,12 @@ reports, facts or documents records the investigation as a
 - **Search reads only the live embedding model's vectors.** After changing
   `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
   (`loom rechunk --apply` re-chunks and re-embeds them).
-- **A cold namespace has no lexical leg** until its statistics exist; results are
-  vector-only in the meantime.
+- **A namespace with no chunk has no lexical leg**; its results are vector-only. The
+  leg appears at the first search after the first upload. The statistics it ranks with
+  (a namespace's chunk count and mean chunk length, and each term's document frequency)
+  are cached in each server process for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, so
+  while a namespace is changing each of those numbers can be that old
+  ([lexical statistics](../architecture/clickhouse.md#text-indexes-and-lexical-search)).
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
   namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
   A search inside the sources named by `uri_prefix` scans only their chunks in the
