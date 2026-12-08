@@ -140,17 +140,10 @@ class _Writer:
                 self.wrote(key, session, out.version, ("value", value, False))
             elif op == "pin" and head is not None and head["tombstoned_at"] is None:
                 value = _text(head["value"])
-                from server.core.errors import ValidationError
-
-                try:
-                    out = await handle_memory_pin(
-                        MemorySetInput(**ident, session_id=session, memory_key=key, value=value)
-                    )
-                except ValidationError as error:
-                    if error.extra.get("reason") != "forgotten":
-                        raise
-                else:
-                    self.wrote(key, session, out.version, ("value", value, True))
+                out = await handle_memory_pin(
+                    MemorySetInput(**ident, session_id=session, memory_key=key, value=value)
+                )
+                self.wrote(key, session, out.version, ("value", value, True))
             elif op == "delete":
                 from server.memory.store.pg_memory import AdmissionContendedError
 
