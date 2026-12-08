@@ -1466,14 +1466,15 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
   targets, with per-row values as parallel arrays through `transform()`
   (`server/memory/workers/usage_fold.py`). On ClickHouse Cloud each statement is a patch part and
-  a Keeper entry, so cost is per statement. A pass is skipped while the table has too many
-  unfinished mutations. Only "lightweight update unsupported" errors fall back to
-  `ALTER TABLE … UPDATE`; a transient error is retried next pass. Every batch retains
-  its boundary second because `bumped_at` has second resolution. A cursor ordered by
-  `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
-  ties. Fixed-width digests fit supported identity sizes within the cursor limit.
-  `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as
+  a Keeper entry, so cost is per statement. A pass skips these writes and holds its
+  watermark while the table has too many unfinished mutations; under the Postgres
+  authority it still folds the Postgres counters. Only "lightweight update unsupported"
+  errors fall back to `ALTER TABLE … UPDATE`; a transient error is retried next pass.
+  Every batch retains its boundary second because `bumped_at` has second resolution. A
+  cursor ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id`
+  pages through ties. Fixed-width digests fit supported identity sizes within the cursor
+  limit. `worker_status` stores the cursor when a pass stops at its time budget, and a
+  complete pass that pending mutations did not skip stores its watermark as
   `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
   table is empty, and an empty cursor tells the supervisor to keep its previous value. A
   cold start resumes from the earlier of the earliest discrepancy and the saved watermark.

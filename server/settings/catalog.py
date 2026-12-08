@@ -3657,10 +3657,11 @@ class MemorySettings(BaseModel):
     # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
     # watermark holds until a pass drains below it.
     memory_usage_fold_acted_max_rows_per_pass: int = Field(default=5000, ge=1)
-    # Backpressure: a pass is skipped — watermark untouched — while the destination table
-    # already carries this many unfinished mutations on the connected replica. Every
-    # lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending
-    # on a large table can expire replicas' Keeper sessions and leave them read-only.
+    # Backpressure: a pass skips its ClickHouse writes, not the Postgres counters, and holds
+    # its watermark while `loom.memory` already carries this many unfinished mutations on
+    # the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log
+    # entry; enough of them pending on a large table can expire replicas' Keeper sessions
+    # and leave them read-only.
     memory_usage_fold_max_pending_mutations: int = Field(default=20, ge=1)
 
     # ===== MemoryAsk ==============================================================

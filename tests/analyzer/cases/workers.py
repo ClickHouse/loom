@@ -175,6 +175,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await uf._fold_memory_rows(ch, [target], 10)
     await uf._derive_watermark(ch, now)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
+    # Its backpressure probe, which a batch with no totals to fold never reaches.
+    await uf._pending_mutations(ch, "loom.memory")
 
 
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -180,6 +180,19 @@ async def _erase_once(
             f"{bound}) FROM held HAVING count(*) > 0), now())"
         )
         earlier = await _earlier_run(conn, org, scoped)
+        # The usage fold's counters go with the memory: a namespace's all, in a user's scope
+        # those of each id in the revisions removed below (a deleted and set again key's
+        # earlier ids included). A fold racing this erasure can add one back; the sweep of
+        # the id's evidence deletes it (`pg_memory.sweep_erasure_evidence`).
+        if user_id is None:
+            counters = f"DELETE FROM loom.memory_usage_counters WHERE {where_c}"
+        else:
+            counters = (
+                "DELETE FROM loom.memory_usage_counters u USING loom.memory_revisions r "
+                f"WHERE {where_r} "
+                "AND (u.org, u.namespace, u.memory_id) = (r.org, r.namespace, r.memory_id)"
+            )
+        await conn.execute(counters, *args)
         removed = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
             "RETURNING org, namespace, seq, memory_id, audit), "
@@ -614,6 +627,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "issuers, org patterns, store ids); no tenant data."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.memory_usage_counters": (
+        "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
+        "content; deleted by erasure (`pg_memory.delete`) and, when a racing fold adds one "
+        "back, by the sweep of the id's deletion evidence."
+    ),
     "loom.memory_deliveries": (
         "which targets a revision still owes, by (org, namespace, seq); deleted with "
         "the revision it references (ON DELETE CASCADE)."

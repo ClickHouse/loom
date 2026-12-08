@@ -207,7 +207,8 @@ async def test_unchanged_high_water_still_checks_for_regressed_counters() -> Non
     ch2.query_one_returns += [{"hwm": T0}, {"first_unfolded": None}]
     result = await run_pass(ch=ch2)
     assert result.folded == 0
-    assert len(ch2.query_one_calls) == 3
+    # the high water and the regression probe; with no totals to fold, no backpressure probe
+    assert len(ch2.query_one_calls) == 2
     assert len(ch2.query_all_calls) == 1
     assert ch2.execute_calls == []
 
@@ -697,9 +698,13 @@ async def test_one_statement_per_table_across_many_namespaces() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_mutation_cap_skips_the_pass_and_holds_the_watermark() -> None:
+async def test_pending_mutation_cap_skips_the_clickhouse_writes_and_holds_the_watermark(
+    pg_folds,
+) -> None:
+    """A mutation backlog on loom.memory skips the pass's ClickHouse writes, not the
+    Postgres counters, which need no ClickHouse mutation."""
     ch = StubCH()
-    ch.query_one_returns += [{"hwm": T0}, {"first_unfolded": T0}]
+    _seed_active_pass(ch, totals=[_totals_row(recall=3)], idents=[_ident_row()])
     # the backpressure probe (loom.memory, the one mutation target left) is
     # the query_one after the watermark probes
     ch.query_one_returns.append({"n": settings.memory_usage_fold_max_pending_mutations + 1})
@@ -710,7 +715,7 @@ async def test_pending_mutation_cap_skips_the_pass_and_holds_the_watermark() -> 
     assert ch.insert_calls == []
     probe_sql, probe_params = ch.query_one_calls[-1]
     assert "system.mutations" in probe_sql and probe_params["t"] == "memory"
-    assert ch.query_all_calls == []
+    assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
     assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 
@@ -784,15 +789,11 @@ async def test_two_keys_holding_one_id_in_a_namespace_are_both_folded(pg_folds) 
     assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
 
 
-async def test_under_postgres_the_fold_raises_the_heads_too(monkeypatch, pg_folds) -> None:
-    """The fold's counters reach the Postgres heads as well; a memory never recalled
-    sends no last-recall time."""
+async def test_under_postgres_the_fold_raises_the_counter_rows_per_chunk(pg_folds) -> None:
+    """The fold's counters reach the Postgres counter rows as well, one statement per
+    chunk; a memory never recalled sends no last-recall time."""
     from server.core.datetimes import UNIX_EPOCH
 
-    async def _update(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(usage_fold, "_apply_update", _update)
     seen = datetime(2026, 5, 1, tzinfo=UTC)
 
     def _target(mid: str, last: datetime) -> Any:
@@ -810,13 +811,29 @@ async def test_under_postgres_the_fold_raises_the_heads_too(monkeypatch, pg_fold
             last_activity=seen,
         )
 
-    await usage_fold._fold_memory_rows(None, [_target("m1", UNIX_EPOCH), _target("m2", seen)], 10)
-    assert pg_folds == [[("o", "n", "m1", 2, 3, None), ("o", "n", "m2", 2, 3, seen)]]
+    targets = [_target("m1", UNIX_EPOCH), _target("m2", seen), _target("m3", seen)]
+    await usage_fold._fold_postgres_counters(targets, 2)
+    assert pg_folds == [
+        [("o", "n", "m1", 2, 3, None), ("o", "n", "m2", 2, 3, seen)],
+        [("o", "n", "m3", 2, 3, seen)],
+    ]
 
 
-async def test_keys_cut_by_size_keep_each_memory_with_its_own_counters(pg_folds) -> None:
+async def test_a_failing_clickhouse_update_still_folds_postgres(pg_folds) -> None:
+    """The Postgres counters do not wait on the ClickHouse UPDATE: one that fails leaves
+    them folded, and the pass retries both from the same watermark."""
+    ch = StubCH()
+    ch.fail_execute_prefixes = ["UPDATE "]
+    ch.fail_execute_message = "Code: 242. DB::Exception: Table is in readonly mode"
+    _seed_active_pass(ch, totals=[_totals_row(recall=3)], idents=[_ident_row()])
+    with pytest.raises(RuntimeError):
+        await run_pass(ch=ch)
+    assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
+
+
+async def test_keys_cut_by_size_keep_each_memory_with_its_own_counters() -> None:
     """Namespaces long enough that no two keys fit one parameter: every UPDATE pairs
-    its keys with their own counters, and the Postgres heads take the same rows."""
+    its keys with their own counters."""
     long = ["n" * 40_000 + str(i) for i in range(3)]
     targets = [
         usage_fold._Target(
@@ -842,7 +859,6 @@ async def test_keys_cut_by_size_keep_each_memory_with_its_own_counters(pg_folds)
     assert [(p["evs"], p["rcls"], p["lras"]) for _, p in mem] == [
         ([10 + i], [i], [hours[i]]) for i in range(3)
     ]
-    assert pg_folds == [[("o", ns, MID, 10 + i, i, hours[i])] for i, ns in enumerate(long)]
 
 
 async def test_the_identity_read_is_cut_by_size_too() -> None:

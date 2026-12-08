@@ -6,7 +6,8 @@ the denormalized columns that ranking/promotion read:
 (search boost; a keyed side table the fact leg reads after
 its fetch, so the vector table takes no lightweight UPDATE and keeps its
 codes-first lazy read) and `loom.memory.evidence_count` / `recall_count` /
-`last_recalled_at` (list score + auto-promote gate).
+`last_recalled_at` (list score + auto-promote gate), and under the Postgres
+authority the same three in `loom.memory_usage_counters`, beside the heads.
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and
@@ -167,8 +168,8 @@ class UsageFoldResult:
     batches: int = 0
     statements: int = 0
     watermark: datetime = UNIX_EPOCH
-    # Unfinished mutations seen on the destination table when the pass was
-    # skipped for backpressure (0 = the pass ran).
+    # Unfinished mutations seen on loom.memory when the pass skipped its ClickHouse
+    # writes for backpressure (0 = the pass ran).
     skipped_pending_mutations: int = 0
     # The `acted` derivation of this pass — (run, key) pairs
     # the join found, events emitted, the statement's wall clock.
@@ -409,21 +410,43 @@ def _targets(
     return out
 
 
-async def _fold_memory_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
+async def _fold_memory_rows(ch: _CHClient, memories: list[_Target], chunk: int) -> int:
     """loom.memory: one UPDATE per chunk of memories, across every (org, namespace)."""
-    # A memory two keys hold is one entry: its counters come from its totals alone.
-    memories = {_fold_key(t.org, t.namespace, t.memory_id): t for t in targets}
     statements = 0
-    for batch in _chunks(list(memories), chunk):
+    for batch in _chunks(memories, chunk):
+        by_key = {_fold_key(t.org, t.namespace, t.memory_id): t for t in batch}
         # Cut again by the keys' rendered size: org and namespace names have no fixed width.
-        for keys in ch_params.chunks(batch):
-            await _update_memory_counters(ch, [memories[k] for k in keys])
+        for keys in ch_params.chunks(list(by_key)):
+            await _update_memory_counters(ch, [by_key[k] for k in keys])
             statements += 1
     return statements
 
 
+async def _fold_postgres_counters(memories: list[_Target], chunk: int) -> None:
+    """Raise the same counters in Postgres's counter rows (`pg_memory.fold_usage`), one
+    statement per chunk of memories."""
+    if not pg.enabled():
+        return
+    from server.memory.store import pg_memory
+
+    for part in _chunks(memories, chunk):
+        await pg_memory.fold_usage(
+            [
+                (
+                    t.org,
+                    t.namespace,
+                    t.memory_id,
+                    t.evidence,
+                    t.recall,
+                    None if t.last_recalled == UNIX_EPOCH else t.last_recalled,
+                )
+                for t in part
+            ]
+        )
+
+
 async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
-    """One UPDATE of `part`'s counters, then the same onto the Postgres heads."""
+    """One UPDATE of `part`'s counters."""
     keys = [_fold_key(t.org, t.namespace, t.memory_id) for t in part]
     pick = f"transform({_FOLD_KEY_SQL}, {{keys:Array(Tuple(String, String, String))}}, "
     # last_recalled_at is Nullable: never-recalled rows must stay NULL,
@@ -447,22 +470,6 @@ async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
             "lras": [t.last_recalled for t in part],
         },
     )
-    if pg.enabled():
-        from server.memory.store import pg_memory
-
-        await pg_memory.fold_usage(
-            [
-                (
-                    t.org,
-                    t.namespace,
-                    t.memory_id,
-                    t.evidence,
-                    t.recall,
-                    None if t.last_recalled == UNIX_EPOCH else t.last_recalled,
-                )
-                for t in part
-            ]
-        )
 
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
@@ -599,20 +606,6 @@ async def _fold_batch(
 ) -> _Cursor | None:
     """Fold one batch; return its tie-break cursor if more rows may remain."""
     global _watermark
-    # Backpressure: while the destination already carries a
-    # queue of unfinished mutations, folding more only lengthens it. Skip the
-    # pass; the watermark stays, so the next pass folds the same rows.
-    pending = await _pending_mutations(ch, "loom.memory")
-    if pending > settings.memory_usage_fold_max_pending_mutations:
-        result.skipped_pending_mutations = pending
-        log.warning(
-            "usage_fold: %d unfinished mutations on loom.memory "
-            "(cap %d); skipping this pass, watermark held at %s",
-            pending,
-            settings.memory_usage_fold_max_pending_mutations,
-            _watermark.isoformat(),
-        )
-        return None
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
@@ -659,7 +652,27 @@ async def _fold_batch(
     result.skipped_no_memory += skipped
 
     if targets:
-        result.statements += await _fold_memory_rows(ch, targets, cfg.update_chunk_rows)
+        # One entry per memory: a memory two keys hold takes its counters from its totals
+        # alone, so either key's target serves.
+        memories = list({_fold_key(t.org, t.namespace, t.memory_id): t for t in targets}.values())
+        # Postgres first, on its own: neither a failing ClickHouse UPDATE nor a ClickHouse
+        # mutation backlog holds it back.
+        await _fold_postgres_counters(memories, cfg.update_chunk_rows)
+        # Backpressure: while loom.memory already carries a queue of unfinished mutations,
+        # folding more only lengthens it. Skip the rest; the watermark stays, so the next
+        # pass folds the same rows, and Postgres writes nothing it already holds.
+        pending = await _pending_mutations(ch, "loom.memory")
+        if pending > settings.memory_usage_fold_max_pending_mutations:
+            result.skipped_pending_mutations = pending
+            log.warning(
+                "usage_fold: %d unfinished mutations on loom.memory "
+                "(cap %d); skipping this pass, watermark held at %s",
+                pending,
+                settings.memory_usage_fold_max_pending_mutations,
+                _watermark.isoformat(),
+            )
+            return None
+        result.statements += await _fold_memory_rows(ch, memories, cfg.update_chunk_rows)
         result.statements += await _fold_reinforcement_rows(ch, targets, cfg.update_chunk_rows)
         result.folded += len(rows) - skipped
 

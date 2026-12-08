@@ -618,15 +618,11 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
-        # A fold that saw no evidence leaves the default count, not zero.
-        await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 0, 0, None)])
-        folded = await pg_conn.fetchval(
-            "SELECT row->>'evidence_count' FROM loom.memory_current "
-            "WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-        )
-        assert folded == "1"
+        # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
+        await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
+        key = (org, ns, "a", "-", "-", "k")
+        counted = (await pg_memory.heads_by_keys([key]))[key]
+        assert (counted["evidence_count"], counted["recall_count"]) == (1, 3)
         (exported,) = await export_memory_heads(
             org, "namespace", ns, include_tombstoned=True, limit=9
         )
@@ -1138,6 +1134,22 @@ async def test_a_user_erasure_removes_that_users_rows_only(
     for who in (user, "someone-else"):
         r = await call("memory.set", _set(ns, "k", f"a fact about {who}", user_id=who))
         assert r.status_code == 200, r.text
+    await _fold_some_usage(org, ns)
+    # Deleted and set again, the user's key takes a new id; the first id keeps its counters.
+    key = {"namespace": ns, "agent": "a", "memory_key": "k", "user_id": user}
+    r = await call("memory.delete", key)
+    assert r.status_code == 200, r.text
+    r = await call("memory.set", _set(ns, "k", f"a new fact about {user}", user_id=user))
+    assert r.status_code == 200, r.text
+    await _fold_some_usage(org, ns)
+    assert (
+        await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        == 3
+    )
     r = await call(
         "erasure.request", {"scope_type": "user_id", "scope_value": user, "requester": "t"}
     )
@@ -1148,28 +1160,207 @@ async def test_a_user_erasure_removes_that_users_rows_only(
             f"SELECT user_id FROM {table} WHERE org = $1 AND namespace = $2", org, ns
         )
         assert [u["user_id"] for u in users] == ["someone-else"], table
+    # The other user's memory keeps its counters.
+    kept = await pg_conn.fetch(
+        "SELECT c.user_id FROM loom.memory_usage_counters u JOIN loom.memory_current c "
+        "USING (org, namespace, memory_id) WHERE u.org = $1 AND u.namespace = $2",
+        org,
+        ns,
+    )
+    assert [k["user_id"] for k in kept] == ["someone-else"]
+    count_sql = "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2"
+    assert await pg_conn.fetchval(count_sql, org, ns) == 1
+    # A fold that raced the erasure can add an erased id's row back after it: the sweep
+    # of the id's evidence deletes it.
+    await _sweeps_a_raced_counter_row(pg_conn, org, ns)
+    assert await pg_conn.fetchval(count_sql, org, ns) == 1
 
 
-async def test_the_usage_fold_raises_the_postgres_heads_counters(
+async def _sweeps_a_raced_counter_row(pg_conn: Any, org: str, ns: str) -> None:
+    """Counter rows for the namespace's erased ids, as a fold that raced the erasure
+    leaves them, then the evidence sweep past their hours."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    erased = await pg_conn.fetch(
+        "SELECT memory_id FROM loom.erased_memories WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert erased
+    await pg_conn.executemany(
+        "INSERT INTO loom.memory_usage_counters VALUES ($1, $2, $3, 2, 3, NULL)",
+        [(org, ns, e["memory_id"]) for e in erased],
+    )
+    await pg_conn.execute(
+        "UPDATE loom.erased_memories SET erased_at = now() - make_interval(hours => $3 + 1) "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+        settings.pg_erasure_evidence_hours,
+    )
+    try:
+        await pg_memory.sweep_erasure_evidence(10_000)
+    finally:
+        await pg.close_pool()
+
+
+async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
     call: Any, pg_conn: Any, org: str
 ) -> None:
+    """The fold raises a memory's counters in their own row and leaves its head's row as
+    the commit wrote it; every head read serves them, and a revision carries them."""
     from server.core import pg
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     row = (await call("memory.set", _set(ns, "k", "a fact that gets recalled"))).json()
+    head_sql = (
+        "SELECT xmin::text AS xmin, row FROM loom.memory_current WHERE org = $1 AND namespace = $2"
+    )
+    written = await pg_conn.fetchrow(head_sql, org, ns)
+    recalled = datetime(2026, 1, 2, 3, 4, 5)
+    key = (org, ns, "a", "-", "-", "k")
     try:
-        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, None)])
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
         await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 3, None)])  # never lowered
+        head = (await pg_memory.heads_by_keys([key]))[key]
     finally:
         await pg.close_pool()
-    head = await pg_conn.fetchrow(
-        "SELECT version, (row->>'evidence_count')::int AS ev, (row->>'recall_count')::int AS rc "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+    assert await pg_conn.fetchrow(head_sql, org, ns) == written  # no new tuple of the head
+    counters = await pg_conn.fetchrow(
+        "SELECT evidence_count, recall_count, last_recalled_at FROM loom.memory_usage_counters "
+        "WHERE org = $1 AND namespace = $2",
         org,
         ns,
     )
-    assert (head["version"], head["ev"], head["rc"]) == (row["version"], 2, 5)
+    assert tuple(counters) == (2, 5, recalled)
+    assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (
+        2,
+        5,
+        recalled,
+    )
+    get = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    got = (await call("memory.get", get)).json()
+    assert (got["recall_count"], got["last_recalled_at"]) == (5, recalled.isoformat()), got
+    # A revision is built from the head as a read serves it, its counters included.
+    revised = await call("memory.set", _set(ns, "k", "a revised fact that gets recalled"))
+    assert revised.status_code == 200, revised.text
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert (stored["evidence_count"], stored["recall_count"]) == (2, 5)
+    # A fold for a memory with no live head raises nothing.
+    deleted = await call("memory.delete", get)
+    assert deleted.status_code == 200, deleted.text
+    try:
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 9, 9, None)])
+    finally:
+        await pg.close_pool()
+    assert (
+        await pg_conn.fetchval(
+            "SELECT recall_count FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        == 5
+    )
+
+
+async def test_a_cleared_head_is_sent_with_the_counters_folded_since(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A head revision whose payload was cleared is sent from the head's row with the
+    counters folded since its commit, as a head read serves them: a republish after a
+    restore does not take ClickHouse's counts back to the commit's."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    row = (await call("memory.set", _set(ns, "k", "a fact that gets recalled"))).json()
+    await _published(pg_conn, org)
+    (seq,) = await pg_conn.fetch(
+        "UPDATE loom.memory_revisions SET row = NULL WHERE org = $1 AND namespace = $2 "
+        "RETURNING seq",
+        org,
+        ns,
+    )
+    recalled = datetime(2026, 1, 2, 3, 4, 5)
+    try:
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+        assert await pg_memory.hold([(org, ns, int(seq["seq"]))], [1]) == 1
+        await pg_conn.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' "
+            "WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns))
+    finally:
+        await pg.close_pool()
+        await pg_conn.execute(
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2", org, ns
+        )
+    sent = claimed.row
+    assert (sent["evidence_count"], sent["recall_count"], sent["last_recalled_at"]) == (
+        2,
+        5,
+        recalled,
+    )
+
+
+async def test_a_decided_proposal_keeps_the_counters_folded_onto_it(
+    call: Any, pg_conn: Any, org: str, mint_test_token: Any
+) -> None:
+    """Accepting a proposal builds its new version from the head as a read serves it:
+    the counters the fold raised while it was pending stay on the accepted revision."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", _set(ns, "k", "a proposed fact", proposed=True))
+    assert wrote.status_code == 200, wrote.text
+    row = wrote.json()
+    recalled = datetime(2026, 1, 2, 3, 4, 5)
+    try:
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+    finally:
+        await pg.close_pool()
+    reviewer = mint_test_token(
+        org=org, roles=["admin"], subject="reviewer", is_service_account=False
+    )
+    decided = await call(
+        "memory.proposal_decide",
+        {
+            "namespace": ns,
+            "memory_keys": ["k"],
+            "decision": "accept",
+            "approved_sha256": {"k": row["content_sha256"]},
+        },
+        Authorization=f"Bearer {reviewer}",
+    )
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text
+    head = await pg_conn.fetchrow(
+        "SELECT version, row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert head["version"] > row["version"]
+    stored = head["row"]
+    assert (stored["evidence_count"], stored["recall_count"], stored["last_recalled_at"]) == (
+        2,
+        5,
+        recalled.isoformat(),
+    )
+
+
+async def _fold_some_usage(org: str, ns: str) -> None:
+    """Counters for every live head of the namespace, as the usage fold keeps them."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    try:
+        heads = await pg_memory.live_heads_in(org, ns)
+        await pg_memory.fold_usage([(org, ns, h["memory_id"], 2, 3, None) for h in heads])
+    finally:
+        await pg.close_pool()
 
 
 async def test_a_namespace_erasure_leaves_no_postgres_rows(
@@ -1180,6 +1371,7 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
         assert (
             await call("memory.set", _set(ns, f"k{i}", f"fact {i} to erase"))
         ).status_code == 200
+    await _fold_some_usage(org, ns)
     r = await call(
         "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
     )
@@ -1188,7 +1380,12 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
     assert out["status"] == "completed", out
     steps = {s["step"]: s for s in out["steps"]}
     assert steps["pg_memory.delete"]["rows_affected"] >= 6  # 3 heads + 3 revisions
-    for table in ("loom.memory_current", "loom.memory_revisions", "loom.memory_deliveries"):
+    for table in (
+        "loom.memory_current",
+        "loom.memory_revisions",
+        "loom.memory_deliveries",
+        "loom.memory_usage_counters",
+    ):
         assert (
             await pg_conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND namespace = $2", org, ns
