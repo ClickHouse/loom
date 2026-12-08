@@ -427,7 +427,7 @@ async def _resolved(
     breach names the item and the entry's index. Answers the reports' filers. A report
     the caller cannot read resolves nothing."""
     opened_on = set(rules.report_ids([i["ref"] for i in json.loads(row["inputs"])]))
-    wanted = list(dict.fromkeys(ident for item in plan.items for ident in item["resolves"]))
+    wanted = rules.named_reports(plan.items)
     reports = await report_refs.readable_reports(
         row["org"], row["namespace"], wanted, admin=admin, person=person
     )
