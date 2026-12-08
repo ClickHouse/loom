@@ -45,6 +45,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("namespace.register", "budget_alert_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
+    ("namespace.register", "reminder_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
