@@ -45,8 +45,9 @@ OUT_OF_GET = [
 
 
 class CallsRepo(EditRepo):
-    """EditRepo with the edge, stats and symbol reads the calls block makes; `fail`
-    names a direction whose edge read raises."""
+    """EditRepo with the edge and symbol reads the calls block makes, and a stats
+    table whose fan-in the production block ignores; `fail` names a direction whose
+    edge read raises."""
 
     def __init__(
         self,
