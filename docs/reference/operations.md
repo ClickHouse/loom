@@ -664,7 +664,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.taxonomy`](operations/namespace.md#namespacetaxonomy) | The de-facto taxonomy of a namespace — tags + entities across its memories. | viewer | read | yes |  |
 | [`namespace.tune`](operations/namespace.md#namespacetune) | Draft changes to a namespace's extraction rules, categories and guide from what its rows and the audit show, and to the chunking and extractor settings from what its documents show. | viewer | read | no |  |
 | [`namespace.validate`](operations/namespace.md#namespacevalidate) | Integrity report for one namespace, in one call, shaped for the agent that just wrote to it. | viewer | read | yes |  |
-| [`namespace.worklist`](operations/namespace.md#namespaceworklist) | The live memories of one namespace that wait for a person's decision, by kind, the most served key first. | viewer | read | no |  |
+| [`namespace.worklist`](operations/namespace.md#namespaceworklist) | List what waits for a person's decision in one namespace, by kind. | viewer | read | no |  |
 
 ### observe
 

@@ -11720,26 +11720,30 @@ type NamespaceValidateOutput struct {
 
 // NamespaceWorklistInput is the request to namespace.worklist.
 type NamespaceWorklistInput struct {
-	Org        string `json:"org"`
-	Namespace  string `json:"namespace"`
-	WindowDays *int64 `json:"window_days,omitempty"`
-	Limit      *int64 `json:"limit,omitempty"`
+	Org        string             `json:"org"`
+	Namespace  string             `json:"namespace"`
+	WindowDays *int64             `json:"window_days,omitempty"`
+	Limit      *int64             `json:"limit,omitempty"`
+	Kinds      Optional[[]string] `json:"kinds,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Org            string             `json:"org"`
-	Namespace      string             `json:"namespace"`
-	ComputedAt     string             `json:"computed_at"`
-	WindowDays     int64              `json:"window_days"`
-	Kinds          []WorklistKind     `json:"kinds"`
-	Items          []WorklistItem     `json:"items"`
-	ServedRecorded bool               `json:"served_recorded"`
-	ServedCovers   string             `json:"served_covers"`
+	IgnoredArgs    *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                `json:"mirrored,omitempty"`
+	Degraded       *[]string            `json:"degraded,omitempty"`
+	Org            string               `json:"org"`
+	Namespace      string               `json:"namespace"`
+	ComputedAt     string               `json:"computed_at"`
+	WindowDays     int64                `json:"window_days"`
+	Kinds          []WorklistKind       `json:"kinds"`
+	Items          []WorklistItem       `json:"items"`
+	Entries        *[]WorklistEntry     `json:"entries,omitempty"`
+	NotListed      *[]WorklistNotListed `json:"not_listed,omitempty"`
+	UnknownKinds   *[]string            `json:"unknown_kinds,omitempty"`
+	ServedRecorded bool                 `json:"served_recorded"`
+	ServedCovers   string               `json:"served_covers"`
 }
 
 // ObserveCrystallizeInput is the request to observe.crystallize.
@@ -15809,6 +15813,19 @@ type WorkingMemorySetInput struct {
 // WorkingMemorySetOutput is the response from working_memory.set.
 type WorkingMemorySetOutput = WorkingMemoryMutationOutput
 
+// WorklistEntry is a model used by Loom operations.
+type WorklistEntry struct {
+	Kind         string `json:"kind"`
+	TargetKind   string `json:"target_kind"`
+	TargetKey    string `json:"target_key"`
+	Agent        string `json:"agent"`
+	Ref          string `json:"ref"`
+	Revision     *int64 `json:"revision"`
+	State        string `json:"state"`
+	Label        string `json:"label"`
+	WaitingSince string `json:"waiting_since"`
+}
+
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
 	Kind         string           `json:"kind"`
@@ -15832,10 +15849,20 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind       string `json:"kind"`
-	Total      int64  `json:"total"`
-	Truncated  bool   `json:"truncated"`
-	Reason     string `json:"reason"`
-	SettleOp   string `json:"settle_op"`
-	SettleRole string `json:"settle_role"`
+	Kind        string  `json:"kind"`
+	Total       int64   `json:"total"`
+	Truncated   bool    `json:"truncated"`
+	Reason      string  `json:"reason"`
+	SettleOp    string  `json:"settle_op"`
+	SettleRole  string  `json:"settle_role"`
+	ListingRole *string `json:"listing_role,omitempty"`
+	Capped      *bool   `json:"capped,omitempty"`
+}
+
+// WorklistNotListed is a model used by Loom operations.
+type WorklistNotListed struct {
+	Kind        string `json:"kind"`
+	Cause       string `json:"cause"`
+	ListingRole string `json:"listing_role"`
+	Code        string `json:"code"`
 }

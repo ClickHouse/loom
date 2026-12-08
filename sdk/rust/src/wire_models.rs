@@ -58065,6 +58065,10 @@ pub struct WorklistKind {
     pub reason: String,
     pub settle_op: String,
     pub settle_role: String,
+    #[serde(default = "default_worklist_kind_listing_role")]
+    pub listing_role: String,
+    #[serde(default = "default_worklist_kind_capped")]
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58094,6 +58098,31 @@ pub struct WorklistItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WorklistEntry {
+    pub kind: String,
+    pub target_kind: String,
+    pub target_key: String,
+    pub agent: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub revision: Option<Integer>,
+    pub state: String,
+    pub label: String,
+    pub waiting_since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorklistNotListed {
+    pub kind: String,
+    pub cause: String,
+    pub listing_role: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceWorklistOutput {
     pub org: String,
     pub namespace: String,
@@ -58101,6 +58130,12 @@ pub struct NamespaceWorklistOutput {
     pub window_days: Integer,
     pub kinds: Vec<WorklistKind>,
     pub items: Vec<WorklistItem>,
+    #[serde(default = "default_namespace_worklist_output_entries")]
+    pub entries: Vec<WorklistEntry>,
+    #[serde(default = "default_namespace_worklist_output_not_listed")]
+    pub not_listed: Vec<WorklistNotListed>,
+    #[serde(default = "default_namespace_worklist_output_unknown_kinds")]
+    pub unknown_kinds: Vec<String>,
     pub served_recorded: bool,
     pub served_covers: String,
 }
@@ -58132,6 +58167,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<Vec<String>>>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -58145,6 +58186,7 @@ impl NamespaceWorklistInput {
             namespace: None,
             window_days: None,
             limit: None,
+            kinds: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58161,6 +58203,14 @@ impl NamespaceWorklistInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(Some(kinds.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
         self
     }
     pub async fn send(
@@ -79440,11 +79490,26 @@ fn default_namespace_validate_output_skipped() -> Vec<String> {
 fn default_namespace_validate_output_keys_scoped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_worklist_kind_listing_role() -> String {
+    serde_json::from_str("\"viewer\"").expect("schema default")
+}
+fn default_worklist_kind_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_worklist_item_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worklist_item_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_not_listed() -> Vec<WorklistNotListed> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_unknown_kinds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_observe_crystallize_output_enqueued() -> Integer {
     serde_json::from_str("0").expect("schema default")

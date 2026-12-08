@@ -110,21 +110,29 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, proposals and stale verifications alone. Named code questions use a
+counts conflicts, stale verifications and proposals alone. Named code questions use a
 symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
 deduplication. The model need not select its initial context.
 
-Every assistant call of `namespace.worklist` lists five rows of each kind with the
-kind's total, so a full answer stays under the default bound on one tool result
-(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) and still says how many wait. The
-worklist tool is offered on every question, so one the rule misses can still read it.
-The op has no citation form: a row carries a key and a version and no value, so the
-instructions have the model name it by key and version in plain words, and a memory
-citation written from a row refuses completion. What an answer says from the op counts
-as uncited support, and an answer with no listed row is a miss. The worklist holds
+An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
+every kind's total, so the widest answer stays under the default bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) however many kinds the worklist holds,
+and still says how many wait. The tool's one input is `kinds`, an array of at most one
+name. A call that names no kind is sent with an empty list and answers the totals alone,
+which is what the host's first call of a "what waits" question reads; the model lists a
+kind with a second call that names it. A call that names two kinds is refused before the
+handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer, and
+in the built-in chat as an input outside the tool's schema. The worklist tool is offered
+on every question, so one the rule misses can still read it. The op has no citation form:
+a row carries a key and a version and no value, so the instructions have the model name
+it by key and version in plain words, and a memory citation written from a row refuses
+completion. What an answer says from the op counts as uncited support. A call found
+something when a kind it read has a total above 0, so an answer of totals alone is a find
+where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
+that was not read is no find. The worklist holds
 decisions that wait, not the curator's findings, so for an admin the instructions end the
 answer with one fixed sentence: "Facts reported as harmful or out of date are on the
 Review queue's Curator tab." The answer reads nothing for it.
