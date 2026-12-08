@@ -478,8 +478,8 @@ be admitted at once on an open namespace) and decides as below:
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
 waits for an admin, as on `approval`, and to a caller with no grant or request there it
-answers as for an absent name, except a repository whose rule resolves to `approval`,
-which takes their request.
+answers as for an absent name, except a repository (a `code` directory row) whose rule
+resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
@@ -551,9 +551,10 @@ If the classification cannot be read, access is denied.
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
   caller cannot read. `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
-  metadata with `readable: false`; those rows omit populated index counts and watermarks
-  and do not authorize code reads. Other inaccessible entries are omitted. See
-  [repository listing and access](../features/code-index/repositories.md#who-can-read).
+  metadata with `readable: false`, and one for each repository with an active directory
+  row where the caller holds a grant or request; those rows omit populated index counts
+  and watermarks and do not authorize code reads. Other inaccessible entries are omitted.
+  See [repository listing and access](../features/code-index/repositories.md#who-can-read).
 - Each request admitted to the restricted namespace it names writes a
   `namespace.restricted_access` audit row before the answer
   (`LOOM_RESTRICTED_AUDIT_INLINE=false` writes it beside the request instead,

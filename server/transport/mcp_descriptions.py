@@ -366,10 +366,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
         "grants.approve. A closed namespace, one that is restricted where "
-        "the caller has no grant or request (unless a repository whose rule "
-        "resolves to approval), a request on a restricted namespace with no admin, "
-        "a collection and a repository writer join are "
-        "refused; to a closed or restricted namespace an admin adds a person "
+        "the caller has no grant or request (unless a repository, a code "
+        "directory row, whose rule resolves to approval), a request on a "
+        "restricted namespace with no admin, a collection and a repository "
+        "writer join are refused; to a closed or restricted namespace an admin adds a person "
         "with grants.invite or a service account with grants.create."
     ),
     "namespace.leave": (
