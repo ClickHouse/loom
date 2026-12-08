@@ -725,7 +725,8 @@ recounts a namespace's live rows), in [configuration: auth](../reference/configu
 - The count is per replica: each replica runs one count at a time per namespace that evaluates a `fraction`, and counts
   it at most once per TTL, when a gated call finds its count stale, so the reads grow with the number of replicas times
   the counted namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is
-  retried by the next gated call, so the replica counts back to back until one succeeds.
+  retried by the next gated call, so the replica counts back to back until one succeeds. A count is aged from its start,
+  so with a TTL under half of how long the count takes, every gated call waits for a recount.
 
 ## Related
 

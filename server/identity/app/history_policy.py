@@ -252,13 +252,13 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
+    from server.auth.context import org_quota_key
     from server.core.ch import set_query_tag, set_quota_key
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
-    # A key no subject has (`<org>:<subject>` is the callers' form): the read is charged
-    # to the org, and no one caller's exhausted quota refuses it for the others.
-    set_quota_key(f"{org}:")
+    # The count serves every caller in the namespace, so it is charged to the org.
+    set_quota_key(org_quota_key(org))
     return await live_row_count(org, namespace, ch=ch)
 
 
