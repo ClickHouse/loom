@@ -162,9 +162,18 @@ async def test_closed_standard_entry_is_hidden_from_a_viewer_but_flagged_for_adm
 
 
 @pytest.mark.asyncio
-async def test_another_org_sees_nothing(plane) -> None:
+async def test_another_org_sees_nothing(plane, monkeypatch) -> None:
+    """Even where a subject of the same spelling holds a grant there: a subject names a
+    person only within its org."""
     from server.code.api.models_repos import CodeReposInput
 
+    _entries, policies = plane
+    keys = [("clickhouse", "code-clickhouse"), ("clickhouse", "code-example-private")]
+
+    async def _state(auth):
+        return policies, dict.fromkeys(keys, "member"), dict.fromkeys(keys, "viewer"), set()
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
         AuthInfo(
             subject="v@acme",

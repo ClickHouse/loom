@@ -812,7 +812,8 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         )
     if cls == "restricted" and pol == "open":
         raise ValidationError(
-            "set_access never sets a restricted repository open — choose approval or closed",
+            "code.repo.set_access never sets a restricted repository open — "
+            "choose approval or closed",
             code="RESTRICTED_NOT_OPEN",
         )
     await reg.refresh_db_repos(force=True)

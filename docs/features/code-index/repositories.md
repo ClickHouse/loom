@@ -238,9 +238,9 @@ reads. Three switches change ordinary namespace access:
 | `LOOM_CODE_REPO_PUBLIC=true`, or the entry's `public`             | the namespace registers `join_policy=open` and discoverable, so any org member joins as a reader at once; otherwise the policy is `approval` |
 | `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; ordinary readers need maintainer approval, a token naming the namespace and a live direct grant                |
 
-A restricted repository is listed (`code.repos`, `namespace.browse`) to a person with no
-grant or request there, and takes their join as a request, only when its rule is
-`approval`. `code.repos` also lists any repository, whatever its rule, to its members and
+A restricted repository is listed (`code.repos`, `namespace.browse`) to a person who may
+not read it and has no grant or request there, and takes their join as a request, only
+when its rule is `approval`. `code.repos` also lists any repository, whatever its rule, to its members and
 requesters; to a caller who may not read it, it lists none whose directory row is missing
 or unread. A repository's entry restricts it before an ingest pass writes `restricted` to
 its directory row.

@@ -359,7 +359,7 @@ def _known_grant_kw(
     if not grants_read:
         return {}
     by_name = {"viewer": Role.VIEWER, "writer": Role.WRITER, "admin": Role.ADMIN}
-    return {"known_grant": by_name.get(str(roles.get(key, "")).lower())}
+    return {"known_grant": by_name.get(roles.get(key, ""))}
 
 
 async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _KeySet | None]:
@@ -367,9 +367,9 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
     (`member` / `pending` / `none`), → the caller's active role, and the set
     of entries that HAVE an active admin (None when that read
     failed, which the caller renders as "maintained"), for every configured
-    code namespace. Three statements. A failed policies read lists only what the caller
-    reads; a failed grants read leaves the gate its own read; the listing fails on
-    neither."""
+    code namespace. Three statements. A failed policies or maintainers read (they run
+    together) lists only what the caller reads; a failed grants read leaves the gate its
+    own read; the listing fails on none of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
