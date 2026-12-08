@@ -50,14 +50,17 @@ export async function heldRow(kind, sessionId, root, scopeOf, keyOf, parse, opti
  * agent that wrote the row), else a first row (`absent`): a row another
  * session wrote since refuses it. The value names no file to the server
  * (`files: []`), its class says a tool measured it, and `tag` names its kind.
+ * `entities` are the names the value was composed of: a row stored with none
+ * has a model asked for them at every version.
  */
-export function rowPost(held, value, tag) {
+export function rowPost(held, value, tag, entities) {
   const body = {
     ...held.asked,
     agent: held.row?.agent || held.asked.agent,
     value,
     tags: [`repo:${held.repo}`, `source:${hookClient()}`, tag],
     files: [],
+    entities,
     source_class: "external",
     if_match_sha256: held.row?.sha || "absent",
   };
