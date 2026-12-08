@@ -510,9 +510,9 @@ from any time: a writer that never proposes did not send `proposed`, and its pla
 are left out. A writer whose every proposal was of the kinds above, and which stopped
 writing before the upgrade, holds no proposed version; `any_writer = 1` lists every
 writer and finds it. The writer compared is the one that wrote the row's newest version
-(`memory.set` and `memory.pin` stamp their caller), so a row another principal has set or
-pinned since is also found only with `any_writer = 1`. Save the statement to a file and
-bind its parameters on the command line:
+(`memory.set` and `memory.pin` stamp their caller), so a row that a principal with no
+proposed version has set or pinned since is also found only with `any_writer = 1`. Save
+the statement to a file and bind its parameters on the command line:
 
 ```bash
 clickhouse-client --session_timezone=UTC --param_org='<org>' --param_ns='<namespace>' \
