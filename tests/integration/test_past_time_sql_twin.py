@@ -248,8 +248,9 @@ async def test_scope_too_large_refused_before_reading(
         ).result_rows
         return int(stored[0][0])
 
-    # A ledger row, deleted: the statement reads it until a merge removes it, so every run
-    # measures a deleted row. Its org, this test's own, keeps the delete to it.
+    # A ledger row, deleted: the statement reads it until a merge removes it, so a run
+    # measures a deleted row unless a merge came first. Its org, this test's own, keeps the
+    # delete to it.
     _ledger_row(ch_client, {"org": org}, "user_id", "u-gone", "completed")
     ch_client.command(
         "DELETE FROM loom.erasure_requests WHERE org = {org:String}", parameters={"org": org}
