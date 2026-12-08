@@ -60,7 +60,12 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
             wave = names[start : start + size]
             if len(wave) > 1:
                 # none held, the usual case: one read and one insert for the wave
-                together = await leases.take_free(wave, ttl_s=ttl, ch=ch)
+                try:
+                    together = await leases.take_free(wave, ttl_s=ttl, ch=ch)
+                except leases.LeaseBusy:
+                    raise FenceUnavailableError(
+                        "a previous leased write is still settling"
+                    ) from None
                 if together is not None:
                     held.extend(together)
                     continue
