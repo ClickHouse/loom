@@ -171,6 +171,8 @@ async def apply_rollback(
             )
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
+            # Under Postgres a live stub would land before the publish, and the embedding
+            # worker would judge it by ClickHouse's old head: the delivery worker builds it.
             stub = (
                 _stub(h, version=new_version, tombstoned_at=h.tombstoned_at)
                 if embedded and (h.tombstoned_at is not None or not pg.enabled())
@@ -247,13 +249,9 @@ async def _write(
     policy: Mapping[tuple[str, str], int] | None = None,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
-    retires and fences (ClickHouse) and inserts its stubs. Under Postgres the publish
-    retires a not-embedded row's old vectors, `fenced_once_committed` fences the batch's
-    'high' rows, and the stubs are tombstones alone, a removed key's or a reinstated
-    delete's, which retire the key's vectors. A live stub inserted before the publish
-    would be judged by the embedding worker against ClickHouse's head, which holds the old
-    version until then: the delivery worker builds the documents the commit owes once the
-    commit's lease ends, and the commit's settle read finds none of them."""
+    retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
+    retires the vectors, `fenced_once_committed` fences the batch's 'high' rows, and the
+    delivery worker builds the documents the commit owes that no stub settled."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if not p.embedded]
@@ -284,7 +282,6 @@ async def _write(
             ch=ch,
             then=_follow_ups,
             landed=_announce,
-            # The rows that owe a search document: a reinstated live row that is embedded.
             documented=[p.embedded and p.row["tombstoned_at"] is None for p in batch],
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
