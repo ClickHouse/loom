@@ -341,33 +341,13 @@ func (c *clientTransport) postOnce(
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", sdkIdent)
-	req.Header.Set("X-Loom-SDK", sdkIdent)
-	req.Header.Set("X-Request-Id", requestID)
-	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	if c.runID != "" {
-		req.Header.Set("X-Loom-Run-Id", c.runID)
-	}
+	c.setRequestHeaders(req, requestID, key, sent, "application/json", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := c.sendRequest(req, op, &requestID, redirects)
 	if err != nil {
-		if redirects.followed || redirects.rejected {
-			err = &redirectError{cause: err, rejected: redirects.rejected}
-		}
-		return networkError(op, requestID, err)
+		return err
 	}
 	defer resp.Body.Close()
-	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
-		requestID = echoed
-	}
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -390,14 +370,58 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
-	responseCapture(ctx).store(&ResponseMetadata{
+	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, sent))
+	return nil
+}
+
+func (c *clientTransport) setRequestHeaders(
+	req *http.Request, requestID, key string, sent int, contentType, accept string,
+) {
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	req.Header.Set("User-Agent", sdkIdent)
+	req.Header.Set("X-Loom-SDK", sdkIdent)
+	req.Header.Set("X-Request-Id", requestID)
+	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.runID != "" {
+		req.Header.Set("X-Loom-Run-Id", c.runID)
+	}
+}
+
+func (c *clientTransport) sendRequest(
+	req *http.Request, op string, requestID *string, redirects *redirectState,
+) (*http.Response, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if redirects.followed || redirects.rejected {
+			err = &redirectError{cause: err, rejected: redirects.rejected}
+		}
+		return nil, networkError(op, *requestID, err)
+	}
+	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
+		*requestID = echoed
+	}
+	return resp, nil
+}
+
+func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {
+	return &ResponseMetadata{
 		Status: resp.StatusCode, RequestID: requestID,
 		SchemaVersion:  resp.Header.Get("X-Schema-Version"),
 		ServerTimingMS: appDurationMS(resp.Header.Get("Server-Timing")),
 		RateLimit:      rate, Attempts: sent + 1,
 		Hint: resp.Header.Get("X-Loom-Hint"), HintCode: resp.Header.Get("X-Loom-Hint-Code"),
-	})
-	return nil
+	}
 }
 
 func invalidResponse(op string, status int, raw []byte, requestID string) *Error {
