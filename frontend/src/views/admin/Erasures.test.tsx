@@ -254,7 +254,7 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).queryByText("Namespace")).toBeNull();
   });
 
-  it("keeps a running erasure in view when the namespace empties, and shows its refusal", async () => {
+  it("shows a running erasure's own scope when the namespace empties, and names it in the refusal", async () => {
     signIn(["org_admin"]);
     let refuse: (e: unknown) => void = () => undefined;
     vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
@@ -263,12 +263,20 @@ describe("ErasuresPanel", () => {
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
-    // A Back to the address with no namespace picked, while the namespace's erasure runs.
+    // A Back to the address with no namespace picked, while the namespace's erasure runs:
+    // the same dialog, still busy, still showing the scope it sent.
     act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
     expect(screen.getByRole("dialog", { name: "Erase data" })).toBe(dialog);
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialog).getByText("This namespace")).toBeInTheDocument();
+    expect(within(dialog).getByText("ns1")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("User id")).toBeNull();
     act(() => refuse(new ApiError({ status: 409, message: "erasure refused", requestId: "r-2" })));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/erasure refused/);
+    // Idle, it shows the scope still offered, and the refusal says which scope it was for.
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/^Erasing namespace ns1: .*erasure refused/);
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    expect(within(dialog).queryByText("ns1")).toBeNull();
     expect(api.requestErasure).toHaveBeenCalledTimes(1);
   });
 

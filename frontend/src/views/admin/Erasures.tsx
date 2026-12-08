@@ -257,12 +257,15 @@ function ScopeDialog({
   const namespace = identity.namespace;
   const requester = useStore((s) => s.whoami?.subject) || "dashboard";
   const [pickedKind, setPickedKind] = useState<ScopeKind>(scopes[0]);
-  // The scope still offered: a namespace that empties while the dialog is open (Back) leaves
-  // the org-wide one, and the dialog keeps its state, so a running erasure stays in view.
-  const kind = scopes.includes(pickedKind) ? pickedKind : scopes[0];
+  // The scope a running request was sent for: the dialog shows it until the answer lands,
+  // whatever is offered by then. Idle, it shows the scope still offered: a namespace that
+  // empties while the dialog is open (Back) leaves the org-wide one.
+  const [sent, setSent] = useState<ErasureScope | null>(null);
+  const busy = sent !== null;
+  const kind = sent?.scope_type ?? (scopes.includes(pickedKind) ? pickedKind : scopes[0]);
+  const shownNamespace = sent?.scope_type === "namespace" ? sent.scope_value : namespace;
   const [userId, setUserId] = useState("");
   const [purge, setPurge] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const user = userId.trim();
@@ -287,7 +290,7 @@ function ScopeDialog({
       });
       if (!ok) return;
     }
-    setBusy(true);
+    setSent(scope);
     setError(null);
     const signal = AbortSignal.timeout(LONG_CALL_MS);
     try {
@@ -313,8 +316,9 @@ function ScopeDialog({
         onClose(true);
         return;
       }
-      setError(humanizeError(e));
-      setBusy(false);
+      // The dialog may show another scope once idle: the refusal names the one it was for.
+      setError(`${erase ? "Erasing" : "Exporting"} ${target}: ${humanizeError(e)}`);
+      setSent(null);
     }
   };
 
@@ -343,6 +347,7 @@ function ScopeDialog({
               value={kind}
               onChange={setPickedKind}
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
+              disabled={busy}
             />
           )}
           {/* A single scope is still said: one user's spans the org. */}
@@ -351,7 +356,7 @@ function ScopeDialog({
               {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
               {kind === "namespace" && (
                 <MetaRow label="Namespace">
-                  <span className="font-mono">{namespace}</span>
+                  <span className="font-mono">{shownNamespace}</span>
                 </MetaRow>
               )}
             </MetaList>
@@ -362,6 +367,7 @@ function ScopeDialog({
               label="User id"
               value={userId}
               onChange={setUserId}
+              disabled={busy}
               {...fieldError("erasure-user-id-error", userError)}
             />
           )}
@@ -370,6 +376,7 @@ function ScopeDialog({
               label="Purge: hard-delete with no restore window"
               checked={purge}
               onCheckedChange={(c) => setPurge(c === true)}
+              disabled={busy}
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}
