@@ -97,6 +97,9 @@ vector search once the worker's full orphan pass finds them
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
 
+Imported memories do not retain capture provenance. Capture credentials are issued by
+the destination deployment and apply to new writes there.
+
 ## From the dashboard, the API or the SDK
 
 A platform admin's own token runs the same export and import on the servers, on a
