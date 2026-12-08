@@ -118,8 +118,8 @@ _SHOWS = re.compile(
 )
 # A `git stash` command with the word after it on its line, where it has one. Options of
 # `git` may stand before `stash`, `-C` and `-c` with their value (`git -C repo stash`),
-# eight at most. An option is read whole, so the value of `-c` is never the command
-# (`git -c stash.showStat=false log`).
+# eight at most, which keeps the read linear on a run of `-git` words. An option is read
+# whole, so the value of `-c` is never the command (`git -c stash.showStat=false log`).
 _STASH = re.compile(r"\bgit[ \t]+(?:(?>-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?:[ \t]+([a-z]+))?")
 # The stash commands that bring a change back, and the ones that leave the tree as it is.
 # Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
