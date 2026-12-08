@@ -973,4 +973,20 @@ describe("MemoryInspector edit held by a required suite", () => {
     await screen.findByRole("button", { name: "Save new version" });
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("a hold that answers after the drawer closed is toasted", async () => {
+    let refuse: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+    vi.mocked(api.getMemory).mockResolvedValue(LIVE);
+    useStore.setState({ authed: true, whoami: person, myNamespaces: [grant("writer")], identity });
+    const view = render(
+      <MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await screen.findByText("oat milk, no sugar");
+    await saveEdit("oat milk, one sugar");
+    // Closed with the editor open: no drawer is left to draw a notice in.
+    view.unmount();
+    await act(async () => refuse(held()));
+    expect(toastError).toHaveBeenCalledWith("Save failed", expect.objectContaining({ code: "CHECKS_REQUIRED" }));
+  });
 });

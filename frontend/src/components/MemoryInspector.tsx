@@ -987,9 +987,10 @@ export function MemoryInspector({
       });
       toast("Saved", "ok");
     } catch (e) {
-      // A save that answers after its editor closed, or after another Edit, has no form to
-      // stand beside: its failure is toasted and leaves the open form's notice alone.
-      const here = formSession.current === session && editOpen.current;
+      // A save that answers after its editor or the drawer closed, or after another Edit, has
+      // no form to stand beside: its failure is toasted and leaves the open form's notice
+      // alone. A closed drawer renders no more, so `editOpen` alone would still read open.
+      const here = formSession.current === session && editOpen.current && showing();
       const hold = here ? suiteHold(e) : null;
       if (here) setEditHold(hold);
       // A suite's hold is shown under the text it refused, in place of a toast.
