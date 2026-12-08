@@ -56,12 +56,12 @@ def clock(monkeypatch):
     from server.settings import settings
     from tests.unit.clock_fake import ManualClock
 
-    pol._live_rows.clear()
+    pol._counted.clear()
     monkeypatch.setattr(settings, "policy_cache_ttl_seconds", 30)
     c = ManualClock(t=1000.0)
     monkeypatch.setattr(pol.time, "monotonic", c.monotonic)
     yield c
-    pol._live_rows.clear()
+    pol._counted.clear()
 
 
 def test_rule_parses_and_counts_as_one_leaf():
@@ -206,7 +206,7 @@ def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
     clock.advance(29)
     asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out))
     assert len(ch.counts) == 1
-    clock.advance(1)
+    clock.advance(31)  # two TTLs old: the call waits for the recount
     ch.total = 3000  # 120 / 3000 = 0.04, under the budget
     assert asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out)) is False
     assert len(ch.counts) == 2
@@ -267,3 +267,62 @@ def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
 
     asyncio.run(two_calls())
     assert len(ch.counts) == 1
+
+
+def test_a_count_failing_after_its_only_caller_left_is_not_served_to_the_next(clock):
+    counting, released = asyncio.Event(), asyncio.Event()
+
+    class _FailsLate(_Counted):
+        async def query_one(self, sql, params=None):
+            self.counts.append((sql, params))
+            if len(self.counts) == 1:
+                counting.set()
+                await released.wait()
+                raise OSError("count unavailable")
+            return {"n": self.total}
+
+    ch = _FailsLate([{"protected_history": 0, "n": 120}], total=1500)
+
+    async def calls():
+        first = asyncio.create_task(pol._eval_leaf(_FRACTION, _ctx(), ch, []))
+        await counting.wait()
+        first.cancel()
+        await asyncio.sleep(0)
+        released.set()
+        await asyncio.wait(list(pol._counting.values()))
+        return await pol._eval_leaf(_FRACTION, _ctx(), ch, [])
+
+    assert asyncio.run(calls()) is True
+    assert len(ch.counts) == 2
+
+
+def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
+    counting, released = asyncio.Event(), asyncio.Event()
+
+    class _Slow(_Counted):
+        async def query_one(self, sql, params=None):
+            self.counts.append((sql, params))
+            if len(self.counts) > 1:
+                counting.set()
+                await released.wait()
+            return {"n": self.total}
+
+    ch = _Slow([{"protected_history": 0, "n": 120}], total=1500)
+
+    async def calls():
+        out: list = []
+        await pol._eval_leaf(_FRACTION, _ctx(), ch, out)
+        clock.advance(30)
+        ch.total = 3000
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # 120 / 1500
+        await counting.wait()
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # no second recount
+        released.set()
+        await asyncio.wait(list(pol._counting.values()))
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is False  # 120 / 3000
+        clock.advance(60)  # two TTLs: the next call waits for its recount
+        ch.total = 1500
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True
+
+    asyncio.run(calls())
+    assert len(ch.counts) == 3

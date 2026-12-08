@@ -201,9 +201,7 @@ WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
 
 
 async def namespace_rows(org: str, namespace: str, ch: Any) -> int:
-    """The namespace's live memories: the denominator of a breadth fraction. Counted in
-    ClickHouse under either authority: the columnar read touches the key columns only,
-    where Postgres would detoast every head's `row` to read one field."""
+    """Live memories in the namespace, from ClickHouse's loom.memory under either authority."""
     total = await ch.query_one(NAMESPACE_ROWS_SQL, params={"org": org, "ns": namespace})
     return int((total or {}).get("n") or 0)
 

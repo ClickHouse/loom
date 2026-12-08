@@ -714,7 +714,9 @@ other replicas see a rule change within it), in [configuration: auth](../referen
 
 A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts from ClickHouse's
 `loom.memory` at most once per `LOOM_POLICY_CACHE_TTL_SECONDS`: a ratio needs no count current to the last commit, and a
-gated call then reads only its own exposures. A `value` leaf reads no count.
+gated call then reads only its own exposures and the protected-history marker. While a recount runs, a call is served
+the count in hand instead of waiting when that count is under two TTLs old. A lower TTL recounts more often. A `value`
+leaf reads no count.
 
 ## Limits
 

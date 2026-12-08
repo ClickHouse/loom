@@ -986,7 +986,8 @@ settings:
   # policy_max_window_seconds: 86400
 
   # Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change
-  # within it, and a breadth fraction's live-row count is at most this old. [restart]
+  # within it, and each replica recounts a breadth fraction's live rows once per TTL, so
+  # a lower TTL counts more often. [restart]
   # policy_cache_ttl_seconds: 30
 
   # --- timeouts, budgets and caches ---
