@@ -279,17 +279,18 @@ def test_a_claim_that_also_says_where_a_definition_is_may_be_durable(text: str) 
 async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The extractor's `constraint` tag on what a session worked out does not make the row
-    a rule printed whole and first for its files. A conversation's fact keeps the tag, and
-    so does a capture whose caller sent it."""
+    """The extractor's `constraint` tag on a fact of a session capture or a trajectory
+    replay does not make the row a rule printed whole and first for its files. A
+    conversation's fact keeps the tag, and so does a capture whose caller sent it."""
     from types import SimpleNamespace
 
     import server.memory.app.bulk_set as bulk_set
+    from server.memory.api.models_bulk import MemoryBulkSetInput
 
     stored: list[list[str]] = []
 
-    async def bulk(input: object) -> object:
-        stored.extend(list(e.tags) for e in input.entries)  # type: ignore[attr-defined]
+    async def bulk(input: MemoryBulkSetInput) -> object:
+        stored.extend(list(e.tags) for e in input.entries)
         return SimpleNamespace(written=[], stage_ms={})
 
     async def keep_policy(state: object) -> bool:
@@ -298,9 +299,9 @@ async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
     monkeypatch.setattr(pipeline, "_newest_wins", keep_policy)
 
-    async def tags_of(extra: list[str], fact_tags: list[str]) -> list[str]:
+    async def tags_of(extra: list[str], fact_tags: list[str], instructions: str = "") -> list[str]:
         stored.clear()
-        state = _capture(extra)
+        state = _capture(extra, instructions)
         state.extracted_facts = [
             {
                 "key": "binder_version_cache",
@@ -312,8 +313,12 @@ async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
         (tags,) = stored
         return tags
 
-    coding = await tags_of(["source:claude-code"], ["code", "Constraint"])
-    assert "code" in coding
-    assert not [t for t in coding if t.lower() == "constraint"]
+    session = await tags_of(["source:claude-code"], ["code", "constraint"])
+    assert "code" in session
+    assert "constraint" not in session
+    replay = ["crystallized", "from_observation"]
+    assert "constraint" not in await tags_of(
+        replay, ["code", "constraint"], TRAJECTORY_EXTRACTION_INSTRUCTIONS
+    )
     assert "constraint" in await tags_of(["topic:life"], ["diet", "constraint"])
     assert "constraint" in await tags_of(["source:codex", "constraint"], ["code", "constraint"])

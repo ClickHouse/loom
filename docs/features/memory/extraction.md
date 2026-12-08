@@ -125,11 +125,6 @@ session in the repository can reuse without reading the code again is kept:
   definition;
 - the cause of a bug in the code as it was before the session's edits.
 
-The extractor's `constraint` tag is not stored on a session capture's fact, nor on a
-trajectory replay's: the tag marks a rule that `memory.for_file` prints whole and first
-for its files, and what a session worked out is not one. A rule for a file is written with
-`memory.set` and the tag, and a tag the caller sends with the capture is kept.
-
 The rules ask for each claim to name its definitions in backticks beside their file paths,
 without line numbers: those names and paths are what the
 [code link pass](../../use-cases/memory-linked-to-code.md) links a memory by. What the
@@ -141,6 +136,12 @@ left out too. An empty fact list from a session capture is an answer: the extrac
 asked again, and the coverage sweep reads the capture only when the namespace or the call
 turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
 replay is extracted under its own instructions and verified without the codebase rules.
+
+The extractor's `constraint` tag is not stored on a fact of a session capture or of a
+trajectory replay, whether the fact is what the session worked out or a rule the user
+stated in it: the tag marks a rule that `memory.for_file` prints whole and first for its
+files, and only a caller's tag makes a row one. A rule for a file is written with
+`memory.set` and the tag, and a tag the caller sends with the capture is kept.
 
 **The model calls of a session capture** are these:
 

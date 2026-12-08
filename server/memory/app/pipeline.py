@@ -1032,16 +1032,15 @@ async def _step_bulk_write(
     entries: list[_BulkSetEntry] = []
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
-    # A coding capture's claim is what the session worked out. The extractor's word for
-    # its kind is not a writer's rule, so it never makes the row one printed whole and
-    # first for its files; a caller's own tag still does.
-    drop_tags = {CONSTRAINT_TAG} if _is_coding_capture(state) else set()
+    # Only a caller's tag makes a coding capture's row a rule for its files; the
+    # extractor's word for a claim never does.
+    coding = _is_coding_capture(state)
     for fact in facts:
         # Merge extracted tags with caller's extra_tags
         seen: set[str] = set()
         merged: list[str] = []
         role_tags = _source_role_tags(state.messages, fact)
-        own_tags = [t for t in fact.get("tags") or [] if str(t).lower() not in drop_tags]
+        own_tags = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
         for t in own_tags + list(state.extra_tags) + role_tags:
             ts = str(t)
             if ts and ts not in seen:
