@@ -761,7 +761,8 @@ async def commit_versions(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
         # Before the generation lock: erasures and forgets write what these read under the
-        # refusal locks (storage-authority.md, commit lock order).
+        # refusal locks taken above, or under an open erasure ledger row, which the
+        # refusal check answers 503 for (storage-authority.md, The write path, step 4).
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(

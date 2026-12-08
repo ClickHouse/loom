@@ -1181,8 +1181,7 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
 
 
 async def _forget(row: dict[str, Any]) -> None:
-    """Record `row`'s value as refused, as memory.delete does: under the user's exclusive
-    refusal lock, which waits for every commit of the user holding it shared."""
+    """Record `row`'s value as refused, under the locks memory.delete takes."""
     from server.core import pg
     from server.memory.store import refusals
 
@@ -1197,8 +1196,11 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
 ) -> None:
     """A commit waiting for its namespace's generation row has already read the erasure
     evidence and the refusal policy, so commits to the namespace queue behind each other
-    without those reads. A forget of the value waits for the commit, so the check cannot
-    miss it, and a later commit of the value is refused."""
+    without those reads. A memory.delete of another key of the user with the same value
+    waits for the commit, so the check cannot miss the value it refuses, and a later
+    commit of the value is refused. Only the `pg_locks` read fails when the reads run
+    under the generation lock: the delete waits for the commit and refuses the value
+    either way."""
     import asyncpg
 
     from server.core import pg
@@ -1211,6 +1213,8 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "the gate code is 2468"))).status_code == 200
     head = await _head_row(pg_conn, org, ns)
+    # A new key of the same value, so the commit does not move the head the delete read.
+    copy = {**head, "memory_key": "copy", "memory_id": str(uuid.uuid4())}
     watcher = await asyncpg.connect(pg_authority)
 
     async def blocked_by(pid: int) -> int | None:
@@ -1231,7 +1235,7 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
             org,
             ns,
         )
-        tasks.append(asyncio.create_task(commit({**head, "version": rows.next_version()})))
+        tasks.append(asyncio.create_task(commit({**copy, "version": rows.next_version()})))
         writer = await eventually(
             lambda: blocked_by(pg_conn.get_server_pid()),
             description="the commit waits for the namespace's generation row",
@@ -1243,13 +1247,15 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
             writer,
         )
         assert read == 2, "refusals and erasure evidence are read before the generation lock"
-        tasks.append(asyncio.create_task(_forget(head)))
-        await eventually(lambda: blocked_by(writer), description="the forget waits for the commit")
+        delete = {"namespace": ns, "agent": "a", "memory_key": "k"}
+        tasks.append(asyncio.create_task(call("memory.delete", delete)))
+        await eventually(lambda: blocked_by(writer), description="the delete waits for the commit")
         open_tx = False
         await tx.rollback()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+        assert tasks[1].result().status_code == 200, tasks[1].result().text
         with pytest.raises(ValidationError) as refused:
-            await commit({**head, "version": rows.next_version()})
+            await commit({**copy, "version": rows.next_version()})
     finally:
         if open_tx:
             await tx.rollback()
