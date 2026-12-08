@@ -440,7 +440,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "**Call this once per category at namespace setup time.** "
         "Examples of useful categories: 'patterns', 'procedures', "
         "'decisions', 'incidents', 'task_domain', 'contacts'. "
-        "Re-registering the same name updates description/summary."
+        "Send `if_match_sha256`: 'absent' to create only, or the SHA-256 of "
+        "the description read to replace only that; without it a "
+        "registered name is replaced."
     ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "

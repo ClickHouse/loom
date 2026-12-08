@@ -892,6 +892,72 @@ def test_unverified_citation_withholds_terminal_done(offline, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support(
+    offline, monkeypatch
+):
+    """History is the caller's text, not evidence: a model that repeats an earlier
+    assistant turn, with its citation or without, has read nothing of it in this answer."""
+    fact, key = "The staging freeze ends on the ninth.", "release/freeze"
+    quoted = f"{fact} [memory:{key}@v3]"
+    messages = [
+        {"role": "user", "content": "when does the freeze end"},
+        {"role": "assistant", "content": quoted},
+        {"role": "user", "content": "say that again"},
+    ]
+
+    class Repeats:
+        """Answers with the earlier assistant turn found in the messages it is sent."""
+
+        def __init__(self, *, cited: bool) -> None:
+            self.cited = cited
+
+        async def stream(self, messages, descriptors, maximum, turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            [earlier] = [
+                m["content"] for m in messages if m["role"] == "assistant" and m["content"]
+            ]
+            turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
+            yield turn.text
+
+    async def asked(cited: bool) -> tuple[runtime.Answer, list[bytes]]:
+        monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
+        answer, received = runtime.Answer(), []
+        with contextlib.ExitStack() as raised:
+            if cited:
+                raised.enter_context(pytest.raises(AssistantUpstreamError, match="unverified"))
+            async for frame in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"), messages, answer
+            ):
+                received.append(frame)
+        return answer, received
+
+    def read(answer: runtime.Answer) -> tuple[str, list[Receipt]]:
+        """The answer's text and the receipts of its own reads, none of which holds the
+        fact or its key: only the history does."""
+        text, receipts = "".join(answer.text), answer.state.receipts
+        assert receipts, "the answer read nothing: the support rule was not exercised"
+        for receipt in receipts:
+            held = json.dumps([receipt.arguments, receipt.result])
+            assert fact not in held and key not in held
+        return text, receipts
+
+    answer, received = asyncio.run(asked(cited=True))
+    text, receipts = read(answer)
+    assert text == quoted
+    citations = evidence.verify(text, receipts)
+    assert [(c.ref, c.verified) for c in citations] == [(key, False)]
+    assert evidence.support(text, receipts, citations) != "supported"
+    assert b"data: [DONE]\n\n" not in received
+
+    answer, received = asyncio.run(asked(cited=False))
+    text, receipts = read(answer)
+    assert text == fact
+    assert answer.citations == [] and evidence.verify(text, receipts) == []
+    assert answer.support == evidence.support(text, receipts, []) != "supported"
+    assert received[-1] == b"data: [DONE]\n\n"
+
+
 @pytest.mark.parametrize(
     "question", ["Who calls `authorize_request`?", "Where is `app/auth.py:12` implemented?"]
 )

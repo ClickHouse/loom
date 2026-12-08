@@ -163,6 +163,7 @@ class NamespaceClient:
         description: str = "",
         summary: str = "",
         namespace: str | None = None,
+        if_match_sha256: str = "",
     ) -> dict[str, Any]:
         """Register a category in the namespace's taxonomy.
 
@@ -172,18 +173,24 @@ class NamespaceClient:
         relevant category before drilling into items via
         `agent.memory.search(category=...)`.
 
-        Re-registering the same name updates description/summary.
+        Re-registering the same name replaces description/summary. Pass
+        `if_match_sha256` to refuse that (`PreconditionFailed`, 409) unless what
+        you read still holds: `"absent"` for no live category of the name, or the
+        SHA-256 of the description you read; the result's `written` is false when
+        the category already held this description and summary. A result with no
+        `written` key comes from a server that does not check `if_match_sha256`:
+        it replaced the category and names the field in `ignored_args`.
         """
-        return await self._agent.transport.post(
-            "/v1/namespace.register_category",
-            {
-                "org": self._agent.org,
-                "namespace": namespace or self._agent.namespace,
-                "name": name,
-                "description": description,
-                "summary": summary,
-            },
-        )
+        payload = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+            "name": name,
+            "description": description,
+            "summary": summary,
+        }
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
+        return await self._agent.transport.post("/v1/namespace.register_category", payload)
 
     async def list_categories(
         self,

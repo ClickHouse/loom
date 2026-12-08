@@ -205,7 +205,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     new text, and removes no link of an unchanged value. `memory.get_by_id`'s
     `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
     and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
-    does not hold on an N-1 replica, which attests or revokes the row it reads. N's conflict
+    does not hold on an N-1 replica, which attests or revokes the row it reads.
+    `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
+    replaces the category unguarded and takes no claim on its name, so its write can also
+    land between an N replica's check and insert. Its answer names the field in
+    `ignored_args` and carries no `written`, which is how a caller tells: N answers
+    `written` as `true` or `false` on every path, and each client decodes a missing
+    `written` as no value, never as `true`. N's conflict
     resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
     replica, or before the upgrade: it carries neither the restored hash nor the restore
     version. The restored row then reads as a statement made at the Undo, newer than the

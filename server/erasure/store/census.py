@@ -560,6 +560,12 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.dataset_rows", "1", UID, "documents.tombstone", "documents.tombstone", final=False
     ),
+    # The index table for document vectors: a copy of each indexed chunk's vector under
+    # the chunk's identity. Its step drops whole partitions, so every row of a namespace
+    # in scope leaves, and any row counts.
+    Substrate(
+        "loom.chunk_vectors", "1", UID, "chunk_vectors.drop", "chunk_vectors.drop", final=False
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The

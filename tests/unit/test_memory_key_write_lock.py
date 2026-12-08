@@ -11,6 +11,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import update as update_mod
 from server.memory.app import write as write_mod
 from server.memory.store import key_write_lock as kl
@@ -213,13 +214,11 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
     assert held_during_read == [1] and written == [stale]
 
 
-def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Any:
-    return SimpleNamespace(
+def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> MemorySetInput:
+    return MemorySetInput(
         org="org",
         namespace="ns",
         agent="agent",
-        user_id="-",
-        session_id="-",
         memory_key=_IDENT[5],
         value=value,
         if_match_sha256=if_match_sha256,

@@ -43,6 +43,7 @@ def setup(monkeypatch):
         "verify_staged_prefixes": AsyncMock(return_value=0),
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
+        "reset_derived_index": AsyncMock(),
         "cleanup_rebuild_copies": AsyncMock(),
     }
     for name, effect in effects.items():
@@ -97,6 +98,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
+    # the index table follows the new model's width at publication, on the job's client
+    effects["reset_derived_index"].assert_awaited_once_with(3, ch=None)
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
 
