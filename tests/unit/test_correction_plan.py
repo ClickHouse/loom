@@ -314,17 +314,136 @@ def test_the_proposed_steps_are_the_steps_the_revision_serves() -> None:
     assert write.value["graph"]["nodes"][1]["dead_end"] is True  # type: ignore[index]
 
 
+def _report(report_id: str = "r1", **changed: Any) -> dict[str, Any]:
+    """A stored report on the memory row `pricing/plan` of agent `cli`."""
+    report = {"report_id": report_id, "target_kind": "memory", "target_key": "pricing/plan"}
+    return {**report, "agent": "cli", "user_id": "-", "session_id": "-", **changed}
+
+
+def _revises(name: str = "price", **changed: Any) -> dict[str, Any]:
+    """A stored `revise` item of the row `_report` is about."""
+    item = _item(name, **changed)
+    item["target"] = {**item["target"], "agent": "cli", "memory_key": "pricing/plan"}
+    return item
+
+
 def test_a_report_is_resolved_only_by_a_revise_of_its_row() -> None:
-    target = {"agent": "cli", "user_id": "-", "session_id": "-", "memory_key": "pricing/plan"}
-    report = {"target_kind": "memory", "target_key": "pricing/plan"}
-    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
-    assert rules.resolves(report, [target])
-    assert not rules.resolves({**report, "target_kind": "document"}, [target])
-    assert not rules.resolves({**report, "target_key": "pricing/other"}, [target])
-    assert not rules.resolves({**report, "agent": "other"}, [target])
-    assert not rules.resolves({**report, "target_kind": "", "target_key": ""}, [target])
-    assert not rules.resolves(report, [])
+    report, item = _report(), _revises()
+    assert rules.publishing_item(report, [_add("other", "pricing/new"), item]) is item
+    assert rules.publishing_item({**report, "target_kind": "document"}, [item]) is None
+    assert rules.publishing_item({**report, "target_key": "pricing/other"}, [item]) is None
+    assert rules.publishing_item({**report, "agent": "other"}, [item]) is None
+    assert rules.publishing_item({**report, "target_kind": "", "target_key": ""}, [item]) is None
+    assert rules.publishing_item(report, []) is None
+    # An `add` under the reported key in the same scope revises nothing.
+    assert rules.publishing_item(report, [_add("a", "pricing/plan", agent="cli")]) is None
     assert rules.refuse_unresolved("a").reason == "report_not_resolved_by_plan"
+
+
+def test_a_report_without_a_target_is_admitted_only_on_a_namespace_wide_add_item() -> None:
+    """Fails when an `add` item in a user's scope, or a plan with no `add` item that
+    lists the report, publishes a report with no target, or the publishing item is not
+    the first namespace-wide `add` that lists it."""
+    report = _report(target_kind="", target_key="", agent="-")
+    wide = _add("wide", "pricing/refund", agent="cli")
+    wide["resolves"] = ["r1"]
+    late = _add("late", "pricing/late", agent="cli")
+    late["resolves"] = ["r1"]
+    assert rules.publishing_item(report, [_revises(resolves=["r1"]), wide, late]) is wide
+    for scope in ({"user_id": "u1"}, {"session_id": "s1"}):
+        own = _add("own", "pricing/refund", agent="cli", **scope)
+        own["resolves"] = ["r1"]
+        assert rules.publishing_item(report, [own]) is None
+        assert rules.publishing_item(report, [own, late]) is late
+    # A revise that lists it publishes no row the report can name, and neither does an
+    # `add` that does not list it.
+    assert rules.publishing_item(report, [_revises(resolves=["r1"])]) is None
+    assert rules.publishing_item(report, [_add("silent", "pricing/refund", agent="cli")]) is None
+
+
+def test_a_report_on_a_procedure_is_admitted_on_its_procedure_item() -> None:
+    """Fails when the `procedure` item that revises the reported procedure does not
+    publish its report, or one on another agent's procedure does."""
+    report = _report(target_key="procedure_refund")
+    steps = _procedure("steps")
+    assert rules.publishing_item(report, [_revises(), steps]) is steps
+    assert rules.publishing_item(report, [_procedure("steps", agent="other")]) is None
+    assert rules.publishing_item(report, [_procedure("steps", user_id="u1")]) is None
+
+
+def test_a_plan_naming_eleven_reports_is_refused() -> None:
+    """Fails when a plan whose items name more than ten distinct reports passes, or one
+    that names ten, some of them twice, is refused."""
+    ids = [f"r{n}" for n in range(11)]
+    ten = [_item("a", resolves=ids[:6]), {**_add("b", "k"), "resolves": ids[4:10]}]
+    rules.check_items(ten, 50)
+    assert rules.named_reports(ten) == ids[:10]
+    eleven = [ten[0], {**ten[1], "resolves": ids[5:11]}]
+    with pytest.raises(CorrectionRefused, match="at most 10 reports") as refused:
+        rules.check_items(eleven, 50)
+    assert refused.value.reason == "too_many_reports"
+
+
+def test_applied_needs_every_report_line_settled() -> None:
+    """Fails when a plan whose report line is `open`, or whose report has no line yet,
+    reads `applied`, when a `dismissed` or `resolved` line keeps the plan open, or when
+    an item's new outcome drops a line that names it."""
+    order = ["a", "b"]
+    done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
+    assert rules.plan_state_after(2, done, []) == ("applied", 2)
+    assert rules.plan_state_after(2, done, ["r1", "r2"]) == ("partly_applied", 2)
+    resolved = rules.report_line("r1", rules.REPORT_RESOLVED, resolution_revision="9")
+    stays = rules.report_line("r2", rules.REPORT_OPEN, reason="item_refused", item="b")
+    held = rules.with_lines(done, [resolved, stays])
+    assert rules.item_outcomes(held) == done and rules.report_lines(held) == [resolved, stays]
+    assert rules.plan_state_after(2, held, ["r1", "r2"]) == ("partly_applied", 2)
+    assert resolved == {
+        "report_id": "r1",
+        "state": "resolved",
+        "resolution_revision": "9",
+        "reason": "",
+        "item": "",
+    }
+    dismissed = rules.report_line("r2", rules.REPORT_DISMISSED)
+    settled = rules.with_lines(held, [resolved, dismissed])
+    assert rules.plan_state_after(2, settled, ["r1", "r2"]) == ("applied", 2)
+    assert rules.report_lines(settled) == [resolved, dismissed]
+    # An item's outcome replaces that item's outcome and keeps every line, also one
+    # that names the item.
+    again = rules.with_outcome(held, rules.outcome("b", rules.ITEM_REFUSED, code="X"), order)
+    assert rules.report_lines(again) == [resolved, stays]
+    assert [o["state"] for o in rules.item_outcomes(again)] == ["applied", "refused"]
+    assert rules.applied_names(again) == {"a"}
+    assert rules.plan_state_after(2, again, ["r1", "r2"]) == ("partly_applied", 1)
+    # With no item applied the plan awaits review, whatever its lines say.
+    none = rules.with_lines([], [stays])
+    assert rules.plan_state_after(2, none, ["r2"]) == ("awaiting_review", 0)
+
+
+def test_a_report_line_follows_the_items_and_the_revision_under_test() -> None:
+    """Fails when a report whose listing item is not applied is not held open on the
+    first such item, when a revision under test or a replaced graph does not hold its
+    report open, or when a refusal without a reason code keeps its words."""
+    items = [_item("a", resolves=["r1"]), {**_add("b", "k"), "resolves": ["r1", "r2"]}]
+    applied = [rules.outcome("a", rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9)]
+    assert rules.named_reports(items) == ["r1", "r2"]
+    assert rules.unapplied(["a", "b"], applied) == "b"
+    assert rules.unapplied(["a"], applied) == ""
+    assert rules.listing(items, "r2") == ["b"] and rules.listing(items, "r1") == ["a", "b"]
+    assert rules.revision_reason("d1", "d1", under_test=True) == "under_test"
+    assert rules.revision_reason("d1", "d1", under_test=False) == ""
+    assert rules.revision_reason("d2", "d1", under_test=False) == "revision_replaced"
+    assert rules.revision_reason(None, "d1", under_test=False) == "revision_replaced"
+    assert rules.resolve_refusal(422, "VALIDATION_FAILED", "awaits_promotion") == (
+        "awaits_promotion"
+    )
+    for status, code, reason in (
+        (422, "VALIDATION_FAILED", ""),
+        (409, "PRECONDITION_FAILED", "state"),
+        (503, "OVERLOADED", ""),
+        (422, "BLACKLISTED", "consent"),
+    ):
+        assert rules.resolve_refusal(status, code, reason) == "resolve_failed"
 
 
 def test_a_repeated_plan_is_the_stored_one_only_when_nothing_differs() -> None:
@@ -494,14 +613,14 @@ def test_the_plan_state_follows_the_outcomes() -> None:
     order = ["a", "b", "c"]
     done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
     refused = rules.outcome("b", rules.ITEM_REFUSED, code="BLACKLISTED")
-    assert rules.plan_state_after(3, done) == ("applied", 3)
+    assert rules.plan_state_after(3, done, []) == ("applied", 3)
     some = rules.with_outcome(done, refused, order)
     assert [o["item"] for o in some] == order
-    assert rules.plan_state_after(3, some) == ("partly_applied", 2)
-    assert rules.plan_state_after(3, [refused]) == ("awaiting_review", 0)
-    assert rules.plan_state_after(3, []) == ("awaiting_review", 0)
+    assert rules.plan_state_after(3, some, []) == ("partly_applied", 2)
+    assert rules.plan_state_after(3, [refused], []) == ("awaiting_review", 0)
+    assert rules.plan_state_after(3, [], []) == ("awaiting_review", 0)
     stale = rules.outcome("c", rules.ITEM_STALE, reason="target_changed")
-    assert rules.plan_state_after(3, rules.with_outcome(some, stale, order)) == ("stale", 1)
+    assert rules.plan_state_after(3, rules.with_outcome(some, stale, order), []) == ("stale", 1)
     # A repeat that publishes the refused item replaces its outcome in place.
     again = rules.with_outcome(some, done[1], order)
     assert again == done and rules.applied_names(again) == set(order)

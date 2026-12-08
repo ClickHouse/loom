@@ -5327,6 +5327,11 @@ fn knowledge_corrections_apply() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.corrections.apply:outcomes"
     );
+    assert_eq!(
+        encoded["reports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.apply:reports"
+    );
 }
 #[test]
 fn knowledge_citations_check() {

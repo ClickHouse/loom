@@ -4175,6 +4175,8 @@ export interface Correction {
   applied_items?: number;
   /** What an accept did with each item it reached; empty while nobody accepted the plan. */
   outcomes?: CorrectionOutcome[];
+  /** What the last accept did with each report the plan resolves; empty while nobody accepted the plan. The plan is applied once each is resolved or dismissed. */
+  reports?: CorrectionReportLine[];
   /** The sum of the stages' cost.usd. */
   cost_usd?: number;
   limits: CorrectionLimits;
@@ -4310,6 +4312,18 @@ export interface CorrectionOutcome {
   under_test?: boolean;
 }
 
+export interface CorrectionReportLine {
+  report_id: string;
+  /** resolved: the report is resolved on `resolution_revision`. dismissed: someone dismissed it. open: `reason` holds it; a repeat of the accept tries again. */
+  state: "resolved" | "dismissed" | "open";
+  /** resolved: the revision the report is resolved on, as decimal text. */
+  resolution_revision?: string;
+  /** open: item_refused (an item that lists the report is not applied), under_test (the procedure revision is not accepted yet), revision_replaced (the procedure ser */
+  reason?: string;
+  /** open, item_refused: the item not applied. */
+  item?: string;
+}
+
 export interface CorrectionLimits {
   /** Stages the host may record. */
   max_stages?: number;
@@ -4384,6 +4398,8 @@ export interface KnowledgeCorrectionsApplyOutput {
   correction: Correction;
   /** Each item's outcome, as the correction holds it. */
   outcomes?: CorrectionOutcome[];
+  /** One line for each report the plan resolves, as this call left it. */
+  reports?: CorrectionReportLine[];
 }
 
 export interface KnowledgeCorrectionsCancelInput {
