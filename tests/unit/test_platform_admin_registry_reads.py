@@ -252,9 +252,11 @@ def _row(org: str, ns: str, kind: str, active: bool, version: int) -> str:
 
 @needs_clickhouse
 async def test_the_org_read_agrees_with_the_point_read_on_clickhouse() -> None:
-    """Each insert is its own part, so only `FINAL` decides which version counts."""
+    """Merges are stopped, so each insert stays its own part and only `FINAL` decides
+    which version counts."""
     ch = LocalCH(
         ddl("code_repos"),
+        "SYSTEM STOP MERGES loom.code_repos",
         _row(ORG, "repo-page", "page", True, 1),
         _row(ORG, "repo-unkinded", "", True, 1),
         _row(ORG, "repo-access", "access", True, 1),

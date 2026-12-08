@@ -76,7 +76,9 @@ class CodeReposMixin(CodeRepoBase):
     async def registered_repository_namespaces(self, org: str) -> frozenset[str]:
         """The namespaces of `org` that `is_registered_repository` answers True for, in
         one statement. No LIMIT: a namespace a cut list left out would read as no
-        repository. The org's repository cap (`code_self_service_max_repos`) bounds it."""
+        repository. It reads every registry row of the org, removed repositories and
+        access rows included; the org's repository cap (`code_self_service_max_repos`)
+        bounds only the list it returns."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
             "SELECT namespace FROM loom.code_repos FINAL"
             " WHERE org = {org:String} AND active AND row_kind != 'access'",
