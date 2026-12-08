@@ -177,9 +177,7 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     fake.rows = [{"scope": "n", "generation": 4}]
     assert await pg_memory.unsearchable_through("o", ["n", NUL]) == {"n": 4}
     sql, args = fake.only()
-    assert args[2] == ["n"] and "d.namespace = ANY($3::text[])" in sql
-    # The clause the partial index memory_deliveries_owed needs.
-    assert "NOT d.settled" in sql
+    assert args[2] == ["n"] and "g.scope = ANY($3::text[])" in sql
     fake.calls.clear()
     await pg_memory.unsearchable_through("o", None)
     sql, args = fake.only()

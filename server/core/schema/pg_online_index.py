@@ -80,10 +80,9 @@ SELECT c.relkind::text AS relkind, tn.nspname AS table_schema, t.relname AS tabl
              LEFT JOIN pg_collation co
              ON co.oid = k.oid AND co.collnamespace = 'pg_catalog'::regnamespace
              ORDER BY k.n) AS collations,
-       ARRAY(SELECT CASE WHEN a.attcollation <> 0 THEN 'C' END
-             FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
+       ARRAY(SELECT a.attcollation <> 0 FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-             ORDER BY k.n) AS text_collations,
+             ORDER BY k.n) AS collatable,
        ARRAY(SELECT v FROM unnest(i.indoption) v) AS options,
        pg_get_expr(i.indpred, i.indrelid) AS predicate,
        ARRAY(SELECT op.opcdefault FROM unnest(i.indclass) WITH ORDINALITY k(oid, n)
@@ -138,8 +137,7 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "amname": "btree",
         "plain": True,
         "columns": list(index.columns),
-        # C on a text column, none on a column of another type.
-        "collations": row["text_collations"],
+        "collations": ["C" if collatable else None for collatable in row["collatable"]],
         "options": [0] * len(index.columns),
         "predicate": predicate,
         "default_opclasses": [True] * len(index.columns),

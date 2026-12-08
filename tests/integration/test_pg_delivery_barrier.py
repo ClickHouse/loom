@@ -1,11 +1,13 @@
 """A search's barrier, an admission's watermark and backlog reads and a bulk write's
 dedup read of the memory deliveries, on a Postgres database of the test's own: they
-answer from the deliveries still owed and not parked, through their index, and a boot
-refuses an index of that name with another predicate."""
+answer from the deliveries still owed and not parked, through their index, the barrier
+stops at a listed namespace's first owed delivery, and a boot refuses an index of that name
+with another predicate."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -148,6 +150,80 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
                 plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
                 text = "\n".join(r[0] for r in plan)
                 assert "memory_deliveries_owed" in text, text
+        finally:
+            await conn.close()
+
+
+def _deliveries_read(plan: Any) -> float:
+    """The memory_deliveries rows a plan read, kept or filtered out, over all its loops."""
+    read = 0.0
+    if plan.get("Relation Name") == "memory_deliveries":
+        kept = plan["Actual Rows"] + plan.get("Rows Removed by Filter", 0)
+        read += kept * plan["Actual Loops"]
+    return read + sum(_deliveries_read(child) for child in plan.get("Plans", []))
+
+
+async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            # Many namespaces with settled deliveries; ns1 also owes a long backlog after
+            # them. A plan that hashes the owed deliveries reads all of that backlog.
+            settled, behind = 20, 2000
+            generation = settled + behind
+            await conn.execute(
+                "INSERT INTO loom.scope_generations (org, scope, generation) "
+                "SELECT $1, 'ns' || i, $2::bigint FROM generate_series(1, 2000) i",
+                ORG,
+                generation,
+            )
+            await conn.execute(
+                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
+                "version, content_sha256, actor, source_class, audit) "
+                "SELECT $1, 'ns' || i, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+                "'{}'::jsonb FROM generate_series(1, 2000) i, generate_series(1, $2::bigint) s "
+                "UNION ALL SELECT $1, 'ns1', s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+                "'{}'::jsonb FROM generate_series($2::bigint + 1, $3::bigint) s",
+                ORG,
+                settled,
+                generation,
+            )
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
+                "SELECT $1, 'ns' || i, s, 0, now() "
+                "FROM generate_series(1, 2000) i, generate_series(1, $2::bigint) s "
+                "UNION ALL SELECT $1, 'ns1', s, $4, now() + interval '30 seconds' "
+                "FROM generate_series($2::bigint + 1, $3::bigint) s",
+                ORG,
+                settled,
+                generation,
+                pg_memory.SEARCH_DOC,
+            )
+            await conn.execute("ANALYZE loom.memory_deliveries")
+            await conn.execute("ANALYZE loom.scope_generations")
+            sent: list[str] = []
+
+            async def fetch(sql: str, *args: Any) -> list[Any]:
+                sent.append(sql)
+                return await conn.fetch(sql, *args)
+
+            monkeypatch.setattr(pg, "fetch", fetch)
+            assert await pg_memory.unsearchable_through(ORG, ["ns1", "ns2"]) == {"ns1": generation}
+            # A search of listed namespaces probes each one. The whole org's barrier is left
+            # to the planner: it reads either every namespace or every owed delivery.
+            await conn.execute(f"PREPARE barrier AS {sent[0]}")
+            for mode in ("force_custom_plan", "force_generic_plan"):
+                await conn.execute(f"SET plan_cache_mode = {mode}")
+                explained = await conn.fetchval(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) "
+                    f"EXECUTE barrier('{ORG}', {pg_memory.SEARCHED}, ARRAY['ns1', 'ns2'])"
+                )
+                plan = json.loads(explained)[0]["Plan"]
+                assert _deliveries_read(plan) <= 1, (mode, explained)
         finally:
             await conn.close()
 
