@@ -86,8 +86,9 @@ class CodeRepoSummary(ProjectedRow):
     # `member` when a live grant exists, `pending` when a request is on file, else
     # `none`.
     join_policy: str = "approval"
-    # The access class as resolved for this row (a registry access row wins
-    # over the entry): "restricted" | "standard". The Code view's pill reads
+    # The access class for this row: "restricted" where its entry (a registry
+    # access row winning over the configuration), the classification snapshot or
+    # its directory row says so, else "standard". The Code view's pill reads
     # this, not the viewer's own standing — a maintainer of a restricted
     # repository is a member, and must still see "restricted".
     classification: str = ""
