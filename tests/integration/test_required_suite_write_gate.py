@@ -103,11 +103,16 @@ def _landed(queue: _Queue) -> None:
     _serves(queue, stamp, FREE_KEY)
 
 
+def _retired(queue: _Queue) -> None:
+    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+
+
 async def _retire(org: str, key: str) -> None:
     """Tombstone `key` as an expiry does, so `memory.restore` can serve it again.
 
-    A test awaits this on the loop the tests share: the store client belongs to the
-    loop that connected it, and an earlier test may have left it connected there."""
+    A test awaits this on the loop the tests share: the store client and the Postgres
+    pool belong to the loop that opened them, and an earlier test may have left one
+    open there. Its waits run in a thread, so they do not sleep on that loop."""
     if pg.enabled():
         await pg.open_pool()
     try:
@@ -168,20 +173,20 @@ async def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     text was written and retired before the suite was required. The retirement is the
     restorable kind; an explicit delete refuses its value for good."""
     assert _set(queue, KEY, TEXT).status_code == 200
-    _serves(queue, TEXT)
+    await asyncio.to_thread(_serves, queue, TEXT)
     await _retire(queue.org, KEY)
-    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+    await asyncio.to_thread(_retired, queue)
     queue.publish(required=True)
 
     restore = {"agent": AGENT, "memory_key": KEY}
     detail = _held(queue.post("memory.restore", restore, "writer"))
     assert detail["held"][0]["content_sha256"] == sha256_value(TEXT)
-    _landed(queue)
+    await asyncio.to_thread(_landed, queue)
     assert _served(queue)["found"] is False
 
     queue.record(sha256_value(TEXT))
     assert queue.call("memory.restore", restore, "writer")["restored"] is True
-    _serves(queue, TEXT)
+    await asyncio.to_thread(_serves, queue, TEXT)
 
 
 @pytest.mark.parametrize(
@@ -206,11 +211,13 @@ async def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_ha
         return got if got["found"] else None
 
     # What the key serves, which for the object need not be the value sent.
-    before = wait_until(_found, max_wait=15, description="the written row to be served")
+    before = await asyncio.to_thread(
+        wait_until, _found, max_wait=15, description="the written row to be served"
+    )
     if isinstance(value, str):
         assert before["content_sha256"] == sha256_value(value)
     await _retire(queue.org, KEY)
-    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+    await asyncio.to_thread(_retired, queue)
     queue.publish(required=True)
 
     restore = {"agent": AGENT, "memory_key": KEY}
@@ -231,7 +238,8 @@ async def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_ha
 
     queue.record(newest["content_sha256"])
     assert queue.call("memory.restore", restore, "writer")["restored"] is True
-    assert _serves(queue, before["value"])["content_sha256"] == before["content_sha256"]
+    served = await asyncio.to_thread(_serves, queue, before["value"])
+    assert served["content_sha256"] == before["content_sha256"]
 
 
 def test_a_copy_and_a_move_onto_a_covered_key_are_refused_and_change_nothing(
