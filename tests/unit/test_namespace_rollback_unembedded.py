@@ -203,10 +203,14 @@ _MIRRORED = tuple(
 )
 
 
-async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]) -> None:
+@pytest.mark.parametrize(("attested", "verified"), [("a value", 1), ("other text", 0)])
+async def test_a_reinstated_stub_mirrors_its_version(
+    calls: dict[str, list[Any]], attested: str, verified: int
+) -> None:
     """The stub carries every column the standard mirror copies from the reinstated
     version: publication matches its content hash against the head, and the worker
-    carries its ranking signals onto the vector."""
+    carries its ranking signals onto the vector. It is verified only while the version's
+    attestation binds that version's content."""
     version = _row(
         "plain",
         10,
@@ -233,7 +237,7 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
         confidence=0.6,
         content_sha256=sha256_value("a value"),
         verified_by="human:u-7",
-        verified_sha256=sha256_value("a value"),
+        verified_sha256=sha256_value(attested),
     )
     calls["historical"][0] = version
     action = dataclasses.replace(_action("plain", "reinstate", 10), user_id="u-7", session_id="s-7")
@@ -244,7 +248,7 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
     [stub] = calls["stubs"]
     assert len(_MIRRORED) > 20
     assert {c: stub[c] for c in _MIRRORED} == {c: getattr(version, c) for c in _MIRRORED}
-    assert stub["verified"] == 1  # the attestation still binds the reinstated content
+    assert stub["verified"] == verified
 
 
 @pytest.mark.parametrize("deleted", [False, True])
