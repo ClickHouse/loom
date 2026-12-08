@@ -212,6 +212,24 @@ def test_each_build_orders_a_search_by_date_or_names_order_in_ignored_args(
     )
 
 
+def test_a_document_n_does_not_answer_for_fails_the_gate_though_it_landed() -> None:
+    """N does not answer `knowledge.add` in time and the document lands: fails when
+    both builds serving it lets the gate pass."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.add":
+            raise AssertionError(f"{build} {op}: no answer in 60 s")
+        return {"results": [_UNSCORED]}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_by_date_across()
+    assert scenario.failures == ["N answers knowledge.add"]
+
+
 _NEWER = {"source_uri": "gate://cursor-newer", "source": "knowledge_recent"}
 _OLDER = {"source_uri": "gate://cursor-older", "source": "knowledge_recent"}
 
@@ -339,7 +357,7 @@ _LOG = """\
 [req=bbb] 2026-01-01 00:00:01,000 WARNING server.memory.app.write — a write of bbb is slow
 [req=ccc] 2026-01-01 00:00:01,500 INFO    server.transport.http — op.ok memory.get ns=mixed
 [req=bbb] 2026-01-01 00:00:02,000 ERROR   server.transport.http — op.internal_error memory.set\
- request_id=bbb: the cause\\nTraceback (most recent call last):\\nValueError: the cause
+ ns=mixed request_id=bbb: the cause\\nTraceback (most recent call last):\\nValueError: the cause
 ERROR:    Exception in ASGI application
 Traceback (most recent call last):
   File "server/transport/http.py", line 1, in serve
@@ -373,8 +391,9 @@ def test_a_request_s_log_is_cut_to_its_end(tmp_path, monkeypatch: pytest.MonkeyP
 
 def test_a_last_record_still_being_written_is_printed(tmp_path) -> None:
     """Fails when a record with no line break after it yet makes the log read empty."""
-    (tmp_path / "base.log").write_text(_LOG.split("ERROR:")[0].rstrip("\n"))
-    said = mixed_version.Server("base", tmp_path, 0, tmp_path).logged("bbb")
+    build = _build(tmp_path)
+    build.log.write_text(_LOG.split("ERROR:")[0].rstrip("\n"))
+    said = build.logged("bbb")
     assert said.startswith("[req=bbb]") and said.endswith("ValueError: the cause")
 
 
