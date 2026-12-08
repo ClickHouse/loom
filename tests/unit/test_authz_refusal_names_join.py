@@ -4,10 +4,11 @@ Every code row is private and the join is the read, so a principal holding no gr
 code namespace is one click from access — the refusal text must say so, and so must the
 refusal of a member's own write on a repository that a scoped token's write claim or a
 delegated token's claim reaches, which a join admits at any ceiling. A caller who holds a
-grant there is a member already, whose remedy is a raised grant, and a scoped token whose
-own role refuses any other op, or a delegated token whose claim leaves the repository out
-or whose ceiling refuses any other op, is not helped by a join: their refusals say nothing
-of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role
+grant there is a member already, whose remedy is a raised grant; for a delegated token, the
+grant is its creator's. A join does not help a scoped token whose own role refuses any
+other op, or a delegated token whose ceiling refuses any op but a member's write its claim
+reaches. Their refusals say nothing of it, nor does a refusal on an ordinary memory
+namespace or a restricted one. A role
 refusal on a repository or a memory namespace also says how the role is held. Pure unit:
 the repo config and the grant lookup are patched; no CH (the scoped-resolve path is
 CH-free by invariant and this pins that it makes no read: the fake CH client raises on
@@ -34,8 +35,16 @@ NO_WRITE_HOW = (
     "To hold it: a token minted with {role} on that namespace and in its write claim; a grant "
     "does not raise a scoped token."
 )
-# A member's own write on a repository (`member_writes.CODE_MEMBER_WRITE_OPS`).
+# A member's own write on a repository (`member_writes.CODE_MEMBER_WRITE_OPS`); each takes writer.
 MEMBER_SET = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
+MEMBER_WRITES = pytest.mark.parametrize(
+    "op",
+    [
+        SimpleNamespace(name=n, required_role=Role.WRITER)
+        for n in sorted(member_writes.CODE_MEMBER_WRITE_OPS)
+    ],
+    ids=lambda op: op.name,
+)
 
 
 def _scoped(
@@ -129,11 +138,17 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
         ),
     ],
 )
+@MEMBER_WRITES
 async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
-    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, cap: int | None, said: str
+    plane,
+    monkeypatch: pytest.MonkeyPatch,
+    auth: AuthInfo,
+    cap: int | None,
+    said: str,
+    op: SimpleNamespace,
 ) -> None:
     """A join admits a repository member's own write (`member_writes`), so a scoped token's
-    memory.set on the repository it names is refused with the join, and admitted once it
+    memory.set, memory.update or memory.delete on the repository it names is refused with the join, and admitted once it
     holds a grant, through the transports' gate. Capped at a grant that is gone, it holds
     no access there whatever role it was minted with, and so would a token minted anew:
     only a token whose subject never held a grant there is told to mint one."""
@@ -148,13 +163,13 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _grant)
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{authz._JOIN_HINT}"
     )
 
     joined = True
-    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert member_writes.admitted_as_code_member()
 
 
@@ -172,7 +187,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
         pytest.param(
             _scoped(CODE_NS, "writer", write=("shared-notes",)),
             0,
-            "no access there: its subject's grant there is no longer live. To hold it: a "
+            "no access there: its subject holds no live grant there. To hold it: a "
             "token minted with {role} on that namespace and in its write claim, and a live "
             "grant there.",
             id="no-write-claim-grant-gone",
@@ -212,10 +227,16 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
         pytest.param(Role.VIEWER, "sa:own", True, id="its-own-grant"),
     ],
 )
+@MEMBER_WRITES
 async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creator_s_join(
-    plane, monkeypatch: pytest.MonkeyPatch, ceiling: Role, subject: str, own_grant: bool
+    plane,
+    monkeypatch: pytest.MonkeyPatch,
+    ceiling: Role,
+    subject: str,
+    own_grant: bool,
+    op: SimpleNamespace,
 ) -> None:
-    """Through the transports' gate, a delegated token's memory.set on a repository whose
+    """Through the transports' gate, a delegated token's member write on a repository whose
     creator holds no grant there is told that its creator can join, as for any op, and is
     admitted once the creator has joined: the member rule admits a member's own write at
     any ceiling that reaches the repository, a viewer's included. Its grant read for the
@@ -249,7 +270,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
         creator="ann",
     )
     with pytest.raises(PermissionError) as ei:
-        await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"principal {subject!r} cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
         "the account that created this token can join it from the dashboard's "
@@ -257,7 +278,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     )
 
     joined = True
-    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert member_writes.admitted_as_code_member()
 
 
@@ -406,9 +427,9 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
-            "",  # a grant row no longer live ranks no role
+            "",  # a grant row that is not live ranks no role
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there: "
-            "its subject's grant there is no longer live. To hold it: a token minted with WRITER "
+            "its subject holds no live grant there. To hold it: a token minted with WRITER "
             "on that namespace and in its write claim, and a grant there that allows WRITER.",
             id="no_write_claim_with_a_grant_gone",
         ),

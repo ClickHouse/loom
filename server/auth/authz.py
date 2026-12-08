@@ -578,8 +578,9 @@ async def _check_delegated(
             # A join lifts no ceiling, but the member rule admits a member's own write on a
             # repository at any ceiling that reaches it (`member_writes`): where the creator
             # holds no grant there and its join would admit the write, the join is the remedy.
-            # The repository and grant checks only spare the reads below: off a repository
-            # `_refused` adds no hint, and with a creator's grant the member rule admits.
+            # The repository and grant checks only spare reads: off a repository `_refused`
+            # adds no hint, and with a creator's grant the member rule admits every write the
+            # last check passes.
             if (
                 member_write
                 and ceiling is not None
@@ -844,7 +845,7 @@ def _write_claim_refusal(
 ) -> PermissionError:
     """A scoped token that names the namespace but whose write claim leaves it out. A
     token minted anew is capped at the subject's grant row there as this one is, so the
-    remedy names the grant where it is below the role or no longer live; a member's write
+    remedy names the grant where it is below the role or not live; a member's write
     on a repository needs only a live one (`member_writes`). With a live one there, the
     caller of a member's write is a member, refused by `member_writes` itself."""
     role = required_role.name
@@ -853,7 +854,7 @@ def _write_claim_refusal(
     if cap is None or (live is not None and live >= required_role):
         remedy = "; a grant does not raise a scoped token"
     elif live is None:
-        held = "no access there: its subject's grant there is no longer live"
+        held = "no access there: its subject holds no live grant there"
         remedy = (
             ", and a live grant there" if member_repo else f", and a grant there that allows {role}"
         )
