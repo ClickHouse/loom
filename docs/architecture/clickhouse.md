@@ -648,12 +648,12 @@ namespace's vectors of one model. A partition per namespace is a layout only a t
 with few namespaces can hold (the second reason below), which is the other reason the
 index is not on `chunks`.
 
-The table holds only the namespaces that opted in, and ClickHouse's part limits bound
-their number. Each `(org, namespace, embedding_model)` that holds a row is a partition
-with at least one active part and one graph, merges never join parts of two partitions,
-and ClickHouse refuses inserts into a table with more than `max_parts_in_total` active
-parts (100,000 by default). Ten thousand opted-in namespaces are at least ten thousand
-parts and leave each partition about ten parts between merges. An insert block that
+ClickHouse's part limits bound the number of namespaces the table can hold. Each
+`(org, namespace, embedding_model)` that holds a row is a partition with at least one
+active part and one graph, merges never join parts of two partitions, and ClickHouse
+refuses inserts into a table with more than `max_parts_in_total` active parts (100,000
+by default). Ten thousand namespaces in the table are at least ten thousand parts and
+leave each partition about ten parts between merges. An insert block that
 spans more than `max_partitions_per_insert_block` partitions (100 by default) is
 refused. A namespace erasure's read of `_partition_id` is pruned to the namespace's
 partitions; a user erasure's read and its census count read `user_id` in every part the

@@ -2,8 +2,8 @@
 --
 -- loom.chunk_vectors holds one row per chunk of a namespace whose document search
 -- uses an HNSW index: the chunk's key, its three identity columns and its vector.
--- It is derived from loom.chunks. Nothing writes or reads it yet, so the table is
--- empty, and a build that predates it never names it.
+-- It is derived from loom.chunks. No statement inserts into it and no search reads
+-- it, so the table is empty, and a build that predates it never names it.
 --
 -- One partition per (org, namespace, embedding_model): a filter on a partition-key
 -- column prunes parts before the index is searched, while a filter on a sort-key
