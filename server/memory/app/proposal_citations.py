@@ -17,7 +17,6 @@ from typing import Any
 
 from server.core.errors import ValidationError
 from server.knowledge.app import citations
-from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_proposals import ProposalCitationCheck
@@ -58,18 +57,14 @@ async def attach(input: MemorySetInput) -> None:
 
 async def _refuse_unshared(input: MemorySetInput) -> None:
     """Refuse a citation of another namespace's document, or of one user's."""
-    named = citations.cited_namespaces(input.org, input.namespace, input.citations)
-    keys = list(dict.fromkeys(c.ref.key for c in input.citations))
-    heads = await document_heads(input.org, input.namespace, keys)
-    for n, (citation, namespace) in enumerate(zip(input.citations, named, strict=True)):
-        head = heads.get(citation.ref.key)
-        if namespace != input.namespace or (head is not None and head.user_id != "-"):
-            raise ValidationError(
-                f"citations[{n}]: a proposal for the whole namespace cites only the "
-                "namespace's own shared documents",
-                reason="citation_not_shared",
-                index=n,
-            )
+    n = await citations.first_unshared(input.org, input.namespace, input.citations)
+    if n is not None:
+        raise ValidationError(
+            f"citations[{n}]: a proposal for the whole namespace cites only the "
+            "namespace's own shared documents",
+            reason="citation_not_shared",
+            index=n,
+        )
 
 
 async def checked(
