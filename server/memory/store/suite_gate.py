@@ -28,7 +28,7 @@ def use_reader(reader: Reader | None) -> None:
 
 
 async def read_pairs(
-    org: str, namespace: str, pairs: Sequence[tuple[str, str]], ch: _CHClient | None = None
+    org: str, namespace: str, pairs: Sequence[tuple[str, str]], ch: _CHClient | None
 ) -> SuiteAnswer:
     """What the required suites of one namespace say about each `(memory_key, content
     hash)` of `pairs`. Never raises: an unwired reader or a read that fails answers no
@@ -45,10 +45,11 @@ async def read_pairs(
         return SuiteAnswer()
 
 
-async def read(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None = None) -> SuiteAnswer:
+async def read(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) -> SuiteAnswer:
     """The answer for the rows of a batch that would be served: one read a namespace,
     none for a batch that serves nothing (tombstones, rejections, proposals), through
-    `ch`, the client the commit writes with."""
+    `ch`, the client the commit writes with; None, for a commit that takes none, reads
+    through the process's client."""
     by_scope: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for org, namespace, key, sha in suite_gate.pairs(suite_gate.newest(rows)):
         by_scope.setdefault((org, namespace), []).append((key, sha))

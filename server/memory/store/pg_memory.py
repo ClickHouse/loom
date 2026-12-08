@@ -746,8 +746,9 @@ async def commit_versions(
         for t, r in zip(per_row, stored, strict=True)
     ]
     per_scope, scopes, heads, keys = _batch_indexes(stored)
-    # Before the transaction: no row lock is held across the read of the suites.
-    required = await suite_gate.read(stored)
+    # Before the transaction: no row lock is held across the read of the suites. The
+    # commit takes no client, so the process's own reads them.
+    required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
