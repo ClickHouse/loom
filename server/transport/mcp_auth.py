@@ -222,6 +222,9 @@ async def _plane_namespace(
     # Each configured name the gate refuses is checked against the listings before it
     # answers, and one they keep from the caller leaves `known`, so the next match is
     # the one an unconfigured name would get. Only refused names are read for.
+    # ponytail: one candidate at a time, so a short name matching k hidden branches makes
+    # k gate, directory-row and standing reads in turn; read the rows and the standing of
+    # every `nr.match` candidate in one statement each if refusals show up in the latency.
     kept: dict[str, bool] = {}  # name → whether a read it needed failed
 
     async def told_of(name: str) -> bool:

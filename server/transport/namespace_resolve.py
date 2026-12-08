@@ -210,19 +210,17 @@ def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
 
 
 def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
-    """The namespaces a refusal may name to this caller: the checkout's own code scope
-    first, then the configured code and tracker namespaces, a restricted one only where
-    `names(org, namespace)` says the token's claim names it literally
-    (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads it)."""
+    """The namespaces a refusal may name to this caller: the configured code and tracker
+    namespaces, a restricted one only where `names(org, namespace)` says the token's claim
+    names it literally (`authz.names_namespace`: a `*` claim names none, as the restricted
+    gate reads it), and the checkout's own code scope first when it is one of them. The
+    scope is the client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached
     from server.tracker.domain.namespaces import configured_namespaces
 
     out: list[str] = []
-    scope = current_code_scope()
-    if scope and (not org or scope[0] == org):
-        out.append(scope[1])
     with derived_once():  # each entry is asked for its classification
         for r in _listed():
             if org and r.org != org:
@@ -238,20 +236,25 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             continue
         if names(org, ns) or not t.restricted:
             out.append(ns)
+    scope = current_code_scope()
+    if scope and (not org or scope[0] == org) and scope[1] in out:
+        out.insert(0, scope[1])
     return list(dict.fromkeys(out))
 
 
 async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     """Whether a configured `namespace` of `org` that the gate refused to the caller is
-    answered as a name that does not exist, as the listings and the join answer it
-    (`join_policy`): a restricted one is, unless it is a repository whose rule resolves to
-    approval (`join_policy.listed_when_restricted`) or the caller holds a live grant there
-    (a delegated token, its creator); any other is not. Beside it, whether a read it
+    answered as a name that does not exist, as `code.repos` and the join answer it: a
+    restricted one is when it has no active directory row, or, unless it is a repository
+    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
+    (a delegated token, its creator) holds no grant or request there
+    (`namespace_membership.holds_live_row`); any other is not. Beside it, whether a read it
     needed failed, which keeps the name from the caller too. A namespace the cached
     classification and the repository entries call standard reads nothing."""
-    from server.auth.authz import grant_role_for, may_be_restricted
+    from server.auth.authz import may_be_restricted
     from server.core.logging_config import log_value
     from server.identity.app.namespace_classification import RESTRICTED, is_restricted_cached
+    from server.identity.app.namespace_membership import holds_live_row
     from server.identity.app.registration import namespace_row
     from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 
@@ -270,12 +273,18 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
         is_restricted_cached(org, namespace) or (row or {}).get("classification") == RESTRICTED
     ):
         return False, False
-    if row and row.get("active"):
-        kind = str(row.get("kind") or "memory")
-        if listed_when_restricted(kind, effective_join_policy(row)):
-            return False, False
+    if not (row and row.get("active")):
+        return True, False  # the join takes nothing there, and `code.repos` lists nothing
+    if listed_when_restricted(str(row.get("kind") or "memory"), effective_join_policy(row)):
+        return False, False
     subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
-    return await grant_role_for(org, namespace, subject) is None, False
+    try:
+        return not await holds_live_row(org, namespace, subject), False
+    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
+        log.warning(
+            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
 
 
 def default_branches(org: str) -> set[str]:

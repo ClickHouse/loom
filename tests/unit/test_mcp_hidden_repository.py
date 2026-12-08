@@ -5,8 +5,9 @@ The screen resolves a code or tracker tool's `namespace` against every configure
 repository. One the caller is not told of must change none of its answers: named
 exactly, by its repository, its short name or any other near spelling, the call gets the
 answer it would get if the repository were not configured, suggestions included. A
-restricted repository whose rule resolves to approval is listed to everyone, and one the
-caller holds a grant on is listed to the caller, so those keep the refusal that names it.
+restricted repository whose rule resolves to approval is listed to everyone, and one with
+an active directory row where the caller holds a grant or a request is listed to the
+caller (`code.repos`), so those keep the refusal that names it.
 The real gate (`check_authorized`) decides what the caller reads, and its refusal, which
 HTTP answers with, words a restricted namespace the claim does not name as a missing one.
 """
@@ -69,6 +70,7 @@ class _World:
         }
         self.rows: dict[str, dict[str, Any]] = {}
         self.grants: dict[tuple[str, str], Role] = {}
+        self.requests: set[tuple[str, str]] = set()  # pending rows
         self.row_reads: list[str] = []
 
     def without_the_repository(self) -> None:
@@ -80,10 +82,11 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     import server.tracker.domain.namespaces as tracker_ns
-    from server.auth import authz
+    from server.auth import aliases, authz
     from server.code.app.index import repo_registry
     from server.code.domain.index import repos
     from server.identity.app import namespace_classification, registration
+    from server.identity.store import grants as grants_repo
 
     w = _World()
 
@@ -93,6 +96,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         return w.grants.get((namespace, subject)) if org == ORG else None
+
+    async def stored_spellings(
+        org: str, namespace: str, spellings: list[str], **_k: Any
+    ) -> list[str]:
+        live = {*w.grants, *w.requests}
+        return [s for s in spellings if (namespace, s) in live] if org == ORG else []
 
     monkeypatch.setattr(repos, "configured_repos", lambda: list(w.entries.values()))
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: w.entries.get(ns))
@@ -104,6 +113,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(registration, "namespace_row", namespace_row)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(aliases, "verified_spellings", AsyncMock(side_effect=lambda o, s: [s]))
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored_spellings)
     return w
 
 
@@ -122,7 +133,12 @@ def _org_wide() -> AuthInfo:
     return replace(_member(), namespaces=("*",))
 
 
-def _screen(name: str, auth: AuthInfo, tool: str = READ_TOOL) -> dict[str, Any] | None:
+def _screen(
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+) -> dict[str, Any] | None:
+    """The screen's answer, with the client's `X-Loom-Code-Scope` header when given."""
+    from server.code.domain.scope import reset_code_scope, set_code_scope
+
     args = {"org": ORG, "namespace": name, "query": "q"}
     req = {
         "jsonrpc": "2.0",
@@ -130,7 +146,11 @@ def _screen(name: str, auth: AuthInfo, tool: str = READ_TOOL) -> dict[str, Any] 
         "method": "tools/call",
         "params": {"name": tool, "arguments": args},
     }
-    return asyncio.run(_screen_tool_call(req, auth))
+    scope = set_code_scope(code_scope or None)
+    try:
+        return asyncio.run(_screen_tool_call(req, auth))
+    finally:
+        reset_code_scope(scope)
 
 
 def _body(answer: dict[str, Any] | None) -> dict[str, Any]:
@@ -139,10 +159,12 @@ def _body(answer: dict[str, Any] | None) -> dict[str, Any]:
     return body
 
 
-def _absent(world: _World, name: str, auth: AuthInfo, tool: str) -> dict[str, Any] | None:
+def _absent(
+    world: _World, name: str, auth: AuthInfo, tool: str, *, code_scope: str = ""
+) -> dict[str, Any] | None:
     """The answer `name` gets once the repository is not configured at all."""
     world.without_the_repository()
-    return _screen(name, auth, tool)
+    return _screen(name, auth, tool, code_scope=code_scope)
 
 
 HIDING_RULES: dict[str, Callable[[_World], None]] = {
@@ -203,6 +225,28 @@ def test_a_near_name_of_a_hidden_repository_answers_as_a_missing_name(
     assert f"{HIDDEN!r}" not in body["error"]
 
 
+@pytest.mark.parametrize("name", [HIDDEN, "secret"])
+def test_a_code_scope_header_naming_a_hidden_repository_answers_as_a_missing_name(
+    world: _World, name: str
+) -> None:
+    """Any client sets the header, so the scope it names is suggested only as a name the
+    caller may be told of: a hidden repository's scope is echoed no more than a missing
+    one's."""
+    world.rows[HIDDEN] = _row("open")
+    scope = f"{ORG}/{HIDDEN}"
+    hidden = _screen(name, _member(), code_scope=scope)
+    assert hidden == _absent(world, name, _member(), READ_TOOL, code_scope=scope)
+    assert _body(hidden)["did_you_mean"] == [SHOWN]
+
+
+def test_a_code_scope_header_naming_a_repository_the_caller_is_told_of_leads(
+    world: _World,
+) -> None:
+    world.entries["code-zeta"] = _entry("code-zeta", "acme/zeta")
+    body = _body(_screen("code-nothere", _member(), code_scope=f"{ORG}/code-zeta"))
+    assert body["did_you_mean"][0] == "code-zeta"
+
+
 def test_a_near_name_resolves_past_a_hidden_repository_to_one_the_caller_reads(
     world: _World,
 ) -> None:
@@ -241,6 +285,28 @@ def test_a_grant_holder_whose_token_does_not_name_it_keeps_the_refusal_that_name
     world.grants[(HIDDEN, "bob")] = Role.VIEWER
     body = _body(_screen(HIDDEN, _member()))
     assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == HIDDEN
+
+
+def test_a_requester_keeps_the_refusal_that_names_it(world: _World) -> None:
+    """`code.repos` lists a repository to a caller with a pending request there, as the
+    join reads that request as theirs."""
+    world.rows[HIDDEN] = _row("closed")
+    world.requests.add((HIDDEN, "bob"))
+    body = _body(_screen(HIDDEN, _member()))
+    assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == HIDDEN
+
+
+@pytest.mark.parametrize("row", [None, _row("closed") | {"active": False}], ids=["none", "deleted"])
+def test_a_grant_holder_is_told_of_no_repository_without_an_active_directory_row(
+    world: _World, row: dict[str, Any] | None
+) -> None:
+    """`code.repos` lists nothing whose directory row is missing or deleted, and the join
+    answers it as a missing name, whoever holds a grant there."""
+    if row is not None:
+        world.rows[HIDDEN] = row
+    world.grants[(HIDDEN, "bob")] = Role.VIEWER
+    hidden = _screen(HIDDEN, _member())
+    assert hidden == _absent(world, HIDDEN, _member(), READ_TOOL)
 
 
 def test_a_caller_who_reads_it_is_dispatched(world: _World) -> None:
@@ -293,6 +359,22 @@ def test_a_directory_row_that_cannot_be_read_hides_the_repository(
     assert hidden == _absent(world, HIDDEN, _member(), READ_TOOL)
 
 
+def test_a_standing_that_cannot_be_read_hides_the_repository(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.store import grants as grants_repo
+    from server.transport import mcp_auth
+
+    ledgered: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
+    world.rows[HIDDEN] = _row("closed")
+    world.grants[(HIDDEN, "bob")] = Role.VIEWER
+    monkeypatch.setattr(grants_repo, "stored_spellings", AsyncMock(side_effect=OSError("down")))
+    hidden = _screen(HIDDEN, _member())
+    assert [k["server_fault"] for k in ledgered] == [True], "the refusal is the server's"
+    assert hidden == _absent(world, HIDDEN, _member(), READ_TOOL)
+
+
 def _no_creator_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth import authz
 
@@ -331,3 +413,22 @@ def test_the_gate_refuses_a_restricted_namespace_the_claim_does_not_name_as_a_mi
         return type(refused.value).__name__, str(refused.value).replace(name, "<namespace>")
 
     assert refusal(HIDDEN) == refusal("code-nothere")
+
+
+@pytest.mark.parametrize("claim", [HIDDEN, "*"])
+def test_the_gate_refuses_a_restricted_namespace_the_claim_covers_in_the_generic_words(
+    world: _World, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """A claim that covers the namespace is admitted to a name that does not exist, so the
+    missing name's words would only misstate why it was refused."""
+    from server.auth.authz import check_authorized
+
+    _no_creator_checks(monkeypatch)
+    world.rows[HIDDEN] = _row("open")
+
+    async def check() -> None:
+        await check_authorized(_member(claim), Role.VIEWER, ORG, HIDDEN)
+
+    with pytest.raises(PermissionError) as refused:
+        asyncio.run(check())
+    assert str(refused.value) == f"principal 'bob' cannot access {ORG}/{HIDDEN}"

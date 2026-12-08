@@ -323,13 +323,14 @@ What a client gets with and without a plugin is in
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`). A restricted namespace the caller cannot read counts as no
-  name, unless it is a repository whose rule resolves to approval or the caller holds a
-  grant there: named, or reached by a near name, it gets the answer a name that does
-  not exist gets ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
-  A token whose claim covers every namespace is not
-  refused on the name it gives, so its call runs on that name and nothing is
-  resolved. A call acting in no org, or in one the token may not act in (a plane's org,
+  told of (`did_you_mean`), led by the checkout's code scope when it is one of them. A
+  restricted namespace the caller cannot read counts as no name, unless it is a
+  repository whose rule resolves to approval or the caller holds a grant or a request
+  there: named, or reached by a near name, it gets `UNKNOWN_NAMESPACE`
+  ([restricted namespaces](../architecture/security.md#restricted-namespaces)). That is
+  the answer a name that does not exist gets, except for a token whose claim covers
+  every namespace or names it: such a token is not refused on a name that does not
+  exist, so its call runs on that name and nothing is resolved. A call acting in no org, or in one the token may not act in (a plane's org,
   when the call names none), resolves nothing and suggests nothing: every name it gives
   is refused on the name as given. Over HTTP a namespace is taken as given,
   but for a branch spelled `<repository or namespace>@<branch>`, which a code call

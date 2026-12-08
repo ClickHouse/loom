@@ -611,20 +611,25 @@ the classification cannot be read, access is denied.
 A caller who may not read a restricted namespace is answered as for a name that does not
 exist:
 
-- The gate refuses a token whose claim does not name it in the words a name that does
+- The gate refuses a token whose claim does not cover it in the words a name that does
   not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
-  delegated token's). One whose claim names it gets the generic "cannot access".
-- The listings (`code.repos`, `namespace.browse`) leave it out and `namespace.join`
-  answers it as a missing name, unless it is a repository whose rule resolves to approval
-  (`join_policy.listed_when_restricted`) or the caller holds a grant or a request there.
+  delegated token's). One whose claim covers it, by name or `*`, gets the generic
+  "cannot access".
+- The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
+  whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
+  also lists it to a caller who holds a grant or a request there, when its directory row
+  is active, and `namespace.join` answers such a caller too; to anyone else the join
+  answers it as a missing name.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near name
-  resolves past it (`namespace_resolve.kept_from`), unless its rule resolves to approval
-  or the caller holds a live grant there. The screen reads the directory row and the
-  grant only for a configured name the gate refused and the classification restricts. A
-  directory row that cannot be read keeps the namespace from the caller, and the refusal
-  is counted as the server's.
-- A refusal suggests a restricted namespace only to a token whose claim names it.
+  resolves past it (`namespace_resolve.kept_from`), as `code.repos` decides: unless its
+  directory row is active and its rule resolves to approval or the caller holds a grant
+  or a request there. The screen reads the directory row and the caller's rows only for a
+  configured name the gate refused and the classification restricts. A read that fails
+  keeps the namespace from the caller, and the refusal is counted as the server's.
+- A refusal suggests a restricted namespace only to a token whose claim names it, and the
+  checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
+  namespace the refusal may suggest.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and

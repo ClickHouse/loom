@@ -571,8 +571,8 @@ def _unnamed_message(
     that has no repository entry or grant row, which is how a name that does not exist is
     refused: a delegated token's generic refusal (`_check_delegated`), a scoped token's
     role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
-    no join hint. The restricted gate refuses a token whose claim does not name its
-    namespace in them, so no refusal tells the two apart."""
+    no join hint. The restricted gate refuses a token whose claim does not cover its
+    namespace in them, so for that token the message does not tell the two apart."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
@@ -1169,10 +1169,11 @@ async def _check_restricted(
     A token that wields platform_admin (`AuthorizationClaims.wielded_roles`) also admits
     repository viewer reads after the kill switch and classification check, within held
     orgs.
-    A token whose claim does not name the namespace is refused in the words a name that
-    does not exist gets (`_unnamed_message`); one whose claim names it, in the generic
-    "cannot access" line, which says nothing of why. So a caller learns nothing about
-    whether the namespace exists or why it was refused, but for the note.
+    A token whose claim does not cover the namespace is refused in the words a name that
+    does not exist gets (`_unnamed_message`); one whose claim covers it (by name or `*`), in
+    the generic "cannot access" line, which says nothing of why. The message tells the
+    first kind of token nothing about whether the namespace exists; the second is admitted
+    to a name that does not exist, so for it the refusal itself does, and the note can.
     For a token that holds `platform_admin` without wielding it, the refusals a wielding
     token would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read,
     and the own-role factor where the direct grant reaches the role (`_wielding_passes`).
@@ -1184,11 +1185,12 @@ async def _check_restricted(
     """
     from server.settings import settings
 
-    # A token whose claim does not name the namespace has not learned the name, and is
-    # refused as a name that does not exist is (`_unnamed_message`).
+    # A token whose claim does not cover the namespace has not learned the name, and is
+    # refused as a name that does not exist is (`_unnamed_message`). One it covers is never
+    # refused on a name that does not exist, so those words would only misstate its cause.
     message = (
         _denied_message(auth, org, namespace)
-        if names_namespace(auth, org, namespace)
+        if auth.can_access(org, namespace)
         else _unnamed_message(auth, required_role, org, namespace)
     )
 
