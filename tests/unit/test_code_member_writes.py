@@ -92,8 +92,9 @@ async def test_a_viewer_cannot_write_a_non_code_namespace_they_only_view() -> No
 async def test_a_non_member_cannot_write_the_private_repositorys_namespace() -> None:
     with pytest.raises(PermissionError):
         await _authorize("bob", "memory.set", "code-example-private")
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError) as refused:
         await _authorize("carol", "memory.set", "code-clickhouse")  # no grant at all
+    assert "member" not in str(refused.value)  # the ordinary gate's refusal
 
 
 @pytest.mark.asyncio
@@ -214,8 +215,10 @@ def _token(**claims: Any) -> AuthInfo:
     ],
 )
 async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInfo) -> None:
+    """The refusal names the token a member writes with, not a writer token or a join."""
     set_current_auth(auth)
-    with pytest.raises(PermissionError):
+    claims = "namespaces and write claim" if auth.write_namespaces else "namespaces"
+    with pytest.raises(PermissionError, match=f"a member of this repository.*whose {claims} name"):
         await cmw.authorize_op(
             auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"
         )

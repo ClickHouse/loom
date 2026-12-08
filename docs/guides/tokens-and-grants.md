@@ -396,11 +396,12 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   own namespace list, at the lowest role the narrower token holds on it (a role per
   namespace needs a list). A namespace named beside `*` without a role does not lower that one
   role: the person's live grant caps every call there anyway;
-- the caller's `read_scope`, `read_user_id` and `ns_write`; a per-namespace child asking for
-  `writer` or `admin` on a namespace outside the caller's `ns_write` is refused from a
-  delegated or per-namespace token, and minted from a sign-in token, and the inherited
-  `ns_write` binds the child's writes whatever its `ns_roles` say. It never widens them: a
-  child writes only inside its own namespaces too;
+- the caller's `read_scope`, `read_user_id` and `ns_write`, which binds the child's writes
+  whatever its `ns_roles` say and never widens them: a child writes only inside its own
+  namespaces too. A per-namespace child asking for `writer` or `admin` outside the
+  caller's `ns_write` is refused from a delegated or per-namespace token, and minted on the
+  person's grant from a primary token (only one minted through
+  `mint_token(write_namespaces=…)` carries `ns_write`);
 - a service-account token under its own `sa:` subject, saved to the caller's token list
   (`loom.service_accounts`), where it is revoked on its own;
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past

@@ -890,8 +890,8 @@ async def test_a_scoped_child_cannot_write_outside_the_parents_write_claim(world
     assert child.ns_roles == (("a", "writer"), ("b", "viewer")), child.ns_roles
     assert child.write_namespaces == ("a",)
     assert await _reaches(child, "b") and not await _reaches(child, "b", Role.WRITER)
-    # From a sign-in token the child takes the person's grant on b; the write claim it
-    # inherits still refuses it writing there.
+    # From a primary token with a write claim (only `mint_token(write_namespaces=…)` makes
+    # one) the child takes the person's grant on b; the claim it inherits refuses its writes.
     signed_in = await _child(
         _login(namespaces=("a", "b"), write_namespaces=("a",)), {"b": "writer"}, scoped=True
     )
