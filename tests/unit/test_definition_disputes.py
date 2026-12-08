@@ -69,9 +69,19 @@ def _claims(*pairs: tuple[str, Any]) -> list[Claim]:
     return [c for c in made if c is not None]
 
 
+# What `definition_heads` returns of a located row.
+HEAD_COLUMNS = ("memory_key", "memory_id", "version", "redacted")
+
+
+def named(row: dict[str, Any]) -> dict[str, Any]:
+    """A located row as `definition_claims` returns it."""
+    return {k: v for k, v in row.items() if k != "redacted"}
+
+
 def _located(head: MemoryRow) -> dict[str, Any]:
-    """`head` as the locate reads it: its key, id and version, and its names alone,
-    withheld for a `high` row and for names past the per-definition bound."""
+    """`head` as the locate reads it: its key, id and version, whether it is redacted,
+    and its names alone, withheld for a `high` row and for names past the
+    per-definition bound."""
     value = head.value if isinstance(head.value, dict) else {}
     term = value["term"] if isinstance(value.get("term"), str) else ""
     aliases_raw = json.dumps(value["aliases"]) if "aliases" in value else ""
@@ -81,6 +91,7 @@ def _located(head: MemoryRow) -> dict[str, Any]:
         "memory_key": head.memory_key,
         "memory_id": head.memory_id,
         "version": head.version,
+        "redacted": head.redacted_at is not None,
         "value_len": len(json.dumps(head.value)),
         "expires_at": head.expires_at,
         "valid_to": head.valid_to,
@@ -94,11 +105,12 @@ def _located(head: MemoryRow) -> dict[str, Any]:
 def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A namespace's heads by key. The locate's two statements (`located`, the heads on
     key columns, and `names`, their names) answer from them unless `located` holds the
-    rows it read (a head rewritten before the claims are read); `asked` is each head
-    read's keys and `order` the calls in the order they ran. `allowlist` holds the
-    namespace's live allowed pairs and `excepted` the keys each exception read named."""
+    rows it read (a head rewritten before the claims are read), and `names` has no row
+    for a key in `unnamed`; `asked` is each head read's keys and `order` the calls in the
+    order they ran. `allowlist` holds the namespace's live allowed pairs and `excepted`
+    the keys each exception read named."""
     state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
-    state.update(allowlist=[], excepted=[])
+    state.update(allowlist=[], excepted=[], unnamed=set())
 
     def rows() -> list[dict[str, Any]]:
         found = state["located"]
@@ -111,7 +123,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert core_ch.sequential_reads_var.get(), "the located heads read sequentially"
         state["order"].append("located")
         state["limit"] = limit
-        return [{k: r[k] for k in ("memory_key", "memory_id", "version")} for r in rows()[:limit]]
+        return [{k: r[k] for k in HEAD_COLUMNS} for r in rows()[:limit]]
 
     async def names(
         org: str, ns: str, *, scope: Any, heads: list[tuple[str, int]], names_max: int
@@ -119,7 +131,8 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert (org, ns, scope, names_max) == ("o", "n", WHOLE_NAMESPACE, ON_LOOP_CHARS)
         assert core_ch.sequential_reads_var.get(), "the names read sequentially"
         state["order"].append("names")
-        return [r for r in rows() if (str(r["memory_id"]), int(r["version"])) in heads]
+        found = [r for r in rows() if (str(r["memory_id"]), int(r["version"])) in heads]
+        return [named(r) for r in found if r["memory_key"] not in state["unnamed"]]
 
     async def heads(
         identity: Any, keys: list[str], *, scope: Any, strong: bool, exclude_high_sensitivity: bool
@@ -364,6 +377,7 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
         row("definition/a", {"term": "ARR", "aliases": ["run rate"], "body": "x" * 9000}),
         row("definition/high", {"term": "Secret"}, sensitivity="high"),
         row("definition/long", {"term": "Long", "aliases": ["y" * 40]}),
+        row("definition/scrubbed", "[REDACTED]", redacted_at="2026-09-12 00:00:00"),
         row("definition/old", {"term": "Old"}),
         row("definition/old", {"term": "Old"}, version=2, status="superseded"),
         row("definition/agent", {"term": "ARR"}, agent="bot"),
@@ -375,8 +389,10 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
     )
     pairs = [(str(h["memory_id"]), int(h["version"])) for h in heads]
     # The live namespace-wide definitions alone, each at its head, and no part of a value.
-    assert [set(h) for h in heads] == [{"memory_key", "memory_id", "version"}] * 3
-    assert pairs == [(_id(f"definition/{k}"), 1) for k in ("a", "high", "long")]
+    assert [set(h) for h in heads] == [set(HEAD_COLUMNS)] * 4
+    assert pairs == [(_id(f"definition/{k}"), 1) for k in ("a", "high", "long", "scrubbed")]
+    # A head rewritten in place by a redaction says so.
+    assert [bool(h["redacted"]) for h in heads] == [False, False, False, True]
     rows = await definition_claims.definition_claims(
         "o", "n", scope=WHOLE_NAMESPACE, heads=pairs, names_max=40, ch=ch
     )
@@ -384,6 +400,7 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
         ("definition/a", "ARR", '["run rate"]'),
         ("definition/high", "", ""),
         ("definition/long", "", ""),
+        ("definition/scrubbed", "", ""),
     ]
     assert int(rows[0]["value_len"]) > 9000
     capped = await definition_claims.definition_heads(
@@ -434,6 +451,15 @@ async def test_rows_past_the_ceiling_report_capped(
     _put(namespace, ("definition/c", NINETY))
     out = await _read()
     assert (out.disputes, out.compared, out.capped) == ([], 2, True)
+
+
+async def test_a_located_head_with_no_names_row_reports_capped(namespace: dict[str, Any]) -> None:
+    """A merge can drop a located row once a later version of its key is written, before
+    the names are read. Fails when the read reports every definition compared."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    namespace["unnamed"] = {"definition/b"}
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped, out.capped) == ([], 1, 0, True)
 
 
 async def test_text_past_the_bound_lists_the_unread_names(
@@ -1007,8 +1033,8 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
     ch.on(
-        "SELECT memory_key, memory_id, version\n",
-        [{"memory_key": h.memory_key, "memory_id": h.memory_id, "version": 1} for h in heads],
+        "SELECT memory_key, memory_id, version, redacted_at IS NOT NULL AS redacted\n",
+        [{k: _located(h)[k] for k in HEAD_COLUMNS} for h in heads],
     )
     ch.on("written_term", [_located(h) for h in heads])
     ch.on(

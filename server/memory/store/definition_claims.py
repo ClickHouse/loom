@@ -22,9 +22,10 @@ async def definition_heads(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The first `limit` active namespace-wide `definition` heads under `definition/`, by
-    key: `memory_key`, `memory_id` and `version`, located under FINAL and with no part
-    of a value. A write to a definition changes this answer: it adds a head, removes
-    one, or replaces one's version.
+    key: `memory_key`, `memory_id`, `version` and `redacted` (whether the head is
+    redacted), located under FINAL and with no part of a value. A write to a definition
+    changes this answer: it adds a head, removes one, or replaces one's version; a
+    redaction that rewrites a head at its own version sets its `redacted`.
 
     One thread: the read is a few hundred rows of key columns, and on a busy server
     each further thread of a FINAL read waits for a core longer than it works."""
@@ -38,7 +39,7 @@ async def definition_heads(
     }
     return await ch.query_all(
         f"""
-        SELECT memory_key, memory_id, version
+        SELECT memory_key, memory_id, version, redacted_at IS NOT NULL AS redacted
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND agent = '-' AND user_id = '-' AND session_id = '-'

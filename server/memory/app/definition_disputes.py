@@ -107,8 +107,9 @@ class _Row:
 class _ClaimHeads:
     """The claims a namespace's marks read at its located heads, kept beside the names
     while their stored text fits the work bound. A claim's head is the located row at
-    the located version, so it is the key's claim for as long as that pair is located.
-    None is kept under the Postgres authority, whose heads the located rows can trail.
+    the located version, so it is the key's claim for as long as that head is located
+    as it was. None is kept under the Postgres authority, whose heads the located rows
+    can trail.
     A row labelled `high` is no claim and is never here. A mark reads a kept claim and
     its head and never writes to either."""
 
@@ -138,7 +139,7 @@ class _Located:
     sizes: dict[str, int]  # key to the length of its stored value
     groups: list[tuple[tuple[str, ...], tuple[str, ...]]]  # `name_groups` of `held`
     skipped: int  # live rows that hold no valid names
-    capped: bool  # the ceiling or the bound ended the walk
+    capped: bool  # the ceiling or the bound ended the walk, or a head had no names row
     left: int  # what the bound has left
     since: datetime  # the time the rows were judged live at
     until: datetime | None  # when the first of them lapses with no write
@@ -153,6 +154,7 @@ class _Walked:
     capped: bool
     left: int
     claims: _ClaimHeads
+    whole: bool  # the names read returned a row for every head it was asked for
 
     def at(self, now: datetime) -> _Located:
         """The rows live at `now`, with the groups of the names they share."""
@@ -177,26 +179,36 @@ class _Walked:
         )
 
 
+# A located head: its `(memory_id, version)` pair and whether it is redacted.
+_Head = tuple[str, int, bool]
+
+
 async def _located_heads(
     org: str, namespace: str, scope: ReadFilters
-) -> tuple[int, tuple[tuple[str, int], ...]]:
-    """The ceiling and the `(memory_id, version)` of each located head, by key, one
-    past the ceiling when the namespace holds more."""
+) -> tuple[int, tuple[_Head, ...]]:
+    """The ceiling and each located head, by key, one past the ceiling when the
+    namespace holds more."""
     ceiling = settings.memory_shared_definitions_max
     heads = await definition_heads(org, namespace, scope=scope, limit=ceiling + 1)
-    return ceiling, tuple((str(h["memory_id"]), int(h["version"])) for h in heads)
+    return ceiling, tuple(
+        (str(h["memory_id"]), int(h["version"]), bool(h["redacted"])) for h in heads
+    )
 
 
 async def _walk(
-    org: str, namespace: str, scope: ReadFilters, ceiling: int, pairs: tuple[tuple[str, int], ...]
+    org: str, namespace: str, scope: ReadFilters, ceiling: int, heads: tuple[_Head, ...]
 ) -> _Walked:
-    """The names of the heads at `pairs` up to the ceiling, read and folded inside the
-    work bound."""
+    """The names of `heads` up to the ceiling, read and folded inside the work bound. A
+    head located redacted holds none, whatever its row reads."""
+    asked = heads[:ceiling]
     rows = await definition_claims(
-        org, namespace, scope=scope, heads=pairs[:ceiling], names_max=ON_LOOP_CHARS
+        org, namespace, scope=scope, heads=[h[:2] for h in asked], names_max=ON_LOOP_CHARS
     )
+    # A located head with no names row (another replica, a merge) was not compared.
+    whole = len(rows) == len(asked)
+    redacted = {h[:2] for h in asked if h[2]}
     walked: list[_Row] = []
-    capped, left = len(pairs) > ceiling, DEFINITION_WORK_CHARS
+    capped, left = len(heads) > ceiling or not whole, DEFINITION_WORK_CHARS
     # A turn of the loop once the rows walked since the last one are charged more than
     # `ON_LOOP_CHARS`: a turn before every row waits behind every other ready task.
     since_turn = 0
@@ -209,11 +221,12 @@ async def _walk(
             capped = True
             break
         left -= cost
-        names = _located_names(row)
+        head = (str(row["memory_id"]), int(row["version"]))
+        names = None if head in redacted else _located_names(row)
         walked.append(
             _Row(
                 memory_key=row["memory_key"],
-                head=(str(row["memory_id"]), int(row["version"])),
+                head=head,
                 names=None if names is None else frozenset(names),
                 value_len=int(row["value_len"]),
                 expires_at=to_naive_utc(row["expires_at"]),
@@ -222,15 +235,15 @@ async def _walk(
             )
         )
     claims = _ClaimHeads({row.memory_key: row.head for row in walked}, DEFINITION_WORK_CHARS)
-    return _Walked(tuple(walked), capped, left, claims)
+    return _Walked(tuple(walked), capped, left, claims, whole)
 
 
 async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
     now = naive_utc_now()
     # Both statements at every call, and no kept names: the caller's own edit is compared.
     scope = request_scope()
-    ceiling, pairs = await _located_heads(org, namespace, scope)
-    located = (await _walk(org, namespace, scope, ceiling, pairs)).at(now)
+    ceiling, heads = await _located_heads(org, namespace, scope)
+    located = (await _walk(org, namespace, scope, ceiling, heads)).at(now)
     held, sizes, left = located.held, located.sizes, located.left
     skipped, capped = located.skipped, located.capped
 
@@ -279,7 +292,7 @@ class _Kept:
     as long as its heads are the ones they were read from."""
 
     ceiling: int
-    pairs: tuple[tuple[str, int], ...]  # each located head's `(memory_id, version)`, by key
+    heads: tuple[_Head, ...]  # the located heads the names were read for, by key
     walked: _Walked
     located: _Located  # `walked` as judged when it was read
 
@@ -290,14 +303,17 @@ class _Kept:
 _KEPT_NAMESPACES = 256
 # The names `disputes_holding` located, by org, namespace and read scope: a cache of this
 # process, written to no store, which a restart or another process reads again. An entry
-# answers a mark only while the heads that mark located are the entry's, pair for pair.
-# A located row's names, liveness fields and presence change only with its pair:
+# answers a mark only while the heads that mark located are the entry's: each one's
+# `(memory_id, version)` pair and whether it is redacted. A located row's names,
+# liveness fields and presence change only with those:
 # - a write to a key (set, update, rollback, restore, pin, touch, verify, lock, the
 #   sensitivity relabel) stores the head's next version, so the key's pair changes;
 # - a delete, an expiry or another status stores a version that is not located, and an
 #   erasure removes the rows: the pair leaves; a first write to a key adds one;
-# - memory.redact rewrites a version in place and refuses a key's head, the only
-#   version located;
+# - memory.redact rewrites a version in place and sets its `redacted_at`. It refuses a
+#   key's head, but a restore that lands during a redaction is scrubbed as a copy
+#   (`redaction._later_copies`), so a located head can be rewritten at its version: the
+#   heads read returns whether each head is redacted, and that is compared with its pair;
 # - a definition past `expires_at` or `valid_to` lapses with no write: liveness is
 #   judged against the mark's own time (`_Walked.at`).
 _kept: OrderedDict[tuple[str, str, ReadFilters], _Kept] = OrderedDict()
@@ -306,14 +322,18 @@ _kept: OrderedDict[tuple[str, str, ReadFilters], _Kept] = OrderedDict()
 async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: datetime) -> _Located:
     """The live definitions of `namespace` at `now`: the heads are located, and their
     names are the kept ones unless a head changed, when they are read and kept. A read
-    the deadline ends keeps nothing. The answer may be the kept entry's own: the
-    caller reads it and never writes to it."""
-    ceiling, pairs = await _located_heads(org, namespace, scope)
+    the deadline ends keeps nothing, and neither does one with no names row for a
+    located head. The answer may be the kept entry's own: the caller reads it and
+    never writes to it."""
+    ceiling, heads = await _located_heads(org, namespace, scope)
     key = (org, namespace, scope)
     kept = _kept.get(key)
-    if kept is None or (kept.ceiling, kept.pairs) != (ceiling, pairs):
-        walked = await _walk(org, namespace, scope, ceiling, pairs)
-        kept = _kept[key] = _Kept(ceiling, pairs, walked, walked.at(now))
+    if kept is None or (kept.ceiling, kept.heads) != (ceiling, heads):
+        walked = await _walk(org, namespace, scope, ceiling, heads)
+        if not walked.whole:
+            _kept.pop(key, None)
+            return walked.at(now)
+        kept = _kept[key] = _Kept(ceiling, heads, walked, walked.at(now))
         while len(_kept) > _KEPT_NAMESPACES:
             _kept.popitem(last=False)
     _kept.move_to_end(key)
@@ -365,7 +385,8 @@ def _located_ended(key: tuple[str, str, ReadFilters], ended: asyncio.Task[_Locat
 class KeyDisputes:
     """What `disputes_holding` read for the keys it was asked about."""
 
-    # The ceiling or the work bound ended the locate: a key in no dispute may be in one.
+    # The locate did not read every definition (the ceiling, the work bound, a head with
+    # no names row): a key in no dispute may be in one.
     capped: bool
     # Asked keys whose text, or the text of a group they are in, the bound did not read.
     unread: frozenset[str]
@@ -393,9 +414,8 @@ async def disputes_holding(
     up to its own deadline before this call, and it reads the definitions' names only
     when a head changed (`_locate_kept`). A claim kept for its located head is not read
     again (`_ClaimHeads`); under Postgres every claim is read from it at every call. No
-    statement reads sequentially
-    and none waits for the Postgres projection: the caller was admitted with the memory
-    rows it owes."""
+    statement reads sequentially and none waits for the Postgres projection: the caller
+    was admitted with the memory rows it owes."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
 
@@ -424,10 +444,10 @@ async def disputes_holding(
     heads = [kept.read[k] for k in wanted if k in kept.read]
     if missing := [k for k in wanted if k not in kept.read]:
         with statement_timeout(time_left()):
-            read = await _claim_heads(org, namespace, missing, now, strong=False)
-        for claim, head in read:
+            fresh = await _claim_heads(org, namespace, missing, now, strong=False)
+        for claim, head in fresh:
             kept.keep(claim, head, located.sizes[claim.memory_key])
-        heads += read
+        heads += fresh
     claims = {claim.memory_key: (claim, head) for claim, head in heads}
     found = [
         d

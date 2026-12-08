@@ -41,8 +41,8 @@ AT_ONCE = (1, 2, 5, SEARCHES)
 # The names read takes every definition's value for its names, about 2.1 MiB here; the
 # rest of the bound is neighbouring rows in the granules.
 NAMES_BYTES = 3 * 1024 * 1024
-# The located heads are key columns alone, about 34 KiB here; the head read is bounded
-# by the stored text of the definitions that share a name.
+# The located heads are key columns and each one's redaction mark, about 38 KiB here;
+# the head read is bounded by the stored text of the definitions that share a name.
 HEADS_BYTES = 512 * 1024
 STAGES = ("located", "names", "heads", "exceptions")
 # The names are read once by each server process, before its first mark.
