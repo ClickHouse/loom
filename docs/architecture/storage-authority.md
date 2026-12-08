@@ -413,9 +413,10 @@ sequenceDiagram
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
      check, then an unfinished erasure that may reach the namespace answers 503, then a
-     value a forget refused answers 422 `forgotten`. The refusal locks order these
-     reads, since an erasure's Postgres step and a forget take them exclusively before
-     they write what the reads see, so the reads need no generation lock;
+     value a forget or an erasure refused answers 422 `forgotten`. The refusal locks
+     order the evidence and refusal reads, since an erasure's Postgres step and a forget
+     take them exclusively before they write what those reads see, so the reads need no
+     generation lock;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them

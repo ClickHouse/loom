@@ -1154,6 +1154,7 @@ async def test_the_merged_row_a_summary_writes_over_loses_its_chunks_not_its_row
     ("refusal", "drop", "reason"),
     [
         ("_HeldSince", "held_since_read", "a merged row changed since the read"),
+        ("_Forgotten", "forgotten", "the summary repeats a forgotten value"),
         ("_KeyTaken", "key_taken", "no key was free for the summary"),
     ],
 )
