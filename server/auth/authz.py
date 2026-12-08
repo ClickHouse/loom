@@ -456,9 +456,14 @@ def _claims_refusal(
     reader = is_read or (member_write and write_ceiling(auth, org, namespace) is not None)
     join = _access_hint(auth, reader=reader)
     if capped:
-        # The grant step above admits on the grant alone, so raising it is the whole remedy.
+        # The grant step above admits on the grant alone, so raising it is the whole remedy. A
+        # scoped token reaches here only on a repository read (`_code_namespace_read`) with no
+        # live grant, where the hint names that grant.
+        raise_grant = "" if auth.has_ns_roles() else f" {_RAISE_GRANT}"
         return _refused(
-            f"{_capped_message(org, namespace, required_role)} {_RAISE_GRANT}",
+            with_unwielded_note(
+                f"{_capped_message(org, namespace, required_role)}{raise_grant}", auth
+            ),
             org,
             namespace,
             offer_join=grant_role is None,
@@ -470,8 +475,11 @@ def _claims_refusal(
         # raising the grant admits the call, where a token minted naming the namespace is
         # capped at the subject's own grant there.
         return PermissionError(
-            f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
-            f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
+            with_unwielded_note(
+                f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} "
+                f"through a grant, which does not allow {required_role.name}. {_RAISE_GRANT}",
+                auth,
+            )
         )
     if not covered:
         # An end user's grant comes from an admin: the join ops are not open to it.
@@ -1086,8 +1094,8 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
 # Each join names its role: namespace.join asks for writer unless told, which a repository
-# refuses.
-# The dashboard offers neither beside a waiting request, which namespace.join replaces.
+# refuses. The dashboard offers neither beside a waiting request; namespace.join still takes
+# the join then.
 _JOIN_READER = (
     "join it with namespace.join and role viewer, or from the dashboard's Repositories page "
     "while no request waits on it"

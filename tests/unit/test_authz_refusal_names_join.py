@@ -3,18 +3,18 @@
 Every code row is private and the join is the read, so a principal holding no grant on a
 code namespace is one click from access — the refusal text must say so, and so must the
 refusal of a member's own write on a repository that a scoped token's write claim or a
-delegated token's claim reaches, which membership admits at any ceiling: a grant to a scoped
-token's subject, or a delegated token's creator's join where it would make its subject a
-member. A caller whose live grant there
-is below the role is a member already, whose remedy is a raised grant; for a delegated
-token, the grant is its creator's. A scoped token whose grant allows the role is refused
-by its own role, whose remedy is a token minted with it. A join does not help a scoped
-token whose own role refuses any other op, or a delegated token whose ceiling refuses any
-op but a member's write its claim reaches. Their refusals say nothing of it, nor does a
-refusal on an ordinary memory namespace or a restricted one. A role refusal on a
-repository or a memory namespace also says how the role is held. Pure unit: the repo
-config and the grant lookup are patched; no CH (the scoped-resolve path is CH-free by
-invariant and this pins that it makes no read: the fake CH client raises on any use)."""
+delegated token's claim reaches, which membership admits at any ceiling: a grant to a
+scoped token's subject, or a delegated token's creator's join where it would make its
+subject a member. A caller whose live grant there is below the role is a member already,
+whose remedy is a raised grant; for a delegated token, the grant is its creator's. A
+scoped token whose grant allows the role is refused by its own role, whose remedy is a
+token minted with it. A join does not help a scoped token whose own role refuses any
+other op, or a delegated token whose ceiling refuses any op but a member's write its
+claim reaches. Their refusals say nothing of it, nor does a refusal on an ordinary
+memory namespace or a restricted one. A role refusal on a repository or a memory
+namespace also says how the role is held. Pure unit: the repo config and the grant
+lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and this pins
+that it makes no read: the fake CH client raises on any use)."""
 
 from __future__ import annotations
 
@@ -189,14 +189,19 @@ async def test_scoped_token_capped_on_a_repository_it_names_names_the_grant(
     async def _cap(*_a: object) -> int:
         return grant_rank(held) if held else 0
 
+    async def _inherits_none(*_a: object) -> None:
+        return None
+
     monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits_none)
     auth = _scoped(CODE_NS, "viewer")
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
-        f"which does not allow VIEWER. An admin of the namespace can raise the grant.{SCOPED_GRANT}"
+        f"which does not allow VIEWER.{SCOPED_GRANT}"
     )
+    assert not getattr(ei.value, "unverified", False)
     held = "viewer"
     await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
 
