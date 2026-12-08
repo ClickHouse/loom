@@ -1715,6 +1715,23 @@ user. A row of another user that leaves with such a partition is a copy of a vec
 The census counts the table, so a row left in scope fails the saga and its resume runs
 the step again.
 
+The step also resets the index it empties
+([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
+user it writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
+drop, waits what is left of 120 s since the namespace's last fill statement started,
+drops the partitions and writes a second `reset`. The first row says the drop is
+pending, so a saga that stopped between the two finds the namespace again on its resume,
+when no row of the user is left in the table to name it; no other writer's `reset`
+replaces a pending one. For a namespace it waits and
+drops the same way, then deletes the namespace's state rows, which the census lists
+under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
+move or a restore, withdraws its chunks and reads the state again, since index rows the
+write inserted first may remain: it writes a `reset` for the namespace when the
+namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
+when it has none, as after the erasure of the namespace itself. After such a drop it
+reads the state once more, and writes the `reset` when the namespace has an index by
+then.
+
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another
 writer's pending or processing job is copied with no identity (`agent`, `user_id` and

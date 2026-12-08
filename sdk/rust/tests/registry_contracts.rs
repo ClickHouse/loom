@@ -5289,6 +5289,20 @@ fn knowledge_corrections_close() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_corrections_apply() {
+    let value: clickhouse_loom::KnowledgeCorrectionsApplyInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"approved_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsApplyOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcomes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.apply:outcomes"
+    );
+}
+#[test]
 fn knowledge_citations_check() {
     let value: clickhouse_loom::KnowledgeCitationsCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
@@ -14165,6 +14179,11 @@ fn curator_status() {
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:budget"
+    );
+    assert_eq!(
+        encoded["stewardship"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:stewardship"
     );
 }
 #[test]

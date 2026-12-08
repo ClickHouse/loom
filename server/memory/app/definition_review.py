@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import server.memory.store as memory_repo
@@ -25,6 +25,7 @@ from server.memory.app.sensitivity_level import decoded_text, detect_level
 from server.memory.domain import definition_review as plan
 from server.memory.domain.definition_check import sensitivity_lapse
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, definition_names, fold_name
+from server.memory.domain.delete_marks import correction_of
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -153,8 +154,9 @@ async def _scrub(org: str, namespace: str, cid: str) -> None:
             uncertain(False)
 
 
-async def redact_candidates(org: str, target: Any, head: Any) -> None:
+async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[int] = ()) -> None:
     """Scrub private drafts of the redacted text, serially with their review decisions.
+    `copies` are the later versions of the key the redaction scrubbed with `target`.
 
     A definition's drafts are found by the text's hash or the row's `candidate-id:` tag.
     The fact an accepted curator draft became names its candidate in its `source_trace`
@@ -165,6 +167,19 @@ async def redact_candidates(org: str, target: Any, head: Any) -> None:
 
     if head is not None and head.content_sha256 == target.content_sha256:
         return
+    # A version an accepted plan published, the named one or a copy scrubbed with it:
+    # the plan item holds the same text.
+    traces = {target.source_trace}
+    for copy in copies:
+        set_query_tag("memory.redact.candidates")
+        held = await memory_repo.find_history_target(org, target.memory_id, copy)
+        traces.add(held.source_trace if held is not None else "")
+    for trace in sorted(traces):
+        published = correction_of(trace)
+        if published is not None:
+            from server.knowledge.app import corrections
+
+            await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
     drafted = curator_draft_review.candidate_of(target.agent, target.source_trace)
     if drafted:
         set_query_tag("memory.redact.candidates")
