@@ -13,8 +13,10 @@ else "" when it may read none of them. The candidates, in order: a delegated
 token's claim named before `*` (where it was made to save), the saved pick and
 the claims (the home's own first), then the home's live grants ranked and the
 fallback (the personal namespace, or a delegated token's
-reach). With no default, the readable list is exactly the named claims the
-gate lets it read. Both sides run against the same fakes."""
+reach). The saved pick of a token with no creator is a candidate only while a
+live claim or a live grant names it, whatever else the gate admits it by. With
+no default, the readable list is exactly the named claims the gate lets it
+read. Both sides run against the same fakes."""
 
 from __future__ import annotations
 
@@ -302,6 +304,8 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     else:
         fallback = [_provisioned(token) or derive_personal_slug(token.subject)]
     saved = WORLD.saved if home == PERSON else ""
+    if saved and not token.creator and not _own(token, subjects, saved):
+        saved = ""
     star_home = "*" in token.namespaces and token.namespaces[0] != "*"
     # The home a delegated `*` token was minted with is read off its claim as sent.
     minted = token.namespaces[0] if token.creator and star_home else ""
@@ -312,6 +316,13 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
         return [ns for ns in dict.fromkeys(names) if ns and is_memory_home(WORLD.kinds, ns)]
 
     return _memory(early), _memory(late)
+
+
+def _own(token: AuthInfo, subjects: list[str], namespace: str) -> bool:
+    """Whether a live claim of the token names `namespace` (no grant row of its subject
+    there has gone) or a live grant of `subjects` does."""
+    claimed = namespace in _claims(token) and _rank(token.subject, namespace) != 0
+    return claimed or any((_rank(s, namespace) or 0) > 0 for s in subjects)
 
 
 async def _first(token: AuthInfo, names: list[str], role: Role) -> str:

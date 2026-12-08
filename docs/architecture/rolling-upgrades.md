@@ -2294,6 +2294,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate checks what each build answers to a list with `known_as_of`
      and with `as_of`.
 
+130. **A saved pick no live claim or grant names** (`loom.user_state`; no migration): N
+     passes over a person's saved pick, for a token with no creator, unless a live
+     claim of the token or a live grant of the person names it
+     (`caller_home._saved_pick`). N-1 takes any pick the gate admits, platform reach
+     included, so while both builds serve, a platform admin's call that names no
+     namespace lands in such a pick on an N-1 replica and where it would with no pick
+     saved on N. Nothing is written differently, so a rollback leaves nothing to repair,
+     and on N-1 the pick steers again. `tests/unit/test_mcp_default_namespace.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

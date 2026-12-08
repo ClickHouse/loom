@@ -120,8 +120,8 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     first it lets it READ, else "" (its calls must name a namespace), looking
     at a list token's recorded `saves_to` and its list alone; for any other
     token at the namespace a delegated `*` token was made to save to, the home
-    subject's saved pick in the namespace picker, then the token's claims, then the home's
-    grants, ranked (`_pick_default`).
+    subject's saved pick in the namespace picker while a live claim or grant names it,
+    then the token's claims, then the home's grants, ranked (`_pick_default`).
 
     Fails closed: a cached grant map ClickHouse cannot read reaches the
     transport as BackendUnavailableError (a retryable 503); any other failure
@@ -160,7 +160,8 @@ async def _pick_default(
     only that namespace, then its own list in order: its owner's saved pick
     never moves it, and the gate admits it nowhere else. Any other token, in
     order: the namespace a delegated `*` token was made to save to
-    (`minted_home`), the home's saved pick in the namespace picker, the token's claims (the
+    (`minted_home`), the home's saved pick in the namespace picker while a live claim or
+    grant names it (`_saved_pick`), the token's claims (the
     home's own first), the home's grants ranked by role tier then recency (its
     own first), then `extra`. Every step asks the same `admits`, so no step
     can pick what another would refuse. A collection is shared reading: a
@@ -195,7 +196,7 @@ async def _pick_default(
             own
         )
     ch = get_client()
-    saved = await caller_defaults.saved_default(org, home, ch=ch)
+    saved = await _saved_pick(auth, org, home, claimed, ch)
     early = memory([minted_home(auth), saved, *_owner_first(claimed, home)])
     pick = await _first_admitted(writable_homes(early), admits, Role.WRITER)
     if pick:
@@ -205,6 +206,38 @@ async def _pick_default(
     return await _first_admitted(writable_homes(late), admits, Role.WRITER) or await read_home(
         early + late
     )
+
+
+async def _saved_pick(auth: Any, org: str, home: str, claimed: list[str], ch: Any) -> str:
+    """The home's saved pick in the namespace picker while it is the person's own: a live
+    claim of the token names it (`authz.live_claims`, as `namespace.list_mine` lists
+    one), or a live grant of the home, or of the creator a service account reads
+    through, does. Else "": the steps after it decide, as for a pick the gate refuses.
+    The pick is saved unchecked, and the gate also admits by platform reach, which
+    would put a platform admin's unaddressed calls in a team's namespace they hold no
+    grant on. A delegated token's gate view already admits only its claims and its
+    creator's live grants (`_gate_view`); with no token there is no gate."""
+    from server.auth.authz import live_claims
+
+    saved = await caller_defaults.saved_default(org, home, ch=ch)
+    if not saved or auth is None or auth.creator:
+        return saved
+    if saved in claimed and await live_claims(auth, org, [saved]):
+        return saved
+    return saved if await _holds_live_grant(org, home, saved) else ""
+
+
+async def _holds_live_grant(org: str, home: str, namespace: str) -> bool:
+    """Whether `home`, under any spelling, or the creator it reads through as a service
+    account (`_ranked_subjects`), holds a live grant on `namespace`, from the cached
+    grant maps the gate reads."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core.grant_cache import grant_map
+
+    if (await grant_map(org, home)).rank(namespace):
+        return True
+    creator = await inheriting_creator(org, home)
+    return creator is not None and bool((await grant_map(org, creator)).rank(namespace))
 
 
 def minted_home(auth: Any) -> str:

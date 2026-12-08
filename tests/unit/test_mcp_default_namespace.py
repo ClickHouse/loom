@@ -810,23 +810,70 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
     assert [note in line for line in lines] == [crosses] * 4
 
 
-def test_a_default_the_registry_could_not_check_is_a_retry_never_another_namespace(
-    _inputs, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A platform admin's saved pick that only platform authority reaches is checked at
-    writer against the repository registry. With the registry unreadable the default is a
-    503 to retry, never the next candidate (the claim's `alice`), where writes would land."""
-    from server.code.app.index import repo_registry
+def _grants(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> None:
+    """Every subject's grant map is `ranks` (0: a grant no longer live), and nobody is
+    given a personal namespace before the gate."""
     from server.core import grant_cache
 
-    async def _no_grants(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks={})
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks=dict(ranks))
 
     async def _unprovisioned(*_a: Any, **_k: Any) -> str:
         return ""
 
-    monkeypatch.setattr(grant_cache, "_read", _no_grants)
+    monkeypatch.setattr(grant_cache, "_read", _read)
     monkeypatch.setattr(home, "_provisioned", _unprovisioned)
+
+
+def _member() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(Role.WRITER, org="o", namespaces=("alice",), service_account=False)
+
+
+@pytest.mark.parametrize(
+    ("who", "claims", "ranks", "default"),
+    [
+        # Platform reach alone: another team's namespace is not where agents write.
+        ("platform_admin", ("alice",), {}, "alice"),
+        # The grant the pick was made under is revoked.
+        ("platform_admin", ("alice",), {"team": 0}, "alice"),
+        ("member", ("alice",), {"team": 0}, "alice"),
+        # A live grant or a live claim names it: the pick stands.
+        ("member", ("alice",), {"team": 2}, "team"),
+        ("platform_admin", ("alice",), {"team": 2}, "team"),
+        ("platform_admin", ("alice", "team"), {}, "team"),
+    ],
+)
+def test_a_saved_pick_is_the_default_only_while_a_live_claim_or_grant_names_it(
+    _inputs,
+    monkeypatch: pytest.MonkeyPatch,
+    who: str,
+    claims: tuple[str, ...],
+    ranks: dict[str, int],
+    default: str,
+) -> None:
+    import dataclasses
+
+    _grants(monkeypatch, ranks)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    _inputs["rows"] = [ns for ns, rank in ranks.items() if rank]
+    token = _platform_admin() if who == "platform_admin" else _member()
+    token = dataclasses.replace(token, namespaces=claims)
+    assert asyncio.run(home.default_namespace(token, "o")) == default
+
+
+def test_a_default_the_registry_could_not_check_is_a_retry_never_another_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's saved pick where they hold a viewer grant is checked at writer
+    against the repository registry, as only platform authority lets them write there.
+    With the registry unreadable the default is a 503 to retry, never the next candidate
+    (the claim's `alice`), where writes would land."""
+    from server.code.app.index import repo_registry
+
+    _grants(monkeypatch, {"team": 1})
     _inputs["kinds"].update({"team": "memory"})
     _inputs["saved"] = "team"
     assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == "team"

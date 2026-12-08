@@ -1258,7 +1258,10 @@ routes serve the dashboard; they are not an integration surface.
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
-  saved.
+  saved. The saved default steers those calls only while a live claim of the token or an
+  active grant of the person names it: a pick whose grant was revoked since, or one that
+  only platform reach opens, is passed over, and the call lands where it would with no
+  pick saved.
 - A platform admin's pick of a namespace no live claim or active grant names is saved in
   this browser only. The server-side default, which steers the person's agent calls that
   name no namespace, keeps the last pick saved there. A fresh `namespace.list_mine`, read
