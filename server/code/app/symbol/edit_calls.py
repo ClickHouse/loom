@@ -137,7 +137,7 @@ async def _with_signatures(
     if missing:
         fill = _parser_signatures(repo, org, ns, missing, signatures)
         await bounded(fill, None, seconds, cut_noted=True)
-    callees = [
+    return [
         {
             "name": str(r["to_qualified_name"]),
             "signature": signatures.get(str(r["to_symbol_id"]), ""),
@@ -146,7 +146,6 @@ async def _with_signatures(
         }
         for r in read.picked
     ]
-    return callees
 
 
 async def _parser_signatures(

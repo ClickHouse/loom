@@ -244,18 +244,19 @@ signature change and the body's contracts need no `code.callers` or
 `code.symbol` (`count`, `files`, at most eight `top` sites, `truncated`,
 `epistemic`) without the call sites in test paths, which `examples` serves. A
 hub, with a fan-in at or above `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` or more call
-sites than one read takes, answers `{count_floor, skipped: "hub"}` instead;
-`code.callers` lists them. `callees` lists at most eight functions the
+sites than one read takes, answers `{count_floor, skipped: "hub", epistemic}`
+instead; `code.callers` lists them. `callees` lists at most eight functions the
 repository defines that the body calls, in call order, each with its `name`,
 `signature` and the call site's `path` and `line`; `callees_truncated` says the
-body calls more. A type carries neither: the lines that name it are a grep of
-the whole index, which `code.symbol` lists for one type. An overload, a name
-with several definitions and several members a file clue matched carry neither.
-Both are read beside the body within one `LOOM_CODE_ENRICH_TIMEOUT_S` bound
-and counted in `tokens_returned`; a block whose read fails or runs past the
-bound is left out and named in `degraded`, and a callee whose signature could
-not be read in time has `signature: ""`, also named in `degraded`. A recursive call is listed in
-`callers`, as a call site into the definition, and left out of `callees`.
+body calls more. A recursive call is listed in `callers`, as a call site into
+the definition, and left out of `callees`. A type carries neither: the lines
+that name it are a grep of the whole index, which `code.symbol` lists for one
+type. An overload, a name with several definitions and several members a file
+clue matched carry neither. Both are read beside the body within one
+`LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
+whose read fails or runs past the bound is left out and named in `degraded`, and
+a callee whose signature could not be read in time has `signature: ""`, also
+named in `degraded`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the

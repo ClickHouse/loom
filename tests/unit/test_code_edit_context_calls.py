@@ -413,7 +413,7 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
 
     class Slow(_TwoTierRepo):
         async def edges_for_symbols(self, org, ns, ids, **kw):
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.25)  # most of the bound
             return await super().edges_for_symbols(org, ns, ids, **kw)
 
         async def parser_definitions(self, org, ns, **kw):
@@ -430,6 +430,7 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
     started = time.monotonic()
     with degradations.scoped():
         out = await edit_calls(Slow(), "o", "n", GET_HEAD)
-    # a slow callee read and a slow signature read share the one bound
-    assert time.monotonic() - started < 0.5
+    # a slow callee read and a slow signature read share the one bound: about 0.3 s,
+    # where a bound of its own for the signature fill would take about 0.55 s
+    assert time.monotonic() - started < 0.4
     assert [c["signature"] for c in out["callees"]] == [""]
