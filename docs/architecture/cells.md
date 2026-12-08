@@ -1018,15 +1018,16 @@ read-only scope, lists any tenancy row the directory does not place.
   namespace is checked before its fan-out there, since that org's grants live in its
   cell. A token whose own org this cell does not hold has no default namespace here. A
   platform admin's or org-wide token's defaults read asks only whether this cell holds
-  that org (`tenancy.is_held`), placing and recording nothing, and answers 503 when the
-  row cannot be read; on a recording cell it reads them through the gate, which records
-  the org, as its first call in that org would. That first call is checked as above, and
-  its call in an org this cell holds goes on to the gate. The routes outside the registry
-  check through `check_authorized`, `admit_org` or the check itself, and a middleware
-  checks the verified bearer's own org on those that act in it (the routes the census marks
-  `token`; for an org-wide or org-less token on the caller's routes that fall back to
-  it, the sign-up org, checked with no principal, so it is recorded or refused, never
-  placed). A principal that may not act in the org (a token of another org) is refused
+  that org (`tenancy.is_held`, which knows an org placed elsewhere without a read),
+  placing and recording nothing, and answers 503 when the row cannot be read; on a cell
+  in `recording` whose directory answers `attaching` it reads them through the gate,
+  which records the org, as its first call in that org would. That first call is checked
+  as above, and its call in an org this cell holds goes on to the gate. The routes
+  outside the registry check through `check_authorized`, `admit_org` or the check
+  itself, and a middleware checks the verified bearer's own org on those that act in it
+  (the routes the census marks `token`; for an org-wide or org-less token on the
+  caller's routes that fall back to it, the sign-up org, checked with no principal, so
+  it is recorded or refused, never placed). A principal that may not act in the org (a token of another org) is refused
   first, with the gate's 403, so it records, places and learns nothing: not whether the
   cell holds the org, nor where it is placed. An op whose org field is named otherwise
   (`from_org`) reaches the same check through `check_authorized`, and a census test

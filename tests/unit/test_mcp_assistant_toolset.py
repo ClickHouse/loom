@@ -771,12 +771,9 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
 @pytest.fixture
 def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`_admin_of_unheld_org`, with `o` placed in cell `us-1`."""
-    import time
-
     from server.auth import tenancy
 
     admin = _admin_of_unheld_org(monkeypatch)
-    monkeypatch.setattr(tenancy, "_not_held", {"o": time.monotonic()})
     monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
     return admin
 
@@ -923,6 +920,47 @@ def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_de
     result = _call_as(admin, "memory.search", {"query": "q"}, "assistant")
     assert result["isError"] is False, result
     assert ran == [("o", "alice")]
+
+
+@pytest.mark.parametrize("answer", ["unknown", "serving"])
+def test_on_a_recording_cell_not_attaching_a_call_in_a_held_org_runs(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    # The cell records no new org while its directory does not answer `attaching`, so a
+    # platform admin's own org gets no default here and the call goes on to the gate.
+    from unittest.mock import AsyncMock
+
+    from server.core import cell_router
+
+    admin = _admin_of_unheld_org(monkeypatch)
+    recorded = _recording_cell(monkeypatch)
+    monkeypatch.setattr(cell_router, "directory_answer", AsyncMock(return_value=answer))
+    primer = asyncio.run(mcp_primer._loom_primer_text(admin, toolset="assistant"))
+    assert "can read no namespace of its own org `o` here" in primer
+    ran = _fake_handler(monkeypatch, "code.search")
+    result = _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    assert result["isError"] is False, result
+    assert ran == [("acme", "code-repo")] and recorded == {"acme"}
+
+
+def test_a_tokens_own_org_placed_elsewhere_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch, admin_of_org_elsewhere: Any
+) -> None:
+    # A placement never changes: with Postgres unreadable, the defaults read still knows
+    # the org is elsewhere, so the primer renders and a call in `acme` runs.
+    from server.core import pg
+
+    async def _down(sql: str, org: str) -> None:
+        raise ConnectionError("postgres is down")
+
+    monkeypatch.setattr(pg, "fetchval", _down)
+    primer = asyncio.run(mcp_primer._loom_primer_text(admin_of_org_elsewhere, toolset="assistant"))
+    assert "can read no namespace of its own org `o` here" in primer
+    ran = _fake_handler(monkeypatch, "code.search")
+    held_call = {"namespace": "code-repo", "query": "q"}
+    result = _call_as(admin_of_org_elsewhere, "code.search", held_call, "assistant")
+    assert result["isError"] is False, result
+    assert ran == [("acme", "code-repo")]
 
 
 def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(

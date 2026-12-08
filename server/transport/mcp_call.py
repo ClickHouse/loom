@@ -697,14 +697,18 @@ async def _resolve_tool(
     return op
 
 
+def _fills_caller_org(op: Operation) -> bool:
+    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
+    every op that takes an org but code.*, which acts in the code plane's."""
+    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
+
+
 def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
-    """The org a call acts in: the one it names, else the caller's, which
-    `_bind_caller_identity` fills into every op but code.* that takes an org, else the
-    op gate's (a plane's own org, the token's own)."""
+    """The org a call acts in: the one it names, else the caller's where the defaults fill
+    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
     named_org = present(arguments.get("org"))
-    if not named_org and not op.name.startswith("code.") and "org" in op.input_model.model_fields:
-        if filled := caller_org(auth):
-            return filled
+    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
+        return filled
     return gates.resolve_org(op, named_org, auth)
 
 
@@ -858,7 +862,8 @@ def _fill_identity_defaults(
         if k == "namespace":
             missing = takes_default_ns
         elif k == "org":
-            missing = not present(arguments.get(k))
+            # The org the cell pre-check checks (`_acting_org`).
+            missing = _fills_caller_org(op) and not present(arguments.get(k))
         else:
             missing = not arguments.get(k)
         if v and k in field_names and missing:

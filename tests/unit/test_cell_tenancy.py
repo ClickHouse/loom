@@ -1282,15 +1282,16 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
     so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
     read, on every toolset, as the middleware answers on the routes that fall back to it.
-    A call naming an org is the gate's."""
+    So does one naming the sign-up org; a call naming another org is the gate's."""
     rows = _pre_check_rows(monkeypatch)
-    answer = _pre_check(_auth("*"), {"memory_key": "k"})
-    assert answer is not None
-    assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
-    assert "us-1" in str(answer)
-    assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
+    for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
+        answer = _pre_check(_auth("*"), args)
+        assert answer is not None
+        assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+        assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)] * 2
     assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
-    assert len(rows) == 1
+    assert len(rows) == 2
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
@@ -1309,6 +1310,50 @@ def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
     assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
     assert len(rows) == 1
+
+
+@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
+def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
+) -> None:
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
+    caller's own) is the one the handler runs in."""
+    import dataclasses
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
+    RecordingCH(strict=False).install(monkeypatch)
+    checked: list[str | None] = []
+    acting_org = mcp_call._acting_org
+
+    def _acting(*a: Any) -> str | None:
+        checked.append(acting_org(*a))
+        return checked[-1]
+
+    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    op = OPERATIONS_BY_NAME["tracker.item"]
+    ran: list[str] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp.org)
+        return op.output_model(items=[], unknown=[])
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    admin = _auth("o", Role.PLATFORM_ADMIN)
+    arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
+    params = {"name": op.mcp_tool_name, "arguments": arguments}
+    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    assert result["isError"] is False, result
+    assert ran == checked == [args.get("org", "o")]
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])

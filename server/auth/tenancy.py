@@ -83,9 +83,12 @@ def attributable(org: str) -> bool:
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:
     """Whether this cell holds `org`, read from its row on a cache miss, placing and
     recording nothing; an unread row counts as not held (with `unread_raises`, raises the
-    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old."""
+    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old.
+    An org known placed elsewhere is not held, with no read: a placement never changes."""
     if not settings.cell or org in ORG_FREE or org in _held:
         return True
+    if org in _elsewhere:
+        return False
     read_at = _not_held.get(org)
     if read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s:
         return False
