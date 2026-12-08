@@ -23,17 +23,23 @@ def code_plane_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def edit_row(
-    symbol_id: str, qualified_name: str, path: str, tier: str = "treesitter"
+    symbol_id: str,
+    qualified_name: str,
+    path: str,
+    tier: str = "treesitter",
+    *,
+    start_line: int = 10,
+    end_line: int = 20,
 ) -> dict[str, Any]:
-    """An indexed method row spanning lines 10 to 20 of `path`."""
+    """An indexed method row spanning `start_line` to `end_line` of `path`."""
     return {
         "symbol_id": symbol_id,
         "qualified_name": qualified_name,
         "name": qualified_name.rsplit("::", 1)[-1],
         "signature": f"def {qualified_name.rsplit('::', 1)[-1]}(self)",
         "path": path,
-        "start_line": 10,
-        "end_line": 20,
+        "start_line": start_line,
+        "end_line": end_line,
         "tier": tier,
         "kind": "method",
     }

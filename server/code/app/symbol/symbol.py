@@ -58,7 +58,7 @@ from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
-    definitions_at_line,
+    definitions_at_lines,
     definitions_by_file,
     near_line_candidates,
     near_misses,
@@ -1049,11 +1049,19 @@ async def _named_edit_targets(
             ),
         )
     named_rows = dict(zip(named, found, strict=True))
+    # One sweep of each file's rows places all its lines: a diff can place hundreds.
+    file_lines: dict[str, list[int]] = {}
+    for path, line in lines.values():
+        file_lines.setdefault(path, []).append(line)
+    at = {
+        path: definitions_at_lines(definitions[path], path_lines)
+        for path, path_lines in file_lines.items()
+    }
     resolved: dict[str, list[dict[str, Any]]] = {}
     for name in names:
         if name in lines:
             path, line = lines[name]
-            resolved[name] = definitions_at_line(definitions[path], line)
+            resolved[name] = at[path][line]
         else:
             resolved[name] = named_rows[name]
     # `path:line` and `path:symbol` name their file; every other name is bare.
@@ -1224,18 +1232,18 @@ def _cut_to_reads(
     names: list[str], lookups: dict[str, EditTarget], limit: int
 ) -> tuple[list[str], list[str]]:
     """The names answered and the first name of each read left out, in diff order. Names
-    with one `_shared_read_key` share a read; up to `limit` runs in no definition are
-    answered beside them."""
+    with one `_shared_read_key` share a read; runs in no definition take none of the
+    `limit` reads: the first `limit` are answered and each one past them is listed."""
     admitted: set[str] = set()
-    outside_read = 0  # runs in no definition answered so far
+    outside_answered = 0  # runs in no definition answered so far
     read: list[str] = []
     unread: list[str] = []
     unread_keys: set[str] = set()
     for name in names:
         target = lookups[name]
         if not target.rows:
-            if outside_read < limit:
-                outside_read += 1
+            if outside_answered < limit:
+                outside_answered += 1
                 read.append(name)
             else:
                 unread.append(name)
@@ -1257,12 +1265,17 @@ async def _answer_edit_targets(
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a named `path:line` in no definition from the candidates of its
     file's read (`definitions_by_file`), any other name by its read."""
-    near: dict[str, CodeSymbolOutput] = {}
+    outside: dict[str, list[tuple[str, int]]] = {}  # each file's runs in no definition
     for name in names:
         loc = _parse_location(name)
         if loc and not lookups[name].rows:
-            candidates = near_line_candidates(lookups[name].file_definitions, loc[1])
-            near[name] = CodeSymbolOutput(definitions=[], candidates=candidates)
+            outside.setdefault(loc[0], []).append((name, loc[1]))
+    near: dict[str, CodeSymbolOutput] = {}
+    for runs in outside.values():
+        rows = lookups[runs[0][0]].file_definitions  # the same rows for every run of a file
+        candidates = near_line_candidates(rows, [line for _, line in runs])
+        for name, line in runs:
+            near[name] = CodeSymbolOutput(definitions=[], candidates=candidates[line])
     rest = [name for name in names if name not in near]
     return near | await _read_edit_targets(input, rest, lookups)
 

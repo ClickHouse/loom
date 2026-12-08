@@ -61,9 +61,10 @@ def test_the_batch_places_a_bare_name_and_lists_the_other_definitions(unique_pat
     ],
 )
 def test_a_spelled_path_places_a_bare_name(spelled, served):
-    span = {"start_line": 30, "end_line": 40}
-    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
-    declared = {**edit_row("close-declared", "pkg.a.x::close_reader", "lib/x.pyi", "scip"), **span}
+    close = edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py", start_line=30, end_line=40)
+    declared = edit_row(
+        "close-declared", "pkg.a.x::close_reader", "lib/x.pyi", "scip", start_line=30, end_line=40
+    )
     out = run_edit_context(EditRepo([*GETS, close, declared]), names=[spelled, "get"])
     assert [d.unit_id for d in out.definitions] == served
     get = _target(out, "get")
@@ -96,10 +97,7 @@ def test_a_spelled_path_that_holds_no_definition_of_its_name_places_nothing(spel
 def test_both_tiers_of_the_placed_definition_stay_and_the_mcp_reply_keeps_the_candidates():
     from server.transport.lean_results import mcp_op_result
 
-    header = {
-        **edit_row("get-x-scip", "pkg.a.x::Reader::get", "pkg/a/x.pyi", "scip"),
-        "end_line": 10,
-    }
+    header = edit_row("get-x-scip", "pkg.a.x::Reader::get", "pkg/a/x.pyi", "scip", end_line=10)
     repo = EditRepo(
         [GET_IN_X, GET_IN_LIB, header, edit_row("open", "pkg.a::open_reader", "pkg/a/x.py")]
     )
@@ -301,12 +299,9 @@ def test_a_batch_of_single_definition_names_carries_no_picked_by_and_no_candidat
 def test_a_line_inside_a_lambda_resolves_with_its_enclosing_function():
     """The enclosing function is the lambda's context: the target resolves, so its related
     reads run, and the single-name answer is not ambiguous."""
-    run = {**edit_row("run", "jobs.publish::publish", "jobs/publish.py"), "end_line": 40}
-    inner = {
-        **edit_row("cb", "jobs.publish::publish::$lambda", "jobs/publish.py"),
-        "start_line": 20,
-    }
-    inner["end_line"] = 25
+    run = edit_row("run", "jobs.publish::publish", "jobs/publish.py", end_line=40)
+    lambda_name = "jobs.publish::publish::$lambda"
+    inner = edit_row("cb", lambda_name, "jobs/publish.py", start_line=20, end_line=25)
     repo = EditRepo([run, inner])
     out = run_edit_context(repo, names=["jobs/publish.py:22", "jobs/publish.py:30"])
     lambda_line = _target(out, "jobs/publish.py:22")
@@ -319,8 +314,7 @@ def test_a_line_inside_a_lambda_resolves_with_its_enclosing_function():
 def test_changed_lines_of_one_definition_read_it_once():
     """Lines of one hunk read their file's rows once, and names that resolve to the same
     definition share one read; each name still points at it."""
-    span = {"start_line": 30, "end_line": 40}
-    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    close = edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py", start_line=30, end_line=40)
     repo = EditRepo([GET_IN_X, close])
     names = ["pkg/a/x.py:31", "pkg/a/x.py:35", "pkg/a/x.py:12", "pkg/a/x.py:50"]
     out = run_edit_context(repo, names=names)
@@ -427,9 +421,8 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
     alternatives: the two read apart even when they reach the same rows."""
     from server.code.app.symbol import symbol as h
 
-    outer = {**edit_row("run", "jobs.publish::publish", "jobs/publish.py"), "end_line": 40}
-    inner = {**edit_row("cb", "jobs.publish::callback", "jobs/publish.py"), "start_line": 20}
-    inner["end_line"] = 25
+    outer = edit_row("run", "jobs.publish::publish", "jobs/publish.py", end_line=40)
+    inner = edit_row("cb", "jobs.publish::callback", "jobs/publish.py", start_line=20, end_line=25)
     repo = EditRepo([outer, inner])
 
     async def definitions_by_file(r, org, ns, paths):

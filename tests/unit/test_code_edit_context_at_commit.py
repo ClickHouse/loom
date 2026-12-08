@@ -260,12 +260,6 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     ]
 
 
-def _head_row(n: int, start: int, end: int) -> dict[str, Any]:
-    """A definition `f<n>` of `lib/new.cc` on head lines `start` to `end`."""
-    row = edit_row(f"f{n}", f"lib::f{n}", "lib/new.cc")
-    return {**row, "start_line": start, "end_line": end}
-
-
 def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     mirror, monkeypatch
 ) -> None:
@@ -274,7 +268,11 @@ def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     runs the answer reads or lists."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     # lib/old.cc's line n is the head's lib/new.cc line n + 1 from line 3 on
-    rows = [_head_row(n, n + 1, n + 1) for n in range(3, 11)] + [_head_row(12, 13, 16)]
+    rows = [
+        edit_row(f"f{n}", f"lib::f{n}", "lib/new.cc", start_line=n + 1, end_line=n + 1)
+        for n in range(3, 11)
+    ]
+    rows.append(edit_row("f12", "lib::f12", "lib/new.cc", start_line=13, end_line=16))
     hunks = "".join(f"@@ -{n} +{n} @@\n-o{n}\n+x\n" for n in [*range(3, 11), 12, 14])
     diff = f"--- a/lib/old.cc\n+++ b/lib/new.cc\n{hunks}"
     out = run_edit_context(
@@ -313,9 +311,9 @@ def test_a_diff_diffs_only_the_files_it_places(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(gitrepo, "file_hunk_headers", counted)
     # old line n is head line n + 1: f<n> spans old lines 10 to 15
-    rows = [{**edit_row(f"f{n}", f"m{n}::f{n}", f"m{n}.cc"), "start_line": 11} for n in range(12)]
-    for row in rows:
-        row["end_line"] = 16
+    rows = [
+        edit_row(f"f{n}", f"m{n}::f{n}", f"m{n}.cc", start_line=11, end_line=16) for n in range(12)
+    ]
     hunks = "@@ -2 +2 @@\n-x2\n+y\n@@ -12 +12 @@\n-x12\n+y\n"
     diff = "".join(f"--- a/m{n}.cc\n+++ b/m{n}.cc\n{hunks}" for n in range(12))
     out = run_edit_context(
@@ -334,7 +332,7 @@ def test_a_diff_diffs_only_the_files_it_places(tmp_path, monkeypatch) -> None:
 def test_two_names_that_read_as_one_head_name_are_each_answered(mirror, monkeypatch) -> None:
     """Targets are paired with the caller's names by the head name each reads as, so two
     spellings of one line both get the definition."""
-    rows = [{**edit_row("run", "app::run", "app/jobs.cc"), "start_line": 4, "end_line": 8}]
+    rows = [edit_row("run", "app::run", "app/jobs.cc", start_line=4, end_line=8)]
     names = ["app/jobs.cc:3", "./app/jobs.cc:3"]
     out = run_edit_context(
         _HeadRepo(rows, mirror["head"]),

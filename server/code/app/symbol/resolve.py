@@ -8,6 +8,7 @@ from __future__ import annotations
 import heapq
 import logging
 import re
+from bisect import bisect_left, bisect_right
 from difflib import get_close_matches
 from typing import Any
 
@@ -109,14 +110,40 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    definitions = await definitions_by_file(repo, org, ns, [path])
-    return definitions_at_line(definitions[path], line)
+    return definitions_at_line(await definitions_at_head(repo, org, ns, [path]), line)
 
 
 def definitions_at_line(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The definitions a `path:line` names: the innermost one containing the line, then
     the one around it."""
-    return _containing(rows, line)[:2]
+    return definitions_at_lines(rows, [line])[line]
+
+
+def _span(row: dict[str, Any]) -> tuple[int, int]:
+    """A row's first and last line, 0 where the row has none."""
+    return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
+
+
+def definitions_at_lines(
+    rows: list[dict[str, Any]], lines: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """`definitions_at_line` for each of `lines` of one file, from one sort of its rows: a
+    sweep up the lines keeps only the rows open at each, so a diff's runs cost the rows
+    plus each run's nesting, not rows times runs."""
+    spans = [_span(row) for row in rows]
+    by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
+    at: dict[int, list[dict[str, Any]]] = {}
+    open_rows: list[int] = []
+    opened = 0
+    for line in sorted(set(lines)):
+        while opened < len(by_start) and spans[by_start[opened]][0] <= line:
+            open_rows.append(by_start[opened])
+            opened += 1
+        open_rows = [i for i in open_rows if spans[i][1] >= line]
+        # tightest first, ties in the rows' order, as `_containing` sorts them
+        tightest = sorted(open_rows, key=lambda i: (spans[i][1] - spans[i][0], i))
+        at[line] = [rows[i] for i in tightest[:2]]
+    return at
 
 
 async def definitions_by_file(
@@ -132,10 +159,25 @@ async def definitions_by_file(
     return dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
 
 
-def near_line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
-    """The candidates `near_misses` gives a `path:line` in no definition, from the rows
-    of its file."""
-    return [_near_miss(row) for row in _nearest(rows, line)]
+def near_line_candidates(
+    rows: list[dict[str, Any]], lines: list[int], *, limit: int = 10
+) -> dict[int, list[dict[str, Any]]]:
+    """The candidates `near_misses` gives each of `lines`, lines of one file in no
+    definition, from one sort of its rows by end and one by start: the rows nearest such
+    a line end just before it or start just after it."""
+    spans = [_span(row) for row in rows]
+    # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
+    by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
+    by_start = sorted(range(len(rows)), key=lambda i: (spans[i][0], i))
+    ends = [spans[i][1] for i in by_end]
+    starts = [spans[i][0] for i in by_start]
+    candidates: dict[int, list[dict[str, Any]]] = {}
+    for line in lines:
+        before, after = bisect_left(ends, line), bisect_right(starts, line)
+        near = {*by_end[max(0, before - limit) : before], *by_start[after : after + limit]}
+        nearest = _nearest([rows[i] for i in sorted(near)], line, limit=limit)
+        candidates[line] = [_near_miss(row) for row in nearest]
+    return candidates
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops

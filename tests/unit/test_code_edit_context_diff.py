@@ -6,6 +6,7 @@ is listed, not read."""
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 
 import pytest
@@ -159,8 +160,7 @@ def test_a_copy_names_no_line_of_its_source() -> None:
 
 
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
-    span = {"start_line": 30, "end_line": 40}
-    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    close = edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py", start_line=30, end_line=40)
     out = run_edit_context(EditRepo([GET_IN_X, close]), diff=DIFF)
     assert [(t.name, t.status) for t in out.edit_targets] == [
         ("pkg/a/x.py:1", "not_found"),
@@ -191,7 +191,7 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
 
     monkeypatch.setattr(symbol, "_edit_context_for_target", counted)
     rows = [
-        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
@@ -212,7 +212,7 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
 )
 def test_a_diff_past_eight_runs_is_priced_as_a_diff_batch(runs: int, shape: str) -> None:
     rows = [
-        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
         for n in range(1, 2 * runs, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * runs, 2))
@@ -242,8 +242,7 @@ def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
                 Counted.reading -= 1
 
     rows = [
-        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
-        for n in range(20)
+        edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py", start_line=1, end_line=3) for n in range(20)
     ]
     diff = "".join(
         f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
@@ -256,11 +255,7 @@ def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
 def _definitions(count: int) -> list[dict]:
     """`count` definitions in pkg/a/x.py, the n-th on lines 10n to 10n+5."""
     return [
-        {
-            **edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"),
-            "start_line": 10 * n,
-            "end_line": 10 * n + 5,
-        }
+        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=10 * n, end_line=10 * n + 5)
         for n in range(1, count + 1)
     ]
 
@@ -297,15 +292,14 @@ def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> Non
     function's own: with runs in both ahead of seven other definitions, the lambda's read
     takes a place under a bound of eight and the last definition is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
-    outer = {**edit_row("F", "pkg.a.x::F", "pkg/a/x.py"), "start_line": 10, "end_line": 50}
-    inner = {**edit_row("F-lambda", "pkg.a.x::F::<lambda>", "pkg/a/x.py"), "start_line": 20}
-    inner["end_line"] = 25
+    outer = edit_row("F", "pkg.a.x::F", "pkg/a/x.py", start_line=10, end_line=50)
+    inner = edit_row("F-lambda", "pkg.a.x::F::<lambda>", "pkg/a/x.py", start_line=20, end_line=25)
     others = [
-        {**edit_row(f"g{n}", f"pkg.a.x::g{n}", "pkg/a/x.py"), "start_line": 100 + 10 * n}
+        edit_row(
+            f"g{n}", f"pkg.a.x::g{n}", "pkg/a/x.py", start_line=100 + 10 * n, end_line=105 + 10 * n
+        )
         for n in range(1, 8)
     ]
-    for row in others:
-        row["end_line"] = row["start_line"] + 5
     lines = [11, 21] + [row["start_line"] + 1 for row in others]
     out = run_edit_context(EditRepo([outer, inner, *others]), diff=_runs(lines))
     names = [f"pkg/a/x.py:{n}" for n in lines]
@@ -324,10 +318,38 @@ def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> N
     assert not out.names_not_read
 
 
+@pytest.mark.parametrize("seed", range(20))
+def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
+    """One sort of a file's rows places all its lines, nested and tied spans included, as
+    a scan of every row for each line does."""
+    from server.code.app.symbol.resolve import (
+        _containing,
+        _near_miss,
+        _nearest,
+        definitions_at_lines,
+        near_line_candidates,
+    )
+
+    rng = random.Random(seed)
+    rows = []
+    for n in range(rng.randrange(1, 60)):
+        start = rng.randrange(1, 300)
+        end = start + rng.choice([0, 0, 3, 3, 40])  # ties in span length on purpose
+        rows.append(edit_row(f"f{n}", f"m::f{n}", "m.cc", start_line=start, end_line=end))
+    lines = rng.sample(range(1, 400), 50)
+    placed = definitions_at_lines(rows, lines)
+    assert placed == {line: _containing(rows, line)[:2] for line in lines}
+    outside = [line for line in lines if not placed[line]]
+    candidates = near_line_candidates(rows, outside, limit=3)
+    assert candidates == {
+        line: [_near_miss(row) for row in _nearest(rows, line, limit=3)] for line in outside
+    }
+
+
 def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
     """Runs outside every definition take none of the definitions' bound: the first eight
     are answered `not_found` with the definitions near their line, from the one read of
-    their file placing the diff made, and each run past them is listed."""
+    their file that placed them, and each run past them is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     outside = list(range(100, 140))  # past every definition below
     inside = [10 * n + 1 for n in range(1, 9)]
@@ -482,7 +504,7 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
 
     monkeypatch.setattr(symbol, "_edit_context_for_target", first_fails)
     rows = [
-        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
+        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
@@ -599,8 +621,7 @@ def test_a_failed_file_read_cancels_the_queued_files() -> None:
                 running.difference_update(paths)
 
     rows = [
-        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
-        for n in range(20)
+        edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py", start_line=1, end_line=3) for n in range(20)
     ]
     diff = "".join(
         f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
