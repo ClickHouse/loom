@@ -451,3 +451,44 @@ async def test_standalone_read_failure_retains_the_sign_in_exception(people, mon
     people.unavailable = True
     with pytest.raises(login.SignInUnavailable):
         await scim.refuses_subject("alice@example.test", org="acme")
+
+
+@pytest.mark.parametrize("answer", ["refused", "provisioned", "unreadable"])
+async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
+    people, monkeypatch, answer
+):
+    """A platform admin whose subject is not an email, unlinking in another org, passes the
+    real SCIM decision there only with a verified account SCIM provisions: refused, it gets
+    a 403 before the cell is checked or anything is unlinked, and an unreadable decision
+    is a retryable 503."""
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from server.auth import tenancy
+    from server.core.errors import BackendUnavailableError
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    people.accounts.append(("beta", "ops", "ops@example.test", answer != "refused"))
+    people.provision("ops@example.test")
+    people.unavailable = answer == "unreadable"
+    held = AsyncMock()
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    unlinked = AsyncMock(return_value=[])
+    monkeypatch.setattr(account_admin, "unlink", unlinked)
+    admin = principal(Role.PLATFORM_ADMIN, org="acme", subject="ops", service_account=False)
+    call = routes.sso_unlink(routes.EmailInput(email="lee@example.test", org="beta"), admin)
+    if answer == "provisioned":
+        assert await call == {"unlinked": []}
+    elif answer == "refused":
+        with pytest.raises(HTTPException) as e:
+            await call
+        assert e.value.status_code == 403
+        assert "the subject this token acts for is refused there" in e.value.detail["message"]
+    else:
+        with pytest.raises(BackendUnavailableError, match="SCIM provisioning cannot be checked"):
+            await call
+    assert held.await_count == unlinked.await_count == int(answer == "provisioned")
