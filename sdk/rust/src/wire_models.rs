@@ -965,6 +965,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.corrections.apply",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.citations.check",
         true,
         true,
@@ -26382,7 +26389,10 @@ pub struct CorrectionPlanItemServed {
     pub item: String,
     pub action: CorrectionPlanItemServedAction,
     pub target: CorrectionPlanTargetServed,
+    #[serde(default = "default_correction_plan_item_served_proposed")]
     pub proposed: Value,
+    #[serde(default = "default_correction_plan_item_served_redacted")]
+    pub redacted: bool,
     #[serde(default = "default_correction_plan_item_served_existing")]
     pub existing: Option<CorrectionPlanExisting>,
     #[serde(default = "default_correction_plan_item_served_target_changed")]
@@ -26404,6 +26414,36 @@ pub struct CorrectionPlanItemServed {
     pub readers: CorrectionPlanItemServedReaders,
     #[serde(default = "default_correction_plan_item_served_affects")]
     pub affects: Vec<CorrectionPlanAffected>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionOutcomeState {
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionOutcome {
+    pub item: String,
+    pub state: CorrectionOutcomeState,
+    #[serde(default = "default_correction_outcome_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_correction_outcome_version")]
+    pub version: Integer,
+    #[serde(default = "default_correction_outcome_version_text")]
+    pub version_text: String,
+    #[serde(default = "default_correction_outcome_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_correction_outcome_code")]
+    pub code: String,
+    #[serde(default = "default_correction_outcome_reason")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26600,6 +26640,8 @@ pub struct Correction {
     pub plan_items: Integer,
     #[serde(default = "default_correction_applied_items")]
     pub applied_items: Integer,
+    #[serde(default = "default_correction_outcomes")]
+    pub outcomes: Vec<CorrectionOutcome>,
     #[serde(default = "default_correction_cost_usd")]
     pub cost_usd: f64,
     pub limits: CorrectionLimits,
@@ -26615,6 +26657,60 @@ pub struct Correction {
     pub action_reasons: std::collections::HashMap<String, String>,
     pub opened_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsApplyOutput {
+    pub correction: Correction,
+    #[serde(default = "default_knowledge_corrections_apply_output_outcomes")]
+    pub outcomes: Vec<CorrectionOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsApplyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+    pub approved_sha256: String,
+}
+impl KnowledgeCorrectionsApplyInput {
+    pub fn new(correction_id: impl Into<String>, approved_sha256: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+            approved_sha256: approved_sha256.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsApplyOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.apply", &self, options)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75171,6 +75267,12 @@ fn default_correction_plan_target_served_user_id() -> String {
 fn default_correction_plan_target_served_session_id() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
 }
+fn default_correction_plan_item_served_proposed() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_item_served_redacted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_correction_plan_existing_value() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
@@ -75253,6 +75355,27 @@ fn default_correction_plan_items() -> Integer {
 }
 fn default_correction_applied_items() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_outcome_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_outcome_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_code() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcomes() -> Vec<CorrectionOutcome> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_correction_cost_usd() -> f64 {
     serde_json::from_str("0").expect("schema default")
@@ -75337,6 +75460,9 @@ fn default_correction_actions() -> Vec<String> {
 }
 fn default_correction_action_reasons() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_corrections_apply_output_outcomes() -> Vec<CorrectionOutcome> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_corrections_get_output_correction() -> Option<Correction> {
     serde_json::from_str("null").expect("schema default")

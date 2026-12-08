@@ -145,9 +145,6 @@ export async function allowBoth(
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
 export class NotADefinition extends Error {}
 
-/** The mark of a copy rule's run on a row's `source_trace`: the run wrote the row's text. */
-const COPY_RULE_TRACE = "copy_rule:";
-
 /**
  * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
  * (removes it when both names are empty) and writes the value back under the claim's hash,
@@ -168,15 +165,12 @@ export async function declareAppliesTo(
   const declared = Object.fromEntries(Object.entries(scope).filter(([, name]) => name));
   if (Object.keys(declared).length > 0) next.applies_to = declared;
   else delete next.applies_to;
-  const fields = rowFields(stored);
-  // An edited value is no longer the text the rule's run wrote, and memory.set refuses the
-  // mark from a caller.
-  if (stored.source_trace?.startsWith(COPY_RULE_TRACE)) delete fields.source_trace;
   await post("/v1/memory.set", {
     ...row,
     memory_key: claim.memory_key,
     value: next,
-    ...fields,
+    // Less a copy rule's mark: `rowFields` leaves out a trace memory.set refuses.
+    ...rowFields(stored),
     if_match_sha256: claim.content_sha256,
   });
 }
