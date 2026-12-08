@@ -8651,7 +8651,7 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
 
 
 class CodeRepoRemoveAllInput(TypedDict, total=False):
-    "Retire the branches of a repository named in `namespaces`, in one call. `namespace`"
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
 
     org: Required[str]
     namespace: Required[str]
@@ -8660,7 +8660,7 @@ class CodeRepoRemoveAllInput(TypedDict, total=False):
 
 
 class CodeRepoRemoveAllBody(TypedDict, total=False):
-    "Retire the branches of a repository named in `namespaces`, in one call. `namespace`"
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -377,7 +377,7 @@ class CodeRepoRemoveOutput(BaseModel):
 
 
 class CodeRepoRemoveAllInput(BaseModel):
-    """Retire the branches of a repository named in `namespaces`, in one call. `namespace`
+    """Retire the listed `namespaces`, branches of one repository, in one call. `namespace`
     is any branch's index (the ADMIN gate is checked on it, then on each branch);
     `confirm` must equal the repository's name as `code.repos` lists it. A listed
     namespace that is not a branch of the repository, or that the caller does not
@@ -398,9 +398,11 @@ class CodeRepoRemoveAllInput(BaseModel):
 class CodeRepoRemoveRefused(BaseModel):
     # The branch's index that was not retired.
     namespace: str
+    # The branch the index followed; '' for a namespace that is no branch of the repository.
     branch: str
     # The error code a single `code.repo.remove` would have answered (REPO_FROM_CONFIG, ...).
     code: str
+    # Why, for a person: a refusal's own message, or a generic one for an internal error.
     message: str
 
 

@@ -292,9 +292,9 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     """Register the saga and run it in the background; the
     caller gets the erasure id at once. Every step checkpoints, so a process
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
-    resumes; `erasure.status` follows it. Used by `code.repo.remove`, whose
-    caller is a maintainer clicking a button, not an operator waiting on a
-    mutation."""
+    resumes; `erasure.status` follows it. Used by `code.repo.remove` and
+    `code.repo.remove_all`, whose caller is a maintainer clicking a button, not
+    an operator waiting on a mutation."""
     input, row, erasure_id, now = await begin_erasure(input)
     task = asyncio.create_task(
         run_saga(

@@ -768,7 +768,7 @@ module ClickHouse
         end
 
         # `code.repo.remove_all` (admin, writes, Idempotency-Key).
-        # Retire the branches of a repository named in `namespaces`, in one call. `namespace`
+        # Retire the listed `namespaces`, branches of one repository, in one call. `namespace`
         # Required: org, namespace, namespaces.
         def repo_remove_all(body = nil, request_options: nil, **fields)
           call_op("code.repo.remove_all", body, fields, request_options)

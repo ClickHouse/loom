@@ -556,7 +556,10 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     each listed branch: one the caller lacks it on is answered NOT_A_REPO, as a namespace
     that is no branch of the repository is, and an unverifiable check refuses the whole
     call before anything is retired. Every listed namespace ends in `removed` or
-    `refused`. The named branch goes last, so a retry still has its anchor."""
+    `refused`. The named branch goes last, so a retry still has its anchor. One erasure
+    saga purges every retired branch, so each table takes one mutation rather than one
+    per branch; if the process dies before it starts, the branches already retired are
+    erased with `erasure.request`."""
     from server.code.domain.index.repos import repo_for_namespace, repo_members
     from server.operations.base import Role
 
@@ -595,23 +598,52 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     for branch in mine:
         try:
             await _require_retirable(branch)
-            out.removed.append(await _retire_branch(branch, op="code.repo.remove_all"))
+            out.removed.append(await _retire_branch(branch, op="code.repo.remove_all", erase=False))
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
             logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
-            detail = e.to_detail() if isinstance(e, LoomServerError) else {}
-            out.refused.append(
-                CodeRepoRemoveRefused(
-                    namespace=branch.namespace,
-                    branch=branch.git_branch,
-                    code=str(detail.get("code") or "INTERNAL_ERROR"),
-                    message=str(
-                        detail.get("message")
-                        or "the retirement did not finish: the server log names the step; "
-                        "a branch no longer listed is erased with erasure.request"
-                    ),
-                )
-            )
+            out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
+    if out.removed:
+        await _erase_retired(out)
     return out
+
+
+async def _erase_retired(out: CodeRepoRemoveAllOutput) -> None:
+    """Start one erasure saga over every branch `out` retired and name it on each. When it
+    cannot start, every one of them moves to `refused`: retired, and not erased."""
+    from server.erasure.app.namespace_purge import erase_namespaces_detached
+
+    namespaces = [r.namespace for r in out.removed]
+    try:
+        erasure_id = await erase_namespaces_detached(
+            out.org,
+            namespaces,
+            requester=current_caller()[0] or "code.repo.remove_all",
+            purge=True,
+            external=False,
+        )
+    except Exception as e:  # noqa: BLE001 — the branches retired so far must be reported
+        logger.warning("code.repo.remove_all: erasure of %s not started: %s", namespaces, e)
+        out.refused.extend(_refusal(r.namespace, r.branch, e) for r in out.removed)
+        out.removed = []
+        return
+    for r in out.removed:
+        r.erasure_id = erasure_id
+
+
+def _refusal(namespace: str, branch: str, e: Exception) -> CodeRepoRemoveRefused:
+    """A branch `code.repo.remove_all` did not wholly retire: a refusal's own code and
+    message, or a generic one, so an internal error's text stays in the log."""
+    detail = e.to_detail() if isinstance(e, LoomServerError) else {}
+    return CodeRepoRemoveRefused(
+        namespace=namespace,
+        branch=branch,
+        code=str(detail.get("code") or "INTERNAL_ERROR"),
+        message=str(
+            detail.get("message")
+            or "the retirement did not finish: the server log names the step; "
+            "a branch no longer listed is erased with erasure.request"
+        ),
+    )
 
 
 async def _require_retirable(cfg: Any) -> None:
@@ -641,12 +673,13 @@ async def _require_retirable(cfg: Any) -> None:
         )
 
 
-async def _retire_branch(cfg: Any, *, op: str) -> CodeRepoRemoveOutput:
+async def _retire_branch(cfg: Any, *, op: str, erase: bool = True) -> CodeRepoRemoveOutput:
     """Retire one entry. A page entry's registry row goes inactive; an operator entry gets
     a removed `page` row for its namespace, which every replica reads as an entry not to
     list. The rows leave through an erasure saga: a detached `namespace_list` purge over
     the one namespace, loom-only, checkpointed, resumed by erasure_recovery if the process
-    dies, and proven by the residue census."""
+    dies, and proven by the residue census. With `erase` false the caller starts that
+    saga, and `erasure_id` is empty."""
     from server.code.app.index import retire
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -678,9 +711,11 @@ async def _retire_branch(cfg: Any, *, op: str) -> CodeRepoRemoveOutput:
     await reg.refresh_db_repos(force=True)
     directory = await handle_namespace_delete(NamespaceDeleteInput(org=org, namespace=namespace))
     tables = await retire.code_tables_keyed_by_namespace(ch)
-    erasure_id = await erase_namespaces_detached(
-        org, [namespace], requester=requester, purge=True, external=False
-    )
+    erasure_id = ""
+    if erase:
+        erasure_id = await erase_namespaces_detached(
+            org, [namespace], requester=requester, purge=True, external=False
+        )
     mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())
     return CodeRepoRemoveOutput(
         org=org,

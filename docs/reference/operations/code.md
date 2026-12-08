@@ -1365,7 +1365,7 @@ Retire a repository index.
 
 ## `code.repo.remove_all`
 
-Retire the branches of a repository named in `namespaces`, in one call.
+Retire the listed `namespaces`, branches of one repository, in one call.
 
 `POST /v1/code.repo.remove_all` · not served over MCP · role `admin` · idempotent · audited
 

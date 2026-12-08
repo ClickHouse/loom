@@ -793,7 +793,9 @@ def _remove_all(namespaces: list[str] = WIDGETS, **kw: str) -> CodeRepoRemoveAll
 
 
 def _erased(plane) -> list[str]:
-    return [json.loads(req.scope_value)["namespaces"][0] for req in plane.sagas]
+    """The namespaces of the one erasure saga a bulk retirement starts, if any."""
+    assert len(plane.sagas) <= 1
+    return [ns for req in plane.sagas for ns in json.loads(req.scope_value)["namespaces"]]
 
 
 @pytest.mark.asyncio
@@ -807,7 +809,9 @@ async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> 
         "code-widgets-1-2",
         "code-widgets",
     ]
+    # One saga over every branch: one mutation per table, not one per branch.
     assert _erased(widgets) == [r.namespace for r in out.removed]
+    assert {r.erasure_id for r in out.removed} == {"era-1"}
     [retired] = [r for t, rows in widgets.inserted if t == "loom.code_repos" for r in rows]
     assert (retired["namespace"], retired["row_kind"], retired["active"]) == (
         "code-widgets-26-1",
@@ -999,3 +1003,25 @@ def test_remove_all_bounds_the_namespaces_it_echoes(namespaces) -> None:
 
     with pytest.raises(pydantic.ValidationError):
         _remove_all(namespaces)
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_every_branch_when_the_erasure_cannot_start(
+    widgets, monkeypatch
+) -> None:
+    import server.erasure.app.saga as erasure_mod
+
+    async def _down(req):
+        raise RuntimeError("statement text with a server address")
+
+    monkeypatch.setattr(erasure_mod, "run_erasure_detached", _down)
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+    # Retired and not erased: each one is reported, none as removed.
+    assert out.removed == []
+    assert [(r.namespace, r.code) for r in out.refused] == [
+        ("code-widgets-26-1", "INTERNAL_ERROR"),
+        ("code-widgets-1-2", "INTERNAL_ERROR"),
+        ("code-widgets", "INTERNAL_ERROR"),
+    ]
+    assert all("erasure.request" in r.message for r in out.refused)
+    assert "server address" not in out.model_dump_json()
