@@ -114,6 +114,7 @@ def _proofs(ch_client: Any, since_us: int) -> tuple[int, float]:
         "SELECT countIf(query_kind = 'Insert') AS proofs, "
         "sum(query_duration_ms) / 1000 AS seconds FROM system.query_log "
         "WHERE type = 'QueryFinish' "
+        "AND event_time >= toDateTime(fromUnixTimestamp64Micro({since_us:Int64})) "
         "AND event_time_microseconds >= fromUnixTimestamp64Micro({since_us:Int64}) "
         "AND log_comment = 'knowledge.mirror.latch' AND current_database = {db:String}",
         parameters={"since_us": since_us, "db": database()},
@@ -138,7 +139,8 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     Ten a second are searches over HTTP. A hundred a second are the gate's own calls in a
     child process: a hundred whole requests a second are more than one server process
     answers on a small machine, and a process that busy has no time for a proof either,
-    which is the store's limit and not the gate's."""
+    which is the store's limit and not the gate's. The child holds each Keeper statement
+    100 ms, so four slots cannot run a proof for every call."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
     probes = 0
@@ -171,6 +173,12 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     # What one proof's statements took: above about 2.5 s a request can wait out its
     # five seconds behind two proofs, which is the store's speed and not the gate's.
     proof_seconds = round(statement_seconds / proofs, 2) if proofs else None
+    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second
+    # in each process: the gate is a process's own, and the sample counts every process.
+    async with httpx.AsyncClient(timeout=30) as client:
+        shape = (await client.get(f"{control_plane_url}/v1/health")).json()["ratelimit"]
+    processes = int(shape["replica_count"]) * int(shape["web_workers"])
+    budget = PROOF_SLOTS * processes * window
     _say(
         "ten_a_second",
         calls=len(answers),
@@ -180,16 +188,12 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         statement_seconds=round(statement_seconds, 2),
         proof_seconds=proof_seconds,
         window_seconds=round(window, 1),
+        processes=processes,
+        budget_seconds=round(budget, 1),
     )
     measured = f"{len(refused)} refused; {proofs} proofs of {proof_seconds} s each"
     assert not refused, (measured, refused[:3])
     assert [answer.status for answer in answers] == [200] * (10 * SECONDS), measured
-    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second
-    # in each process: the gate is a process's own, and the sample counts every process.
-    async with httpx.AsyncClient(timeout=30) as client:
-        shape = (await client.get(f"{control_plane_url}/v1/health")).json()["ratelimit"]
-    processes = int(shape["replica_count"]) * int(shape["web_workers"])
-    budget = PROOF_SLOTS * processes * window
     assert 1 <= proofs <= len(answers) and statement_seconds <= budget, (measured, processes)
 
     measured = await asyncio.to_thread(_child, ch_client, "hundred_a_second")
@@ -429,7 +433,8 @@ async def _calls(client: CHClient, rate: float, seconds: float, out: list[_Call]
 
 
 async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
-    # Keep the proof slots occupied long enough for arrivals to wait together, even on a fast store.
+    # Five held statements make a proof at least 0.5 s: four slots then run at most
+    # eight proofs a second, so calls share proofs however fast the store is.
     relay.keeper_delay = 0.1
     proofs: list[tuple[str, int, float]] = []
     record = mirror_latch._record
@@ -457,13 +462,15 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
     }
     # Every call was answered by one proof, and no proof answered a call twice.
     assert sum(members for outcome, members, _ in proofs if outcome == "absent") == len(calls)
+    assert relay.delayed > 0
     return {
         "calls": len(calls),
         "admitted": sum(call.answer == "absent" for call in calls),
         "proofs": len(proofs),
-        "proof_seconds": round(sum(seconds for _, _, seconds in proofs), 2),
-        "window_seconds": round(window, 1),
+        "proof_seconds": sum(seconds for _, _, seconds in proofs),
+        "window_seconds": window,
         "most_calls_a_proof": max(members for _, members, _ in proofs),
+        "delayed": relay.delayed,
     }
 
 
