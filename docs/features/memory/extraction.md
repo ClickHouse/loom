@@ -316,7 +316,9 @@ the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is n
 command that names no runner may have run its tests before or after any of its stash
 commands, so it has no verdict where one of them puts the change away. Nor has a command
 too long to be kept whole that keeps such a stash: it may be the words of a comment whose
-start was cut, or be brought back in the part that was cut.
+start was cut, or be brought back in the part that was cut. A session whose last run has no
+verdict gets no record: that run takes the place of a pass before it, where a command that
+is no run leaves the pass as the last run.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a
