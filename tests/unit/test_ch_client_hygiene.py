@@ -406,10 +406,10 @@ async def test_slot_gate_fails_fast_with_503_and_counts_waiters(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow 1"]
 
 
-async def test_best_effort_work_holds_its_share_and_never_waits(
+async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A best-effort statement (the code ops' lead block) past its kind's share is refused
+    """A best-effort statement (the code ops' lead block) past its kind's slots is refused
     at once with BusyError, before it is sent, while a request's own read still runs."""
     fake = _FakeAsync(plan={"SELECT slow": [0.3]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
@@ -675,8 +675,9 @@ async def test_a_request_read_takes_a_slot_at_once_while_the_share_is_full(
 async def test_shared_work_inside_a_share_is_outside_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """A process-wide fill a share statement's request awaits, inline or in a task other
     requests join, never queues behind that request's share."""
-    fake = _FakeAsync(plan={"SELECT slow": [0.5] * 2})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 2})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
     fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(2)))
     await asyncio.sleep(0.02)
     assert ch_mod.pool_reading()["share_in_use"] == 2
@@ -687,14 +688,16 @@ async def test_shared_work_inside_a_share_is_outside_it(monkeypatch: pytest.Monk
         await joined
         assert ch_mod.pool_reading()["share_in_use"] == 2  # both ran beside the holders
         assert ch_mod._bulk_share_var.get()
+    held.set()
     await fan
 
 
 async def test_a_refusal_counts_on_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.core import request_work
 
-    fake = _FakeAsync(plan={"SELECT slow": [0.3]})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=30, ch_timeout_read_s=30.0)
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=30, ch_timeout_read_s=5.0)
     bag = request_work.RequestWork()
     claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
     with request_work.bind(bag):
@@ -705,6 +708,7 @@ async def test_a_refusal_counts_on_the_request(monkeypatch: pytest.MonkeyPatch) 
         assert bag.ch_refused == 1
         with ch_mod.best_effort(claim), pytest.raises(ch_mod.BusyError):
             await c.query_all("SELECT lead")
+        held.set()
         await holder
     assert bag.ch_refused == 2
 
@@ -736,7 +740,7 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
         monkeypatch.setattr(ch_mod._POOL_WAITING, "acquire", _counted)
-        await _in_share(c, "SELECT after")
+        await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=2.0)
         assert len(waits) == 2
         assert waits[1] - waits[0] >= 0.29  # the pool wait, then the retry-after
         await asyncio.gather(*holders)
@@ -746,7 +750,7 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
         await asyncio.sleep(0.02)
         waits.clear()
         with pytest.raises(OverloadedError):
-            await _in_share(c, "SELECT refused")
+            await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=2.0)
         assert len(waits) == 2  # once more, not again and again
         second.set()
         await asyncio.gather(*holders)
@@ -880,14 +884,16 @@ async def test_the_share_is_off_while_the_pool_gate_is(monkeypatch: pytest.Monke
 async def test_a_best_effort_statement_inside_a_share_skips_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = _FakeAsync(plan={"SELECT slow": [0.5] * 2})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 2})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=5.0)
     fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(2)))
     await asyncio.sleep(0.02)
     claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
     with ch_mod.bulk_share(), ch_mod.best_effort(claim):
-        await c.query_all("SELECT lead")
+        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=1.0)
         assert ch_mod.pool_reading()["share_in_use"] == 2  # it ran beside the holders
+    held.set()
     await fan
 
 

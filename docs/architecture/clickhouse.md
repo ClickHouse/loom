@@ -1493,8 +1493,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.
 - Vector tables are written as new versions.
-- Every statement carries a `log_comment` and a class deadline, and runs under a slot of
-  the request pool, the streams, the heartbeat or the proof gate.
+- Every statement carries a `log_comment` and a class deadline, and runs under a slot of the
+  request pool, the streams, the heartbeat or the proof gate.
 - `memory_versions` receives every `memory` row, and the column lists match.
 - No table that holds memory content has a schema TTL.
 - Every `loom.*` table is in `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES` or

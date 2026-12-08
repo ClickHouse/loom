@@ -1050,7 +1050,12 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     since = _POOL_REFUSALS.count()
     request_work.note_ch_refused()
     if since is not None:
-        log.warning("ch %s: %s (%d refused since last line) — 503 OVERLOADED", op_name, why, since)
+        log.warning(
+            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            op_name,
+            why,
+            since,
+        )
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 

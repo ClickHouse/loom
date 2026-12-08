@@ -1152,6 +1152,25 @@ async def test_an_overloaded_marker_whose_rebuild_fails_otherwise_is_marked_once
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_counted_before_the_rebuild_does_not_hold_it(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only refusals counted during the build keep its marker off: one the request met
+    before it does not turn a rebuild that failed for another cause into a held one."""
+    from server.core import request_work
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    built = _diff_fails(monkeypatch)
+    with request_work.bind(request_work.RequestWork()):
+        request_work.note_ch_refused()
+        _out, notes = await _read()
+    assert notes == [STALE, *built]
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])[h.REBUILD_NOTES] == built
+
+
+@pytest.mark.asyncio
 async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
