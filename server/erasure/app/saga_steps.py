@@ -219,6 +219,12 @@ async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that wrote a schema-check row, under every spelling the
+    directory ties to them. The rows stay."""
+    return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -414,6 +420,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
     ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
+    ("schema_checks.delete", ledger_steps.delete_schema_checks_by_namespace),
     ("skills.delete", ledger_steps.delete_skills_by_namespace),
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
@@ -520,6 +527,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # A definition written after the step can name the user again: the census counts
+    # that row, and a resumed saga runs the step again.
+    ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
     # The reminder tasks whose brief names the user. A transition a person makes after
     # the step can write a row version that still holds the brief: the census counts it,
     # and a resumed saga runs the step again.

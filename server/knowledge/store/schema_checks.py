@@ -1,0 +1,181 @@
+"""Repository for loom.knowledge_schema_checks: one appended row per definition, per
+detach and per run of a schema check.
+
+A target is (target_kind, target_key, agent) inside (org, namespace), a prefix of the
+sort key. The newest `define` or `remove` row of a target says whether a check is
+attached and what it declares. No row is updated outside erasure, so no read uses
+FINAL. A writer stamps each `define` or `remove` row past the target's newest; both
+statements break a tie in `at` by `event_id`, so they read one order.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from server.core.repo_base import _CHClient, _default_client
+
+TABLE = "loom.knowledge_schema_checks"
+_ZERO_UUID = str(uuid.UUID(int=0))
+
+
+async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
+    """Append one row, committed before it returns: the next read must see it."""
+    ch = ch or _default_client()
+    await ch.insert(TABLE, [row], settings={"async_insert": 0, "wait_for_async_insert": 1})
+
+
+async def newest_definition_event(
+    org: str,
+    namespace: str,
+    target_kind: str,
+    target_key: str,
+    agent: str,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, Any] | None:
+    """The target's newest `define` or `remove` row, read backwards over its whole key
+    prefix; None for a target no check was ever attached to."""
+    ch = ch or _default_client()
+    row: dict[str, Any] | None = await ch.query_one(
+        """
+        SELECT event, event_id, definition_id, at, target_sha256, target_version,
+               source_name, objects, actor
+        FROM loom.knowledge_schema_checks
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND target_kind = {kind:String} AND target_key = {key:String}
+          AND agent = {agent:String} AND event IN ('define', 'remove')
+        ORDER BY at DESC, event_id DESC
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": target_kind,
+            "key": target_key,
+            "agent": agent,
+        },
+    )
+    return row
+
+
+async def attached(
+    org: str, namespace: str, cap: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """One row per target of the namespace whose newest `define` or `remove` row is a
+    `define`: that definition (`d`) and the target's newest result (`r`), read over the
+    (org, namespace) prefix without `objects` or `evidence`. At most `cap` rows; the
+    caller treats a result that reaches the cap as a failure, never as the whole list."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT target_kind, target_key, agent,
+               argMaxIf((event, event_id, at, target_sha256, target_version, source_name),
+                        (at, event_id), event IN ('define', 'remove')) AS d,
+               argMaxIf((event_id, at, definition_id, target_sha256, outcome, reason),
+                        (at, event_id), event = 'result') AS r
+        FROM loom.knowledge_schema_checks
+        WHERE org = {org:String} AND namespace = {ns:String}
+        GROUP BY target_kind, target_key, agent
+        HAVING tupleElement(d, 1) = 'define'
+        ORDER BY target_kind, target_key, agent
+        LIMIT {cap:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "cap": cap},
+    )
+    return rows
+
+
+def _row(
+    org: str,
+    namespace: str,
+    target: tuple[str, str, str],
+    *,
+    at: datetime,
+    event: str,
+    event_id: str,
+    definition_id: str,
+    actor: str,
+    source_class: str,
+) -> dict[str, Any]:
+    """The columns every row of a target holds. A target is content the namespace
+    shares, so `user_id` and `session_id` are '-'."""
+    target_kind, target_key, agent = target
+    return {
+        "org": org,
+        "namespace": namespace,
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "target_kind": target_kind,
+        "target_key": target_key,
+        "at": at,
+        "event": event,
+        "event_id": event_id,
+        "definition_id": definition_id,
+        "source_id": _ZERO_UUID,
+        "actor": actor,
+        "source_class": source_class,
+    }
+
+
+def define_row(
+    org: str,
+    namespace: str,
+    target: tuple[str, str, str],
+    *,
+    at: datetime,
+    definition_id: str,
+    target_sha256: str,
+    target_version: int,
+    source_name: str,
+    objects: str,
+    actor: str,
+    source_class: str,
+) -> dict[str, Any]:
+    """A `define` row of the target (target_kind, target_key, agent): a new definition,
+    which is its own event, bound to the content hash and version it was written for.
+    It stores the registration's name and nothing else of the registration."""
+    return {
+        **_row(
+            org,
+            namespace,
+            target,
+            at=at,
+            event="define",
+            event_id=definition_id,
+            definition_id=definition_id,
+            actor=actor,
+            source_class=source_class,
+        ),
+        "target_sha256": target_sha256,
+        "target_version": target_version,
+        "source_name": source_name,
+        "objects": objects,
+    }
+
+
+def remove_row(
+    org: str,
+    namespace: str,
+    target: tuple[str, str, str],
+    *,
+    at: datetime,
+    definition_id: str,
+    actor: str,
+    source_class: str,
+) -> dict[str, Any]:
+    """A `remove` row of the target: it ends the definition it names, and holds no
+    hash, version, source or objects."""
+    return _row(
+        org,
+        namespace,
+        target,
+        at=at,
+        event="remove",
+        event_id=str(uuid.uuid4()),
+        definition_id=definition_id,
+        actor=actor,
+        source_class=source_class,
+    )

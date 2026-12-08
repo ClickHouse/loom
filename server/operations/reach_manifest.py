@@ -586,6 +586,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.schema_checks.set": ("sdk_method",),
     "knowledge.search": (
         "sdk_method",
         "sdk_example",

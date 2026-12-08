@@ -274,7 +274,9 @@ async def _probe(monkeypatch: pytest.MonkeyPatch, cluster: str, failure: Excepti
     monkeypatch.setattr(remote, "connection", connection)
     monkeypatch.setattr(remote, "query", query)
     monkeypatch.setattr(sources, "review_grants", lambda *a, **kw: SimpleNamespace(read_only=True))
-    await sources.probe({"cluster": cluster, "databases": ["sales"], "user": "reader"})
+    await sources.probe(
+        {"cluster": cluster, "databases": ["sales"], "user": "reader", "query_log": True}
+    )
 
 
 @pytest.mark.parametrize("cluster", ["", "main"])
