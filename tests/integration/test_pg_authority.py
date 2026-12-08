@@ -1180,6 +1180,112 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     )
 
 
+async def _forget(row: dict[str, Any]) -> None:
+    """Record `row`'s value as refused, as memory.delete does: under the user's exclusive
+    refusal lock, which waits for every commit of the user holding it shared."""
+    from server.core import pg
+    from server.memory.store import refusals
+
+    async with pg.transaction() as conn:
+        await refusals.lock_postgres(conn, [row], forgetting=True)
+        await refusals.record_postgres(conn, [row])
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
+    call: Any, pg_conn: Any, pg_authority: str, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit waiting for its namespace's generation row has already read the refusal
+    policy, so commits to the namespace queue behind each other without that read. A
+    forget of the value waits for the commit, so the check cannot miss it, and a later
+    commit of the value is refused."""
+    import asyncpg
+
+    from server.core import pg
+    from server.core.errors import ValidationError
+    from server.memory.store import pg_memory, rows
+    from server.memory.store.pg_publish import audit_row_for
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 60_000)  # waits on purpose
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the gate code is 2468"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    watcher = await asyncpg.connect(pg_authority)
+
+    async def blocked_by(pid: int) -> int | None:
+        return await watcher.fetchval(
+            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+        )
+
+    def commit(row: dict[str, Any]) -> Any:
+        return pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
+
+    tx = pg_conn.transaction()
+    await tx.start()
+    open_tx = True
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        await pg_conn.execute(
+            "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+            org,
+            ns,
+        )
+        tasks.append(asyncio.create_task(commit({**head, "version": rows.next_version()})))
+        writer = await eventually(
+            lambda: blocked_by(pg_conn.get_server_pid()),
+            description="the commit waits for the namespace's generation row",
+        )
+        assert await watcher.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND granted "
+            "AND relation = 'loom.memory_refusals'::regclass)",
+            writer,
+        ), "the refusal policy is read under the namespace's generation lock"
+        tasks.append(asyncio.create_task(_forget(head)))
+        await eventually(lambda: blocked_by(writer), description="the forget waits for the commit")
+        open_tx = False
+        await tx.rollback()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+        with pytest.raises(ValidationError) as refused:
+            await commit({**head, "version": rows.next_version()})
+    finally:
+        if open_tx:
+            await tx.rollback()
+        for task in tasks:
+            task.cancel()
+        await watcher.close()
+        await pg.close_pool()
+    assert refused.value.extra["reason"] == "forgotten"
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """The refusal check runs first, but the erasure's answer comes first: a write of a
+    memory erased since its read is a 404 (MemoryErased), its value refused or not."""
+    from server.core import pg
+    from server.memory.store import pg_memory, rows
+    from server.memory.store.pg_publish import audit_row_for
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the vault opens at 9"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    await pg_conn.execute(
+        "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+        org,
+        ns,
+        uuid.UUID(str(head["memory_id"])),
+    )
+    row = {**head, "version": rows.next_version()}
+    try:
+        await _forget(head)
+        with pytest.raises(pg_memory.MemoryErased):
+            await pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
+    finally:
+        await pg.close_pool()
+
+
 @pytest.mark.parametrize("ends", ["commit", "rollback", "never"])
 async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
     call: Any, pg_conn: Any, pg_authority: str, org: str, ends: str
