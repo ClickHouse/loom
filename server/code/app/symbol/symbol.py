@@ -248,8 +248,7 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins. An overload row's lent compiler ids are every
-        # overload's of its file, so its callers would be theirs too.
+        # (the full list) wins.
         want_brief = input.uses_brief and not input.uses
         self.brief_declined = want_brief and not _uses_brief.one_declaration(head)
         self.brief = (
