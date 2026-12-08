@@ -132,7 +132,7 @@ async def apply_rollback(
             valid_at=row.valid_at,
             valid_to=row.valid_to,
             invalid_at=row.invalid_at,
-            reinforcement_count=int(row.reinforcement_count or 1),
+            reinforcement_count=row.reinforcement_count,
             last_reinforced_at=row.last_reinforced_at,
             mentioned_at=row.mentioned_at,
             source_resource_id=row.source_resource_id,
