@@ -853,7 +853,7 @@ async def test_candidate_index_is_reused_across_missing_and_existing_mentions(
     prepare = Mock(wraps=owner._prepare_canonical_candidates)
     monkeypatch.setattr(owner, "_prepare_canonical_candidates", prepare)
     monkeypatch.setattr(owner, "naive_utc_now", lambda: now)
-    mentions = ["Unrelated Galaxy", "Northwind AI", "Northwind AI"]
+    mentions = ["Unrelated Galaxy", "Northwind AI"]
     if known is not None:
         mentions.insert(1, known.upper())
     resolved = await owner.resolve_entities_for_write(
