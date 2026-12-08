@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
@@ -20,6 +20,10 @@ from server.observability import audit
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The API's check of an org an account action reaches, which raises to refuse it; the host
+# CLI passes none.
+Admit = Callable[[str], Awaitable[None]]
 
 _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A person's service accounts are `sa:<name>-<6 hex>`: a bot named so would
@@ -349,10 +353,16 @@ async def _carry_revoked(revoked: list[dict[str, Any]], owner: str, by: str) -> 
     return sorted(carried)
 
 
-async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]:
+async def unlink(
+    email: str, org: str = "", *, by: str, admit: Admit | None = None
+) -> list[tuple[str, str]]:
     """Stop new SSO sign-ins with `email` reaching its linked accounts (in `org`),
-    and the grants stored under `email` admitting them."""
+    and the grants stored under `email` admitting them. `admit` is awaited for each
+    org the accounts are in, before anything is written."""
     accounts = [a for a in await sso_links.linked(email) if org in ("", a[0])]
+    if admit:
+        for account_org in sorted({a[0] for a in accounts}):
+            await admit(account_org)
     await sso_links.unlink(email, accounts, by)
     for account_org, namespace in accounts:
         await audit.emit(
@@ -365,9 +375,12 @@ async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]
     return accounts
 
 
-async def password_link(email: str, org: str = "", *, by: str) -> tuple[str, list[str]]:
+async def password_link(
+    email: str, org: str = "", *, by: str, admit: Admit | None = None
+) -> tuple[str, list[str]]:
     """A one-time code that sets the password of `email`'s SSO accounts, and
-    their names. Raises ValueError when there is nothing, or more than one org."""
+    their names. Raises ValueError when there is nothing, or more than one org.
+    `admit` is awaited for the accounts' org before the code is made."""
     from server.identity.app import password_link as links
 
     accounts = await links.sso_accounts(email, org)
@@ -376,6 +389,8 @@ async def password_link(email: str, org: str = "", *, by: str) -> tuple[str, lis
     orgs = sorted({a["org"] for a in accounts})
     if len(orgs) > 1:
         raise ValueError(f"{email} has accounts in {orgs}; name the org")
+    if admit:
+        await admit(orgs[0])
     return await links.make_link(email, accounts, by=by), [a["namespace"] for a in accounts]
 
 

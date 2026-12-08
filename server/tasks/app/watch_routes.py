@@ -149,9 +149,7 @@ async def _resolve_key(
     from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
 
-    # The op gate's order: a token of another org, or one acting for a subject the gate
-    # refuses, is refused before the org's cell is checked, so it learns nothing of where
-    # the org is placed; the poster side reads no namespace, so this is its only check.
+    # The poster side reads no namespace, so this is its only check.
     try:
         await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:

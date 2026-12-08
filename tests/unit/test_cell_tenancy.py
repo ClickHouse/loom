@@ -392,26 +392,24 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     assert calls == [] and cell_pg.writes == []
 
 
-@pytest.mark.parametrize("org", ["", "-", "*"])
-def test_admit_org_checks_a_body_org_the_cell_does_not_check_as_the_gate_does(
-    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
+@pytest.mark.parametrize(("org", "acted_in"), [("", None), ("-", None), ("*", "*")])
+def test_admit_org_checks_a_body_org_the_cell_does_not_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str, acted_in: str | None
 ) -> None:
-    """A body naming no org ("" or "-") is checked in the token's own org, and `*` in `*`,
-    as the op gate resolves them (`gates.resolve_org`); the cell checks neither."""
+    """A body naming no org ("" or "-") is checked with no org, which `check_acted_for`
+    scopes to the token's own (`auth.org`), and `*` in `*`; the cell checks neither."""
     from server.auth import authz
     from server.insights.app.admin_routes import admit_org
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import gates
 
-    acted_in: list[str | None] = []
+    seen: list[str | None] = []
 
     async def _acted_for(auth: Any, org: Any) -> None:
-        acted_in.append(org)
+        seen.append(org)
 
     monkeypatch.setattr(authz, "check_acted_for", _acted_for)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
-    assert acted_in == [gates.resolve_org(OPERATIONS_BY_NAME["memory.set"], org, None)]
+    assert seen == [acted_in]
     assert calls == [] and cell_pg.writes == []
 
 
@@ -457,6 +455,13 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     elsewhere = admin_routes.RatelimitSetInput(org="placed-elsewhere", **body)
     with pytest.raises(errors.WrongCellError):
         asyncio.run(admin_routes.admin_ratelimit_set(elsewhere, admin))
+    # A padded org is the org the override would be keyed by: checked as sent, which this
+    # cell does not hold.
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    padded = admin_routes.RatelimitSetInput(org=" held", **body)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_ratelimit_set(padded, admin))
+    assert order[-1] == ("cell", (" held", admin))
     assert [step for step, _ in order].count("put") == 1
 
 
@@ -518,6 +523,107 @@ def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_chec
     assert "refused" in refused.value.detail["message"]
 
 
+def _acted_for_refused_in(monkeypatch: pytest.MonkeyPatch, refused_in: str) -> list[Any]:
+    """The orgs `check_acted_for` is asked, refusing `refused_in`; every cell check passes."""
+    from server.auth import authz
+
+    asked: list[Any] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        asked.append(org)
+        if org == refused_in:
+            await _acted_for_refused(auth, org)
+
+    async def _held(org: Any, auth: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    return asked
+
+
+def _refused_or_run(call: Any, refused: bool) -> Any:
+    from fastapi import HTTPException
+
+    if not refused:
+        return asyncio.run(call)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(call)
+    assert e.value.status_code == 403 and "refused" in e.value.detail["message"]
+    return None
+
+
+# An SSO account route naming no org acts in every org that holds the email's accounts.
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    from server.auth import sso_links
+    from server.identity.app import admin_account_routes as routes
+    from server.observability import audit
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    monkeypatch.setattr(
+        sso_links, "linked", AsyncMock(return_value=[("acme", "lee"), ("beta", "lee-b")])
+    )
+    unlinked = AsyncMock()
+    monkeypatch.setattr(sso_links, "unlink", unlinked)
+    monkeypatch.setattr(audit, "emit", AsyncMock())
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    out = _refused_or_run(routes.sso_unlink(routes.EmailInput(email="lee@acme.io"), admin), refused)
+    assert asked == [None, "acme", "beta"]
+    assert unlinked.await_count == (0 if refused else 1)
+    if not refused:
+        assert [a["org"] for a in out["unlinked"]] == ["acme", "beta"]
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    from server.identity.app import admin_account_routes as routes
+    from server.identity.app import password_link as links
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    accounts = [{"org": "beta", "namespace": "lee-b"}]
+    monkeypatch.setattr(links, "sso_accounts", AsyncMock(return_value=accounts))
+    made = AsyncMock(return_value="the-code")
+    monkeypatch.setattr(links, "make_link", made)
+    monkeypatch.setattr(routes.oauth.settings, "oauth_issuer", "https://loom.example")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    body = routes.EmailInput(email="lee@acme.io")
+    out = _refused_or_run(routes.sso_password_link(body, admin, None), refused)  # type: ignore[arg-type]
+    assert asked == [None, "beta"]
+    assert made.await_count == (0 if refused else 1)
+    if not refused:
+        assert out["namespaces"] == ["lee-b"]
+
+
+@pytest.mark.parametrize("apply", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, apply: bool
+) -> None:
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    plan = [
+        {"email": "lee@acme.io", "org": "beta", "namespace": "lee-b", "skip": ""},
+        {"email": "kim@acme.io", "org": "acme", "namespace": "kim", "skip": ""},
+    ]
+    monkeypatch.setattr(account_admin, "adopt_plan", AsyncMock(return_value=plan))
+    adopted = AsyncMock(return_value=2)
+    monkeypatch.setattr(account_admin, "adopt", adopted)
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    body = routes.AdoptInput(domain="acme.io", apply=apply)
+    out = _refused_or_run(routes.sso_adopt(body, admin), refused)
+    assert asked == [None, "acme", "beta"]
+    assert adopted.await_count == (1 if apply and not refused else 0)
+    if not refused:
+        assert out["accounts"] == plan
+
+
 @pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
 def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
@@ -547,6 +653,24 @@ def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells
     assert "us-1" not in str(refused.value.detail)
     assert "the subject this token acts for is refused" in refused.value.detail["message"]
     assert cell_pg.writes == []
+
+
+def test_an_allowed_task_watch_on_a_cell_reaches_its_stream(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's watch of its posted tasks in an org this cell holds passes both
+    checks and is keyed in that org."""
+    from server.auth.context import set_current_auth
+    from server.tasks.app import wakeups as task_wakeups
+    from server.tasks.app import watch_routes
+
+    token = _auth("ops", Role.PLATFORM_ADMIN)
+
+    async def _watch_posted() -> Any:
+        set_current_auth(token)
+        return await watch_routes._resolve_key("held", "", True, "", token)
+
+    assert asyncio.run(_watch_posted()) == (task_wakeups.poster_key("held", "alice"), None, "alice")
 
 
 def test_a_task_watch_of_another_orgs_token_says_so() -> None:

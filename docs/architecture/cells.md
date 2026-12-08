@@ -1989,7 +1989,9 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
   run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
   (`server/transport/gates.py`), `check_authorized`, `admit_org` and the task watch,
-  and alone by the routes with no verified principal that name an org;
+  and alone by the routes with no verified principal that name an org and by MCP's check
+  of a call in the token's own org (`mcp_call._another_cells_org`), which runs before the
+  gate's `check_acted_for`;
   `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
   registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
   every route;

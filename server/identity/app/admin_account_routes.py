@@ -31,6 +31,16 @@ def _by(info: AuthInfo | None) -> str:
     return f"admin:{info.subject}" if info else "admin:local"
 
 
+def _admit(info: AuthInfo | None, action: str) -> account_admin.Admit:
+    """`admit_org` for each org an action finds accounts in: with no org named, the
+    action spans every org."""
+
+    async def admit(org: str) -> None:
+        await admit_org(info, org, action)
+
+    return admit
+
+
 def _only_a_person(info: AuthInfo | None, done: str, on_host: str) -> None:
     """Only a human admin may create lasting credentials or change human sign-in."""
     if info is None:
@@ -75,6 +85,9 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
         _only_a_person(info, "accounts are adopted", "loom sso adopt")
     try:
         plan = await account_admin.adopt_plan(input.domain, input.org, input.skip)
+        # With no org the plan spans every org: each is admitted before it is shown or adopted.
+        for org in sorted({a["org"] for a in plan}):
+            await admit_org(info, org, "adopt accounts in")
         linked = (
             await account_admin.adopt(plan, by=_by(info), keep_tokens=input.keep_tokens)
             if input.apply
@@ -128,7 +141,9 @@ async def sso_unlink(input: EmailInput, info: Admin) -> dict[str, Any]:
     """Detach the email's accounts from their SSO sign-in (see `loom sso unlink`)."""
     await admit_org(info, input.org, "unlink accounts in")
     _only_a_person(info, "an SSO link is undone", "loom sso unlink")
-    accounts = await account_admin.unlink(input.email, input.org, by=_by(info))
+    accounts = await account_admin.unlink(
+        input.email, input.org, by=_by(info), admit=_admit(info, "unlink accounts in")
+    )
     return {"unlinked": [{"org": org, "namespace": ns} for org, ns in accounts]}
 
 
@@ -139,7 +154,12 @@ async def sso_password_link(input: EmailInput, info: Admin, request: Request) ->
     await admit_org(info, input.org, "give accounts a password in")
     _only_a_person(info, "an SSO account is given a password", "loom sso password-link")
     try:
-        code, namespaces = await account_admin.password_link(input.email, input.org, by=_by(info))
+        code, namespaces = await account_admin.password_link(
+            input.email,
+            input.org,
+            by=_by(info),
+            admit=_admit(info, "give accounts a password in"),
+        )
     except ValueError as e:
         raise _invalid(e) from None
     url = f"{oauth.issuer(request)}/oauth/set-password?code={code}"

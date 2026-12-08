@@ -23,17 +23,21 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         seen.append(("plan", (domain, list(skip))))
         if "typo@acme.io" in skip:
             raise ValueError("no unlinked account at acme.io has email typo@acme.io")
-        return [{"email": "lee@acme.io", "skip": ""}]
+        return [{"email": "lee@acme.io", "org": "acme", "skip": ""}]
 
     async def adopt(plan: list[dict[str, Any]], *, by: str, keep_tokens: bool) -> int:
         seen.append(("adopt", by))
         return len(plan)
 
-    async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]:
+    async def unlink(
+        email: str, org: str = "", *, by: str, admit: Any = None
+    ) -> list[tuple[str, str]]:
         seen.append(("unlink", email))
         return [("acme", "lee")]
 
-    async def password_link(email: str, org: str = "", *, by: str) -> tuple[str, list[str]]:
+    async def password_link(
+        email: str, org: str = "", *, by: str, admit: Any = None
+    ) -> tuple[str, list[str]]:
         if email == "nobody@acme.io":
             raise ValueError("nobody@acme.io has no SSO account")
         return "the-code", ["u-lee-1"]

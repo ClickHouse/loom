@@ -6,11 +6,10 @@ verified token's own org, or in the sign-up org an org-less or `*` token is serv
 The op routes and MCP check the org each call acts in at the op gate
 (`gates.authorize`); a route that acts in an org its request names checks that org
 itself (`check_authorized`, `admit_org` or `tenancy.acted_for_and_held`); the rest act in
-no org. Only the routes
-`acts_in_token_org` names are checked here, the ones the route census marks `token`,
-so a platform admin whose own org lives elsewhere still reaches the routes that act
-in no org or in a held one. A request with no bearer, a malformed header or a token
-that does not verify passes to the route, which answers it.
+no org. Only the routes `acts_in_token_org` names are checked here, the ones the route
+census marks `token`, so a platform admin whose own org lives elsewhere still reaches the
+routes that act in no org or in a held one. A request with no bearer, a malformed header
+or a token that does not verify passes to the route, which answers it.
 """
 
 from __future__ import annotations

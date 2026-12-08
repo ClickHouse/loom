@@ -1013,14 +1013,16 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
     org it acts in admits it here before anything else. As at the op gate, the subject
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
-    the gate refuses there learns nothing of where the org is placed, nor records it."""
+    the gate refuses there learns nothing of where the org is placed, nor records it. A
+    route whose body naming no org acts in every org (`sso.adopt`, `sso.unlink`,
+    `sso.password_link`) admits each org it finds accounts in too, before it writes."""
     from server.auth import tenancy
-    from server.core.naming import present
+    from server.core.naming import named
 
     refuse_foreign_org(info, org, action)
-    # As the gate reads it (`gates.resolve_org`): a body naming no org ("" or "-") is
-    # checked in the token's own org, and `*` in `*`.
-    named_org = present(org)
+    # A body naming no org ("" or "-") is checked in the token's own org; any other value,
+    # `*` and a padded name among them, as sent, since the route acts in it as sent.
+    named_org = named(org)
     try:
         await tenancy.acted_for_and_held(named_org, info)
     except PermissionError as e:
