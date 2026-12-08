@@ -445,9 +445,7 @@ async def unsearchable_through(
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND d.namespace = ANY($3::text[])"
-    # Run per search: `NOT d.settled` with the endless lease is the predicate of
-    # `memory_deliveries_owed`, so the read skips the settled and parked deliveries. The
-    # predicate leaves out `targets`, so clearing a target stays a heap-only update.
+    # NOT d.settled spells out memory_deliveries_owed's predicate (018) for the planner.
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         "WHERE g.org = $1 AND g.scope IN ("

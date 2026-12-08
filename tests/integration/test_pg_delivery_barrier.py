@@ -17,20 +17,28 @@ from tests.integration._pg_database import own_database
 pytestmark = pytest.mark.asyncio
 
 # The database is the test's own, so fixed org names cannot meet another test's rows.
-ORG = "acme"
-# Per namespace: (settled, parked, owed targets): the settled and parked rows are what the
-# barrier must not read.
+ORG, OTHER = "acme", "other"
+# Per org and namespace: (settled, parked, owed targets): the settled and parked rows are
+# what the barrier must not read. The other org owes other namespaces, at other
+# generations, so a read that lost an org filter would answer differently.
 _DELIVERIES = {
-    "a": (400, 40, [pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC]),
-    "b": (400, 40, [pg_memory.AUDIT_ROW]),
-    "c": (400, 40, [pg_memory.SEARCH_DOC]),
+    ORG: {
+        "a": (400, 40, [pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC]),
+        "b": (400, 40, [pg_memory.AUDIT_ROW]),
+        "c": (400, 40, [pg_memory.SEARCH_DOC]),
+    },
+    OTHER: {
+        "a": (300, 20, [pg_memory.AUDIT_ROW]),
+        "b": (300, 20, [pg_memory.SEARCH_DOC]),
+        "c": (300, 20, [pg_memory.AUDIT_ROW]),
+    },
 }
 
 
-async def _seed(conn: Any) -> dict[str, int]:
+async def _seed(conn: Any) -> dict[tuple[str, str], int]:
     generations = {}
-    for org in (ORG, "other"):
-        for namespace, (settled, parked, owed) in _DELIVERIES.items():
+    for org, namespaces in _DELIVERIES.items():
+        for namespace, (settled, parked, owed) in namespaces.items():
             total = settled + parked + len(owed)
             await conn.execute(
                 "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
@@ -68,8 +76,7 @@ async def _seed(conn: Any) -> dict[str, int]:
                 namespace,
                 total,
             )
-            if org == ORG:
-                generations[namespace] = total
+            generations[org, namespace] = total
     await conn.execute("ANALYZE loom.memory_deliveries")
     await conn.execute("ANALYZE loom.scope_generations")
     return generations
@@ -88,16 +95,24 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
 
             async def fetch(sql: str, *args: Any) -> list[Any]:
                 sent.append(sql)
-                return await conn.fetch(sql, *args)
+                rows = await conn.fetch(sql, *args)
+                # One row per scope: another org's generation would add a second.
+                assert len({r["scope"] for r in rows}) == len(rows), rows
+                return rows
 
             monkeypatch.setattr(pg, "fetch", fetch)
             assert await pg_memory.unsearchable_through(ORG, None) == {
-                "a": generation["a"],
-                "c": generation["c"],
+                "a": generation[ORG, "a"],
+                "c": generation[ORG, "c"],
             }
-            assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {"a": generation["a"]}
+            assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {
+                "a": generation[ORG, "a"]
+            }
             assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
-                "a": generation["a"]
+                "a": generation[ORG, "a"]
+            }
+            assert await pg_memory.unsearchable_through(OTHER, None) == {
+                "b": generation[OTHER, "b"]
             }
             # The generic plan, which a prepared statement may settle on whatever its values:
             # EXPLAIN takes no parameters, so a function runs it on the statement's text.
