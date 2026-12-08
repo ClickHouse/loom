@@ -170,6 +170,7 @@ def _mint_cli(home: Path, org: str, namespaces: str, saves_to: str) -> Any:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
 async def test_a_minted_tokens_write_with_no_namespace_lands_in_the_named_one(
     control_plane_url: str, tmp_path: Path
 ) -> None:
