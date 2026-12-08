@@ -563,7 +563,11 @@ async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch
     """Fails when `ensure` takes the absence of a kept proof that answers after the kept
     wait, while the request's own proof still runs: it would admit with the latch
     unwritten."""
+    # A stopped clock: the ensure arrives inside the kept proof's window.
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     monkeypatch.setattr(store, "KEPT_WAIT_SECONDS", 0.01)
+    counted = []
+    monkeypatch.setattr(store, "_count_kept", lambda *args: counted.append(args))
     world = KeeperWorld()
     heads = HeldHeads(monkeypatch, world, 2)
     kept = asyncio.create_task(store.enabled(ch=world, recent=True))
@@ -577,6 +581,8 @@ async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch
     heads.releases[1].set()
     await ensured
     assert world.enabled and world.counts["set"] == 1 and not world.leases
+    # The ensure waited for the kept proof and stopped waiting.
+    assert counted == [("ensure", "timeout")]
 
 
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():

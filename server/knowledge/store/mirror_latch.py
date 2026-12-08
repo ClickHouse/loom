@@ -6,7 +6,7 @@ every statement of the proof that answers a request is sent after that request a
 
 The window: the client keeps the proof that began last, running or done. A proof that
 begins while the kept proof's `set` is still inside its window does not replace it. That
-proof is the heartbeat's `ensure`, and requests should not wait for its write.
+proof is usually the heartbeat's `ensure`, and requests should not wait for its write.
 
 A `recent` request takes the kept proof's answer, absent or set, when the latest request
 that proof was started for arrived less than `KEPT_SECONDS` before it. After
@@ -470,8 +470,8 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     def begun() -> None:
         # From here the proof's statements are sent: a request that arrives now waits
         # for the next proof, or with `recent` takes the kept one's answer.
-        opened = _close(ch, proof, group)
-        if opened and not _kept_set(ch):
+        _close(ch, proof, group)
+        if not _kept_set(ch):
             ch.latch_proof = group
 
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
@@ -493,20 +493,15 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
 
 def _kept_set(ch: CHClient) -> bool:
-    """Whether the kept proof read the latch set and its window is still open. A proof
-    that begins while the kept proof's `set` is still inside its window does not replace
-    it. That proof is the heartbeat's `ensure`, and requests should not wait for its
-    write."""
+    """Whether the kept proof read the latch set and its window is still open."""
     kept = _kept(ch, monotonic())
     return kept is not None and kept.answer.done() and kept.answer.result() == "set"
 
 
-def _close(ch: CHClient, proof: str, group: _Group) -> bool:
-    """Stops requests joining `group`; whether it was still open to them."""
-    if ch.proof_waiting.get(proof) is not group:
-        return False
-    del ch.proof_waiting[proof]
-    return True
+def _close(ch: CHClient, proof: str, group: _Group) -> None:
+    """Stops requests joining `group`."""
+    if ch.proof_waiting.get(proof) is group:
+        del ch.proof_waiting[proof]
 
 
 def _settle(ch: CHClient, group: _Group, outcome: str) -> None:

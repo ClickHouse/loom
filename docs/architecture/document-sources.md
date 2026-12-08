@@ -1555,13 +1555,14 @@ answer.
 A process keeps the proof it began last. The kept proof also answers every request that
 arrives within 5 seconds of the latest request it was started for. A proof that begins
 while the kept proof's `set` is still inside its window does not replace it. That proof
-is the heartbeat's `ensure`, and requests should not wait for its write. A request that
-arrives after the kept proof decided takes that answer, absent or set, at once. One that
-arrives while it runs waits up to 1 second for it, then joins a proof of its own, which
-answers it: a stalled or slow proof costs it 1 second and a proof of its own. `ensure`
-takes only a kept `set`: a kept absence still sends the write. A refused proof is not
-kept: a request that takes its refusal counts it as its first proof and waits for one
-more of its own, and a later request waits for a proof of its own as above.
+is usually the heartbeat's `ensure`, and requests should not wait for its write. A
+request that arrives after the kept proof decided takes that answer, absent or set, at
+once. One that arrives while it runs waits up to 1 second for it, then joins a proof of
+its own, which answers it: a stalled or slow proof costs it 1 second and a proof of its
+own. `ensure` takes only a kept `set`: a kept absence still sends the write. A refused
+proof is not kept: a request that takes its refusal counts it as its first proof and
+waits for one more of its own, and a later request waits for a proof of its own as
+above.
 
 With this window, the requests of a process start at most one proof in 5 seconds
 whatever their rate, and more only after a refused proof or one that runs past 1 second.
@@ -1569,9 +1570,9 @@ whatever their rate, and more only after a refused proof or one that runs past 1
 answer and the ones that stopped waiting for it
 ([telemetry](../features/observability/telemetry.md#session-protection)). A process with
 the switch on writes the latch for its requests at most once in 5 seconds, a refused
-write aside, and on every heartbeat whatever it read. A proof that reads the latch
-absent sends five statements with two KeeperMap writes; the window bounds them per
-process.
+write or one that runs past 1 second aside, and on every heartbeat whatever it read. A
+proof that reads the latch absent sends five statements with two KeeperMap writes; the
+window bounds them per process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses
