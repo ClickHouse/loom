@@ -10,7 +10,9 @@ Request buttons speak (token_scope | not_member | closed)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -198,7 +200,7 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
                 assert "role = 'admin'" in sql and "revoked_at IS NULL" in sql
                 assert set(params["keys"]) == {(ORG, MASTER), (ORG, PRIVATE), (ORG, BRANCH)}
                 return [{"org": ORG, "namespace": MASTER}, {"org": ORG, "namespace": PRIVATE}]
-            assert "subject IN {subs:Array(String)}" in sql
+            assert "lower(subject) IN {subs:Array(String)}" in sql
             assert params["subs"] == [ME, "me@example.com"]
             return [{"org": ORG, "namespace": PRIVATE, "status": "active", "role": "admin"}]
 
@@ -210,6 +212,40 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
     assert maintained == {(ORG, MASTER), (ORG, PRIVATE)}
     assert roles == {(ORG, PRIVATE): "admin"} and standing == {(ORG, PRIVATE): "member"}
     assert len(policies) == 3 and sum("GROUP BY org, namespace" in s for s in statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch) -> None:
+    """The caller's grants match whatever the case of the stored subject, as the gate's
+    own grant read does; a pending row is a request, standing but no role."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
+    seen: dict[str, Any] = {}
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "contact_email" in sql or "GROUP BY org, namespace" in sql:
+                return []
+            if "FROM loom.namespaces FINAL" in sql:
+                return []
+            seen["sql"], seen["subs"] = " ".join(sql.split()), params["subs"]
+            return [
+                {"org": ORG, "namespace": MASTER, "status": "active", "role": "viewer"},
+                {"org": ORG, "namespace": BRANCH, "status": "pending", "role": "viewer"},
+            ]
+
+    from server.auth import aliases as _al
+
+    _al._CACHE.clear()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    token = replace(_login_token(), subject="Avery@X")
+    _p, standing, roles, _m = await repos_mod._repo_directory_state(token)
+    assert "lower(subject) IN {subs:Array(String)}" in seen["sql"]
+    assert seen["subs"] == ["avery@x"]
+    assert standing == {(ORG, MASTER): "member", (ORG, BRANCH): "pending"}
+    assert roles == {(ORG, MASTER): "viewer"}
 
 
 @pytest.mark.asyncio
@@ -248,7 +284,7 @@ async def test_directory_state_caller_grants_failure_leaves_the_gate_its_own_rea
                 return []
             if "GROUP BY org, namespace" in sql:
                 return [{"org": ORG, "namespace": MASTER}]
-            if "subject IN" not in sql:
+            if "lower(subject) IN" not in sql:
                 return []
             raise RuntimeError("grants read timed out")
 

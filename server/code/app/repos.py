@@ -329,20 +329,21 @@ async def _listing_gate(
         # repository it may ask to join — open (one click) or
         # approval (a maintainer decides) — as a request-only entry:
         # name, branch, rule, own standing; no counts, no freshness.
-        # Closed repositories, and every repository to a caller from
-        # another org, stay hidden. Flat-ADMIN callers still see a
-        # standard closed entry flagged unreadable (the adopt path).
-        # A restricted entry is listed to a caller with no grant or request
-        # there only when its rule is approval, as namespace.browse lists it
-        # and the join takes a stranger's request there; an unread rule lists
-        # none. Its members and requesters see their own row, and nobody in
-        # another org sees it.
-        policy = policies.get(key, "approval")
-        if getattr(auth, "org", None) not in ("*", cfg.org):
+        # Its members and requesters see their own row whatever the rule,
+        # as the join answers them there. Closed repositories, and every
+        # repository to a caller from another org, stay hidden. Flat-ADMIN
+        # callers still see a standard closed entry flagged unreadable (the
+        # adopt path). A restricted entry is listed to anyone else only when
+        # its rule is approval, as namespace.browse lists it and the join takes
+        # a stranger's request there. An unread rule (no directory row, or a
+        # failed read) lists nothing, as the join takes nothing there.
+        policy = policies.get(key)
+        if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
+        if key in standing:
+            return False
         if is_restricted_cached(cfg.org, cfg.namespace):
-            asks = key in policies and listed_when_restricted(CODE_KIND, policy)
-            return False if asks or key in standing else None
+            return False if listed_when_restricted(CODE_KIND, policy) else None
         if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False
@@ -397,9 +398,10 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 return []
             # The login handle and the verified email
             # are one person; a grant under either spelling is the caller's
-            from server.auth.aliases import subject_aliases
+            from server.auth.aliases import lowered, subject_aliases
 
-            return await subject_aliases(org, subject, ch=ch) if org else [subject]
+            # Lowered, as the gate's own grant read matches any case.
+            return lowered(await subject_aliases(org, subject, ch=ch) if org else [subject])
 
         # The three independent reads leave together
         # (policies, maintainers, the caller's aliases); only the grants read
@@ -424,7 +426,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 """
                 SELECT org, namespace, ifNull(status, '') AS status, toString(role) AS role
                 FROM loom.namespace_grants FINAL
-                WHERE subject IN {subs:Array(String)} AND revoked_at IS NULL
+                WHERE lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
                 params={"subs": subs, "keys": keys},

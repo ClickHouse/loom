@@ -2,9 +2,11 @@
 listed to a same-org caller as a request-only row (readable=False) whenever
 its join rule lets that caller ask — open or approval — including a
 restricted repository whose rule is approval; a restricted one with any other
-rule is hidden, as the join answers a stranger there. Closed entries and
-callers from another org see nothing (flat ADMIN still sees a standard closed
-entry flagged unreadable, the adopt path)."""
+rule is hidden from a caller with no grant or request there, as the join
+answers such a caller. Its members and requesters keep their row whatever the
+rule. Closed entries, entries whose rule is unread and callers from another
+org see nothing (flat ADMIN still sees a standard closed entry flagged
+unreadable, the adopt path)."""
 
 from __future__ import annotations
 
@@ -248,19 +250,23 @@ async def test_an_open_restricted_entry_is_hidden_as_the_join_answers(plane, by,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("standing", ["member", "pending"])
-async def test_an_open_restricted_entry_stays_listed_to_its_members_and_requesters(
-    plane, monkeypatch, standing
+@pytest.mark.parametrize("rule", ["open", "closed"])
+@pytest.mark.parametrize(
+    "ns", ["code-clickhouse", "code-example-private"], ids=["standard", "restricted"]
+)
+async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
+    plane, monkeypatch, standing, rule, ns
 ) -> None:
-    """The join keeps them (it hides a restricted namespace only from a caller with no
-    grant or request there), so their own row stays on the page: a member whose token
-    does not name the repository is told so there."""
+    """The join answers them there whatever the rule (it hides a restricted namespace
+    only from a caller with no grant or request there), so their own row stays on the
+    page: a member whose token does not name the repository is told so there."""
     from server.code.api.models_repos import CodeReposInput
 
     _entries, policies = plane
-    policies[("clickhouse", "code-example-private")] = "open"
+    policies[("clickhouse", ns)] = rule
 
     async def _state(auth):
-        return policies, {("clickhouse", "code-example-private"): standing}, {}, set()
+        return policies, {("clickhouse", ns): standing}, {}, set()
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
@@ -273,16 +279,18 @@ async def test_an_open_restricted_entry_stays_listed_to_its_members_and_requeste
         )
     )
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
-    assert ("code-example-private", False, "open") in _repos(out)
+    assert (ns, False, rule) in _repos(out)
 
 
 @pytest.mark.asyncio
-async def test_a_restricted_entry_whose_rule_is_unread_is_hidden(plane) -> None:
-    """A failed directory read leaves the rule unknown; a restricted entry is then listed
-    to nobody who may not read it, as browse and the join list or take nothing."""
+async def test_an_entry_whose_rule_is_unread_is_hidden(plane) -> None:
+    """A failed directory read (or no directory row) leaves the rule unknown; the entry
+    is then listed to nobody who may not read it, as browse and the join list or take
+    nothing. That holds for one restricted only by a row this process has not loaded."""
     from server.code.api.models_repos import CodeReposInput
 
-    _entries, policies = plane
+    entries, policies = plane
+    entries[1] = _cfg("code-example-private")
     policies.clear()
     set_current_auth(
         AuthInfo(
@@ -293,8 +301,7 @@ async def test_a_restricted_entry_whose_rule_is_unread_is_hidden(plane) -> None:
             is_service_account=False,
         )
     )
-    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
-    assert [r.namespace for r in out.repos] == ["code-clickhouse"]
+    assert (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).repos == []
 
 
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:
