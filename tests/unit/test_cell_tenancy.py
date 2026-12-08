@@ -594,7 +594,7 @@ ROUTES: dict[str, str] = {
 # SCIM's user routes, mounted only with SCIM on: the accounts are this cell's, in the
 # org it was attached with (`oidc_jit_org`, placed at attach).
 SCIM_USERS = "server.auth.scim_routes"
-_CHECKS = {"check_authorized", "admit_org", "ensure_held", "is_held"}
+_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org", "ensure_held", "is_held"}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:

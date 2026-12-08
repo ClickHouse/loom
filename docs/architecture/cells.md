@@ -1983,8 +1983,9 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/migrations/094_cell_heartbeats.sql`: the cell's tables;
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
-  run by the op gate (`server/transport/gates.py`), `check_authorized`, `admit_org` and
-  the routes that name an org; `server/transport/tenancy_gate.py` checks the token's own
+  run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
+  (`server/transport/gates.py`), `check_authorized`, `admit_org` and the routes that
+  name an org; `server/transport/tenancy_gate.py` checks the token's own
   org on the routes outside the registry that act in it, and
   `tests/unit/test_cell_tenancy.py` holds the census of every route;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state

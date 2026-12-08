@@ -145,7 +145,6 @@ async def _resolve_key(
     after the handlers' authorization rule; an admitted inbox watch leaves the
     restricted-access row for the inbox's owner namespace."""
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
     from server.identity.app.restricted_access import note_restricted_access
     from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
@@ -154,11 +153,13 @@ async def _resolve_key(
     # refuses, is refused before the org's cell is checked, so it learns nothing of where
     # the org is placed; the poster side reads no namespace, so this is its only check.
     try:
-        await check_acted_for(auth, org)
+        await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
-        message = f"the token may not act in org {org!r}: it is another org's, or the subject it acts for is refused there"
+        message = (
+            f"the token may not act in org {org!r}: it is another org's, or the subject it "
+            "acts for is refused there"
+        )
         raise _err(403, "AUTH_INSUFFICIENT", message) from e
-    await tenancy.ensure_held(org, auth)
     if inbox:
         row = await repo.fetch_inbox_row(org, inbox)
         # Someone who cannot even read the owner namespace gets the unknown-

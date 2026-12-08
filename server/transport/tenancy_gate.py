@@ -111,15 +111,12 @@ class TenancyMiddleware:
             return
         try:
             org = acting_org(path, info)
-            from server.auth.authz import check_acted_for
-
             caller = (
                 replace(info, org=org) if not info.org and path in _SIGN_UP_ORG_ROUTES else info
             )
-            await check_acted_for(caller, org)
             # The sign-up org a route falls back to is not the token's: no principal, so
             # it is recorded or refused, never placed, as for a sign-up.
-            await tenancy.ensure_held(org, info if org == info.org else None)
+            await tenancy.acted_for_and_held(org, caller, principal=org == info.org)
         except PermissionError as e:
             log.info("tenancy middleware refused caller: %s", e)
             await _refuse(

@@ -230,15 +230,13 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     error that is not Loom's a 503, and the caller's own (an org another cell holds, a
     name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
-        # check only the subject and the org's cell.
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # checks only the subject and the org's cell.
+        await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
         emit_token_refusal(

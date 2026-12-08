@@ -117,6 +117,20 @@ def scoped_to(auth: AuthorizationClaims | None, org: str) -> bool:
     return not auth.has_role(Role.PLATFORM_ADMIN)
 
 
+async def acted_for_and_held(
+    org: str | None, auth: AuthorizationClaims | None, *, principal: bool = True
+) -> None:
+    """The op gate's order for a call in `org`: the subject `auth` acts for
+    (`authz.check_acted_for`), then this cell's check (`ensure_held`), so a refused subject
+    learns nothing of where the org is placed, and places or records nothing for it.
+    `principal=False` checks the cell with no principal, as for a sign-up: the org is
+    recorded or refused, never placed."""
+    from server.auth.authz import check_acted_for
+
+    await check_acted_for(auth, org)
+    await ensure_held(org, auth if principal else None)
+
+
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
     """Pass when this cell holds `org`, recording or placing it as the mode allows.
     Raise `PermissionError` (403) first for a principal that may not act in the org,
