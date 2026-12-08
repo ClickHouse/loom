@@ -410,6 +410,9 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
 
 
 DOCS = "code-clickhouse-docs"  # an entry the inheriting account holds no row on
+LOWER = "code-clickhouse-lower"  # its own viewer grant, its creator's writer
+UNHELD = "code-clickhouse-unheld"  # its creator's map ranks it 0 (no live grant)
+ABSENT = "code-clickhouse-absent"  # its creator's map has no key for it
 
 
 def _wire_inheriting_account(
@@ -417,8 +420,10 @@ def _wire_inheriting_account(
 ) -> list[str]:
     """Configured entries and a fake directory for an inheriting account `sa:bot` whose
     row lives in ORG and whose creator `ann` holds viewer on every ORG entry. The account
-    holds a writer grant on BRANCH, a request on MASTER and nothing on DOCS; PRIVATE's
-    directory row and the classification snapshot (on `snap`) restrict. With
+    holds a writer grant on BRANCH, a request on MASTER, a viewer grant on LOWER (where
+    the creator holds writer) and nothing on DOCS; the creator holds no live grant on
+    UNHELD or ABSENT. PRIVATE's directory row and the classification snapshot (on `snap`)
+    restrict. With
     `account_fails`, the account-row read itself fails. Returns the orgs the account row
     is read in."""
     import server.code.domain.index.repos as repos
@@ -432,7 +437,10 @@ def _wire_inheriting_account(
     monkeypatch.setattr(
         repos,
         "configured_repos",
-        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(DOCS), _cfg(PRIVATE), _cfg(snap), other],
+        lambda: [
+            *(_cfg(ns) for ns in (MASTER, BRANCH, DOCS, LOWER, UNHELD, ABSENT, PRIVATE, snap)),
+            other,
+        ],
     )
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == snap)
     row = {"visibility": "private", "requires_approval": 1, "kind": "code"}
@@ -443,6 +451,7 @@ def _wire_inheriting_account(
                 return [
                     {"org": ORG, "namespace": BRANCH, "status": "active", "role": "writer"},
                     {"org": ORG, "namespace": MASTER, "status": "pending", "role": "writer"},
+                    {"org": ORG, "namespace": LOWER, "status": "active", "role": "viewer"},
                 ]
             if "FROM loom.namespaces FINAL" in sql:  # PRIVATE's row restricts it
                 restricted = {"join_policy": "approval", "classification": "restricted"}
@@ -460,6 +469,7 @@ def _wire_inheriting_account(
             raise RuntimeError("grants table unreachable")
         # "code-other" here is a namespace of ORG named like the other org's entry.
         ranks = dict.fromkeys([MASTER, BRANCH, DOCS, PRIVATE, snap, "code-other"], 1)
+        ranks |= {LOWER: 2, UNHELD: 0}
         return grant_cache.GrantMap(ranks=ranks if (org, subject) == (ORG, "ann") else {})
 
     async def _unreadable(org: str, *_a: Any, **_k: Any) -> None:
@@ -523,13 +533,20 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     token = _sa_token(**token_kw)
     state = await repos_mod._repo_directory_state(token)
     assert asked == asked_orgs
+    # The account's own grant wins over a higher creator grant (LOWER), as in the gate;
+    # where the creator holds no live grant (UNHELD, ABSENT), nothing is inherited.
     assert state.roles == {
         (ORG, BRANCH): "writer",
+        (ORG, LOWER): "viewer",
         **({(ORG, MASTER): "viewer", (ORG, DOCS): "viewer"} if inherited else {}),
     }
     # The standing stays the account's own rows: a `member` status on DOCS would read in
     # the dashboard as a row of its own, capping a token that names it.
-    assert state.standing == {(ORG, BRANCH): "member", (ORG, MASTER): "pending"}
+    assert state.standing == {
+        (ORG, BRANCH): "member",
+        (ORG, MASTER): "pending",
+        (ORG, LOWER): "member",
+    }
     if not inherited:
         return
 
@@ -580,8 +597,12 @@ async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) ->
     state = await repos_mod._repo_directory_state(_sa_token())
     assert asked == [ORG]  # the failing read ran
     assert state.maintained is not None
-    assert state.roles == {(ORG, BRANCH): "writer"}
-    assert state.standing == {(ORG, BRANCH): "member", (ORG, MASTER): "pending"}
+    assert state.roles == {(ORG, BRANCH): "writer", (ORG, LOWER): "viewer"}
+    assert state.standing == {
+        (ORG, BRANCH): "member",
+        (ORG, MASTER): "pending",
+        (ORG, LOWER): "member",
+    }
 
 
 @pytest.mark.asyncio
