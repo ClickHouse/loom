@@ -749,10 +749,9 @@ _HELD_ORG_CALLS: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
 }
 
 
-@pytest.fixture
-def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A platform admin of org `o`, which another cell holds, on cell `eu-1`, which holds
-    `acme` (the code plane's org too)."""
+def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A platform admin of org `o` on cell `eu-1`, which does not hold `o` and holds `acme`
+    (the code plane's org too)."""
     from server.auth import tenancy
     from server.operations.base import Role
     from tests.unit.ch_fake import RecordingCH
@@ -764,9 +763,45 @@ def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"acme"})
     monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    monkeypatch.setattr(tenancy, "_elsewhere", {})
     RecordingCH(strict=False).install(monkeypatch)
     return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+
+
+@pytest.fixture
+def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`_admin_of_unheld_org`, with `o` placed in cell `us-1`."""
+    import time
+
+    from server.auth import tenancy
+
+    admin = _admin_of_unheld_org(monkeypatch)
+    monkeypatch.setattr(tenancy, "_not_held", {"o": time.monotonic()})
+    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    return admin
+
+
+def _fake_handler(monkeypatch: pytest.MonkeyPatch, op_name: str) -> list[tuple[str, str]]:
+    """Install a handler for `op_name` that answers `_HELD_ORG_CALLS`' output; the
+    (org, namespace) of each call it ran."""
+    import dataclasses
+
+    ran: list[tuple[str, str]] = []
+    base = OPERATIONS_BY_NAME[op_name]
+
+    async def _handler(inp: Any) -> Any:
+        ran.append((inp.org, inp.namespace))
+        return base.output_model(**_HELD_ORG_CALLS[op_name][2])
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, dataclasses.replace(base, handler=_handler)
+    )
+    return ran
+
+
+def _call_as(auth: Any, op_name: str, args: dict[str, Any], toolset: str) -> dict[str, Any]:
+    params = {"name": OPERATIONS_BY_NAME[op_name].mcp_tool_name, "arguments": dict(args)}
+    return asyncio.run(mcp_call._call_tool(1, params, auth, None, "", toolset))["result"]
 
 
 @pytest.mark.parametrize("op_name", sorted(_HELD_ORG_CALLS))
@@ -776,32 +811,44 @@ def test_an_assistant_call_in_a_held_org_runs_when_the_tokens_own_org_is_elsewhe
     # The defaults read finds no claim the token may read here, as every other toolset's
     # does, and the gate authorizes the call where it acts. A call in the token's own org
     # still answers WRONG_CELL.
-    import dataclasses
-
-    held_call, own_call, output = _HELD_ORG_CALLS[op_name]
-    ran: list[tuple[str, str]] = []
-    base = OPERATIONS_BY_NAME[op_name]
-
-    async def _handler(inp: Any) -> Any:
-        ran.append((inp.org, inp.namespace))
-        return base.output_model(**output)
-
-    monkeypatch.setitem(
-        mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, dataclasses.replace(base, handler=_handler)
-    )
-    admin = admin_of_org_elsewhere
-
-    def _call_as_admin(args: dict[str, Any]) -> dict[str, Any]:
-        params = {"name": base.mcp_tool_name, "arguments": dict(args)}
-        return asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "assistant"))["result"]
-
-    result = _call_as_admin(held_call)
+    held_call, own_call, _output = _HELD_ORG_CALLS[op_name]
+    ran = _fake_handler(monkeypatch, op_name)
+    result = _call_as(admin_of_org_elsewhere, op_name, held_call, "assistant")
     assert result["isError"] is False, result
     assert ran == [("acme", held_call["namespace"])]
-    refused = _call_as_admin(own_call)
+    refused = _call_as(admin_of_org_elsewhere, op_name, own_call, "assistant")
     assert refused["isError"] is True and len(ran) == 1
     assert refused["structuredContent"]["code"] == "WRONG_CELL"
     assert "'o'" in refused["content"][0]["text"]
+
+
+@pytest.mark.parametrize("toolset", ["assistant", "coding"])
+def test_a_call_in_a_held_org_runs_while_a_first_cells_directory_answers_attaching(
+    monkeypatch: pytest.MonkeyPatch, toolset: str
+) -> None:
+    # There the cell check answers 503 for an org it does not hold and a principal that
+    # places none. The token's own org is not held, so its defaults are not read, and the
+    # gate authorizes the org the call acts in.
+    from unittest.mock import AsyncMock
+
+    from server.auth import tenancy
+    from server.core import cell, cell_router, pg
+
+    admin = _admin_of_unheld_org(monkeypatch)
+    monkeypatch.setattr(settings, "cell_router_url", "https://router.test")
+    monkeypatch.setattr(settings, "cell_router_token", "lcr_" + "0" * 128)
+    monkeypatch.setattr(cell, "is_first", lambda: True)
+    monkeypatch.setattr(cell, "mode", lambda: "enforced")
+    monkeypatch.setattr(cell_router, "directory_answer", AsyncMock(return_value="attaching"))
+
+    async def _holds(sql: str, org: str) -> None:
+        assert (sql, org) == (tenancy._HOLDS, "o")
+
+    monkeypatch.setattr(pg, "fetchval", _holds)
+    ran = _fake_handler(monkeypatch, "code.search")
+    result = _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, toolset)
+    assert result["isError"] is False, result
+    assert ran == [("acme", "code-repo")]
 
 
 def test_the_assistant_primer_renders_when_the_tokens_own_org_is_elsewhere(
@@ -809,7 +856,8 @@ def test_the_assistant_primer_renders_when_the_tokens_own_org_is_elsewhere(
 ) -> None:
     # The `initialize` instructions and the `loom` prompt read the same defaults.
     primer = asyncio.run(mcp_primer._loom_primer_text(admin_of_org_elsewhere, toolset="assistant"))
-    assert "no default namespace" in primer
+    assert "can read no namespace of its own org `o` here" in primer
+    assert "name the org and the namespace on each call" in primer
 
 
 @pytest.mark.parametrize(("on_assistant", "run"), [(True, "chatcmpl-1"), (False, "")])

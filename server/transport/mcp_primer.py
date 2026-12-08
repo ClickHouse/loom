@@ -526,6 +526,11 @@ def _assistant_defaults(defaults: dict[str, Any] | None) -> str:
             f"default; name another to read it.{other_orgs_note(defaults)}"
         )
     readable = defaults.get("readable") or []
+    if not readable and defaults.get("crosses_orgs"):
+        return (
+            "This token has no default namespace and can read no namespace of its own org "
+            f"`{defaults['org']}` here: name the org and the namespace on each call."
+        )
     if not readable:
         return "This token has no default namespace and can read no namespace."
     names = ", ".join(f"`{ns}`" for ns in readable)

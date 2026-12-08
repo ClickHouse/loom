@@ -16,11 +16,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from server.auth import tenancy
+from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo
 from server.core import cell, cell_router, errors
 from server.operations.base import Role
 from server.settings import settings
+
+# The SCIM deactivation read, which conftest stands in for in every test.
+_SCIM_DEACTIVATED = scim.deactivated
 
 
 def _auth(org: str, *roles: Role) -> AuthInfo:
@@ -1227,6 +1230,99 @@ def test_the_mcp_pre_check_refuses_a_subject_the_gate_refuses_before_the_cells_c
     assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(result)
     assert calls == [] and cell_pg.writes == [] and ledgered == ["AUTH_INSUFFICIENT"]
+
+
+def _pre_check_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
+    """The refusal rows `_another_cells_org` writes, as (code, org, server fault). The
+    sign-up org is `placed-elsewhere`, which `us-1` holds."""
+    from server.auth import authz
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(settings, "self_signup_org", "placed-elsewhere")
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "_ENDED", {})
+    rows: list[tuple[str, str, bool]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda *_a, **k: rows.append((k["error_code"], k["org"], k.get("server_fault", False))),
+    )
+    return rows
+
+
+def _pre_check(token: AuthInfo, args: dict[str, Any]) -> dict[str, Any] | None:
+    """`_another_cells_org`'s answer to a `memory.set` call."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    op = OPERATIONS_BY_NAME["memory.set"]
+    return asyncio.run(mcp_call._another_cells_org(1, op, args, token))
+
+
+def _scim_users(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Any:
+    """The real SCIM deactivation read over a fake `loom.scim_users` answering `answer`."""
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(scim, "deactivated", _SCIM_DEACTIVATED)
+    return RecordingCH().on("FROM loom.scim_users", answer).install(monkeypatch, "server.auth.scim")
+
+
+def _person(org: str) -> AuthInfo:
+    """A token whose subject is an email, which the SCIM deactivation read checks."""
+    from dataclasses import replace
+
+    return replace(_auth(org), subject="alice@example.com")
+
+
+def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
+    so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
+    read, on every toolset, as the middleware answers on the routes that fall back to it.
+    A call naming an org is the gate's."""
+    rows = _pre_check_rows(monkeypatch)
+    answer = _pre_check(_auth("*"), {"memory_key": "k"})
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+    assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
+    assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """The acted-for check as it runs: SCIM deactivated the subject, and another cell holds
+    the org the call acts in (the token's own, or an org-wide token's sign-up org). The
+    answer is the gate's refusal, which names no cell."""
+    ch = _scim_users(monkeypatch, [{"x": 1}])
+    rows = _pre_check_rows(monkeypatch)
+    answer = _pre_check(_person(token_org), {"memory_key": "k"})
+    assert ch.statements("FROM loom.scim_users")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(answer)
+    assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
+
+
+def test_the_mcp_pre_check_raises_the_acted_for_checks_503(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SCIM read that fails is the server's: raised as a 503 and counted against it,
+    never answered with the cell check's WRONG_CELL."""
+
+    def _down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("clickhouse is down")
+
+    _scim_users(monkeypatch, _down)
+    rows = _pre_check_rows(monkeypatch)
+    with pytest.raises(errors.BackendUnavailableError) as raised:
+        _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
+    assert "us-1" not in str(raised.value)
+    assert rows == [(raised.value.code, "placed-elsewhere", True)]
 
 
 @pytest.mark.asyncio

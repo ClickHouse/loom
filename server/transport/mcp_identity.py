@@ -12,6 +12,7 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
+from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
 from server.core.errors import WrongCellError
@@ -147,16 +148,18 @@ async def _caller_defaults(
     org = caller_org(auth)
     if org is None:
         return None
-    namespace, readable = await default_and_readable(auth, org)
+    # A platform admin or org-wide token places no org, so where its own org is not held
+    # the cell check refuses it (WRONG_CELL, or a 503 while a first cell attaches): it has
+    # no default here, and the gate authorizes the org each call acts in.
+    here = auth is None or tenancy.scoped_to(auth, org) or await tenancy.is_held(org)
+    namespace, readable = await default_and_readable(auth, org) if here else ("", [])
     on_assistant = assistant_call() if assistant is None else assistant
-    if on_assistant:
+    if on_assistant and here:
         try:
             claimed = await readable_named_claims(auth, org)
         except WrongCellError:
-            # The token's org is placed in another cell, so no claim of it reads here, as
-            # it has no default here (`default_and_readable`). A call in that org was
-            # answered WRONG_CELL before this (`mcp_call._another_cells_org`); one in an org
-            # this cell holds is the gate's to authorize there.
+            # The token's own org is not held here, so none of its claims reads here (as
+            # in default_and_readable); the gate authorizes the org the call acts in.
             claimed = []
         if claimed:
             namespace = claimed[0]
