@@ -601,7 +601,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Keeper holders a fenced writer acquires or releases at once (1–256), capped by a bounded HTTP connection pool."
+          "description": "Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete."
         },
         "clickstack_database": {
           "default": "",
