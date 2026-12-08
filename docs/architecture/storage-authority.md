@@ -626,8 +626,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   pending, since a flush follows each write at once, or at the publication's pace on a busy
   process ([publication](#publication)), and the barrier is one query. It reads
   `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the deliveries
-  still owed and not parked, and stops at each listed namespace's first one owing a searched
-  target, so settled and parked rows and a long backlog do not slow it. Otherwise the search
+  still owed and not parked, and stops at a listed namespace's first one owing a searched
+  target, so settled and parked rows and a long backlog owing a searched target do not slow
+  it. Owed rows that owe only other targets are still read: the index leaves `targets` out,
+  so clearing a target stays a heap-only update. When a revision is pending, the search
   publishes what a stopped writer left, within `LOOM_PG_PROJECTION_WAIT_MS` for all its
   namespaces together, then answers 503 `PROJECTION_BEHIND`; a search that waited reads
   ClickHouse with sequential consistency. Writes committed after the capture do not move the
