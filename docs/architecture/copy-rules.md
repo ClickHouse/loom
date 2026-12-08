@@ -87,7 +87,7 @@ The consent is a save. `memory.copy_rule.set` takes two fields for it:
 
 A consent is stored only for a revision that existed before the call:
 
-- A save that stores a new revision carries no consent. The first save of a rule, a save over a deleted id and a save that changes the conditions are refused with 409 `PRECONDITION_FAILED` when they name `schedule_hours` of 1 to 720, and store nothing, the conditions included. The owner previews the revision that exists, then consents to it.
+- A save that stores a new revision carries no consent. The first save of a rule, a save over a deleted id and a save that changes the conditions are refused with 409 `PRECONDITION_FAILED` when they name `schedule_hours` of 1 to 720, and store nothing, the conditions included, so the revision the refusal names is not stored. The owner saves the rule without a schedule, previews the revision that save stored, then consents to it.
 - A `schedule_revision` that is not the rule's revision is refused with 409 `PRECONDITION_FAILED`, naming the revision to preview.
 
 So the person who consents is the rule's owner, since only the owner saves a live rule, and the consent names conditions the owner could preview.

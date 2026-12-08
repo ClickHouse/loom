@@ -110,7 +110,11 @@ async def test_a_consent_is_refused_for_a_revision_the_call_creates_or_does_not_
     new = await refused(
         rules, PreconditionFailedError, ALICE, "fresh", schedule_hours=24, schedule_revision=1
     )
-    assert str(new) == "revision 1 is new: preview it, then consent to its schedule"
+    # The refusal names a revision the save did not store, and says so.
+    assert str(new) == (
+        "revision 1 is not stored: save the rule without a schedule, "
+        "preview revision 1, then consent to it"
+    )
     assert await listed("fresh") == []
     await save(ALICE)
     other = await refused(
@@ -127,7 +131,10 @@ async def test_a_consent_is_refused_for_a_revision_the_call_creates_or_does_not_
         schedule_hours=24,
         schedule_revision=2,
     )
-    assert str(changed) == "revision 2 is new: preview it, then consent to its schedule"
+    assert str(changed) == (
+        "revision 2 is not stored: save the rule without a schedule, "
+        "preview revision 2, then consent to it"
+    )
     [rule] = await listed("runbooks")
     assert (rule.revision, rule.conditions, rule.schedule) == (1, {"tags_all": ["runbook"]}, None)
 

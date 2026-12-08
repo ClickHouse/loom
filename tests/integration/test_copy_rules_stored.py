@@ -441,12 +441,15 @@ def test_a_save_that_changes_the_conditions_cannot_carry_a_consent(
     # The body names the revision its own change would create.
     r = rule.save(conditions={"pinned": True}, schedule_hours=24, schedule_revision=2)
     message = rule.refused(r, 409, "PRECONDITION_FAILED")
-    assert message == "revision 2 is new: preview it, then consent to its schedule"
+    assert message == (
+        "revision 2 is not stored: save the rule without a schedule, "
+        "preview revision 2, then consent to it"
+    )
     assert rule.stored() == stored
     assert rule.listed()["conditions"] == {"key_prefix": "runbook/"}
     # So is the first save of a rule.
     r = rule.save(rule_id="another", schedule_hours=24, schedule_revision=1)
-    assert "revision 1 is new" in rule.refused(r, 409, "PRECONDITION_FAILED")
+    assert "revision 1 is not stored" in rule.refused(r, 409, "PRECONDITION_FAILED")
     listed = ok(control_plane_url, rule.alice, "memory.copy_rule.list", rule.scope)["rules"]
     assert [r["rule_id"] for r in listed] == ["runbooks"]
 

@@ -200,15 +200,17 @@ def _schedule_left(
     """The schedule a save leaves on a rule that it leaves at `revision`. `kept` is the
     stored schedule of a live rule whose conditions the save does not change, and none
     otherwise. A consent is stored only for a revision that existed before the call: a
-    save that stores a new revision carries none, so the owner previews the revision
-    that exists, then consents to it."""
+    save that stores a new revision carries none, so the owner saves the revision,
+    previews it, then consents to it."""
     if input.schedule_hours is None:
         return kept
     if input.schedule_hours == 0:
         return _Schedule()
     if revised:
+        # The refusal stores nothing, so the revision it names does not exist yet.
         raise PreconditionFailedError(
-            f"revision {revision} is new: preview it, then consent to its schedule"
+            f"revision {revision} is not stored: save the rule without a schedule, "
+            f"preview revision {revision}, then consent to it"
         )
     if input.schedule_revision != revision:
         raise PreconditionFailedError(
