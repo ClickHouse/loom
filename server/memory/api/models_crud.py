@@ -222,7 +222,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # imported | external; '' when not found.
     source_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
-    # A read-then-write sends it back to keep it on the new version.
+    # A read-then-write sends it back to keep it on the new version, unless it starts
+    # with a prefix `source_trace` refuses.
     source_trace: str = ""
     # The resource the fact was lifted from (memory.provenance cites it); '' when none.
     source_resource_id: str = ""
@@ -404,7 +405,8 @@ class MemorySetInput(_Identity):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and one starting with
-    # `memory.delete_version:` or `copy_rule:` is refused. Not in the MCP listing.
+    # `memory.delete_version:`, `copy_rule:` or `correction:` is refused. Not in the MCP
+    # listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -481,6 +483,11 @@ class MemorySetInput(_Identity):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
+    # Not on the wire: the row's `source_trace` when the server writes one of the
+    # prefixes `source_trace` refuses, as the accept of a correction plan does. The
+    # field's validator runs for a model the server builds too, so the server's trace is
+    # no field.
+    _trace: str = PrivateAttr(default="")
 
     @field_validator("expire_reason")
     @classmethod

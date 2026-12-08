@@ -29,8 +29,20 @@ from server.knowledge.domain.corrections import (
 
 # The result a correction is closed with when it ends in a plan.
 RESULT = "awaiting_review"
-# The plan states a reviewer still decides in; `cancel` rejects a plan in one of them.
+# What `cancel` stores for a plan it rejects.
 REJECTED = "rejected"
+# What an accept stores: every item published, some of them, or a plan whose target or
+# source changed since it was written. `applied` and `stale` are final.
+APPLIED = "applied"
+PARTLY_APPLIED = "partly_applied"
+STALE = "stale"
+# An item's outcome: published, refused by the write path, or the reason a plan is stale.
+ITEM_APPLIED = "applied"
+ITEM_REFUSED = "refused"
+ITEM_STALE = "stale"
+# The quote check's reasons that say the cited revision is no longer what the author
+# read. Any other reason of an unchecked citation says the reviewer's check read nothing.
+_SOURCE_MOVED: frozenset[str] = frozenset({"superseded", "missing", "too_large"})
 
 MAX_ITEMS = 10  # not a setting: the bound of one plan read whole
 MAX_ITEM_REFS = 10  # not a setting: the bound of one item's list of references
@@ -301,3 +313,119 @@ def named_refs(items: Sequence[Mapping[str, Any]]) -> list[str]:
     """Every supporting and conflicting reference of the items as it is read: a
     document without its `@<revision>`."""
     return [read_ref(ref)[0] for item in items for ref in (*item["supports"], *item["conflicting"])]
+
+
+def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str:
+    """Why the row an item changes is no longer what the plan was written against, ''
+    when it still is. `head` is the served row at the item's key under exactly the
+    item's identity, with its `version` and `content_sha256`, None when there is none.
+    A `revise` needs the row at the item's version and hash (`target_changed`); an
+    `add` needs the key free (`key_holds_row`)."""
+    target = item["target"]
+    if item["value"] is None:
+        # A redacted item holds no text to publish.
+        return "target_changed"
+    if item["action"] == "add":
+        return "" if head is None else "key_holds_row"
+    at = None if head is None else (int(head["version"]), head["content_sha256"])
+    return "" if at == (int(target["version"]), target["content_sha256"]) else "target_changed"
+
+
+def citation_blocks(verdict: str, reason: str) -> tuple[str, str]:
+    """What one stored citation, checked again for the reviewer, does to an accept:
+    `("", "")` when it reads `found`; `("stale", <reason>)` when the cited revision
+    was edited, is gone, is past the check's size or no longer holds the quote;
+    `("over_budget", "")` when the check ran out of budget; `("unreadable", "")` for
+    every other answer: the reviewer's check read nothing, so nothing is published."""
+    if verdict == "found":
+        return "", ""
+    if verdict == "not_in_cited_revision":
+        return ITEM_STALE, verdict
+    if reason in _SOURCE_MOVED:
+        return ITEM_STALE, reason
+    return ("over_budget", "") if reason == "over_budget" else ("unreadable", "")
+
+
+def stale_reason(
+    item: Mapping[str, Any],
+    head: Mapping[str, Any] | None,
+    checks: Sequence[tuple[str, str]],
+) -> str:
+    """Why an item makes its plan stale, '' when it does not: its target moved, else
+    the first of its citations (`checks`, each a verdict and a reason) that reads as a
+    changed source."""
+    moved = moved_target(item, head)
+    if moved:
+        return moved
+    for verdict, reason in checks:
+        kind, why = citation_blocks(verdict, reason)
+        if kind == ITEM_STALE:
+            return why
+    return ""
+
+
+def outcome(
+    item: str,
+    state: str,
+    *,
+    memory_id: str = "",
+    version: int = 0,
+    content_sha256: str = "",
+    code: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """One item's outcome as the row stores it: `applied` with the published row's id,
+    version and hash; `refused` with the write's code and its reason when it has one;
+    `stale` with the reason."""
+    return {
+        "item": item,
+        "state": state,
+        "memory_id": memory_id,
+        "version": int(version),
+        "content_sha256": content_sha256,
+        "code": code,
+        "reason": reason,
+    }
+
+
+def with_outcome(
+    outcomes: Sequence[Mapping[str, Any]], new: Mapping[str, Any], order: Sequence[str]
+) -> list[dict[str, Any]]:
+    """`outcomes` with `new` in place of the item's earlier outcome, in the plan's
+    order of item names (`order`)."""
+    kept = [*(dict(o) for o in outcomes if o["item"] != new["item"]), dict(new)]
+    return sorted(kept, key=lambda o: order.index(o["item"]))
+
+
+def applied_names(outcomes: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The names of the items `outcomes` records as published."""
+    return {str(o["item"]) for o in outcomes if o["state"] == ITEM_APPLIED}
+
+
+def plan_state_after(items: int, outcomes: Sequence[Mapping[str, Any]]) -> tuple[str, int]:
+    """(the plan's state, the number of applied items) once an accept stored
+    `outcomes` for a plan of `items` items: `stale` when any item is, `applied` when
+    every item is published, `partly_applied` when some are, and `awaiting_review`
+    with the refusals listed when none is."""
+    done = len(applied_names(outcomes))
+    if any(o["state"] == ITEM_STALE for o in outcomes):
+        return STALE, done
+    if done >= items:
+        return APPLIED, done
+    return (PARTLY_APPLIED if done else RESULT), done
+
+
+def without_value(plan: str, item: str) -> str:
+    """The stored `plan` with the value of `item` set to null and the item marked
+    `redacted`, in the plan's canonical form."""
+    items = stored_items(plan)
+    for held in items:
+        if held["item"] == item:
+            held["value"] = None
+            held["redacted"] = True
+    return json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def item_named(plan: str, item: str) -> dict[str, Any] | None:
+    """The stored item of `plan` named `item`, or None."""
+    return next((held for held in stored_items(plan) if held["item"] == item), None)

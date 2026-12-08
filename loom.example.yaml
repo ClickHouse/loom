@@ -172,6 +172,9 @@ settings:
   # Caps and pacing for insights.query. The statement caps are pinned as a MAX in the
   # loom_analyst user's caps profile so no statement can raise them; a boot whose
   # ClickHouse user has access management writes that profile when one changed.
+  # Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's
+  # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
+  # management: no finding says the profile differs.
 
   # Seconds one insights.query statement may run. [restart]
   # ch_analysis_max_execution_s: 10.0
@@ -5108,7 +5111,25 @@ settings:
   # link-local address; "" = none. [restart]
   # memory_webhook_private_hosts: ""
 
-  # ===== Namespace registration, write marks and bench-namespace GC =====
+  # ===== Namespace registration, write marks, bench-namespace GC and instance transfers =====
+
+  # --- instance transfers ---
+
+  # Hours a bundle stored for an instance transfer (an export, an upload) is kept before
+  # it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. [restart]
+  # instance_bundle_retention_hours: 72
+
+  # Seconds between instance-transfer passes. A pass runs one queued transfer. [restart]
+  # instance_transfer_interval_seconds: 30
+
+  # Seconds one export, upload or import may run before its pass is cancelled; a
+  # transfer stopped three times is failed (a cancelled run counts, one a rollback held
+  # does not). [restart]
+  # instance_transfer_max_pass_seconds: 21600
+
+  # Where a transfer writes its bundle, which it holds twice (the files and their tar);
+  # "" = the system temp dir. [restart]
+  # instance_transfer_work_dir: ""
 
   # --- namespace write marks ---
 

@@ -261,7 +261,8 @@ securityContext:
 # lost with the pod. emptyDir counts against node storage and evicts the pod
 # past sizeLimit; ephemeral gives each pod its own volume from a StorageClass.
 # Size it for full clones of every indexed repository plus the Go module cache;
-# the workers pods (`workers.cache`) also hold one checkout per compiler tier.
+# the workers pods (`workers.cache`) also hold one checkout per compiler tier,
+# and the pod that runs an instance transfer holds its bundle twice.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi

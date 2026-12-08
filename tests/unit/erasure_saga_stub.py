@@ -47,7 +47,10 @@ class _TraceCH:
             return {"stored": 0, "elsewhere": 0}
         if "count()" not in sql:
             return None
-        done = any(f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get())
+        # A rewrite adds newer versions: the older ones still match a count bound by version.
+        done = "version <" not in sql and any(
+            f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get()
+        )
         return {"n": 0 if done else 1}
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:

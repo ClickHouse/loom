@@ -208,8 +208,8 @@ async def test_scope_too_large_refused_before_reading(
     """A scope that holds more rows than one request may read is refused before a row
     of it is read, with the way to ask for less; under the ceiling it is served. The
     statement leaves out the users under an erasure by a read of the erasure ledger,
-    which is made while the statement is planned: the refused statement reads at most
-    the rows the ledger stores, of any org, and none where the ledger is empty."""
+    which is made while the statement is planned: the statement is refused while it is
+    planned and reads only that ledger."""
     from server.core.ch import caller_shaped, query_tag
     from server.core.errors import ValidationError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -239,24 +239,19 @@ async def test_scope_too_large_refused_before_reading(
                 ch=store_client,
             )
 
-    def ledger_rows() -> int:
-        stored = ch_client.query("SELECT count() FROM loom.erasure_requests").result_rows
-        return int(stored[0][0])
-
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
-    ledger = ledger_rows()
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
         await page()
-    ledger = max(ledger, ledger_rows())
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     logged = ch_client.query(
         "SELECT type, read_rows FROM system.query_log WHERE position(log_comment, {tag:String}) > 0"
         " AND type != 'QueryStart'",
         parameters={"tag": tag},
     ).result_rows
-    assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
-    # No row of the scope, which holds `rows` of them: only what the ledger stores.
-    assert max(read for _, read in logged) <= ledger < rows // 4, (logged, ledger)
+    assert logged and all(str(kind) == "ExceptionBeforeStart" for kind, _ in logged), logged
+    # Refused while planned, so no read of the scope began. The rows logged are the
+    # ledger's, which a FINAL read may count more than once.
+    assert max(read for _, read in logged) < rows // 4, logged
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
 

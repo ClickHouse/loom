@@ -667,6 +667,32 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement on the index table's state and every index insert made inside
+    ClickHouse."""
+    from server.knowledge.store import vector_index as V
+
+    await V.read_state(ORG, ch=ch)
+    await V.declared_width(ch=ch)
+    await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
+    await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
+    await V.pending_drops(ORG, ch=ch)
+    await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
+    await V.copy_revision_rows(
+        ORG,
+        NS,
+        "doc://a",
+        revision=2,
+        upto_version=5,
+        to_namespace="n2",
+        to_version=7,
+        model="m",
+        dim=8,
+        ch=ch,
+    )
+    await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+
+
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A citation check's identifier read. Under the Postgres authority it reads deleted
     rows too and then asks Postgres for the heads, which this drive answers with none."""
@@ -983,13 +1009,23 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """The reminder worker's selection, from the start and from a stored cursor, and the
-    removal of a task it just posted."""
+    """The reminder worker's selection, from the start and from a stored cursor, one
+    namespace's inbox, the count of its drafts as the pass asks for it, and the removal
+    of a task it just posted."""
+    from server.memory.app import reminders as reminder_pass
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+    from server.memory.store import learnings
     from server.memory.store import reminders as selection
     from server.tasks.store import reminders as posted
 
     await selection.named_inboxes(("", ""), 200, ch=ch)
     await selection.named_inboxes((ORG, NS), 200, ch=ch)
+    await selection.reminder_inbox(ORG, NS, ch=ch)
+    await learnings.quality_by_namespace(
+        reminder_pass._DRAFTS,
+        {"org": ORG, "ns": NS, "kinds": list(PRIVATE_CANDIDATE_KINDS)},
+        None,
+    )
     await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
 
 
@@ -1866,6 +1902,7 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case(
             "knowledge_revision_heads",
             "server.knowledge.store.documents",

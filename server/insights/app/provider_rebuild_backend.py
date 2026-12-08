@@ -21,6 +21,10 @@ from server.insights.store.provider_publish import publish_prepared_table
 from server.insights.store.provider_staging import SourceSchema, StagingNames
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import rebind_rebuild_views
+from server.knowledge.app import vector_index_state
+from server.knowledge.domain.vector_index import RESET_REEMBED
+
+_INDEX_RESET_ACTOR = "process:embedding-rebuild"
 
 
 def _schema(table: RebuildTablePlan) -> SourceSchema:
@@ -148,6 +152,11 @@ class ClickHouseRebuildBackend:
                 ch=self.ch,
             )
         await reset_derived_index(self.target.dim, ch=self.ch)
+        # After the table is emptied: every index is built again from the new vectors,
+        # and a build that overlapped the publication names an older request.
+        await vector_index_state.request_reset_every_index(
+            RESET_REEMBED, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
         await rebind_rebuild_views(self.views, ch=self.ch)
 
     async def cleanup(self, config_id: UUID, manifest: RebuildManifest) -> None:

@@ -313,13 +313,18 @@ authenticated call, from `gates.authorize` in both transports:
    `first_party` false) has none of this authority.
    For a viewer check, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
-   read's admin check), it is also a namespace with an active registry row that is not
-   a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
-   one another replica added a moment ago is one. A registry that cannot be read covers
-   nothing there: unless a grant admits the check, it answers 503 to retry (who sees
-   unapproved drafts, say, as well as a write), as a grant map past its stale window
-   does, so a default pick or a listing that asks the gate never passes the namespace
-   over as refused. A directory row's `kind` makes no repository.
+   read's admin check), it is also a namespace with an active registry row that is not a
+   maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one. `learnings.quality` with no namespace
+   and `skill.list` read an org's repositories in one statement at their first check in
+   that org when they ask about two or more namespaces
+   (`directory.repositories_read_once`), so their registry reads do not grow with the
+   number of namespaces they ask about. A call about one namespace reads its row at each
+   check. A registry that cannot be read covers nothing there: unless a grant admits the
+   check, it answers 503 to retry (who sees unapproved drafts, say, as well as a write),
+   as a grant map past its stale window does, so a default pick or a listing that asks
+   the gate never passes the namespace over as refused. A directory row's `kind` makes no
+   repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
@@ -1418,12 +1423,18 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
   carry `high` rows on purpose and write one per row. `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
-  own credentials, carries `high` rows into its owner-only bundle, and writes none. A
-  conversation row has no label, so `erasure.export` labels `high` a turn or thread whose
-  text reads as high and audits it the same way. `memory.copy_to` and
-  `memory.cross_promote` read a `high` row by key and copy it to another namespace with
-  its label; each writes its own audit row (both are `audit=True` ops), which records the
-  copy.
+  own credentials, carries `high` rows into its owner-only bundle, and writes none. The
+  same export over the API (`instance.export`) answers only a platform admin's own token,
+  never a delegated or impersonating one, on a deployment with auth on; it stores the
+  bundle in ClickHouse for its retention, which only `instance.bundle.get_part` serves,
+  and writes one `instance.export` audit row for the whole bundle and one
+  `instance.bundle.get_part` row, by transfer and part, for each part read. A bundle's
+  bytes stay out of every diagnostic and the replay cache. An erasure in any of its orgs
+  drops it whole. A conversation row has no label, so `erasure.export` labels `high` a
+  turn or thread whose text reads as high and audits it the same way. `memory.copy_to`
+  and `memory.cross_promote` read a `high` row by key and copy it to another namespace
+  with its label; each writes its own audit row (both are `audit=True` ops), which
+  records the copy.
   `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past

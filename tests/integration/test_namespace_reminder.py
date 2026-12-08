@@ -17,7 +17,10 @@ namespace, each with its created event; a post killed after its row gets its lea
 and its created event from the next pass; an earlier reminder left open beside the
 week's is cancelled by the next pass; a pass cut between its cancel and its post is made
 good by the next; and a user erasure that completes while posts wait leaves no row
-naming the account.
+naming the account. The next week's task counts a proposal that has waited 15 days, an
+open report and a pending draft, and holds no word of them; and a pass over 500
+namespaces ends inside the time a pass may start a turn in, within a bound of statements
+a namespace.
 
 The pass's selection names no org, and a shared store holds other tests' namespaces.
 `own_passes` reads the selection from the test's own org onward and drops every row
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
@@ -39,6 +43,7 @@ import pytest
 
 from server.auth import revocation
 from server.core import leases
+from server.core.ch import query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.erasure.store import steps_ledgers
@@ -56,6 +61,13 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ERIN = "erin@example.com"
 OWNER = "owner@example.com"
+# The `waiting` counts of a namespace with no proposal, report or draft.
+NOTHING_ELSE = {
+    "proposals_pending": 0,
+    "proposals_oldest_days": 0,
+    "reports_open": 0,
+    "drafts_pending": 0,
+}
 _COLUMNS = [
     "org",
     "inbox",
@@ -533,7 +545,7 @@ async def test_a_review_40_days_old_posts_one_task_and_the_next_pass_none(
         "responsible": [{"account": ERIN, "items": 1}],
         "accounts": [ERIN],
         "more_accounts": 0,
-        "waiting": {},
+        "waiting": NOTHING_ELSE,
         "url": task["brief"]["url"],
     }
     assert task["brief"]["url"].endswith(f"/admin/review_queue?namespace={main}&tab=stewardship")
@@ -892,3 +904,313 @@ async def test_a_user_erasure_during_eight_passes_leaves_no_account(
     found = _reminders(ch_client, org)
     assert sorted(found) == names and all(len(ids) == 1 for ids in found.values()), found
     assert _naming(ch_client, org, ERIN) == set()
+
+
+# ---------------------------------------------------------------- what else waits
+
+
+async def _brief_of(api: _Api, namespace: str, inbox: str, week: str) -> dict[str, Any]:
+    """The brief of the namespace's reminder of `week`, as `task.list` serves it."""
+    listed = await api.post("task.list", namespace=namespace, inbox=inbox, kinds=[REMINDER_KIND])
+    (brief,) = [t["brief"] for t in listed["tasks"] if t["brief"]["week"] == week]
+    return dict(brief)
+
+
+async def _pending_draft(org: str, namespace: str, term: str, body: str, now: datetime) -> str:
+    """A pending definition draft of `term` in the review queue, and its id. An empty
+    `body` is the row a redaction leaves: pending, with no text."""
+    from server.memory.store import learnings
+    from server.memory.store.rows import next_version
+
+    draft_id = str(uuid.uuid4())
+    await learnings.insert_row(
+        {
+            "org": org,
+            "namespace": namespace,
+            "candidate_id": draft_id,
+            "memory_key": f"definition/{term}",
+            "memory_type": "definition",
+            "proposed_value": json.dumps({"term": term, "body": body}) if body else "",
+            "supporter_count": 0,
+            "confidence_avg": 1.0,
+            "supporters": [],
+            "rationale": "asked three times" if body else "",
+            "source_kind": "knowledge_gap",
+            "agent": "-",
+            "status": "pending",
+            "proposed_at": now,
+            "version": next_version(),
+        }
+    )
+    return draft_id
+
+
+async def test_a_draft_that_holds_no_text_is_not_counted(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """Fails when a pending draft whose text a redaction blanked is counted: it is not
+    open for review, and a weekly task would ask for a review of nothing."""
+    org, ns = api.org, "waiting-blank"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    await _pending_draft(org, ns, f"churn-{uuid.uuid4().hex[:8]}", "", now)
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 0, 0), done
+    assert _reminders(ch_client, org) == {}
+
+    # A draft that holds its text posts, and is the one draft counted.
+    await _pending_draft(
+        org, ns, f"churn-{uuid.uuid4().hex[:8]}", "Customers lost in a month.", now
+    )
+    done = await own_passes(now)
+    assert (done["posted"], done["failed"]) == (1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {**NOTHING_ELSE, "drafts_pending": 1}
+    assert brief["objective"] == f"Waiting in {ns}: 1 draft to review."
+
+
+def _filed_earlier(ch_client: Any, org: str, namespace: str, key: str, hours: int) -> None:
+    """The row of `key` says it was created `hours` earlier than it says now."""
+    ch_client.command(
+        "INSERT INTO loom.memory SELECT * REPLACE "
+        "(created_at - toIntervalHour({hours:UInt32}) AS created_at, version + 1 AS version) "
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key = {key:String}",
+        parameters={"org": org, "ns": namespace, "key": key, "hours": hours},
+    )
+
+
+async def test_a_proposal_posts_once_it_has_waited_14_whole_days(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """Fails when the age of the oldest pending proposal counts the midnights between
+    its filing and the pass: 13 days and 23 hours are 13 days at any hour of the day,
+    and post nothing."""
+    org, ns = api.org, "waiting-age"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    key = "runbook/restore"
+    filed = await api.post(
+        "memory.set",
+        namespace=ns,
+        agent="-",
+        memory_key=key,
+        value=f"Restore from the snapshot, note {uuid.uuid4().hex}.",
+        proposed=True,
+    )
+    assert filed["status"] == "proposed"
+    _filed_earlier(ch_client, org, ns, key, hours=13 * 24 + 23)
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 0, 0), done
+    assert _reminders(ch_client, org) == {}
+
+    # Two hours more and the proposal has waited 14 days: it posts.
+    _filed_earlier(ch_client, org, ns, key, hours=2)
+    done = await own_passes(now)
+    assert (done["posted"], done["failed"]) == (1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {
+        **NOTHING_ELSE,
+        "proposals_pending": 1,
+        "proposals_oldest_days": 14,
+    }
+    assert brief["objective"] == f"Waiting in {ns}: 1 pending proposal (oldest 14 days)."
+
+
+async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """Fails when a proposal that has waited 15 days, an open report or a pending
+    definition draft is missing from the next week's task, when a proposal filed today
+    or a count of zero causes a post, when a report alone causes none, or when a key,
+    a term or a text of what is counted reaches the task."""
+    org, main, other = api.org, "waiting-main", "waiting-other"
+    inbox, other_inbox = await _reminded(api, main), await _reminded(api, other)
+    _put_under_stewardship(ch_client, org, [main])
+    now = naive_utc_now()
+    week, next_week = reminder_rules.week_key(now), reminder_rules.week_key(now + timedelta(days=7))
+
+    # This week: the item under stewardship posts for `main`, with four zeros beside it.
+    proposal_key, proposal_text = "runbook/failover", f"Fail over by hand, note {uuid.uuid4().hex}."
+    filed = await api.post(
+        "memory.set",
+        namespace=main,
+        agent="-",
+        memory_key=proposal_key,
+        value=proposal_text,
+        proposed=True,
+    )
+    assert filed["status"] == "proposed"
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (2, 1, 0), done
+    first = await _brief_of(api, main, inbox, week)
+    # A proposal filed today is counted and has waited no whole day.
+    assert first["waiting"] == {**NOTHING_ELSE, "proposals_pending": 1}
+    assert first["objective"] == (
+        f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, 1 pending proposal."
+    )
+    # `other` holds nothing: four zeros post nothing.
+    assert _reminders(ch_client, org).keys() == {main}
+
+    # The proposal's row says it was created 15 days ago: the age is the store's clock.
+    _filed_earlier(ch_client, org, main, proposal_key, hours=15 * 24)
+    problem = f"The refund policy is missing, note {uuid.uuid4().hex}."
+    for namespace in (main, other):
+        report = await api.post(
+            "knowledge.reports.submit", namespace=namespace, kind="missing", problem=problem
+        )
+        assert report["state"] == "open"
+    term = f"net-revenue-retention-{uuid.uuid4().hex[:8]}"
+    draft_id = await _pending_draft(org, main, term, "Revenue kept from a cohort.", now)
+
+    # The next week: each namespace gets its task, and the earlier one gives way.
+    done = await own_passes(now + timedelta(days=7))
+    assert (done["namespaces"], done["posted"], done["cancelled"], done["failed"]) == (
+        2,
+        2,
+        1,
+        0,
+    ), done
+    brief = await _brief_of(api, main, inbox, next_week)
+    assert brief["waiting"] == {
+        "proposals_pending": 1,
+        "proposals_oldest_days": 15,
+        "reports_open": 1,
+        "drafts_pending": 1,
+    }
+    assert brief["objective"] == (
+        f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, "
+        "1 pending proposal (oldest 15 days), "
+        "1 open report, 1 draft to review."
+    )
+    # A report alone posts, with no item under stewardship.
+    alone = await _brief_of(api, other, other_inbox, next_week)
+    assert alone["waiting"] == {**NOTHING_ELSE, "reports_open": 1}
+    assert alone["objective"] == f"Waiting in {other}: 1 open report."
+    assert alone["stewardship"]["missing"] == 0 and alone["accounts"] == []
+    # Numbers only: no key, term or text of the proposal, the report or the draft is in
+    # any row version of any task of the org.
+    for word in (proposal_key, proposal_text, problem, term, draft_id, "Revenue kept"):
+        assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
+        assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+
+_NAMESPACE_COLUMNS = ["org", "namespace", "owner_email", "reminder_inbox"]
+_INBOX_COLUMNS = ["org", "inbox", "owner_agent", "owner_namespace", "version"]
+# The most statements one namespace's turn may send, by what the turn does.
+_HOLDS_THE_WEEKS_TASK, _POSTS_NOTHING, _POSTS = 6, 20, 40
+
+
+def _statements(ch_client: Any, tag: str, since: datetime) -> dict[str, int]:
+    """The statements that finished under `tag` since `since`, counted by the namespace
+    the tag names after it, from `system.query_log`."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT extract(log_comment, {named:String}) AS namespace, count() AS statements "
+        "FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND is_initial_query "
+        "AND event_time >= {since:DateTime} AND startsWith(log_comment, {tag:String}) "
+        "GROUP BY namespace",
+        parameters={
+            "named": "(load-\\d{4})",
+            "tag": tag,
+            "since": since.replace(tzinfo=None, microsecond=0),
+        },
+    ).result_rows
+    return {str(namespace): int(statements) for namespace, statements in rows}
+
+
+@pytest.mark.slow
+async def test_a_pass_over_500_namespaces_stays_inside_its_budget(
+    api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """500 namespaces that named an inbox, 50 of them with an item that waits. Fails
+    when a pass does not reach the last namespace inside the time it may start a turn
+    in, posts another number of tasks than 50, or sends more statements for a namespace
+    than its turn is bound to: one that holds the week's task and no open reminder is
+    settled by the worker's own two reads, one with nothing waiting by its counts."""
+    org = api.org
+    names = [f"load-{i:04d}" for i in range(500)]
+    waiting = names[::10]
+    assert len(waiting) == 50
+    # The registry rows and the inboxes, as `namespace.register` and `inbox.register`
+    # store them: 1,500 calls would test the pace of the calls, not the pass.
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, name, OWNER, f"{name}-reviews"] for name in names],
+        column_names=_NAMESPACE_COLUMNS,
+    )
+    ch_client.insert(
+        "loom.task_inboxes",
+        [[org, f"{name}-reviews", "reviewer", name, 1] for name in names],
+        column_names=_INBOX_COLUMNS,
+    )
+    _put_under_stewardship(ch_client, org, waiting)
+    now = naive_utc_now()
+    (since,) = ch_client.query("SELECT now()").result_rows[0]
+
+    # Each turn's statements carry the worker's tag, then the org, the pass and the
+    # namespace, so the log counts them a namespace and no other test's are counted.
+    turn = reminder_pass._turn
+    tag = f"worker.{reminder_pass.WORKER} {org}"
+    passes = 0
+
+    async def tagged(org_: str, namespace: str, *rest: Any) -> None:
+        with query_tag(f"{tag} pass-{passes} {namespace}"):
+            await turn(org_, namespace, *rest)
+
+    monkeypatch.setattr(reminder_pass, "_turn", tagged)
+
+    async def timed() -> tuple[dict[str, int], float, dict[str, int]]:
+        nonlocal passes
+        passes += 1
+        started = time.monotonic()
+        done = await own_passes(now)
+        took = time.monotonic() - started
+        return done, took, _statements(ch_client, f"{tag} pass-{passes} ", since)
+
+    done, took, sent = await timed()
+    assert done == {
+        "namespaces": 500,
+        "posted": 50,
+        "cancelled": 0,
+        "skipped": 0,
+        "busy": 0,
+        "failed": 0,
+    }
+    assert took < reminder_pass.START_SECONDS == 600
+    assert sorted(_reminders(ch_client, org)) == waiting
+    assert sorted(sent) == names
+    posting = max(sent[name] for name in waiting)
+    quiet = max(sent[name] for name in names if name not in waiting)
+    assert posting <= _POSTS and quiet <= _POSTS_NOTHING, (posting, quiet)
+
+    # Each reminder is dismissed, as a reader of the inbox would: the 50 namespaces then
+    # hold the week's task and no open reminder.
+    posted = await task_repo.list_tasks(org, kinds=[REMINDER_KIND], limit=len(names))
+    assert len(posted) == 50
+    for task in posted:
+        assert await reminder_tasks.cancel_reminder(task, "read")
+
+    again, took_again, sent_again = await timed()
+    assert again == {**done, "posted": 0}
+    assert took_again < reminder_pass.START_SECONDS
+    settled = max(sent_again[name] for name in waiting)
+    quiet_again = max(sent_again[name] for name in names if name not in waiting)
+    assert settled <= _HOLDS_THE_WEEKS_TASK and quiet_again <= _POSTS_NOTHING, (
+        settled,
+        quiet_again,
+    )
+    print(
+        "\nnamespace-reminder-load "
+        + json.dumps(
+            {
+                "first_pass_s": round(took, 1),
+                "second_pass_s": round(took_again, 1),
+                "statements_posting": posting,
+                "statements_nothing_waits": max(quiet, quiet_again),
+                "statements_holds_the_weeks_task": settled,
+            },
+            sort_keys=True,
+        )
+    )

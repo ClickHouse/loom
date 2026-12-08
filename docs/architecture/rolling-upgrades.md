@@ -1731,10 +1731,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 102. **A required regression suite** (`knowledge.suites.publish`, `memory.proposal_decide`,
      migration 138): N stores whether a revision requires the suite's checks in
      `loom.knowledge_suites.required` and refuses an acceptance of a covered key whose
-     checks are not satisfied. N-1 has no such check and accepts the key. So
+     checks are not satisfied. N-1 has no acceptance check and accepts the key. So
      `knowledge.suites.publish` with `required: true` answers 503 `OVERLOADED` until every
      live replica of every deployment on the store runs migration 138, and while the
-     fleet cannot be read: a requirement is never stated while a replica would skip it. A
+     fleet cannot be read: a requirement is never stated while a replica would skip the
+     acceptance check. A
      publish without the field or with `false` is not held by this gate. The column is
      `Int8 DEFAULT -1`, and N-1 names its columns when it inserts a revision, so a
      revision N-1 publishes states no requirement and the reads take the newest stated
@@ -2316,6 +2317,39 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rollback leaves the stored plans in place, unread.
      `tests/integration/test_corrections.py` checks the plan; the mixed-version gate
      does not check this rule.
+
+131. **Every memory write under a required regression suite** (the commit of a memory
+     row under both storage authorities; no migration, no setting and no gate): N
+     checks every write of new served text under a key a required suite covers, and
+     refuses it with 409 `CHECKS_REQUIRED` until the suite holds satisfied checks for
+     that text; N-1 checks an acceptance only. Where a build lacks the requirement's
+     migration no requirement can be published (rule 102), so there is no window.
+     Where both builds hold it, a direct write of a covered key (`memory.set`, an
+     update, a restore, a copy, a move) is refused on a replica of N and written
+     unchecked on a replica of N-1, as N-1 documents; the acceptance check holds on
+     both. A suite required before the upgrade holds direct writes after it with no act
+     by its administrator: a writer that revised a covered key directly is refused
+     once N serves, until results are recorded for its text. N stores nothing new and
+     N-1 reads nothing of it, so a rollback needs no repair: N-1 writes a covered key
+     unchecked again. `tests/unit/test_suite_write_gate.py` checks the admission at
+     both commit functions; the mixed-version gate does not check this rule.
+
+132. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
+     `instance_transfer_orgs`, migration `156_instance_transfers.sql`): N-1's erasure
+     saga has no step for a stored bundle, nor for an import's map and plan, which name
+     subjects. So while any live replica, in every deployment sharing the database, has
+     a schema version below 156, or no heartbeat has been read, `instance.export`,
+     `instance.import` and an upload's first part answer 503, as knowledge reports do
+     under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
+     one under way, or cut off, goes back to the queue, up to its last check of the
+     rollout (an export's before it stores its bundle, an upload's before it names its
+     orgs, an import's before it stores its plan). N-1 serves no `instance.*` op and runs
+     no transfer worker, so a transfer queued before a rollback waits for N. A bundle an
+     erasure of its orgs was requested for since its transfer began is dropped before N
+     serves or imports any part of it, whichever build ran the erasure; before a
+     rollback, delete every transfer (`instance.transfer.delete`). The `loom instance`
+     commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
+     the refusal; the mixed-version gate does not.
 
 ## What checks them
 

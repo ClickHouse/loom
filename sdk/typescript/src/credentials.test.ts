@@ -1126,6 +1126,23 @@ describe("the credential a client picks", () => {
     expect(() => readEnv({ profile: "default" })).toThrow(/needs Node/);
   });
 
+  it("reads no stored login and refuses to sign in where process.getBuiltinModule is missing", async () => {
+    store("default");
+    writeToken("file-token");
+    const original = Object.getOwnPropertyDescriptor(process, "getBuiltinModule");
+    Object.defineProperty(process, "getBuiltinModule", { value: undefined, configurable: true });
+    try {
+      const srv = fakeServer();
+      expect(() => readEnv({ profile: "default" })).toThrow(/needs Node/);
+      await expect(login(SERVER, { fetch: srv.fetch, openBrowser: false })).rejects.toThrow(/needs Node/);
+      const t = new Transport({ ...readEnv({ baseUrl: SERVER, fetch: srv.fetch }), fetch: srv.fetch });
+      await t.post("memory.get", {});
+      expect(srv.sent.map((c) => c.auth)).toEqual([null]);
+    } finally {
+      if (original) Object.defineProperty(process, "getBuiltinModule", original);
+    }
+  });
+
   it("with `profile`, uses that session on its own server and refuses a second credential", async () => {
     store("staging", { server: "https://staging.example", access_token: "stage-token" });
     const opts = readEnv({ profile: "staging" });

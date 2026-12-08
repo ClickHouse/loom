@@ -29,8 +29,14 @@ def test_no_server_code_updates_loom_chunks_in_place() -> None:
 def test_liveness_is_decided_in_one_place() -> None:
     """Erasure's `doc_superseded_at` column alone is not liveness; only the
     predicate (and erasure's own ALTER mutation, which writes that column)
-    names it."""
-    allowed = {"server/knowledge/domain/live_chunks.py", "server/erasure/store/steps_memory.py"}
+    names it. One more statement does: a restore's fill of the index table copies
+    retired ingestions that no erasure stamped, which the liveness predicate cannot
+    select."""
+    allowed = {
+        "server/knowledge/domain/live_chunks.py",
+        "server/erasure/store/steps_memory.py",
+        "server/knowledge/store/vector_index.py",
+    }
     hits = []
     for p in _server_py():
         rel = str(p.relative_to(ROOT))

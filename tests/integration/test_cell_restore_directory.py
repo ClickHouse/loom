@@ -128,7 +128,6 @@ async def test_index_seek_is_available_in_a_generic_prepared_plan(stores):
 async def test_directory_deadline_terminates_a_real_backend_and_releases_cell_lock(
     stores, monkeypatch
 ):
-    original = directory._audit
     pid = None
 
     async def stalled(conn, action, detail):
@@ -136,12 +135,12 @@ async def test_directory_deadline_terminates_a_real_backend_and_releases_cell_lo
         pid = await conn.fetchval("SELECT pg_backend_pid()")
         await conn.execute("SELECT pg_sleep(10)")
 
-    monkeypatch.setattr(directory, "_audit", stalled)
-    monkeypatch.setattr(directory, "RESTORE_READ_MAX_S", 0.08)
-    with pytest.raises(directory.DirectoryUnavailable, match="deadline"):
-        await directory.restore_read("first", "dep-first", None, None)
+    with monkeypatch.context() as stalled_read:
+        stalled_read.setattr(directory, "_audit", stalled)
+        stalled_read.setattr(directory, "RESTORE_READ_MAX_S", 0.08)
+        with pytest.raises(directory.DirectoryUnavailable, match="deadline"):
+            await directory.restore_read("first", "dep-first", None, None)
     assert pid is not None
-    monkeypatch.setattr(directory, "_audit", original)
     async with directory._connection() as conn:
         assert not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1)", pid)
     assert (await directory.restore_read("first", "dep-first", None, None))["done"] is True
