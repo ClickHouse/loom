@@ -1,10 +1,12 @@
 """Which repositories' memory links trail their indexed head, as `/v1/health` reads it.
 
 The link pass follows a repository's links to its indexed head (`code_link_recheck`).
-While a recheck keeps failing or is cut, the links stay at an older commit and reads go
-on serving their states. Each process keeps when it first saw a repository's links
-behind (`refresh`, on the code_repos refresh timer); the `memory_links_behind` health
-problem reads that snapshot (`behind`) and never ClickHouse.
+While a recheck keeps failing, is cut, or is skipped because the worker's host has no
+mirror of the repository, the links stay at an older commit and reads go on serving
+their states. The lag is read from the two watermarks, not from the pass's failures, so
+a skipped repository counts as one that failed does. Each process keeps when it first
+saw a repository's links behind (`refresh`, on the code_repos refresh timer); the
+`memory_links_behind` health problem reads that snapshot (`behind`) and never ClickHouse.
 """
 
 from __future__ import annotations

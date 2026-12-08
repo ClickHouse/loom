@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.code.app.index import commit_coverage, gitrepo
+from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.ch import sequential_reads
 
@@ -112,10 +112,11 @@ async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_
     return (await pull_tips(repo, org, ns, git_dir, branch, pr_number))[0]
 
 
-async def resolve(cfg: Any, repo: Any, head: str) -> int:
+async def resolve(git_dir: str, cfg: Any, repo: Any, head: str) -> int:
     """The bound for `head`, unix seconds: the merge time of the newest ledger change
-    among its first `CHAIN_COMMITS` first-parent commits, else its committer time."""
-    chain = await gitrepo.first_parent_times(cfg.git_dir, head, CHAIN_COMMITS)
+    among its first `CHAIN_COMMITS` first-parent commits on the mirror at `git_dir`,
+    else its committer time."""
+    chain = await gitrepo.first_parent_times(git_dir, head, CHAIN_COMMITS)
     landed = await repo.newest_merge_among(cfg.org, cfg.namespace, [sha for sha, _ in chain])
     return int(landed or chain[0][1])
 
@@ -127,15 +128,19 @@ async def publish(cfg: Any, repo: Any) -> None:
     changes. The state is read with sequential consistency: the caller may have written
     `git_head` a moment ago, on another replica. Soft: a failure leaves the row of an
     earlier head, which the reads ignore, so history is unbounded until a later call
-    publishes."""
+    publishes. A host without the mirror (`mirrors.present_dir`) reads no chain and
+    writes nothing: the row is left to a pass on a host that has it."""
     org, ns = cfg.org, cfg.namespace
     try:
+        git_dir = await mirrors.present_dir(cfg)
+        if not git_dir:
+            return
         with sequential_reads():
             state = await repo.all_state(org, ns)
         head = str((state.get("git_head") or {}).get("value") or "")
         if not head:
             return
-        until = str(await resolve(cfg, repo, head))
+        until = str(await resolve(git_dir, cfg, repo, head))
         row = state.get(HISTORY_UNTIL_KEY) or {}
         if (row.get("value"), row.get("detail")) != (until, head):
             await repo.set_state(org, ns, HISTORY_UNTIL_KEY, until, detail=head)

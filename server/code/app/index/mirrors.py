@@ -113,13 +113,31 @@ async def present_dir(cfg: Any) -> str:
     return cfg.git_dir if await asyncio.to_thread(_present, cfg) else ""
 
 
-async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
+def _standing_gap(cfg: Any) -> str:
+    """What a read that starts no clone answers for a mirror this host may clone and
+    does not hold: the state of the clone this process started for it (a history read,
+    the warm-up, the ingest pass), if any."""
+    state, reason = job_state(cfg.git_dir)
+    if state == "failed":
+        return f"no_git_mirror: {cfg.label}: clone failed ({reason})"
+    if state == "cloning" or cfg.git_dir in _QUEUED:
+        return f"no_git_mirror: cloning {cfg.label}"
+    return f"no_git_mirror: {cfg.label} not on this host yet"
+
+
+async def history_dir(
+    cfg: Any, *, op: str = "", head: str = "", clone: bool = True
+) -> tuple[str, str]:
     """(git_dir, '') when this host's mirror of `cfg` can serve a history read, else
     ('', what the read answers instead): `NO_ENTRY_MIRROR` when the namespace has no entry
     (`cfg` None). A missing mirror's clone starts here; with `op` the read waits for it up
-    to `code_mirror_clone_wait_s` or what is left of the op's budget. A present mirror that
-    lacks `head` serves as it is and fetches its branch in the background; while the last
-    such fetch failed, the read names it (`git_mirror: fetch_failed`)."""
+    to `code_mirror_clone_wait_s` or what is left of the op's budget. With `clone` false
+    the mirror is taken as it stands: no clone starts and none is waited for, and the
+    answer names the state its clone is in. That is for a read that serves without the
+    mirror and says why (a status read, a brief of a posted post-image) and for a pass
+    that leaves the clone to the ingest pass. A present mirror that lacks `head` serves
+    as it is and fetches its branch in the background; while the last such fetch failed,
+    the read names it (`git_mirror: fetch_failed`)."""
     if cfg is None:
         return "", NO_ENTRY_MIRROR
     if not history_enabled():
@@ -132,6 +150,8 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
         return cfg.git_dir, ""
     if why := _absent_reason(cfg):
         return "", f"no_git_mirror: {cfg.label} {why}"
+    if not clone:
+        return "", _standing_gap(cfg)
     wait_s = min(settings.code_mirror_clone_wait_s, request_time_left_s(op)) if op else 0.0
     if await mirror_ready(cfg, wait_s=wait_s):
         return cfg.git_dir, ""
@@ -582,9 +602,12 @@ def doctor_checks() -> list[tuple[str, str, str]]:
     """`loom doctor` lines for the operator's entries' mirrors on this host: a git_dir
     that is missing (the worker would clone the remote there, gigabytes for a large
     repository: a mistyped path is caught here) and ledger merges a mirror could not
-    pin. (name, PASS | WARN, detail)."""
+    pin. A host that keeps no mirrors (`LOOM_GIT_HISTORY=none`) has none to miss: one
+    line says so. (name, PASS | WARN, detail)."""
     if not settings.code_intel_enabled:
         return []
+    if not history_enabled():
+        return [("code_mirrors", "PASS", NO_GIT_HISTORY)]
     missing, gone, ready = [], 0, 0
     for git_dir, cfgs in _groups(repos.configured_repos()).items():
         if os.path.isdir(git_dir):

@@ -184,7 +184,15 @@ remote, and any host can rebuild the mirror from it.
   answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
   `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
   error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
-  off on a host: those reads answer `no_git_history`.
+  off on a host: those reads answer `no_git_history`. A read that serves without the
+  mirror asks with `clone=False` and starts no clone: `code.recent_commits`, `code.read`,
+  a review brief built from the ledger or from a posted post-image, and the memory link
+  pass, which leaves an entry's first clone to the ingest pass. Its answer names the
+  state the clone is in (`cloning <entry>`, `<entry>: clone failed (…)`,
+  `<entry> not on this host yet`). The ancestry check of a memory's use guidance and
+  the publication of the history bound ask `present_dir` and start no git without the
+  mirror: the first reads as unknown, and the second is left to a pass on a host that
+  has it.
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -485,7 +493,9 @@ Git mirror and checks the blob's hash against each indexed file record.
 Only files indexed for text search qualify. Projected notebook cells and
 reference fixtures with omitted text are unavailable. The response gives
 inclusive line numbers for each window and marks unavailable ranges, including
-ranges that exceed the request’s source byte limit.
+ranges that exceed the request’s source byte limit. On a host without the
+mirror every indexed range is unavailable, and `degraded` names
+`git_mirror: source_unread` with the reason.
 
 Python SCIP identities use the same placeholder for callables of every
 arity. Definition and enclosing-body responses recover the parameter list

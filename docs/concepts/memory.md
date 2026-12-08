@@ -572,6 +572,13 @@ are, which cannot show that the definitions that left it `unresolved` are gone: 
 is followed when that read finds the one definition that is it, and stays `unresolved`
 otherwise, as over a range that is not searched.
 
+The link worker starts no git for a repository whose git mirror is not on its host
+(still cloning, or `LOOM_GIT_HISTORY=none`): the repository's links stay at the commit
+they were last checked at, memories written since wait to be linked, and a pass on a host
+that has the mirror takes both up. The pass outcome names what it left alone under
+`skipped`, the linking or the recheck of that repository with the reason, the first five
+of a pass.
+
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. A `missing`
 link comes back only when its own name does. A definition moved to another file under its

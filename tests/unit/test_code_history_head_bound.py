@@ -436,6 +436,38 @@ async def test_publishing_never_fails_the_pass(chain: tuple[str, list[str]]) -> 
     await history_bound.publish(_cfg(git_dir), _Down(head, {}))
 
 
+@pytest.mark.parametrize("history", ["local", "none"])
+@pytest.mark.asyncio
+async def test_a_host_without_the_mirror_publishes_nothing_and_logs_no_warning(
+    chain: tuple[str, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    history: str,
+) -> None:
+    """The mirror directory is not on this host, or the host keeps none
+    (LOOM_GIT_HISTORY=none) whatever its disk holds: no git is started, and the row is
+    left as it was for a pass on a host that has the mirror, with nothing logged."""
+    from server.code.app.index import gitrepo
+    from server.settings import settings
+
+    git_dir, (_, _, head) = chain
+    started: list[str] = []
+
+    async def chain_of(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
+        started.append(git_dir)
+        raise AssertionError("git started on a host without the mirror")
+
+    monkeypatch.setattr(gitrepo, "first_parent_times", chain_of)
+    monkeypatch.setattr(settings, "git_history", history)
+    repo = _Ledger(head, {head: _COMMITTED + 2 * 3600 + 5})
+    cfg = _cfg(git_dir if history == "none" else str(tmp_path / "absent.git"))
+    with caplog.at_level("WARNING", logger="loom.code_index.history_bound"):
+        await history_bound.publish(cfg, repo)
+    assert started == [] and repo.writes == 0 and HISTORY_UNTIL_KEY not in repo.state
+    assert caplog.records == []
+
+
 @pytest.mark.asyncio
 async def test_a_stored_head_that_is_not_an_object_id_never_reaches_git(
     chain: tuple[str, list[str]], tmp_path: Path

@@ -267,7 +267,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - `init` is optional: the ingest pass clones a missing mirror in the background, for an
   operator-configured entry too, and logs the path it clones into (`loom doctor`'s
   `code_mirrors` line names an operator `git_dir` that is missing, so a mistyped path
-  is not a silent multi-GB clone). The mirror is a cache of the remote ClickHouse
+  is not a silent multi-GB clone; on a host with `LOOM_GIT_HISTORY=none` the line says
+  the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
   the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
