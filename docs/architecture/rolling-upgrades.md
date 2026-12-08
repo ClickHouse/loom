@@ -2435,6 +2435,8 @@ history cannot establish the affected set, keep writes paused until the audit re
 Quarantine affected current rows with `memory.reject`, then write each complete value as
 a proposal with `memory.set(proposed=true)` for independent review. Do not clear the review
 bit or treat a passing grade as approval. Consolidation excludes pending sources.
+A proposal that a build stored as an active row is found with the statements of
+[proposals stored as active rows](../operations/upgrades.md#proposals-stored-as-active-rows).
 Legacy rejected native rows and snapshots without the review field conservatively require
 review; an explicit false field on an ordinary rejected fact preserves its correction path.
 
