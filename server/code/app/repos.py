@@ -303,8 +303,8 @@ class _DirectoryState(NamedTuple):
 
 
 def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
-    """Restricted by the directory row this listing read or by the process's classification
-    snapshot, which may lag a row another replica narrowed (or fail to read)."""
+    """Restricted by its entry or the classification snapshot (`is_restricted_cached`), or by
+    the directory row this listing read, which the snapshot may lag or not hold yet."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
     return (cfg.org, cfg.namespace) in state.restricted or is_restricted_cached(
@@ -466,7 +466,6 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         maintained = maintained_now
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
-        return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted))
     return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted))
 
 
