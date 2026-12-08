@@ -246,14 +246,32 @@ describe("DuplicatesPanel", () => {
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ danger: true, confirmLabel: "Merge" }));
   });
 
-  it("the merge result says how many clusters a required suite left alone", async () => {
+  it.each([
+    // Two clusters left out before the model was asked.
+    {
+      found: 3,
+      failed: 0,
+      lossy: 0,
+      held: 2,
+      said: "Merged 1 of 3 clusters; 2 left alone because a required regression suite covers a key.",
+    },
+    // One left out, one whose summary the suite refused (counted as failed too), and one
+    // the merge guard refused: each cluster is named once.
+    {
+      found: 4,
+      failed: 2,
+      lossy: 1,
+      held: 2,
+      said: "Merged 1 of 4 clusters; 1 left as it was (1 because the merge lost a detail); 2 left alone because a required regression suite covers a key.",
+    },
+  ])("the merge result names each of $found clusters once when a required suite holds $held", async (c) => {
     vi.mocked(api.consolidateMemories).mockResolvedValueOnce({
       consolidated: [{ canonical_key: "k", canonical_value: "v", merged_keys: ["a", "b"], cluster_size: 2 }],
       examined: 10,
-      clusters_found: 3,
-      clusters_failed: 0,
-      clusters_refused_lossy: 0,
-      clusters_checks_required: 2,
+      clusters_found: c.found,
+      clusters_failed: c.failed,
+      clusters_refused_lossy: c.lossy,
+      clusters_checks_required: c.held,
     });
     render(<DuplicatesPanel />);
     const merge = await screen.findByRole("button", { name: "Merge near-duplicates" });
@@ -265,11 +283,6 @@ describe("DuplicatesPanel", () => {
     });
     await userEvent.click(item);
     await userEvent.click(merge);
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        "Merged 1 of 3 clusters; 2 left alone because a required regression suite covers a key.",
-        "ok",
-      ),
-    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(c.said, "ok"));
   });
 });

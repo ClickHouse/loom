@@ -273,6 +273,9 @@ class _SetCoalescer:
         rows_by_key: dict[str, list[dict[str, Any]]] = {}
         for written_row in res.get("written") or []:
             rows_by_key.setdefault(str(written_row.get("memory_key")), []).append(written_row)
+        held_by_key: dict[str, list[dict[str, Any]]] = {}
+        for listed in res.get("skipped_checks_required") or []:
+            held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -285,6 +288,8 @@ class _SetCoalescer:
             # unstamped row (unchecked, or a restatement skipped) is clear.
             row["conflict_verdict"] = row.get("conflict_verdict") or "clear"
             row["noop"] = int(row.get("version") or 0) == 0
+            # taken even for a caller gone: the key's next held entry keeps its own
+            held = _next_held(held_by_key, row)
             if row["conflict_verdict"] == "blacklist_unchecked":
                 unchecked.append((entry, fut))
                 continue
@@ -304,12 +309,7 @@ class _SetCoalescer:
                 status, detail = _refusal_detail(row, *refusal)
                 if detail["code"] == "CHECKS_REQUIRED":
                     # The suite and the hash to record results under, as the 409 lists them.
-                    detail["held"] = [
-                        h
-                        for h in res.get("skipped_checks_required") or []
-                        if h.get("memory_key") == row["memory_key"]
-                    ]
-                    detail["held_total"] = len(detail["held"])
+                    detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
             fut.set_result(row)
@@ -338,6 +338,19 @@ class _SetCoalescer:
             if self._inflight:
                 # wait, not gather: a flush_sets() call cancelled leaves the writes going
                 await asyncio.wait(list(self._inflight))
+
+
+def _next_held(
+    held_by_key: dict[str, list[dict[str, Any]]], row: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The entry of `skipped_checks_required` that belongs to `row`, as a list, or [] for
+    a row no required regression suite holds. The server lists a key's held entries in
+    the order of the key's `checks_required` rows, so each row takes the next one: two
+    held texts of one key each get their own content hash."""
+    if row["conflict_verdict"] != "checks_required":
+        return []
+    listed = held_by_key.get(str(row["memory_key"])) or []
+    return [listed.pop(0)] if listed else []
 
 
 def _value_bytes(entry: dict[str, Any]) -> int:
