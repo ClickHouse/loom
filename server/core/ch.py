@@ -532,7 +532,7 @@ _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
 # A share holder backs off this long before its second pool wait, as a client would.
-# not a setting: the Retry-After of a pool or share refusal, which clients pace by
+# not a setting: the Retry-After every slot refusal sends, which a client waits out
 _POOL_RETRY_AFTER_S = 1
 
 

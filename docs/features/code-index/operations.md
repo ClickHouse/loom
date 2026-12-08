@@ -175,10 +175,10 @@ measured in production. Raise them with a multiplier in
 `LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
 tracker statement of `changed_by` can keep running on the tracker's server after
 the wall; the answer does not wait for it.
-The answers' ClickHouse statements hold a bounded share of the pool
+The answers' ClickHouse statements hold a bounded number of the pool's slots
 (`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
 [statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
-gives the share, each call's width and the work that runs outside it. An answer
+gives that number, each call's width and the work that runs outside it. An answer
 that does not come back reads `{"unread": why}`, and the rest of the response is
 served:
 

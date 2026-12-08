@@ -335,16 +335,16 @@ _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], tuple[str, list[str] | 
 )
 
 
-def _refused(notes: Any) -> bool:
+def _overloaded(notes: Any) -> bool:
     """Whether a build's notes name an OVERLOADED refusal (`caller_text`'s form)."""
     return any("(OVERLOADED:" in str(n) for n in notes or [])
 
 
 def _marker_holds(payload: dict[str, Any]) -> bool:
-    """A build of this or a newer version marked the row, for a cause other than a
-    refusal: a marker whose notes name OVERLOADED is built again."""
+    """A build of this or a newer version marked the row, for a cause other than an
+    OVERLOADED refusal: a marker whose notes name one is built again."""
     marked = int(payload.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION
-    return marked and not _refused(payload.get(REBUILD_NOTES))
+    return marked and not _overloaded(payload.get(REBUILD_NOTES))
 
 
 async def _rebuild(
@@ -412,8 +412,8 @@ async def _rebuild(
     # A busy pool is not the brief's fault: no marker, and a read after the hold builds
     # again. The notes test also sees what the count cannot: a probe's cached refusal, one
     # counted on another request's bag, and the stream and heartbeat gates.
-    refused = request_work.ch_refused() > refused_before or _refused(notes)
-    if refused:
+    overloaded = request_work.ch_refused() > refused_before or _overloaded(notes)
+    if overloaded:
         _HELD_REBUILDS.put(held_key, (REBUILD_FAILED, notes), ttl_s=PROBE_ERROR_TTL_S)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
@@ -426,7 +426,7 @@ async def _rebuild(
             # a build of this or a newer version marked it meanwhile
             return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
         stale = latest
-        if refused:
+        if overloaded:
             return _stale_served(stale, REBUILD_FAILED, notes)
         marked = review_brief_build.brief_row(
             org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_NOTES: notes}
