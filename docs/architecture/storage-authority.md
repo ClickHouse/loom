@@ -495,7 +495,10 @@ lease among its commits and sends nothing for a commit whose lease ran out in th
 an erasure waits out those leases; a redaction's fence ends them; a target is cleared
 only under the commit's token. A flush ClickHouse refuses is sent again commit by
 commit, so a row it keeps refusing holds back only its own commit; one ClickHouse does
-not answer is left whole to the delivery worker. During a rolling upgrade a build N-1
+not answer is left whole to the delivery worker. A commit's stub (`embedding_dim = 0`)
+goes only in a send that landed the commit's rows, since the embedding worker fills a
+stub by the head ClickHouse holds: one held back goes on its commit's resend, or the
+delivery worker builds the document. During a rolling upgrade a build N-1
 that publishes each write alone serves beside N: both send the same rows under the same
 leases. N-1's reads of ClickHouse that wait at the barrier in N (below) do not wait, so
 until the rollout ends a key's first `memory.set` answered by N can be missing from them
