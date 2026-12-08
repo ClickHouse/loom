@@ -537,14 +537,16 @@ class PyReceiverTyper:
         return self._returns.get(NAME_PREFIX + key, "")
 
     def typed_anywhere(self, receiver: str, seen: frozenset[str] = frozenset()) -> bool:
-        """Whether some scope types `receiver`, or binds it to a call whose return is
-        still to be read (a later round types it). A call on the receiver itself
-        (`options = options.copy()`), or a library-named call on a receiver no scope
-        types, does not count. A parameter's annotation that the body rebinds
-        (`ctx = ctx.copy()`) counts."""
+        """False only for a plain name the file never types: no scope binds it to a
+        type or to a call whose return is still to be read (a later round types it).
+        A call on the name itself (`options = options.copy()`), or a library-named
+        call on a name that is itself untyped, does not type it. A parameter's
+        annotation that the body rebinds (`ctx = ctx.copy()`) does."""
         from server.code.domain.extract.py_library_methods import PY_LIBRARY_METHODS
 
         key = receiver.strip()
+        if not all(_NAME_RE.match(part) for part in key.split(".")):
+            return True  # a call or other expression: only a plain name is judged here
         seen = seen | {key}
 
         def typed(binding: str) -> bool:

@@ -393,27 +393,31 @@ def test_a_typed_receiver_keeps_its_library_named_method_return(body, lines):
     assert (describe_line, "lib.context::Context::describe", 0.9) in calls
 
 
-def test_a_receiver_typed_by_another_files_return_keeps_a_library_named_chain():
-    # `conn` waits on `get_conn`'s return, read in the first round; `cursor` and
-    # `execute` are library-named, so each link must still count as typed.
-    calls, _ = _edges(
-        {
-            "lib/db.py": (
-                b"class Rows:\n    def first(self):\n        return 1\n"
-                b"class Cursor:\n    def execute(self, q) -> Rows:\n        return Rows()\n"
-                b"class Connection:\n    def cursor(self) -> Cursor:\n        return Cursor()\n"
-                b"def get_conn() -> Connection:\n    return Connection()\n"
-            ),
-            "app/run.py": (
-                b"from lib.db import get_conn\n"
-                b"def run(q):\n    conn = get_conn()\n    cur = conn.cursor()\n"
-                b"    rows = cur.execute(q)\n    return rows.first()\n"
-            ),
-        },
-        "app/run.py",
-    )
+_DB = (
+    b"class Rows:\n    def first(self):\n        return 1\n"
+    b"class Cursor:\n    def execute(self, q) -> Rows:\n        return Rows()\n"
+    b"class Connection:\n    def cursor(self) -> Cursor:\n        return Cursor()\n"
+    b"def get_conn() -> Connection:\n    return Connection()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"    conn = get_conn()\n    cur = conn.cursor()\n",
+        b"    cur = get_conn().cursor()\n",
+    ],
+    ids=["named", "call-receiver"],
+)
+def test_a_receiver_typed_by_another_files_return_keeps_a_library_named_chain(body):
+    # The receiver waits on `get_conn`'s return, read in the first round; `cursor`
+    # and `execute` are library-named, so each link must still count as typed.
+    source = b"from lib.db import get_conn\ndef run(q):\n" + body
+    source += b"    rows = cur.execute(q)\n    return rows.first()\n"
+    calls, _ = _edges({"lib/db.py": _DB, "app/run.py": source}, "app/run.py")
+    cursor_line = source.count(b"\n", 0, source.index(b".cursor()")) + 1
     assert {
-        (4, "lib.db::Connection::cursor", 0.9),
-        (5, "lib.db::Cursor::execute", 0.9),
-        (6, "lib.db::Rows::first", 0.9),
+        (cursor_line, "lib.db::Connection::cursor", 0.9),
+        (cursor_line + 1, "lib.db::Cursor::execute", 0.9),
+        (cursor_line + 2, "lib.db::Rows::first", 0.9),
     } <= calls
