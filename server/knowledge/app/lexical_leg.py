@@ -44,7 +44,12 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     when the cut splits no tie group; a group that runs past the ranked rows adds one
     statement that orders it by distance. A key the ranking returned that the row read
     does not (a chunk retired between the two) is dropped. Nothing without tokens or
-    corpus statistics."""
+    corpus statistics.
+
+    A key that holds several rows is one hit: the ranking keeps one row of a key, with
+    the best of its scores, and the row read returns one row of it. The group
+    statement returns rows, so a key repeated among a group's nearest rows fills its
+    places once and the page is shorter by the repeats."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return LexicalPage([])
     ch = ch or _default_client()

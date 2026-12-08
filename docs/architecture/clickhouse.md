@@ -757,16 +757,20 @@ and a third statement only when a tie group runs past the ranked rows.
 **The ranking** reads the two lower-case text columns, the key columns and the columns
 the request filters on. It splits a chunk's context and text once into `words`, keeps
 the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
-scores them with BM25 and returns the first `2 × top_k` rows by score, then key: the
+scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
 key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
-bits. It names no vector, no `content` and no text-index function. A candidate is
+bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
+key, after the order, keeps the best-scored row of each, and a key takes one place.
+It names no vector, no `content` and no text-index function. A candidate is
 decided on the words the score counts, so no candidate scores 0: the text indexes'
 tokenizer splits at `~` and at control bytes, where the `splitByNonAlpha` function the
 score uses does not. The search ordered by date is the read of `chunks` that uses the
 two text indexes.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
-exact keys, at most 64 a statement, under the same filters as the ranking. It decides
+exact keys, at most 64 a statement, under the same filters as the ranking. It returns
+one row of each key (`LIMIT 1 BY` the key), so a key that holds several rows takes no
+other key's place under the statement's limit. It decides
 what is returned: a chunk retired between the two statements returns no row and is
 dropped, and no other version stands in. Each key reads the granule that holds it, so
 the vectors read are bounded by the page and not by the namespace.
@@ -785,7 +789,9 @@ returned rows that share the score of the row at position `top_k`:
    codes-first scan serves ([query shape](#vector-storage)), so the order inside `G` is
    exact when `G` is no larger than that scan's short list and the short list's order
    otherwise; without the codes-first read the statement scans the group's full vectors
-   and the order is exact.
+   and the order is exact. A `LIMIT 1 BY` between the order and the limit is not that
+   shape, so this statement returns rows: a key that holds several rows among the
+   nearest of `G` fills its places once, and the page is shorter by the repeats.
 
 The hits return sorted by score descending, then distance, then key. Each ranked page
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),

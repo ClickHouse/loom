@@ -99,16 +99,23 @@ async def chunks_at(
     at most 64 a statement: each row's key and revision, and `fields`. A key names its
     revision (`ChunkKey`) or not (`VersionKey`); every key of one call has one shape.
     The scope decides what is returned: a key it does not hold returns no row, and no
-    other version stands in."""
+    other version stands in.
+
+    The table is a plain MergeTree, so one key can hold several rows. A read by
+    `VersionKey` returns one row of each key, so no key's rows take the place of
+    another key's. A read by `ChunkKey` returns up to one row more than its keys: its
+    callers refuse a key that holds two rows, and that row is how they see one."""
     if not keys:
         return []
     if len(keys) > 64:
         raise ValueError("chunk hydration batch exceeds bound")
     wanted = sorted(set(keys))
     at, key_type = "namespace, source_uri, chunk_idx, doc_version", "String, String, UInt32, UInt64"
+    cut, limit = f"LIMIT 1 BY {at} ", len(wanted)
     if len(wanted[0]) == _CHUNK_KEY_FIELDS:
         at += ", JSONExtractUInt(chunk_metadata, 'revision')"
         key_type += ", UInt64"
+        cut, limit = "", len(wanted) + 1
     return await (ch or get_client()).query_all(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         "JSONExtractUInt(chunk_metadata, 'revision') AS revision"
@@ -116,8 +123,9 @@ async def chunks_at(
         + " FROM loom.chunks WHERE "
         + " AND ".join(where)
         + f" AND ({at}) IN {{keys:Array(Tuple({key_type}))}} "
-        "LIMIT {limit:UInt32}",
-        params={**params, "keys": wanted, "limit": len(wanted) + 1},
+        + cut
+        + "LIMIT {limit:UInt32}",
+        params={**params, "keys": wanted, "limit": limit},
     )
 
 

@@ -41,9 +41,11 @@ def score_sql() -> str:
 async def ranked(
     ch: _Reader, where: list[str], params: dict[str, Any], *, window: int
 ) -> list[dict[str, Any]]:
-    """The first `window` candidates under `where` by score, then by key: each one's
-    key, its score and the score's bits, which say whether two rows tie. The statement
-    names neither the vector nor `content`, and no text-index function."""
+    """The first `window` candidate keys under `where` by score, then by key: each
+    one's key, its score and the score's bits, which say whether two keys tie. The
+    table is a plain MergeTree, so one key can hold several rows; the statement keeps
+    the best-scored row of each, so a key takes one place of the window. It names
+    neither the vector nor `content`, and no text-index function."""
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
@@ -52,6 +54,7 @@ async def ranked(
         FROM loom.chunks
         WHERE {" AND ".join([*where, CANDIDATE, HAS_TEXT])}
         ORDER BY lexical DESC, {KEY}
+        LIMIT 1 BY {KEY}
         LIMIT {{window:UInt32}}
         """,
         # The ranking names no vector: the query's is not sent with it.
@@ -65,7 +68,10 @@ async def tie_group(
     """The `places` nearest candidates under `where` whose score has exactly `bits`:
     the tie group at a page's cut, ordered by distance alone, which is the one order
     the compact-code read serves. The order is exact when the group is no larger than
-    that read's short list, and the vector leg's order otherwise."""
+    that read's short list, and the vector leg's order otherwise. It returns rows, not
+    keys: a `LIMIT 1 BY` the key between the order and the limit is a shape that read
+    does not serve, so a key that holds several rows among the nearest is returned
+    once a row and its caller keeps the first."""
     tied = f"reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}"
     return await ch.query_all(
         f"""

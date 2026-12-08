@@ -1901,7 +1901,8 @@ instead, whose tokenizer also splits at `~` and at control bytes: there the quer
 three bytes, and a chunk with no text is no candidate
 whatever its context. The candidates are ordered by BM25, then by distance to the
 query's vector, then by namespace, source, chunk index and version, so chunks of one
-score and one distance return in the same order on every search. Chunks whose counts
+score and one distance return in the same order on every search. Rows stored at one
+namespace, source, chunk index and version are one hit. Chunks whose counts
 of the query's words and whose length are equal score the same. When more of them
 share the score at the end of the page than twice the page holds, the leg returns the
 nearest of them as the vector leg's read finds them: the nearest by full vectors when

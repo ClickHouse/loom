@@ -32,7 +32,11 @@ def _key(i: int) -> Key:
 class Chunks:
     """`loom.chunks` as the leg's statements see it: the ranking by `(score DESC, key)`
     cut at its window, the group statement by distance alone (a full tie in the reverse
-    of key order, since ClickHouse promises none) and the row read at exact keys."""
+    of key order, since ClickHouse promises none) and the row read at exact keys. A
+    key may hold several rows: a statement returns one of them where it says
+    `LIMIT 1 BY` the key, and every row otherwise, up to its limit."""
+
+    ONE_A_KEY = "LIMIT 1 BY namespace, source_uri, chunk_idx, doc_version LIMIT"
 
     def __init__(self, rows: list[Row], *, retired: set[Key] | None = None) -> None:
         self.rows = rows
@@ -47,10 +51,10 @@ class Chunks:
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
             wanted = {tuple(key) for key in params["keys"]}
+            held = [r for r in self.rows if r[0] in wanted and r[0] not in self.retired]
             return [
                 {**self._named(key), "content": key[1], "context": "", "tags": [], "distance": d}
-                for key, _score, d in self.rows
-                if key in wanted and key not in self.retired
+                for key, _score, d in self._returned(held, sql)[: params["limit"]]
             ]
         if "{bits:UInt64}" in sql:
             self.calls.append(("group", sql, params))
@@ -59,11 +63,20 @@ class Chunks:
             tied.sort(key=lambda r: r[2])
             return [{**self._named(key), "distance": d} for key, _s, d in tied[: params["places"]]]
         self.calls.append(("ranking", sql, params))
-        ranked = sorted(self.rows, key=lambda r: (-r[1], r[0]))[: params["window"]]
+        ranked = self._returned(sorted(self.rows, key=lambda r: (-r[1], r[0])), sql)
         return [
             {**self._named(key), "lexical": score, "lexical_bits": _bits(score)}
-            for key, score, _d in ranked
+            for key, score, _d in ranked[: params["window"]]
         ]
+
+    def _returned(self, rows: list[Row], sql: str) -> list[Row]:
+        """`rows` in their order, the first of each key alone where `sql` says so."""
+        if self.ONE_A_KEY not in sql:
+            return rows
+        kept: dict[Key, Row] = {}
+        for row in rows:
+            kept.setdefault(row[0], row)
+        return list(kept.values())
 
     @staticmethod
     def _named(key: Key) -> dict[str, Any]:
@@ -117,8 +130,10 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert "* length(words) / {avgdl:Float32}" in sql
     # A candidate holds a query token among the words the score counts, and has text.
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
+    # One row a key, after the order and before the window's cut.
     assert sql.endswith(
-        "ORDER BY lexical DESC, namespace, source_uri, chunk_idx, doc_version LIMIT {window:UInt32}"
+        "ORDER BY lexical DESC, namespace, source_uri, chunk_idx, doc_version "
+        "LIMIT 1 BY namespace, source_uri, chunk_idx, doc_version LIMIT {window:UInt32}"
     )
     # Twice the page, so a tie group that ends inside it is ordered by exact distance.
     assert params["window"] == 10 and params["toks"] == ["deploy"]
@@ -275,6 +290,35 @@ async def test_a_key_the_row_read_does_not_return_is_dropped() -> None:
     ch = Chunks(rows, retired={_key(1)})
     hits = await lexical_search(_q(top_k=3), ch=ch)
     assert [h.source_uri for h in hits] == [_key(0)[1], _key(2)[1]]
+
+
+async def test_a_key_that_holds_several_rows_is_one_hit() -> None:
+    """Ten keys of distinct scores, the first of three rows and the others of two.
+    Fails when a key's second row takes a place of the ranked window, or a place of
+    the row read's limit: the page would hold fewer keys than it was asked for, or
+    leave out a chunk that ranks inside it."""
+    rows = [(_key(i), 9.0 - i, 0.5) for i in range(10) for _ in range(3 if i == 0 else 2)]
+    for top_k in (1, 2, 3, 5, 8, 10, 12):
+        ch = Chunks(rows)
+        hits = await lexical_search(_q(top_k=top_k), ch=ch)
+        assert _page(hits) == [(_key(i), 9.0 - i, 0.5) for i in range(min(top_k, 10))]
+        assert ch.sent() == ["ranking", "rows"]
+        _kind, sql, params = ch.calls[1]
+        # The row read returns one row a key, so its limit is the keys it asks for.
+        assert ch.ONE_A_KEY in sql and params["limit"] == len(params["keys"])
+
+
+async def test_a_key_repeated_in_an_overflowing_group_fills_its_places_once() -> None:
+    """Twelve keys of one score, two rows each, and a page of five: the group runs past
+    the ranked keys, and the statement that orders it returns rows. Fails when the page
+    repeats a key or holds a key that is not among the group's nearest."""
+    rows = [(_key(i), 5.0, i / 100) for i in range(12) for _ in range(2)]
+    ch = Chunks(rows)
+    page = await lexical_leg.rank(_q(top_k=5), ch=ch)
+    assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
+    assert ch.ONE_A_KEY not in ch.calls[1][1] and ch.calls[1][2]["places"] == 5
+    # The five nearest rows are three keys.
+    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(3)]
 
 
 async def test_the_row_read_sends_at_most_64_keys_a_statement() -> None:

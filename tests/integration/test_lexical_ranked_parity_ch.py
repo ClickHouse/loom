@@ -319,6 +319,68 @@ async def test_a_tie_group_of_500_chunks_is_ordered_by_distance(
     assert found / wanted >= 0.99, (found, wanted)
 
 
+def _one_a_key(hits: list[Any]) -> list[Any]:
+    """`hits` in the leg's order, the first of each key kept."""
+    kept: dict[tuple[str, str, int, int], Any] = {}
+    for hit in sorted(hits, key=lexical_reference.page_order):
+        kept.setdefault((hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version), hit)
+    return list(kept.values())
+
+
+async def test_a_key_that_holds_several_rows_is_one_hit_of_a_page(
+    ch: Any, exact_group_order: None, resolutions: list[str]
+) -> None:
+    """Chunks whose key holds two or three identical rows, as a moved document's do
+    when two writes of its source numbered one revision. Fails when a page repeats a
+    key, holds fewer hits than it was asked for while a lower chunk exists, or leaves
+    out a chunk the single statement returns: the page is that statement's rows, one a
+    key, cut at `top_k`."""
+    from server.core.ch import set_query_tag
+    from server.knowledge.app import lexical_leg
+
+    model = "repeated-fixture"
+    set_query_tag("test.lexical_parity.repeated")
+    # Ten keys of twelve words: key 0 holds `deploy` twelve times, key 9 three times.
+    scored = "concat(repeat('deploy ', 12 - {key}), repeat('filler ', {key}))"
+    # Four keys of one score, then six of another.
+    grouped = "concat(repeat('deploy ', if({key} < 4, 6, 3)), repeat('filler ', 6))"
+    every = {top_k: "none" for top_k in (1, 2, 3, 4, 5, 6, 8, 10, 12)}
+    cases = [
+        # Key 0 holds three rows, key 1 two, keys 2 to 9 one each.
+        ("multiIf(number < 3, 0, number < 5, 1, number - 3)", scored, 13, every),
+        # Every key holds two rows.
+        ("intDiv(number, 2)", scored, 20, every),
+        # A cut inside a group that ends within the ranked keys reads the group's rows.
+        ("intDiv(number, 2)", grouped, 20, {3: "rows", 4: "none", 6: "rows", 8: "rows"}),
+    ]
+    for key, text, rows, pages in cases:
+        org = unique_org("lexical-repeated")
+        uri = f"concat('kb://repeated/', leftPad(toString({key}), 3, '0'))"
+        await _seed(
+            ch, org, model, uri=uri, text=text.format(key=key), vector=_vector_sql(key), n=rows
+        )
+        for top_k, resolution in pages.items():
+            q = await _query(ch, org, model, ["deploy"], vector=_vector(2.2), top_k=top_k)
+            page = await lexical_leg.rank(q, ch=ch)
+            single = _one_a_key(await lexical_reference.hits(q, ch=ch, limit=rows))
+            assert len(single) == 10
+            assert page.hits == single[:top_k], (key, top_k)
+            assert resolutions[-1] == resolution, (key, top_k)
+
+    # Twelve keys of one score, two rows each: the tie group runs past the ranked keys
+    # and one statement orders its rows by distance. A key's two rows are equally
+    # near, so the five nearest rows are three keys: the group's nearest, each once.
+    org = unique_org("lexical-repeated")
+    key = "intDiv(number, 2)"
+    uri = f"concat('kb://repeated/', leftPad(toString({key}), 3, '0'))"
+    text = "'the deploy window opens at noon'"
+    await _seed(ch, org, model, uri=uri, text=text, vector=_vector_sql(key), n=24)
+    q = await _query(ch, org, model, ["deploy"], vector=_vector(2.2), top_k=5)
+    page = await lexical_leg.rank(q, ch=ch)
+    assert page.shortlisted and resolutions[-1] == "shortlist"
+    assert page.hits == _one_a_key(await lexical_reference.hits(q, ch=ch, limit=24))[:3]
+
+
 def _words_sql(row: str, n: str) -> str:
     """`n` words (SQL) for `row` (SQL) out of 2,000, the low numbers the common ones:
     word `wd1` is in nearly every chunk and `wd1990` in about one of a hundred."""
