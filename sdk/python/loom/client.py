@@ -1359,6 +1359,70 @@ class InsightsOps:
         )
 
 
+class InstanceOps:
+    """The `instance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def bundle_get_part(
+        self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
+    ) -> _ops.InstanceBundleGetPartOutput:
+        """`instance.bundle.get_part`."""
+        return cast(
+            "_ops.InstanceBundleGetPartOutput",
+            await self._agent.call("instance.bundle.get_part", body, **options),
+        )
+
+    async def bundle_put_part(
+        self, body: _ops.InstanceBundlePutPartBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.bundle.put_part`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.bundle.put_part", body, **options)
+        )
+
+    async def export(
+        self, body: _ops.InstanceExportBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.export`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.export", body, **options))
+
+    async def import_(
+        self, body: _ops.InstanceImportBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.import`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.import", body, **options))
+
+    async def transfer_delete(
+        self, body: _ops.InstanceTransferDeleteBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.transfer.delete`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.transfer.delete", body, **options)
+        )
+
+    async def transfer_get(
+        self, body: _ops.InstanceTransferGetBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.transfer.get`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.transfer.get", body, **options)
+        )
+
+    async def transfer_list(
+        self, body: _ops.InstanceTransferListBody | None = None, /, **options: Any
+    ) -> _ops.InstanceTransferListOutput:
+        """`instance.transfer.list`."""
+        return cast(
+            "_ops.InstanceTransferListOutput",
+            await self._agent.call("instance.transfer.list", body, **options),
+        )
+
+
 class KnowledgeOps:
     """The `knowledge.*` operations."""
 
@@ -4148,6 +4212,7 @@ class OpsClient:
         self.help: HelpOps = HelpOps(agent)
         self.inbox: InboxOps = InboxOps(agent)
         self.insights: InsightsOps = InsightsOps(agent)
+        self.instance: InstanceOps = InstanceOps(agent)
         self.knowledge: KnowledgeOps = KnowledgeOps(agent)
         self.learnings: LearningsOps = LearningsOps(agent)
         self.memory: MemoryOps = MemoryOps(agent)

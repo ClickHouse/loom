@@ -4925,6 +4925,135 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::AdminUsersOutput>, crate::CallFailure> {
         self.call("admin.users", &request, options).await
     }
+    /// Call `instance.export`.
+    pub async fn instance_export(
+        &self,
+        request: crate::InstanceExportInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_export_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.export` with per-request options and metadata.
+    pub async fn instance_export_with_options(
+        &self,
+        request: crate::InstanceExportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.export", &request, options).await
+    }
+    /// Call `instance.import`.
+    pub async fn instance_import(
+        &self,
+        request: crate::InstanceImportInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_import_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.import` with per-request options and metadata.
+    pub async fn instance_import_with_options(
+        &self,
+        request: crate::InstanceImportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.import", &request, options).await
+    }
+    /// Call `instance.transfer.get`.
+    pub async fn instance_transfer_get(
+        &self,
+        request: crate::TransferGetInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_transfer_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.transfer.get` with per-request options and metadata.
+    pub async fn instance_transfer_get_with_options(
+        &self,
+        request: crate::TransferGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.transfer.get", &request, options).await
+    }
+    /// Call `instance.transfer.list`.
+    pub async fn instance_transfer_list(
+        &self,
+        request: crate::TransferListInput,
+    ) -> Result<crate::TransferListOutput, crate::Error> {
+        self.instance_transfer_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.transfer.list` with per-request options and metadata.
+    pub async fn instance_transfer_list_with_options(
+        &self,
+        request: crate::TransferListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::TransferListOutput>, crate::CallFailure> {
+        self.call("instance.transfer.list", &request, options).await
+    }
+    /// Call `instance.transfer.delete`.
+    pub async fn instance_transfer_delete(
+        &self,
+        request: crate::TransferDeleteInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_transfer_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.transfer.delete` with per-request options and metadata.
+    pub async fn instance_transfer_delete_with_options(
+        &self,
+        request: crate::TransferDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.transfer.delete", &request, options)
+            .await
+    }
+    /// Call `instance.bundle.put_part`.
+    pub async fn instance_bundle_put_part(
+        &self,
+        request: crate::BundlePutPartInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_bundle_put_part_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.bundle.put_part` with per-request options and metadata.
+    pub async fn instance_bundle_put_part_with_options(
+        &self,
+        request: crate::BundlePutPartInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.bundle.put_part", &request, options)
+            .await
+    }
+    /// Call `instance.bundle.get_part`.
+    pub async fn instance_bundle_get_part(
+        &self,
+        request: crate::BundleGetPartInput,
+    ) -> Result<crate::BundlePart, crate::Error> {
+        self.instance_bundle_get_part_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.bundle.get_part` with per-request options and metadata.
+    pub async fn instance_bundle_get_part_with_options(
+        &self,
+        request: crate::BundleGetPartInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::BundlePart>, crate::CallFailure> {
+        self.call("instance.bundle.get_part", &request, options)
+            .await
+    }
     /// Call `org.set_model_calls`.
     pub async fn org_set_model_calls(
         &self,

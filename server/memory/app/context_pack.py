@@ -456,12 +456,17 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         user_id=named(input.user_id) or "*",
         session_id=_own_session(input) or "*",
     )
-    # Transcripts leave in the statement, before the limit: every session's tool calls
-    # would otherwise fill the window. Across sessions the recall also leaves out what an
-    # unfiltered memory.search does (session replays, profiles, reflections).
+    # Transcripts and the duplicate, superseded, proposed and lapsed rows leave in the
+    # statement, before the limit, or they would take listed rows' places. Across sessions
+    # the recall also leaves out what an unfiltered memory.search does (session replays,
+    # profiles, reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
+        "include_duplicates": False,
+        "include_superseded": False,
+        "include_proposed": False,
+        "include_lapsed": False,
         "exclude_memory_types": (
             excluded_from_unfiltered_search() if ident.session_id == "*" else []
         ),
@@ -611,11 +616,10 @@ class _OtherNamespace:
 
 
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
-    """The guide and the newest pinned rows of `namespace`, listed as the home
-    namespace's startup recall lists its own (`_startup_listing`): no high-sensitivity
-    row, no transcript, inside the request's read scope. The statement leaves out the
-    duplicate, superseded and proposed rows, so the limit counts `active` and
-    `conflicted` rows only."""
+    """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
+    startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
+    transcript, no duplicate, superseded, proposed or lapsed row, inside the request's read
+    scope. The limit therefore counts `active` and `conflicted` rows only."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -625,9 +629,6 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         ident,
         pinned_only=True,
         limit=_OTHER_NAMESPACE_PINS,
-        include_duplicates=False,
-        include_superseded=False,
-        include_proposed=False,
         **shape,
     )
     return _OtherNamespace(namespace, guide, pins)
@@ -710,16 +711,15 @@ def _more_namespaces(rest: list[str]) -> str:
 
 
 async def _pack_other_namespaces(st: _PackState) -> None:
-    """The guide and the pinned rows of the first three other memory namespaces the
-    caller took up (`_PackState.taken_up_others`) that have either
-    (`_other_namespaces_to_serve`): what a shared namespace's members agreed every
-    session starts with. Pins only, never the newest rows, so the bytes change only when
-    someone pins, unpins or edits a guide. The section's budget is split evenly between
-    the namespaces served, and a guide takes at most half of its namespace's share; the
-    namespaces whose pinned rows did not all fit are named in the section's `pins_cut`.
-    Nothing for a request narrowed to one user or session. A failed guide or pin read
-    raises, and the section is left out whole. A failed guidance read leaves the pin's
-    guidance `unknown` and is named in `degraded`."""
+    """The guide and the pinned rows of the first three other memory namespaces the caller
+    took up (`_PackState.taken_up_others`) that have either (`_other_namespaces_to_serve`):
+    what a shared namespace's members agreed every session starts with. Pins only, never the
+    newest rows, so the bytes change only when someone pins, unpins or edits a guide, or a
+    pin lapses. The section's budget is split evenly between the namespaces served, and a
+    guide takes at most half of its namespace's share; the namespaces whose pinned rows did
+    not all fit are named in the section's `pins_cut`. Nothing for a request narrowed to one
+    user or session. A failed guide or pin read raises, and the section is left out whole. A
+    failed guidance read leaves the pin's guidance `unknown` and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input

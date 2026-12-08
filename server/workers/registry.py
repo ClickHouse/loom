@@ -304,6 +304,14 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "keeper_sweep_interval_seconds",
     ),
+    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    _Worker(
+        "instance_transfers",
+        "server.cli.instance_jobs",
+        None,
+        "instance_transfer_interval_seconds",
+        max_pass_setting="instance_transfer_max_pass_seconds",
+    ),
     # One LLM call per write the conflict check marked.
     _Worker(
         "conflict_resolver",
