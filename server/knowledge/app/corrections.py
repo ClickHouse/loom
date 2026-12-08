@@ -85,13 +85,17 @@ async def every_replica_stores_corrections() -> bool:
 _CONFLICTS = frozenset({"attempts_exhausted", "stage_differs", "state"})
 
 
-def _refusal(e: rules.CorrectionRefused, row: dict[str, Any] | None = None) -> LoomServerError:
+def _refusal(
+    e: rules.CorrectionRefused, row: dict[str, Any] | None = None, *, field: str | None = None
+) -> LoomServerError:
     """The answer to a broken correction rule: a 409 for what the stored correction
     refuses, with the `state` of `row` and the `result` of a closed one where the state
     refuses; else the 422 of a body the rules refuse, with the rule's reason code when
-    it has one. The text is the rule's own and quotes only the caller's input."""
+    it has one and the `field` that held it when one did. The text is the rule's own
+    and quotes only the caller's input."""
     if e.reason not in _CONFLICTS:
-        return ValidationError(str(e), reason=e.reason) if e.reason else ValidationError(str(e))
+        named = {k: v for k, v in (("reason", e.reason), ("field", field)) if v}
+        return ValidationError(str(e), **named)
     stored: dict[str, Any] = {}
     if e.reason == "state" and row is not None:
         stored = {"state": row["state"]}
@@ -358,7 +362,7 @@ def screened(text: str, field: str, most: int = rules.MAX_REASON_CHARS) -> str:
     try:
         kept = rules.trimmed(text, field, most)
     except rules.CorrectionRefused as e:
-        raise ValidationError(str(e), field=field) from e
+        raise _refusal(e, field=field) from e
     if reads_high(kept):
         raise ValidationError(
             f"{field} reads as a credential, a card or identity number or a PIN; write it"

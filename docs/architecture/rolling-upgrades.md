@@ -2150,9 +2150,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      both `rebuild`. It adds no column and no statement. N-1 inserts into and deletes
      from both tables with the statements it has: ClickHouse writes the projection
      with every part, whichever build inserts, and rebuilds it in the parts a delete,
-     an erasure or a merge rewrites. N-1 and N issue the same reads by fact, and
-     ClickHouse answers both from the projection where that reads fewer marks. A read
-     that names its rows as well as the fact stays on the table's order, and so does
+     an erasure or a merge rewrites. A lightweight delete on a table without a
+     projection writes a mask beside the part; here it writes the part again with its
+     projection, in a time that grows with the part's rows. N's drop of the links of
+     many rows therefore sends one delete per parameter batch of rows, naming their
+     values and the entities each row keeps; N-1's sends one per batch of links, which
+     deletes the same links in more rewrites unless each row names many entities and
+     drops few links. N-1 and N issue the same reads by fact, and ClickHouse answers
+     both from the projection where that reads fewer marks. A read that names its
+     rows as well as the fact stays on the table's order, and so does
      a read with `apply_mutations_on_fly` while the table's mutation list holds a
      delete (the value-less close repair): both read what they read without the
      projection. On a large table the settings and `ADD PROJECTION` change metadata

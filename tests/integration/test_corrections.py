@@ -921,7 +921,7 @@ async def test_the_listing_at_ten_thousand_corrections_reads_one_range(team: _Te
         if "interrupted" in body:
             assert {i["interrupted"] for i in page["items"]} == {body["interrupted"]}
         requests.append(got.headers["X-Request-Id"])
-    await get_client().execute("SYSTEM FLUSH LOGS")
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
     for body, request_id in zip(filters, requests, strict=True):
         # The statements of the request that read the corrections table and no other:
         # the namespace's first call also probes every table for the namespace's rows.
