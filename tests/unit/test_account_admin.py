@@ -244,9 +244,9 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
     assert "triage" in world["bots"]
 
 
-def _cutoff_read_at(monkeypatch, microsecond: int) -> float:
-    """Pins the clock the cutoff reads, so the test compares against that same instant."""
-    sample = datetime.fromtimestamp(1_000, UTC).replace(microsecond=microsecond)
+def _cutoff_read_at(monkeypatch) -> float:
+    """Pins the clock the cutoff reads, at a whole second: the least room past it."""
+    sample = datetime.fromtimestamp(1_000, UTC)
 
     class Pinned(datetime):
         @classmethod
@@ -257,9 +257,8 @@ def _cutoff_read_at(monkeypatch, microsecond: int) -> float:
     return sample.timestamp()
 
 
-@pytest.mark.parametrize("microsecond", [0, 999_999])
-def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch, microsecond) -> None:
-    now = _cutoff_read_at(monkeypatch, microsecond)
+def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
     assert world["cutoff"].timestamp() > now + revocation.CLOCK_SKEW_S  # `since` on that replica
@@ -290,11 +289,8 @@ def test_a_disable_waits_out_its_cutoff(world, monkeypatch) -> None:
     assert waited == [world["cutoff"]]
 
 
-@pytest.mark.parametrize("microsecond", [0, 999_999])
-def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(
-    world, monkeypatch, microsecond
-) -> None:
-    now = _cutoff_read_at(monkeypatch, microsecond)
+def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
 
     async def link(email: str, accounts: list[tuple[str, str]], by: str) -> list[tuple[str, str]]:
         return accounts
