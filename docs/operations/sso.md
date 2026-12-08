@@ -416,8 +416,12 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   A longer token is no harder to end: disabling or replacing the bot,
   `loom revoke-token --subject` without `--expires-at`,
   `/v1/admin/revoke_subject` (with or without `issued_before`) and
-  `loom claim-release` refuse its tokens at once, whatever their expiry, and
-  `/oauth/revoke` keeps one token's revocation until that token expires. An
+  `loom claim-release` refuse its tokens whatever their expiry: at once in the
+  process that made the change, and in every other process at its next
+  revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by
+  default). A `loom` CLI command is another process, so a server keeps
+  accepting those tokens until its next refresh. `/oauth/revoke` keeps one
+  token's revocation until that token expires. An
   `--expires-at` earlier than a bot token's own expiry lets that token back in
   once the revocation lapses. What a token names is read when it is issued: a
   share or grant made later reaches an agent at its next token, up to a day
