@@ -203,7 +203,7 @@ async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     state = await repos_mod._repo_directory_state(None)
     assert (state.policies, state.kinds) == ({(ORG, MASTER): "approval"}, {(ORG, MASTER): "code"})
-    assert state.restricted == frozenset({(ORG, MASTER)})
+    assert state.restricted_rows == frozenset({(ORG, MASTER)})
     assert state.maintained == set()
 
 

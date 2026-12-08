@@ -293,14 +293,14 @@ class _DirectoryState(NamedTuple):
     policy, the directory row's kind, the caller's standing (`member` or `pending`; absent,
     none), the caller's active role, the entries that HAVE an active admin (None when any
     of the directory reads failed, which the caller renders as "maintained"), and the
-    entries whose row says `restricted`."""
+    entries whose directory row says `restricted` (`_is_restricted` reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
     standing: _Keyed
     roles: _Keyed
     maintained: _KeySet | None
-    restricted: frozenset[tuple[str, str]] = frozenset()
+    restricted_rows: frozenset[tuple[str, str]] = frozenset()
 
 
 def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
@@ -308,7 +308,7 @@ def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
     the directory row this listing read, which the snapshot may lag or not hold yet."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
-    return (cfg.org, cfg.namespace) in state.restricted or is_restricted_cached(
+    return (cfg.org, cfg.namespace) in state.restricted_rows or is_restricted_cached(
         cfg.org, cfg.namespace
     )
 
@@ -391,7 +391,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     standing: _Keyed = {}
     roles: _Keyed = {}
     maintained: _KeySet | None = None
-    restricted: _KeySet = set()
+    restricted_rows: _KeySet = set()
     try:
         ch = get_client()
         # A delegated token reads as its creator, whose grants its gate checks.
@@ -434,7 +434,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             policies[key] = effective_join_policy(r)
             kinds[key] = str(r["kind"])
             if str(r["classification"]) == "restricted":
-                restricted.add(key)
+                restricted_rows.add(key)
         if subject:
             grants = await ch.query_all(
                 """
@@ -466,7 +466,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         maintained = maintained_now
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
-    return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted))
+    return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

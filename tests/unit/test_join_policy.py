@@ -221,7 +221,8 @@ async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_noth
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Its row still reads standard: on `open`, the join answers as for an absent name
-    meanwhile; on `approval`, it takes the stranger's request, as for a restricted row."""
+    meanwhile; on `approval`, it takes the stranger's request, as for a restricted row,
+    unless the row is not a repository's, which answers as an absent name does."""
     import server.identity.app.namespace_membership as ns
     from server.core.errors import NotFoundError
 
@@ -234,6 +235,11 @@ async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_noth
     ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
     out = await ns.handle_namespace_join(_join("viewer"))
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval", classification="standard"))
+    with pytest.raises(NotFoundError):
+        await ns.handle_namespace_join(_join("viewer"))
+    assert ch.inserted == []
 
 
 @pytest.mark.asyncio
