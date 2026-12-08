@@ -3,18 +3,24 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 /**
  * Who may see admin surfaces.
  *
- * Three different questions, because the server answers them differently. Each
+ * Different questions, because the server answers them differently. Each
  * admin surface uses the one its op is gated on, not a local copy:
  *
- * - `hasAdminClaim`: the JWT's flat `roles` claim reaches ADMIN. This is the
- *   exact gate on `/v1/admin/*` (`server/insights/app/admin_routes.py::require_admin`
- *   checks `info.has_role(Role.ADMIN)` and nothing else), so it is the only
- *   honest predicate for `admin/workers.status`.
+ * - `hasAdminClaim`: the JWT's flat `roles` claim reaches ADMIN, the flat role a
+ *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
+ *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
  * - `hasOrgAdminClaim`: the flat claim reaches ORG_ADMIN. The org-wide ops gate
  *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN
- *   (hierarchical, so PLATFORM_ADMIN too), and `resolve_org_scope` widens
+ *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
+ *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
  *   claim does not reach it.
+ * - `hasPlatformAdminClaim`: the flat claim holds PLATFORM_ADMIN, the gate on the
+ *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
+ *   `workers.status`, `settings.*`; `/v1/admin/models`). The server counts it only
+ *   on a token that wields it (`AuthorizationClaims.wielded_roles`); whoami lists
+ *   the roles as minted, so a scoped or delegated token, or one from a
+ *   third-party client's sign-in, passes here and is refused there.
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
  *   Registry ops gate on the grant, so a password-login user whose token

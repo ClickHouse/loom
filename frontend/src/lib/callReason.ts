@@ -1,5 +1,5 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { OP_MIN_ROLE, RANK, type MinRole, type NamespaceOp } from "./canCall";
+import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
 import { hasAdminClaim } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
@@ -185,12 +185,12 @@ export const PAGE_OP_MIN_ROLE = {
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
-export type GatedNamespaceOp = NamespaceOp | keyof typeof PAGE_OP_MIN_ROLE;
+export type GatedNamespaceOp = GatedOp | keyof typeof PAGE_OP_MIN_ROLE;
 
 function minOf(op: GatedNamespaceOp): MinRole {
   return op in PAGE_OP_MIN_ROLE
     ? PAGE_OP_MIN_ROLE[op as keyof typeof PAGE_OP_MIN_ROLE]
-    : OP_MIN_ROLE[op as NamespaceOp].min;
+    : OP_MIN_ROLE[op as GatedOp].min;
 }
 
 /** `canCall` for a namespace-gated op: an admin claim, or a known role reaching the op's. */
