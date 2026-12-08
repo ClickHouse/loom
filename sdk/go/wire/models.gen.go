@@ -10942,6 +10942,7 @@ type NamespaceEntry struct {
 	DailyCostCapUsd      *float64          `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd  *float64          `json:"daily_user_cost_cap_usd,omitempty"`
 	BudgetAlertInbox     *string           `json:"budget_alert_inbox,omitempty"`
+	ReminderInbox        *string           `json:"reminder_inbox,omitempty"`
 	ConflictThreshold    Optional[float64] `json:"conflict_threshold,omitempty"`
 	RetentionDays        *int64            `json:"retention_days,omitempty"`
 	WarmDays             *int64            `json:"warm_days,omitempty"`
@@ -10977,6 +10978,7 @@ type NamespaceGetOutput struct {
 	DailyCostCapUsd            Optional[float64]                      `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd        Optional[float64]                      `json:"daily_user_cost_cap_usd,omitempty"`
 	BudgetAlertInbox           Optional[string]                       `json:"budget_alert_inbox,omitempty"`
+	ReminderInbox              Optional[string]                       `json:"reminder_inbox,omitempty"`
 	ConflictThreshold          Optional[float64]                      `json:"conflict_threshold,omitempty"`
 	RetentionDays              Optional[int64]                        `json:"retention_days,omitempty"`
 	WarmDays                   Optional[int64]                        `json:"warm_days,omitempty"`
@@ -11249,6 +11251,7 @@ type NamespaceRegisterInput struct {
 	DailyCostCapUsd            Optional[float64]                    `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd        Optional[float64]                    `json:"daily_user_cost_cap_usd,omitempty"`
 	BudgetAlertInbox           Optional[string]                     `json:"budget_alert_inbox,omitempty"`
+	ReminderInbox              Optional[string]                     `json:"reminder_inbox,omitempty"`
 	ConflictThreshold          Optional[float64]                    `json:"conflict_threshold,omitempty"`
 	RetentionDays              Optional[int64]                      `json:"retention_days,omitempty"`
 	WarmDays                   Optional[int64]                      `json:"warm_days,omitempty"`

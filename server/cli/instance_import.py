@@ -87,6 +87,7 @@ _CLEARED: dict[str, Any] = {
     "classify_endpoint": "",
     "released_aliases": [],
     "budget_alert_inbox": "",
+    "reminder_inbox": "",
 }
 
 

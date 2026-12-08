@@ -212,6 +212,24 @@ def test_each_build_orders_a_search_by_date_or_names_order_in_ignored_args(
     )
 
 
+def test_a_document_n_does_not_answer_for_fails_the_gate_though_it_landed() -> None:
+    """N does not answer `knowledge.add` in time and the document lands: fails when
+    both builds serving it lets the gate pass."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.add":
+            raise AssertionError(f"{build} {op}: no answer in 60 s")
+        return {"results": [_UNSCORED]}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_by_date_across()
+    assert scenario.failures == ["N answers knowledge.add"]
+
+
 _NEWER = {"source_uri": "gate://cursor-newer", "source": "knowledge_recent"}
 _OLDER = {"source_uri": "gate://cursor-older", "source": "knowledge_recent"}
 
@@ -330,3 +348,107 @@ def test_n_ranks_a_lexical_search_over_a_document_the_older_build_added(
     assert "order" not in search  # ranked by BM25, which reads the corpus statistics
     assert {body["namespace"] for _, _, body, _ in calls} == {"mixed-stats"}
     assert {token for _, _, _, token in calls} == {"token:org:mixed-stats"}
+
+
+# A request's records as a build writes them: each on one line that starts with the id,
+# a handler's traceback escaped into its record, and uvicorn's own traceback under it.
+_LOG = """\
+[req=aaa] 2026-01-01 00:00:00,000 INFO    server.transport.http — op.ok memory.get ns=mixed
+[req=bbb] 2026-01-01 00:00:01,000 WARNING server.memory.app.write — a write of bbb is slow
+[req=ccc] 2026-01-01 00:00:01,500 INFO    server.transport.http — op.ok memory.get ns=mixed
+[req=bbb] 2026-01-01 00:00:02,000 ERROR   server.transport.http — op.internal_error memory.set\
+ ns=mixed request_id=bbb: the cause\\nTraceback (most recent call last):\\nValueError: the cause
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "server/transport/http.py", line 1, in serve
+RuntimeError: raised again
+[req=ddd] 2026-01-01 00:00:03,000 INFO    server.transport.http — op.ok memory.get ns=mixed
+2026-01-01 00:00:04,000 WARNING server.core.ch — ch query_all: reconnecting
+"""
+
+
+def _build(tmp_path) -> mixed_version.Server:
+    (tmp_path / "base.log").write_text(_LOG)
+    return mixed_version.Server("base", tmp_path, 0, tmp_path)
+
+
+def test_a_request_s_log_runs_from_its_first_record_through_the_traceback_under_its_last(
+    tmp_path,
+) -> None:
+    """Fails when the records before the request's first or after its last are printed
+    with it, when it stops at the first record that names it, or when uvicorn's
+    traceback under its last record, which carries no request id, is cut off."""
+    said = _build(tmp_path).logged("bbb")
+    assert said.startswith("[req=bbb]") and "a write of bbb is slow" in said
+    assert "ValueError: the cause" in said and said.endswith("RuntimeError: raised again\n")
+    assert "aaa" not in said and "ddd" not in said and "reconnecting" not in said
+
+
+def test_a_request_s_log_is_cut_to_its_end(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mixed_version, "LOGGED_MAX", 27)
+    assert _build(tmp_path).logged("bbb") == "RuntimeError: raised again\n"
+
+
+def test_a_last_record_still_being_written_is_printed(tmp_path) -> None:
+    """Fails when a record with no line break after it yet makes the log read empty."""
+    build = _build(tmp_path)
+    build.log.write_text(_LOG.split("ERROR:")[0].rstrip("\n"))
+    said = build.logged("bbb")
+    assert said.startswith("[req=bbb]") and said.endswith("ValueError: the cause")
+
+
+def test_a_request_the_build_logged_nothing_for_gets_the_end_of_the_log(tmp_path) -> None:
+    assert _build(tmp_path).logged("zzz").endswith("ch query_all: reconnecting\n")
+
+
+@pytest.mark.parametrize(
+    ("status", "logs"),
+    [
+        pytest.param(500, True, id="internal-error"),
+        pytest.param(503, True, id="unavailable"),
+        pytest.param(409, False, id="refusal"),
+        pytest.param(None, True, id="no-answer"),
+    ],
+)
+def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, status: int | None, logs: bool
+) -> None:
+    """Fails when a 5xx answer or a timeout fails the call without the build's log for
+    the request, when the request goes out with an id the server would replace, or
+    when an ordinary refusal prints the log."""
+    from types import SimpleNamespace
+
+    from server.transport._common import request_id_from
+
+    build = _build(tmp_path)
+    sent: dict[str, str] = {}
+
+    def post(_url: str, **kwargs: object) -> SimpleNamespace:
+        sent.update(kwargs["headers"])  # type: ignore[call-overload]
+        monkeypatch.setattr(build, "logged", lambda request_id: f"logged for {request_id}")
+        if status is None:
+            raise mixed_version.httpx.ReadTimeout("timed out")
+        return SimpleNamespace(status_code=status, text="refused")
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    with pytest.raises(AssertionError) as failure:
+        build.call("token", "memory.set", {})
+    assert request_id_from(sent["X-Request-Id"]) == sent["X-Request-Id"]
+    assert (f"logged for {sent['X-Request-Id']}" in str(failure.value)) is logs
+    assert str(failure.value).startswith("base memory.set: ")
+
+
+def test_a_write_the_build_does_not_answer_fails_the_gate_though_it_landed() -> None:
+    """N-1 answers neither `memory.set` in time and both writes land: fails when the
+    links showing as expected lets the gate pass."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        raise AssertionError(f"{build} {op}: no answer in 60 s")
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.links_in_projection = lambda pair, want: True  # type: ignore[method-assign]
+    scenario.links_by_fact_maintained()
+    assert scenario.failures == ["N-1 answers memory.set"] * 2

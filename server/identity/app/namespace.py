@@ -226,6 +226,7 @@ def registry_row(
         "budget_alert_inbox": _set_or_stored(
             input.budget_alert_inbox, existing, "budget_alert_inbox", ""
         ),
+        "reminder_inbox": _set_or_stored(input.reminder_inbox, existing, "reminder_inbox", ""),
         # Same tri-state rule: an explicit null inherits LOOM_CONFLICT_THRESHOLD.
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
@@ -401,6 +402,20 @@ def refuse_unwritable_name(namespace: str) -> None:
         raise ValidationError(RESERVED_REFUSED)
 
 
+async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
+    """Refuse an inbox setting that names anything but a task inbox this namespace owns:
+    whoever reads the inbox reads what the namespace sends there. An ownership read that
+    fails raises, so an inbox that cannot be checked is not stored."""
+    from server.tasks.app.budget_notifications import inbox_owned_by
+
+    for field in ("budget_alert_inbox", "reminder_inbox"):
+        inbox = getattr(input, field)
+        if inbox and not await inbox_owned_by(input.org, input.namespace, inbox):
+            raise ValidationError(
+                f"{field} must name an existing task inbox owned by this namespace"
+            )
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -435,13 +450,7 @@ async def handle_namespace_register(
             if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
                 raise registration.not_admin_error(input.org, input.namespace, caller)
 
-        if input.budget_alert_inbox:
-            from server.tasks.app.budget_notifications import inbox_owned_by
-
-            if not await inbox_owned_by(input.org, input.namespace, input.budget_alert_inbox):
-                raise ValidationError(
-                    "budget_alert_inbox must name an existing task inbox owned by this namespace"
-                )
+        await _refuse_foreign_inboxes(input)
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
         refuse_curator_mode(row)
@@ -537,6 +546,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                coverage_sweep,
                consolidation_enabled,
                daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+               reminder_inbox,
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
@@ -562,6 +572,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 daily_cost_cap_usd=float(r.get("daily_cost_cap_usd") or 0.0),
                 daily_user_cost_cap_usd=float(r.get("daily_user_cost_cap_usd") or 0.0),
                 budget_alert_inbox=str(r.get("budget_alert_inbox") or ""),
+                reminder_inbox=str(r.get("reminder_inbox") or ""),
                 conflict_threshold=(
                     float(r["conflict_threshold"]) if r["conflict_threshold"] is not None else None
                 ),
@@ -587,6 +598,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                coverage_sweep,
                consolidation_enabled,
                daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+               reminder_inbox,
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
@@ -648,6 +660,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
         daily_user_cost_cap_usd=float(row.get("daily_user_cost_cap_usd") or 0.0),
         budget_alert_inbox=str(row.get("budget_alert_inbox") or ""),
+        reminder_inbox=str(row.get("reminder_inbox") or ""),
         conflict_threshold=(
             float(row["conflict_threshold"]) if row["conflict_threshold"] is not None else None
         ),

@@ -17,6 +17,7 @@ from collections.abc import Iterable
 
 from server.core.principals import USER
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
@@ -255,6 +256,14 @@ LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
 STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
+# A reminder task whose brief names the user: `brief.accounts` lists the accounts that
+# should act, stored lower-cased, as `spellings` are bound. The kind is reserved and its
+# brief is never edited, so every row version of a reminder holds the one brief it was
+# posted with.
+REMINDER_ACCOUNTS = (
+    f"(kind = '{REMINDER_KIND}' AND hasAny(JSONExtract(brief, 'accounts', 'Array(String)'), "
+    "{spellings:Array(String)}))"
+)
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:
