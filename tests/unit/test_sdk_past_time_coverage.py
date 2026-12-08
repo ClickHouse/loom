@@ -97,6 +97,8 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
         "memory.get_by_id": (("known_as_of", "as_of"), "coverage"),
         "memory.list": (("known_as_of", "as_of"), "coverage"),
         "namespace.history_coverage": (("known_as_of", "as_of"), "coverage"),
+        "namespace.guide_get": (("known_as_of",), "coverage"),
+        "skill.get": (("known_as_of",), "coverage"),
     }
 
 

@@ -7,6 +7,10 @@ revision it was made from; of two edits made from one revision the second is
 refused with the current guide, which its writer merges into and sends again.
 The server never merges text itself.
 
+A `guide_get` with `known_as_of` answers the revision that was current at that record
+time (`_guide_at`): a revision is never rewritten, so the newest one written by then
+is the guide of then.
+
 A save's audit row records the revision it was made from and the text's length
 and hash (`guide_audit_subject`): the audit log outlives an erasure, so the text
 itself stays out of it.
@@ -16,11 +20,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
 
 from server.auth.sharing import is_personal
 from server.core import instances, leases
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_guide import (
@@ -32,6 +37,7 @@ from server.identity.api.models_namespace_guide import (
     NamespaceGuideSetOutput,
     _GuideRevision,
 )
+from server.identity.app import past_reads
 from server.identity.app.request_scope import request_narrowed
 from server.identity.store import namespace_guides as repo
 from server.memory.app.provenance import writer_actor
@@ -41,13 +47,51 @@ _GUIDES_MIGRATION = 72  # tests/unit/test_namespace_guide.py ties it to the file
 
 
 async def handle_namespace_guide_get(input: NamespaceGuideGetInput) -> NamespaceGuideGetOutput:
-    """The current guide, or the revision asked for."""
+    """The current guide, the revision asked for, or the one current at a record time."""
+    if input.known_as_of is not None:
+        return await _guide_at(input, input.known_as_of)
     with own_write_reads():  # an agent reads right after another one saved, on any replica
         if input.revision:
             row = await repo.at_revision(input.org, input.namespace, input.revision)
         else:
             row = await repo.latest(input.org, input.namespace)
     return _output(row)
+
+
+async def _guide_at(
+    input: NamespaceGuideGetInput, known_as_of: datetime
+) -> NamespaceGuideGetOutput:
+    """The revision that was current at a record time, with what the answer covers. A
+    revision stamped in the millisecond asked is counted. A time before the first
+    revision, a namespace with none, and an erasure of the namespace that may be
+    removing them answer no guide, with the block of a namespace that holds none."""
+    instants = past_reads.record_instants(known_as_of, input.revision)
+    k_ms = past_reads.millisecond(instants)
+    # Sequential: a revision another replica just wrote is part of the answer.
+    with sequential_reads():
+        row = await repo.at_time(input.org, input.namespace, k_ms)
+        span = await repo.span(input.org, input.namespace, k_ms)
+    newest = int(span["newest"])
+    # After the rows were read: an erasure registered meanwhile is seen.
+    if newest and await past_reads.fenced(input.org, input.namespace, span["first"]):
+        row, newest = None, 0
+    block = past_reads.coverage(
+        instants,
+        input.namespace,
+        "guides",
+        retained_from=span["first"] if newest else None,
+        same_instant=bool(newest) and int(span["same_ms"]) > 0,
+    )
+    if row is None:
+        return NamespaceGuideGetOutput(found=False, coverage=block)
+    current = int(row["revision"]) == newest
+    return _output(row).model_copy(
+        update={
+            "since": "current" if current else "changed",
+            "superseded_at": None if current else span["next_after"],
+            "coverage": block,
+        }
+    )
 
 
 async def handle_namespace_guide_set(input: NamespaceGuideSetInput) -> NamespaceGuideSetOutput:

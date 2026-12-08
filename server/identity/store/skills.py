@@ -15,10 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.skill_state import PUBLISH
 
 # What a listing folds and answers: the fold's four columns, the frontmatter values a
 # row carries, and who wrote it and when.
@@ -110,6 +112,28 @@ async def last_acts_but(
         params={"org": org, "ns": namespaces, "skipped": list(skipped), "every": list(every)},
     )
     return rows
+
+
+async def first_acts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[datetime | None, datetime | None]:
+    """When the oldest stored act on any skill of the namespace was recorded, and when
+    the oldest of the acts named `publish` was; None where there is none. No text is
+    read."""
+    ch = ch or _default_client()
+    row: dict[str, Any] | None = await ch.query_one(
+        "SELECT min(at) AS first, count() AS acts, "
+        "minIf(at, act = {publish:String}) AS first_publish, "
+        "countIf(act = {publish:String}) AS publishes "
+        "FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": namespace, "publish": PUBLISH},
+    )
+    if row is None:
+        return None, None
+    return (
+        row["first"] if int(row["acts"]) else None,
+        row["first_publish"] if int(row["publishes"]) else None,
+    )
 
 
 async def skill_acts(

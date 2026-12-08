@@ -11224,13 +11224,16 @@ type ModelMemoryGetOutput struct {
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
 type ModelNamespaceGuideGetOutput struct {
-	Found     bool             `json:"found"`
-	Revision  *int64           `json:"revision,omitempty"`
-	Content   *string          `json:"content,omitempty"`
-	Summary   *string          `json:"summary,omitempty"`
-	Note      *string          `json:"note,omitempty"`
-	UpdatedBy *string          `json:"updated_by,omitempty"`
-	UpdatedAt Optional[string] `json:"updated_at,omitempty"`
+	Found        bool               `json:"found"`
+	Revision     *int64             `json:"revision,omitempty"`
+	Content      *string            `json:"content,omitempty"`
+	Summary      *string            `json:"summary,omitempty"`
+	Note         *string            `json:"note,omitempty"`
+	UpdatedBy    *string            `json:"updated_by,omitempty"`
+	UpdatedAt    Optional[string]   `json:"updated_at,omitempty"`
+	Since        *string            `json:"since,omitempty"`
+	SupersededAt Optional[string]   `json:"superseded_at,omitempty"`
+	Coverage     Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // NamespaceAuditFinding is a model used by Loom operations.
@@ -11452,24 +11455,28 @@ type NamespaceGetOutput struct {
 
 // NamespaceGuideGetInput is the request to namespace.guide_get.
 type NamespaceGuideGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Revision  *int64 `json:"revision,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Revision  *int64           `json:"revision,omitempty"`
+	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
 }
 
 // NamespaceGuideGetOutput is the response from namespace.guide_get.
 type NamespaceGuideGetOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Found       bool               `json:"found"`
-	Revision    *int64             `json:"revision,omitempty"`
-	Content     *string            `json:"content,omitempty"`
-	Summary     *string            `json:"summary,omitempty"`
-	Note        *string            `json:"note,omitempty"`
-	UpdatedBy   *string            `json:"updated_by,omitempty"`
-	UpdatedAt   Optional[string]   `json:"updated_at,omitempty"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Found        bool               `json:"found"`
+	Revision     *int64             `json:"revision,omitempty"`
+	Content      *string            `json:"content,omitempty"`
+	Summary      *string            `json:"summary,omitempty"`
+	Note         *string            `json:"note,omitempty"`
+	UpdatedBy    *string            `json:"updated_by,omitempty"`
+	UpdatedAt    Optional[string]   `json:"updated_at,omitempty"`
+	Since        *string            `json:"since,omitempty"`
+	SupersededAt Optional[string]   `json:"superseded_at,omitempty"`
+	Coverage     Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // NamespaceGuideHistoryInput is the request to namespace.guide_history.
@@ -14237,14 +14244,15 @@ type SkillFileEntry struct {
 
 // SkillGetInput is the request to skill.get.
 type SkillGetInput struct {
-	Org          string  `json:"org"`
-	Namespace    string  `json:"namespace"`
-	Name         string  `json:"name"`
-	Kind         *string `json:"kind,omitempty"`
-	IncludeFiles *bool   `json:"include_files,omitempty"`
-	Path         *string `json:"path,omitempty"`
-	Revision     *int64  `json:"revision,omitempty"`
-	History      *bool   `json:"history,omitempty"`
+	Org          string           `json:"org"`
+	Namespace    string           `json:"namespace"`
+	Name         string           `json:"name"`
+	Kind         *string          `json:"kind,omitempty"`
+	IncludeFiles *bool            `json:"include_files,omitempty"`
+	Path         *string          `json:"path,omitempty"`
+	Revision     *int64           `json:"revision,omitempty"`
+	History      *bool            `json:"history,omitempty"`
+	KnownAsOf    Optional[string] `json:"known_as_of,omitempty"`
 }
 
 // SkillGetOutput is the response from skill.get.
@@ -14279,6 +14287,10 @@ type SkillGetOutput struct {
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
+	RecordedAt      Optional[string]            `json:"recorded_at,omitempty"`
+	Since           *string                     `json:"since,omitempty"`
+	SupersededAt    Optional[string]            `json:"superseded_at,omitempty"`
+	Coverage        Optional[Coverage]          `json:"coverage,omitempty"`
 }
 
 // SkillHistoryEntry is a model used by Loom operations.

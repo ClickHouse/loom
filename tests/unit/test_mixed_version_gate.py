@@ -115,6 +115,49 @@ def test_past_time_get_across_checks_what_each_build_answers(
     assert scenario.failures[0].startswith("N answers a read at another time")
 
 
+class _Refusing(_Build):
+    """A replica that refuses every call, as `Scenario.call` reports a refusal."""
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        raise AssertionError(f"{op}: 422 {self.reply}")
+
+
+@pytest.mark.parametrize(
+    ("old", "failures"),
+    [
+        # A base build with no `known_as_of` on these ops refuses the field by its code.
+        (_Refusing({"code": "PAST_TIME_UNSUPPORTED"}), 0),
+        # One that drops the field names it, and answers no coverage.
+        (_Build({"found": True, "ignored_args": ["known_as_of"]}), 0),
+        # A base build that reads at a time answers as N does.
+        (_Build({"found": False, "coverage": {"complete": True}}), 0),
+        # Today's answer with nothing that says the time was not applied, for each op.
+        (_Build({"found": True}), 2),
+        # A refusal for another reason is not the base build declining a time field.
+        (_Refusing({"code": "FORBIDDEN"}), 2),
+    ],
+)
+def test_past_time_skills_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old: _Build, failures: int
+) -> None:
+    """Fails when the gate passes a base build that serves today's skill or guide for a
+    read at a time with no sign that it did, or when N answers either op with no block."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old.calls.clear()
+    new = _Build({"found": False, "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_skills_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    for build in (old, new):
+        assert [op for op, _ in build.calls] == ["skill.get", "namespace.guide_get"]
+        assert all(body["known_as_of"] for _, body in build.calls)
+    blind = _Build({"found": True})
+    scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
+    scenario.past_time_skills_across()
+    assert scenario.failures[0] == "N answers skill.get with known_as_of with a coverage block"
+
+
 @pytest.mark.parametrize(
     ("answers", "failures"),
     [

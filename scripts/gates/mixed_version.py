@@ -434,6 +434,7 @@ class Scenario:
         self.past_time_get_across()
         self.past_time_list_across()
         self.past_time_search_across()
+        self.past_time_skills_across()
         self.memory_changes_across()
         self.schema_checks_wait_for_the_fleet()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -495,6 +496,37 @@ class Scenario:
             old.get("value") == "by N" and "verdict" not in old,
             "N-1 serves today's row for a read at another time, with no coverage",
         )
+
+    def past_time_skills_across(self) -> None:
+        """A skill and a guide read at another time on each build. N answers with a
+        `coverage` block, for a skill and a guide that do not exist too. A base build
+        that reads neither at a time refuses `known_as_of` or names it in `ignored_args`,
+        and returns no `coverage`, which is how a caller tells that the time asked was
+        not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        reads = (("skill.get", {"name": "mixed-version-notes"}), ("namespace.guide_get", {}))
+        for op, named in reads:
+            body = {**scope, **named, "known_as_of": asked}
+            new = self.call("N", op, body)
+            self.check(
+                isinstance(new.get("coverage"), dict),
+                f"N answers {op} with known_as_of with a coverage block",
+            )
+            try:
+                old = self.call("N-1", op, body)
+            except AssertionError as refusal:
+                self.check(
+                    "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
+                )
+                continue
+            if isinstance(old.get("coverage"), dict):
+                continue
+            self.check(
+                "known_as_of" in (old.get("ignored_args") or []),
+                f"N-1 answers {op} with known_as_of with no coverage and names the field",
+            )
 
     def past_time_list_across(self) -> None:
         """A list at another time on each build. N answers from the version history with

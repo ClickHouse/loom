@@ -9,18 +9,26 @@ A period answers the block of each end and the counts `memory.changes` gives for
 
 The op writes nothing: no receipt, no exposure-ledger row (it names no key) and no
 usage event. A kind that becomes reconstructible changes its `KIND_LEVELS` entry, and
-where its history starts is read here.
+where its history starts is read here: a skill's and a guide's, from the namespace's
+oldest stored act and oldest stored revision (`_history_starts`).
 """
 
 from __future__ import annotations
 
-from server.core.datetimes import utc_now
+from datetime import datetime
+
+from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
-from server.core.past_time import Instants, record_bound_ns, resolve_instants
+from server.core.past_time import Coverage, Instants, Kind, record_bound_ns, resolve_instants
 from server.identity.api.models import (
     NamespaceHistoryCoverageInput,
     NamespaceHistoryCoverageOutput,
 )
+from server.identity.app import past_reads
+from server.identity.app.skills import reach
+from server.identity.store import namespace_guides as guides_repo
+from server.identity.store import skills as skills_repo
 from server.memory.app import past_time
 from server.memory.app.changes import period_bounds
 from server.observability.budget_shape import note_budget_shape
@@ -58,6 +66,41 @@ async def handle_namespace_history_coverage(
     if since is not None:
         note_budget_shape("period")
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
+    starts = await _history_starts(input.org, input.namespace)
     return NamespaceHistoryCoverageOutput(
-        coverage=read.at, coverage_start=read.start, changes=read.changes
+        coverage=_with_starts(read.at, starts),
+        coverage_start=None if read.start is None else _with_starts(read.start, starts),
+        changes=read.changes,
     )
+
+
+async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
+    """Where the namespace's skill and guide history starts for the caller, by kind; a
+    kind with no row the caller may learn of is absent. One aggregate statement a
+    kind, with no text. A writer of the namespace learns the oldest act on a skill and
+    any other reader the oldest `publish`, since the time of a draft is its writers'
+    to read. A caller who may not read the namespace, and an erasure of the namespace
+    that may be removing the rows, read no start."""
+    readable, writable, _ = await reach(org, [namespace])
+    if not readable:
+        return {}
+    with sequential_reads():
+        first_act, first_publish = await skills_repo.first_acts(org, namespace)
+        guide = await guides_repo.first_written(org, namespace)
+    found: dict[Kind, datetime | None] = {
+        "skills": first_act if writable else first_publish,
+        "guides": guide,
+    }
+    starts = {kind: as_aware_utc(at) for kind, at in found.items() if at is not None}
+    if starts and await past_reads.fenced(org, namespace, min(starts.values())):
+        return {}
+    return starts
+
+
+def _with_starts(block: Coverage, starts: dict[Kind, datetime]) -> Coverage:
+    """`block` with each kind of `starts` dated from where its history starts."""
+    kinds = [
+        k.model_copy(update={"retained_from": starts[k.kind]}) if k.kind in starts else k
+        for k in block.kinds
+    ]
+    return block.model_copy(update={"kinds": kinds})

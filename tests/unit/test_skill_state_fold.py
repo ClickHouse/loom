@@ -22,6 +22,7 @@ from server.identity.domain.skill_state import (
     WITHDRAWN,
     SkillState,
     fold,
+    serving_ended,
 )
 
 H1, H2, H3 = "a" * 64, "b" * 64, "c" * 64
@@ -323,3 +324,46 @@ def test_the_answer_does_not_depend_on_the_order_rows_are_given_in() -> None:
     assert (expected.latest_revision, expected.open_draft) == (2, 2)
     for shuffled in permutations(rows):
         assert fold(shuffled) == expected
+
+
+_SERVING = [_row(1, "save", 1, H1), _row(2, "publish", 1, H1)]
+
+
+@pytest.mark.parametrize(
+    ("later", "ends_at"),
+    [
+        # Nothing later, a draft, a reject and a repeat of the publish leave it served.
+        ([], None),
+        ([_row(3, "save", 2, H2), _row(4, "reject", 2, H2)], None),
+        ([_row(3, "publish", 1, H1)], None),
+        # A publish of another revision or hash, an archive and an unknown act end it.
+        ([_row(3, "save", 2, H2), _row(4, "publish", 2, H2)], 4),
+        ([_row(3, "publish", 1, H2)], 3),
+        ([_row(3, "archive", 0)], 3),
+        ([_row(3, "transfer", 1, H1)], 3),
+        # A delete that names it, and one with no hash at or above its number.
+        ([_row(3, "delete", 1, H1)], 3),
+        ([_row(3, "save", 2, H2), _row(4, "delete", 2)], 4),
+        ([_row(3, "save", 2, H2), _row(4, "delete", 2, H2)], None),
+        # The first of several, by `seq`, whatever order they are given in.
+        ([_row(5, "archive", 0), _row(4, "publish", 2, H2)], 4),
+        # A row below the deciding `seq` decided nothing then and ends nothing.
+        ([_row(1, "archive", 0)], None),
+    ],
+)
+def test_serving_ends_at_the_first_later_row_that_stops_it(
+    later: list[dict[str, Any]], ends_at: int | None
+) -> None:
+    """Fails when the rule disagrees with the fold: the fold of the rows up to and
+    including the answered one no longer serves the revision, and the fold of every
+    shorter prefix still does."""
+    served = fold(_SERVING).served
+    assert served is not None
+
+    ended = serving_ended(served, later)
+
+    assert (ended["seq"] if ended else None) == ends_at
+    for upto in sorted({row["seq"] for row in later}):
+        prefix = _SERVING + [row for row in later if row["seq"] <= upto]
+        still = _served(fold(prefix)) == (1, H1)
+        assert still == (ends_at is None or upto < ends_at), (upto, prefix)

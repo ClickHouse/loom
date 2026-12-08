@@ -1144,6 +1144,14 @@ export interface NamespaceGuide {
   note: string;
   updated_by: string;
   updated_at: string | null;
+  /** Of a read at a record time: `current` when the revision read is the newest,
+   *  `changed` when a later one exists. */
+  since?: string;
+  /** Of a read at a record time: when the next revision was written. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's guide from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface GuideSaveResult {

@@ -11,7 +11,9 @@ time when the request carries a time field. The answer comes from the key's vers
 history, not from today's row, and says two things a plain read does not: a `verdict`
 for the key and a `coverage` block for the answer as a whole. `memory.search`,
 `search.query` and `memory.ask` take the same time fields and search what was recorded
-then ([search and ask](#search-and-ask)).
+then ([search and ask](#search-and-ask)). `skill.get` and `namespace.guide_get` take
+`known_as_of` and answer the revision in force then
+([skills and guides](#skills-and-guides)).
 
 A request with no time field is today's read. Its answer has none of the fields on this
 page.
@@ -423,6 +425,63 @@ the two versions and no text. Its `coverage` block has the shape described above
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.
 
+## Skills and guides
+
+What an agent did at a past time depended on the skill it was served and on its
+namespace's guide as much as on its memories. `skill.get` and `namespace.guide_get`
+take `known_as_of` and answer which revision was in force then. Both kinds have one
+clock, the record time, so neither takes `as_of`.
+
+| Operation             | Answers at `known_as_of`                                 | Recorded to     |
+| --------------------- | -------------------------------------------------------- | --------------- |
+| `skill.get`           | The revision of a namespace's skill published then       | the second      |
+| `namespace.guide_get` | The guide revision that was current then, cleared or not | the millisecond |
+
+Both answers carry `since` (`current` when that revision is still the one in force,
+`changed` when it is not), `superseded_at` (when it stopped being in force, null while
+`current`) and `coverage`. The block names the kind read (`skills` or `guides`) at
+`exact` with `retained_from`, the first stored act of the skill or the first stored
+revision of the guide, and every other kind at `none`. A read by `revision` is today's
+read and carries none of these fields.
+
+- **A skill.** The acts recorded by the time asked are folded by the rule that decides
+  what is served today, so the answer is the revision a session was served then.
+  `recorded_at` is when it was published. Its text is under `content` and `files` only
+  while it is still the published revision; otherwise it is under `unserved_content`
+  and `unserved_files`, as text to read and never to follow
+  ([read a skill](../skills.md#read-a-skill-as-it-was-served-at-a-time)). `state` and
+  `revision_state` are today's, and the block's `todays` says so. Nothing published
+  then answers `found: false`. A revision deleted since answers `found: false` with
+  `since: "deleted"`: a deleted revision is returned at no time. `open_draft` is null,
+  and `history` holds the acts recorded by the time asked.
+- **A guide.** The answer is the newest revision written by the time asked, with
+  `updated_at` as its record time. A revision that cleared the guide answers
+  `found: false` with its number.
+- **Access is today's.** A caller who may not write to the namespace reads a revision
+  at a time only where a read by its number would answer it today: a skill that serves
+  nothing now, a draft and a rejected revision answer as a skill that does not exist,
+  with the block of a skill that holds no history.
+- **Gaps.** A time before the first stored act or revision lists
+  `before_retained_history`: rows a delete or an erasure removed cannot be told from
+  rows that never were. An act stamped in the second asked, or a guide revision in the
+  millisecond asked, is counted and listed as `below_precision` with `count: 1`, since
+  it may have been written just after the time asked. A time inside the settle window
+  lists `pending`.
+- **Erasure.** While an erasure of the namespace is unfinished, and after it, both
+  reads answer as a namespace that holds neither.
+- **Refusals.** `known_as_of` with a non-zero `revision` answers `AS_OF_AMBIGUOUS`; a
+  time after now `KNOWN_AS_OF_IN_FUTURE`; `kind: "builtin"` with `known_as_of`
+  `PAST_TIME_UNSUPPORTED`, since a built-in skill is the serving build's file and has
+  no recorded history. `skill.list` and `namespace.guide_history` take no time field.
+
+A read at a time notes a read receipt only when it answers the text the skill serves
+now. `loom history get --skill <name> --namespace <ns> --known-as-of <time>` and
+`loom history get --guide --namespace <ns> --known-as-of <time>` print the revision,
+whether it changed since, its text (a skill's under "not served now" when it is) and the
+coverage sentence last. In the dashboard, a skill's page and the guide dialog show
+"As recorded at": with a time set they show the revision of then, read-only, with
+"changed since" or "removed since".
+
 ## What can be answered
 
 `namespace.history_coverage` (viewer) says what a read of a namespace at another time
@@ -455,8 +514,8 @@ Each kind is answered at one level:
 | `memory`        | `exact`      |                                      |
 | `shared`        | `none`       | this kind is not read at a past time |
 | `documents`     | `none`       | this kind is not read at a past time |
-| `skills`        | `none`       | this kind is not read at a past time |
-| `guides`        | `none`       | this kind is not read at a past time |
+| `skills`        | `exact`      |                                      |
+| `guides`        | `exact`      |                                      |
 | `receipts`      | `none`       | this kind is not read at a past time |
 | `graph`         | `today_only` | the graph is read as projected today |
 | `conversations` | `none`       | this kind is not read at a past time |
@@ -466,6 +525,12 @@ Each kind is answered at one level:
 `exact` is the content held then; `today_only` is today's state; `none` means no read
 of the past reads the kind. A kind at `none` is not a gap and does not make the block
 incomplete.
+
+`retained_from` of `skills` is when the namespace's oldest stored act on a skill was
+recorded, and of `guides` when its oldest stored guide revision was written: one
+aggregate each, with no text. A caller who may not write to the namespace is dated from
+the oldest `publish` act, since the time of a draft is its writers' to read. A caller
+who may not read the namespace is given neither.
 
 The bounds and the counts are read under the caller's read scope: a token bounded to
 one user learns where that user's rows start, not where the namespace's do. While an
@@ -500,6 +565,8 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                                                              |
 | `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned` or `contains`.                                                                                                                                                                                                  |
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
+| `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
 | `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |
