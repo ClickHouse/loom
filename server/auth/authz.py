@@ -372,7 +372,7 @@ async def _check_authorized_claims(
             return
         if not _code_namespace_read(required_role, org, namespace):
             raise _scoped_refusal(
-                auth, required_role, org, namespace, cap=cap, member_write=member_write
+                auth, required_role, org, namespace, role, cap=cap, member_write=member_write
             )
 
     covered, registry_unread = (
@@ -578,6 +578,8 @@ async def _check_delegated(
             # A join lifts no ceiling, but the member rule admits a member's own write on a
             # repository at any ceiling that reaches it (`member_writes`): where the creator
             # holds no grant there and its join would admit the write, the join is the remedy.
+            # The repository and grant checks only spare the reads below: off a repository
+            # `_refused` adds no hint, and with a creator's grant the member rule admits.
             if (
                 member_write
                 and ceiling is not None
@@ -606,17 +608,17 @@ async def _check_delegated(
 async def _creator_join_admits_member(org: str, namespace: str, auth: AuthorizationClaims) -> bool:
     """Whether the member rule's grant read for this delegated token's subject
     (`_lookup_grant`) passes once its creator joins `namespace`: the subject is the
-    creator, holds a grant there (its own or one it inherits), or inherits the creator's
-    grants. A service account
-    made with another service account's token inherits that account's grants, not the
-    token's creator's."""
+    creator, inherits the creator's grants, or holds a grant there (its own or one it
+    inherits). A service account made with another service account's token inherits that
+    account's grants, not the token's creator's. The cached inheritance row is read before
+    the grants."""
     from server.auth.service_accounts import inheriting_creator
 
     if auth.subject == auth.creator:
         return True
-    if await _lookup_grant(org, namespace, auth.subject) is not None:
+    if await inheriting_creator(org, auth.subject) == auth.creator:
         return True
-    return await inheriting_creator(org, auth.subject) == auth.creator
+    return await _lookup_grant(org, namespace, auth.subject) is not None
 
 
 async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
@@ -791,16 +793,18 @@ def _scoped_refusal(
     required_role: Role,
     org: str,
     namespace: str,
+    held: Role | None,
     *,
     cap: int | None,
     member_write: bool,
 ) -> PermissionError:
+    """The refusal of a scoped token whose role `held` there (capped at its subject's
+    grant row, `cap`) is below `required_role`."""
     own = _scoped_role(auth, required_role, org, namespace, cap=None)
     if member_write and own is not None and _is_code_namespace(org, namespace):
         # A join admits a member's own write on a repository (`member_writes`); the hint goes
         # only to a token whose own write claim reaches it. Under a grant row there, a token
         # minted anew is capped as this one is, so only the join is named.
-        held = _scoped_role(auth, required_role, org, namespace, cap=cap)
         minted = (
             f" To hold it: a token minted with {required_role.name} on that namespace."
             if cap is None
