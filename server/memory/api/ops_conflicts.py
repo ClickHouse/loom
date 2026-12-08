@@ -56,6 +56,7 @@ conflicts_bulk_accept = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    destructive=True,
 )
 
 
