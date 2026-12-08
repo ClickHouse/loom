@@ -228,8 +228,11 @@ async def test_no_check_outside_the_rollup_answers_from_its_read(registry: Recor
         assert repositories_read() is None
         assert await private_candidates_visible(ORG, "team-a")
         await private_candidates_visible_in(ORG, NAMES)
-    point_reads = ["namespace = {ns:String}" in s.sql for s in registry.statements(REGISTRY_READS)]
-    assert point_reads == [False, True, False]  # the org read, the point read, the org read
+    reads = [
+        "point" if "namespace = {ns:String}" in s.sql else "org"
+        for s in registry.statements(REGISTRY_READS)
+    ]
+    assert reads == ["org", "point", "org"]
 
 
 async def test_the_org_read_reads_no_registry_with_self_service_off(

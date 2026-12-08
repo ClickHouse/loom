@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server import __version__
+from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
@@ -334,7 +335,6 @@ async def reach(
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
-    from server.auth.directory import repositories_read_once
     from server.operations.base import Role
 
     auth = current_auth()
