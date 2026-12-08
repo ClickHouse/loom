@@ -1120,7 +1120,9 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
 `knowledge.search` answers `vector_methods` (`brute_force`, `hnsw` or both across a
 request's namespaces) and `vector_index_skipped`, from a record the leg keeps for the
-request (`vector_index_read.reporting`). The note is
+request (`vector_index_read.reporting`). The record is by namespace, and a later leg
+over a namespace replaces the earlier one: a search that fetches a deeper page of the
+same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
 provider: one namespace's index does not mark the deployment. Another caller of the
 leg gets the same read and keeps no record. A graph that is not loaded on the replica

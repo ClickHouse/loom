@@ -555,6 +555,29 @@ async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualC
     assert report.vector_index_skipped() == []
 
 
+async def test_a_deeper_fetch_of_a_namespace_replaces_what_the_first_recorded(
+    clock: ManualClock,
+) -> None:
+    """A search that fetches a deeper page serves that page alone, so the answer names
+    what ranked it: a first page read through the index and a deeper one the scan
+    ranked is `brute_force` with the reason, and the reverse is `hnsw` with none."""
+    _hold(_state())
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+
+    with vector_index_read.reporting() as report:
+        await hybrid_search(_q(top_k=100), ch=ch)  # type: ignore[arg-type]
+        assert report.vector_methods() == ["hnsw"]
+        await hybrid_search(_q(top_k=200), ch=ch)  # type: ignore[arg-type]
+    assert report.vector_methods() == ["brute_force"]
+    assert report.vector_index_skipped() == [("docs", "page_size")]
+
+    with vector_index_read.reporting() as report:
+        await hybrid_search(_q(top_k=200), ch=ch)  # type: ignore[arg-type]
+        await hybrid_search(_q(top_k=100), ch=ch)  # type: ignore[arg-type]
+    assert report.vector_methods() == ["hnsw"]
+    assert report.vector_index_skipped() == []
+
+
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""

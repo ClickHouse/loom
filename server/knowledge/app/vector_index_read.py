@@ -53,14 +53,17 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Report:
-    """What ranked the vector legs of one request."""
+    """What ranked the vector legs of one request, by namespace. A later leg over a
+    namespace replaces the earlier one: a search that fetches a deeper page of the
+    same namespaces serves that page alone."""
 
-    methods: set[str] = field(default_factory=set)
+    # The method that ranked each searched namespace.
+    ranked: dict[str, str] = field(default_factory=dict)
     # Each namespace whose method is `hnsw` that the scan ranked, with the reason.
     skipped: dict[str, str] = field(default_factory=dict)
 
     def vector_methods(self) -> list[str]:
-        return sorted(self.methods)
+        return sorted(set(self.ranked.values()))
 
     def vector_index_skipped(self) -> list[tuple[str, str]]:
         return sorted(self.skipped.items())
@@ -158,19 +161,19 @@ async def plan(q: search.HybridSearchQuery) -> Plan:
     return Plan(tuple(indexed), skipped)
 
 
-def record(plan: Plan, *, scanned: bool) -> None:
-    """Record how a vector leg was ranked, in the request's report: `hnsw` when it
-    read an index, `brute_force` when it scanned a namespace, and the plan's skipped
-    namespaces. A skip that is no part of how the method works is named in `degraded`,
-    without counting against a provider: one namespace's index does not mark the
-    deployment. Nothing outside `reporting()`."""
+def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
+    """Record how a vector leg over `namespaces` was ranked, in the request's report:
+    `hnsw` for a namespace read through its index, `brute_force` for a scanned one,
+    and the reason for each of the plan's skipped namespaces. A skip that is no part
+    of how the method works is named in `degraded`, without counting against a
+    provider: one namespace's index does not mark the deployment. Nothing outside
+    `reporting()`."""
     report = _report.get()
     if report is None:
         return
-    if plan.indexed:
-        report.methods.add(vi.HNSW)
-    if scanned:
-        report.methods.add(vi.BRUTE_FORCE)
+    for namespace in namespaces:
+        report.ranked[namespace] = vi.HNSW if namespace in plan.indexed else vi.BRUTE_FORCE
+        report.skipped.pop(namespace, None)
     report.skipped.update(plan.skipped)
     for reason in sorted(vi.NOTED_SKIPS.intersection(plan.skipped.values())):
         degradations.partial("knowledge", "vector_index_fallback", reason)

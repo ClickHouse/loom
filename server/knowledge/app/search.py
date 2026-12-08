@@ -218,7 +218,7 @@ async def hybrid_search(
 
     plan = await vector_index_read.plan(q)
     if not plan.indexed:
-        vector_index_read.record(plan, scanned=True)
+        vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
     rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
     through, scanned = await asyncio.gather(
@@ -228,7 +228,7 @@ async def hybrid_search(
     if through is None:
         through = await _scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
         plan = plan.failed()
-    vector_index_read.record(plan, scanned=bool(rest) or not plan.indexed)
+    vector_index_read.record(plan, q.namespaces)
     hits = [*through, *scanned]
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
     return hits[: q.top_k]
