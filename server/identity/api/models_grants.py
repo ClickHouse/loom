@@ -109,9 +109,11 @@ class _PendingForMeEntry(BaseModel):
 
 
 class GrantsPendingForMeOutput(BaseModel):
-    """The approvals a caller can act on, org-wide, in one
-    call — every pending request in the namespaces they administer and, for an org admin,
-    in the namespaces nobody administers that the gate admits them to as an admin."""
+    """The approvals a caller can act on, org-wide, in one call.
+
+    The newest pending requests, up to `limit`, in the namespaces they administer and,
+    for an org admin, in the namespaces nobody administers that the gate admits them to
+    as an admin."""
 
     # Pending join or elevation requests the caller can decide, newest first; empty for an
     # anonymous caller.

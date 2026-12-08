@@ -546,6 +546,40 @@ async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_cou
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filed",
+    [
+        {"role": "writer", "status": "pending"},  # a join request
+        {"role": "viewer", "status": "active", "pending_role": "writer"},  # an elevation
+    ],
+)
+async def test_asking_again_on_a_restricted_namespace_with_no_admin_answers_it_still_waits(
+    monkeypatch: pytest.MonkeyPatch, filed: dict[str, Any]
+) -> None:
+    """The refusal is for a new request: asking again for the role a filed request waits on
+    answers that it waits, as anywhere, and writes nothing."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(
+        monkeypatch, _row(kind="memory", join_policy="approval", classification="restricted")
+    )
+
+    async def _filed(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({**filed, "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _filed)
+    out = await ns.handle_namespace_join(_join("writer"))
+    assert (out.joined, out.status, out.requested_role, out.pending_admins) == (
+        False,
+        "pending",
+        "writer",
+        [],
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
 async def test_a_repository_its_config_restricts_refuses_a_request_with_no_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -344,7 +344,8 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
 # The bell reads windows of at least this many rows.
 _WINDOW = 500
 # ponytail: at most 4 windows (2,000 rows at the default limit) a poll; a longer backlog of
-# requests the gate refuses this caller hides older ones until it shrinks. Pre-filter that
+# requests the gate refuses this caller hides older ones on namespaces with no admin until
+# it shrinks (the caller's own namespaces' requests are read past it). Pre-filter that
 # refusal in the statement, as the claim and the restricted mark are, if one ever grows
 # that long.
 _MAX_WINDOWS = 4
@@ -353,10 +354,12 @@ _MAX_WINDOWS = 4
 async def handle_grants_pending_for_me(
     input: GrantsPendingForMeInput,
 ) -> GrantsPendingForMeOutput:
-    """The newest pending requests the caller can decide, up to `limit`: those in the
-    namespaces they administer and, for an org admin on a token with no per-namespace
-    roles, those on a namespace with no admin where the gate admits them as its admin.
-    Behind a long run of requests the gate refuses them, older ones wait for a later poll.
+    """The pending requests the caller can decide, newest first.
+
+    Up to `limit` of them: those in the namespaces they administer and, for an org admin
+    on a token with no per-namespace roles, those on a namespace with no admin where the
+    gate admits them as its admin. Behind a long run of requests the gate refuses them,
+    older ones on a namespace with no admin are not listed until that run shrinks.
 
     One statement reads both (`grants_repo.pending_to_decide`). The caller is the
     request's principal (all spellings); their own requests are not approvals."""
@@ -393,17 +396,24 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 
 def _claim_names(auth: AuthInfo) -> list[str] | None:
     """The namespaces a flat token's claim names at admin, as the gate's `can_write`
-    reads it (`write_namespaces`, else `namespaces`); empty for a claim of `*` or a
-    platform admin with no `write_namespaces`, whose own authority reaches past the claim
-    (the gate holds one to the `write_namespaces` it names); None for a claim of no
-    namespace, which admits nothing. The statement then reads no namespace the gate
+    reads it (`write_namespaces`, else `namespaces`); empty for a claim of `*`, and for a
+    token whose platform authority the gate lets reach past its claim (`_platform_reach`)
+    unless it names `write_namespaces`, which hold even that authority; None for a claim
+    of no namespace, which admits nothing. The statement then reads no namespace the gate
     would refuse for the claim alone."""
-    from server.auth.authz import is_own_platform_admin
-
     names = list(auth.write_namespaces or auth.namespaces)
-    if "*" in names or (not auth.write_namespaces and is_own_platform_admin(auth)):
+    if "*" in names or (not auth.write_namespaces and _platform_reach(auth)):
         return []
     return names or None
+
+
+def _platform_reach(auth: AuthInfo) -> bool:
+    """Whether the gate's platform authority (`authz._platform_covers`) can admit `auth`
+    past its claim: the principal's own platform admin role, on no third-party client's
+    sign-in session."""
+    from server.auth.authz import is_own_platform_admin
+
+    return is_own_platform_admin(auth) and not (auth.session_id and not auth.first_party)
 
 
 async def _decidable(
@@ -414,8 +424,12 @@ async def _decidable(
     admits the caller as the namespace's admin, the check `grants.approve` makes, so a
     restricted namespace, which no org authority reaches, is never named to them. The
     gate runs after the read, so windows are read until `limit` rows pass, the rows run
-    out or `_MAX_WINDOWS` were read."""
+    out or `_MAX_WINDOWS` were read; past those, one more read takes the requests in the
+    caller's own namespaces, which need no gate, so refused rows never hide them. A
+    platform admin's check reads whether the namespace is a repository: one registry
+    read answers a window's namespaces."""
     from server.auth import authz
+    from server.auth.directory import repositories_read_once
 
     admitted: dict[str, bool] = {}
     kept: list[PendingGrant] = []
@@ -429,16 +443,21 @@ async def _decidable(
             after=after,
             limit=max(limit, _WINDOW),
         )
-        for r in rows:
-            if not r.has_admin and r.namespace not in admitted:
-                admitted[r.namespace] = await authz.row_in_scope(org, r.namespace, Role.ADMIN)
-            if r.has_admin or admitted[r.namespace]:
-                kept.append(r)
-                if len(kept) >= limit:
-                    return kept
+        unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
+        with repositories_read_once(sorted(unchecked)):
+            for r in rows:
+                if not r.has_admin and r.namespace not in admitted:
+                    admitted[r.namespace] = await authz.row_in_scope(org, r.namespace, Role.ADMIN)
+                if r.has_admin or admitted[r.namespace]:
+                    kept.append(r)
+                    if len(kept) >= limit:
+                        return kept
         if after is None:
-            break
-    return kept
+            return kept
+    own, _ = await grants_repo.pending_to_decide(
+        org, subjects, without_admin=False, claim=claim, after=after, limit=limit - len(kept)
+    )
+    return kept + own
 
 
 async def _live_grant_rows(

@@ -149,7 +149,7 @@ List a namespace's open invitations.
 
 ## `grants.pending_for_me`
 
-The newest pending requests the caller can decide, up to `limit`: those in the namespaces they administer and, for an org admin on a token with no per-namespace roles, those on a namespace with no…
+The pending requests the caller can decide, newest first.
 
 `POST /v1/grants.pending_for_me` · MCP `loom_grants_pending_for_me` · role `viewer` · read · not listed under the MCP `all` toolset
 

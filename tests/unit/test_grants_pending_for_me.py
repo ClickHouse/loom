@@ -322,9 +322,13 @@ async def test_refused_rows_filling_the_first_window_do_not_hide_older_ones(
 
 
 @pytest.mark.asyncio
-async def test_a_poll_reads_at_most_four_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The windows a poll reads are capped: past them, a longer backlog of refused rows
-    hides an older request until it shrinks."""
+    hides an older request on a namespace with no admin until it shrinks, but not one in
+    the caller's own namespaces, which one more read takes from where the windows
+    stopped."""
     monkeypatch.setattr(grants_mod, "_WINDOW", 1)
     refused = [
         _request("hidden", f"u{i}", datetime(2026, 9, 18, 14, i))
@@ -333,12 +337,15 @@ async def test_a_poll_reads_at_most_four_windows(monkeypatch: pytest.MonkeyPatch
     store, _ = _wire(
         monkeypatch,
         _token(),
-        [*refused, _request("orphan", "bob", datetime(2026, 9, 18, 12))],
+        [*refused, _request("orphan", "bob", datetime(2026, 9, 18, 12)), _TEAM],
         admitted={"orphan"},
     )
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG, limit=1))
-    assert out.rows == []
-    assert len(store.calls) == grants_mod._MAX_WINDOWS
+    assert [(r.namespace, r.subject) for r in out.rows] == [("team", "carol")]
+    *windows, own = store.calls
+    assert len(windows) == grants_mod._MAX_WINDOWS
+    assert all(c["without_admin"] for c in windows)
+    assert (own["without_admin"], own["after"]) == (False, _Store._key(refused[0]))
 
 
 @pytest.mark.asyncio
@@ -357,6 +364,29 @@ async def test_a_poll_reads_at_most_four_windows(monkeypatch: pytest.MonkeyPatch
             _token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)),
             True,
             ["b"],
+        ),
+        # A third-party client's sign-in session carries no platform authority to the gate.
+        (
+            _token(
+                org="home",
+                namespaces=("a",),
+                roles=(Role.PLATFORM_ADMIN,),
+                session_id="s1",
+                first_party=False,
+            ),
+            True,
+            ["a"],
+        ),
+        (
+            _token(
+                org="home",
+                namespaces=("a",),
+                roles=(Role.PLATFORM_ADMIN,),
+                session_id="s1",
+                first_party=True,
+            ),
+            True,
+            [],
         ),
         # A claim of no namespace admits nothing; a namespace admin everywhere by claim is
         # not an org admin; a scoped token carries no org authority, whatever its roles.
@@ -453,6 +483,13 @@ async def test_the_statement_on_clickhouse_local() -> None:
         if after is None:
             break
     assert paged == [(n, s) for n, s, _ in [*noon, ("other", "fay", False), *own]]
+
+
+def test_a_request_read_without_has_admin_is_an_error_not_an_administered_one() -> None:
+    """A row the gate would skip for lacking the column fails instead."""
+    row = {"namespace": "orphan", "subject": "bob", "role": "writer", "status": "pending"}
+    with pytest.raises(KeyError):
+        PendingGrant.from_row(row)
 
 
 @pytest.mark.asyncio
