@@ -353,7 +353,7 @@ permit's 403.
   published while a write is between its read and its commit holds the next write.
   The cost is one statement on a write of an uncovered key and two on a covered one.
   Against the same writes of an uncovered key with a reader that reads nothing
-  (`pytest tests/integration/test_required_suite_write_gate.py -m slow`), on a machine
+  (`pytest tests/integration/test_required_suite_write_gate.py -m slow -s`), on a machine
   that ran other work, the median write took 13 ms more under the ClickHouse authority
   and 29 ms more under the Postgres memory authority, which is above the 20 ms the
   stress test allows before it applies the latency budget multiplier. The write of a
