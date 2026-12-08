@@ -8,12 +8,12 @@ from pathlib import Path
 
 _MUTATION_RE = re.compile(
     r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
-    r"(?P<operation>UPDATE|DELETE)\b",
+    r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
     re.MULTILINE,
 )
 
 
-# Every statically visible ALTER UPDATE/DELETE in server/*.py must be
+# Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
 # listed here and explained in docs/architecture/clickhouse.md ("Deletes and
 # mutations"). This count-based guard keeps
 # the inventory honest without trying to parse Python string concatenation.
@@ -94,6 +94,12 @@ _EXPECTED_MUTATIONS = Counter(
         # The repair's operator queue, narrow by failure id: one UPDATE resolves, one
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
+        # skill.delete removes text an administrator asked to remove; not waited on.
+        ("server/identity/store/skills.py", "skills", "DELETE"): 1,
+        # Not a mutation: an erasure drops whole partitions of the index table, because
+        # ClickHouse stops searching the graph of a part that holds a deleted row. The
+        # drop is done when the statement returns; nothing waits on system.mutations.
+        ("server/erasure/store/steps_chunk_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
     }
 )
 

@@ -56,7 +56,12 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.pg_mcp_worker_approvals import LIVE, SNAPSHOT, WorkerApproval
+from server.knowledge.store.pg_mcp_worker_approvals import (
+    LIVE,
+    REFRESH,
+    SNAPSHOT,
+    WorkerApproval,
+)
 from server.knowledge.store.pg_mcp_worker_enrollment import AccountState
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
@@ -335,6 +340,7 @@ async def test_the_registered_row_serves_the_owners_live_read(setup) -> None:
         connection,
         AsyncMock(return_value=None),
         approval,
+        AsyncMock(side_effect=AssertionError("an owner's read needs no owner check")),
     )
     scope = await read.resolve()
     assert scope.source_id == result.source_id and scope.resource_id == "doc:two"
@@ -366,18 +372,110 @@ async def test_a_refused_caller_is_denied_before_anything_else_is_read(setup, op
     )
 
 
+_STORED_MODES = [
+    {"mode": "snapshot"},
+    {"mode": "selected_refresh", "interval_seconds": 3600},
+]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fields",
-    [{"mode": "snapshot"}, {"mode": "selected_refresh"}, {"team_access": True}],
-    ids=["snapshot", "selected_refresh", "team"],
+    "fields", [*_STORED_MODES, {"team_access": True}], ids=["snapshot", "selected_refresh", "team"]
 )
-async def test_only_an_owner_only_live_source_is_served(setup, fields) -> None:
+async def test_without_worker_copies_only_an_owner_only_live_source_is_served(
+    setup, fields
+) -> None:
     previewed = await setup.preview()
     setup.channel.checked.clear()
     assert (await setup.preview(**fields)).status == "unavailable"
     assert (await setup.register(previewed, **fields)).status == "unavailable"
     assert setup.caller_checks and not setup.channel.checked and not setup.inserted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", _STORED_MODES, ids=["snapshot", "selected_refresh"])
+async def test_with_worker_copies_an_owner_only_stored_source_registers(
+    setup, monkeypatch, fields
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: not team
+    setup.approval = WorkerApproval(7, LIVE | SNAPSHOT | REFRESH, False, True)
+    previewed = await setup.preview(**fields)
+    assert previewed.status == "ok"
+    assert (previewed.reader_policy, previewed.stores_copy) == ("owner_only", True)
+    assert "owner alone" in previewed.disclosure
+    assert (await setup.register(previewed, **fields)).status == "ok"
+    config, _ = decode_worker_source(source_store._source(setup.inserted[0]))
+    assert (config.mode, config.reader_policy) == (fields["mode"], "owner_only")
+    assert config.interval_seconds == fields.get("interval_seconds")
+    # Team access stays unserved.
+    assert (await setup.preview(team_access=True, **fields)).status == "unavailable"
+
+
+_REALM = "c" * 64
+
+
+def _team_ready(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Team reads served, approved and provisioned, on an account that attests a realm."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", True)
+    setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: True
+    setup.approval = WorkerApproval(7, LIVE, True, True)
+    setup.account = AccountState(9, True, _REALM)
+
+
+@pytest.mark.asyncio
+async def test_a_live_source_shared_with_the_team_registers_where_everything_allows_it(
+    setup, monkeypatch
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    assert (previewed.reader_policy, previewed.stores_copy) == ("current_team_access", False)
+    assert "their own linked account" in previewed.disclosure
+    assert (await setup.register(previewed, team_access=True)).status == "ok"
+    config, _ = decode_worker_source(source_store._source(setup.inserted[0]))
+    assert (config.mode, config.reader_policy) == ("live", "current_team_access")
+    # The same owner-only preview stays owner-only, and carries no team sentence.
+    owner_only = await setup.preview()
+    assert owner_only.reader_policy == "owner_only"
+    assert "their own linked account" not in owner_only.disclosure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", ["setting", "approval", "provision", "realm", "stored_mode"])
+async def test_a_team_source_is_unavailable_without_each_thing_it_needs(
+    setup, monkeypatch, gap
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    fields: dict[str, Any] = {"team_access": True}
+    if gap == "setting":
+        monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", False)
+    elif gap == "approval":
+        setup.approval = WorkerApproval(7, LIVE, False, True)
+    elif gap == "provision":
+        setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: not team
+    elif gap == "realm":
+        setup.account = AccountState(9, True, None)
+    else:
+        # A team source keeps no copy, even where the deployment keeps worker copies.
+        monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+        setup.approval = WorkerApproval(7, LIVE | SNAPSHOT, True, True)
+        fields["mode"] = "snapshot"
+    assert (await setup.preview(**fields)).status == "unavailable"
+    assert (await setup.register(previewed, **fields)).status == "unavailable"
+    assert not setup.inserted
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"mode": "selected_refresh"}, {"mode": "snapshot", "interval_seconds": 3600}],
+    ids=["refresh-without", "snapshot-with"],
+)
+def test_an_interval_comes_with_selected_refresh_alone(fields) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        WorkerPreviewInput(**_body(**fields))
 
 
 @pytest.mark.asyncio
@@ -649,6 +747,7 @@ def test_no_wire_field_names_the_owner_or_the_source_id() -> None:
         "profile_digest",
         "connection_id",
         "mode",
+        "interval_seconds",
         "team_access",
         "selection",
     }
@@ -1042,3 +1141,16 @@ def test_the_preview_client_timeout_outlasts_the_largest_proof() -> None:
     # A full selection's proof runs inline, so an SDK must wait for all of it.
     op = OPERATIONS_BY_NAME["knowledge.source.worker_preview"]
     assert op.client_timeout_s >= proof_seconds(MAX_SETUP_RESOURCES)
+
+
+def test_the_generated_references_carry_the_whole_mode_description() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    described = WorkerPreviewInput.model_fields["mode"].description
+    assert described and "unavailable" in described
+    for generated in (
+        "sdk/typescript/src/generated/ops.ts",
+        "docs/reference/operations/knowledge.md",
+    ):
+        assert described in (root / generated).read_text(), generated

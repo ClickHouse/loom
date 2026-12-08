@@ -6,9 +6,14 @@ import time
 import uuid
 from typing import Any
 
+import aiohttp
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+
 from server.core import lease_writes, leases
+from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.schema.preflight import AUTH_FAILED
 from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_query_history import (
     QueryHistoryAddInput,
@@ -27,6 +32,34 @@ from server.memory.domain.provenance import source_class_for
 from server.operations.read_projection import project_rows
 from server.settings import settings
 from server.tracker.app.onboarding import review_grants
+
+# ClickHouse's ACCESS_DENIED: no grant on the log, a grant by column that leaves out
+# `tables` or `columns`, or no REMOTE on a cluster source.
+_ACCESS_DENIED = 497
+# ClickHouse's UNKNOWN_TABLE: `system.query_log` is the one table the probe reads that a
+# server can be configured without.
+_UNKNOWN_TABLE = 60
+_UNREACHABLE = "the source could not be reached"
+
+
+def _probe_refusal(e: DatabaseError | TimeoutError) -> str | None:
+    """The sentence for a probe failure the caller corrects, None for any other. It is
+    read from the driver's exception type and ClickHouse's code, and its words are fixed:
+    the driver's text names the account and the address, and can hold a credential."""
+    if isinstance(e, TimeoutError):  # the probe's own deadline on the connection or a read
+        return _UNREACHABLE
+    if e.code in AUTH_FAILED:
+        return "the source refused the login"
+    if e.code == _UNKNOWN_TABLE:
+        return "the source has no readable query log"
+    # The driver raises OperationalError from its transport's error for an address with
+    # no route, a refused or dropped connection, a failed TLS handshake and a timeout. A
+    # proxy's status and the source's own states have no such cause.
+    if isinstance(e, OperationalError) and isinstance(
+        e.__cause__, aiohttp.ClientConnectionError | TimeoutError
+    ):
+        return _UNREACHABLE
+    return None
 
 
 def source_view(row: dict[str, Any]) -> QueryHistorySource:
@@ -54,17 +87,27 @@ async def probe(row: dict[str, Any]) -> None:
                 "query history requires a read-only credential: " + grants.refusal(row["user"])
             )
         # Verify this credential can read the required log columns and the chosen cluster.
-        await remote.query(
-            client,
-            remote.group_sql(bool(row["cluster"])),
-            {
-                "cluster": row["cluster"],
-                "databases": row["databases"],
-                "days": 1,
-                "k": 3,
-                "lim": 1,
-            },
-        )
+        try:
+            await remote.query(
+                client,
+                remote.group_sql(bool(row["cluster"])),
+                {
+                    "cluster": row["cluster"],
+                    "databases": row["databases"],
+                    "days": 1,
+                    "k": 3,
+                    "lim": 1,
+                },
+            )
+        except Exception as e:  # only the source's refusal is reworded; the rest re-raises
+            if error_code(e) != _ACCESS_DENIED:
+                raise
+            # Fixed words: the driver's text names the account and the statement.
+            raise ValidationError(
+                "query history requires SELECT on system.query_log, "
+                "its tables and columns included"
+                + (", and REMOTE to read the cluster" if row["cluster"] else "")
+            ) from e
 
 
 async def handle_add(input: QueryHistoryAddInput) -> QueryHistorySource:
@@ -95,7 +138,14 @@ async def handle_add(input: QueryHistoryAddInput) -> QueryHistorySource:
         "tombstoned_at": None,
         "version": time.time_ns(),
     }
-    await probe(row)
+    try:
+        await probe(row)
+    except (DatabaseError, TimeoutError) as e:
+        refusal = _probe_refusal(e)
+        if refusal is None:
+            raise
+        # `from None`: a traceback of the refusal does not print the driver's text either.
+        raise ValidationError(refusal) from None
     async with leases.holding(
         f"query_history.sources/{input.org}/{input.namespace}", ttl_s=30
     ) as held:

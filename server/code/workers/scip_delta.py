@@ -31,9 +31,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
-    checkout_fetch_args,
+    checkout_move_attempts,
     compiler_target,
-    git,
     harness_failure,
     open_tier_delta,
     passthrough_env,
@@ -42,12 +41,11 @@ from server.code.app.index.compiler_tier import (
     resolve_checkout,
     run_harness,
     run_tier,
-    update_submodules,
 )
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
-from server.code.app.index.scip_full import work_dir
+from server.code.app.index.scip_full import move_checkout, work_dir
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -60,6 +58,10 @@ logger = logging.getLogger("loom.workers.code_scip_delta")
 _HARNESS = SCIP_HARNESS_DIR / "run_delta.sh"
 PRODUCER = "clang"
 WATERMARK = "scip_commit"
+# The checkout move's worst case: every git attempt `move_checkout` can make (its
+# steps, retried once each). The registry reads this for the pass deadline's git
+# budget, so the deadline covers the sequence the pass actually runs.
+CHECKOUT_MOVE_ATTEMPTS = checkout_move_attempts()
 
 
 @dataclass
@@ -127,9 +129,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # fetch and stalls the compiler tier. Only `submodule update` below needs
     # pins, and only the ones at the target itself; it fetches the URLs the
     # repository's .gitmodules names, so it goes through the egress proxy.
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
-    await git(checkout, "checkout", "--force", target)
-    await update_submodules(checkout, cfg)
+    await move_checkout(checkout, bare, target, cfg)
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"

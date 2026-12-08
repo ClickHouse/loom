@@ -10,6 +10,12 @@ import { redactHead, redactSecrets } from "./loom-client.mjs";
 
 export const MIN_PROMPT_CHARS = 12;
 
+// The bound, in ms, of a prompt that asks the code index for no pick, where
+// LOOM_PROMPT_PACK_TIMEOUT_MS names no other (hooks/loom-prompt-pack.mjs). A
+// bug report's repository rows are waited for no longer than that
+// (hooks/loom-prompt-rows.mjs).
+export const PROMPT_TIMEOUT_MS = 2500;
+
 // What a host opens a turn with that it writes itself, when a command it ran in the
 // background ends: nobody asked anything, and its words name scripts, not the task.
 const HOST_NOTICE = "<task-notification>";
@@ -394,11 +400,19 @@ export const pickDeadline = (left) =>
  *  among the first three for about two prompts in three. A search with no
  *  semantic leg (no embedding model, a failed leg) reads medium. The model
  *  re-reads the pointers on every later request, so a medium or high risk
- *  sends none. */
-export function accept(res, minConfidence = null) {
+ *  sends none.
+ *
+ *  A `picked` answer (the pick model said `high` or `medium` of it) is not
+ *  held to the label. The label bands the scores of the search, which ran
+ *  before any model read the candidates; the pick model read them against
+ *  the prompt, so its word is the later reading and the one that has seen
+ *  more. An abstention and a `minConfidence` the caller names hold for a
+ *  picked answer as for any other. What an answer that passes on the word
+ *  alone sends is cut to what the word is about (`pointerBlock`). */
+export function accept(res, minConfidence = null, picked = false) {
   if (!res || res.abstain) return false;
   if (!Array.isArray(res.results) || !res.results.length) return false;
-  if (minConfidence === null) return res.retrieval_risk === "low";
+  if (minConfidence === null) return picked || res.retrieval_risk === "low";
   return Number(res.retrieval_confidence || 0) >= minConfidence;
 }
 
@@ -410,9 +424,10 @@ export function accept(res, minConfidence = null) {
 // too: the index chunks a pytest fixture and a CI definition written as
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
-// reason. A unit of any other file is that file's content and counts whatever
-// its kind: a line window of a file the index reads as text, a notebook's
-// cells, a component's template, a schema, a shell script, configuration.
+// reason. So does the `other` a picked answer puts first (`isPlace`). A unit
+// of any other file is that file's content and counts whatever its kind: a
+// line window of a file the index reads as text, a notebook's cells, a
+// component's template, a schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
@@ -563,8 +578,17 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code. */
-function isPlace(unit, asks, text) {
+ *  module-level code.
+ *
+ *  `firstPick` says the unit is the first result of a picked answer. There
+ *  `other` is a place as a definition is: module-level code, the lines of a
+ *  class outside its methods, a window of a file the index could not parse.
+ *  The rule on definitions is for an answer no model has read. The pick
+ *  model's candidates hold such units, and it read the request against them
+ *  before it put this one first; a fix can be made outside any definition,
+ *  in a setting or a class attribute. The rules on the path hold for that
+ *  unit, and a file's preamble is no place there either. */
+function isPlace(unit, asks, text, firstPick) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
@@ -574,7 +598,7 @@ function isPlace(unit, asks, text) {
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
   if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
-  return asks.tests && unit.kind === "other";
+  return (asks.tests || firstPick) && unit.kind === "other";
 }
 
 const firstLine = (unit) => Number(unit.start_line || 0);
@@ -620,19 +644,24 @@ export const LONG_RANGE_LINES = 200;
  * what not to edit and in a pasted traceback). A `picked` answer (the pick
  * model said `high` or `medium` of it) is its first `cap` results, and its
  * first result decides: when that is no place nothing is sent, and no result
- * below the first `cap` is. `high` is the model's word about that first
- * result. `medium` says only that one of the picks probably is the place: it
- * is held to the same rule by choice, one rule for both words.
+ * below the first `cap` is. Those results open with the model's picks, and
+ * where it picked fewer than `cap` the search's own ranking follows them:
+ * the caller sets `cap` by what admits the answer. `high` is the model's
+ * word about that first result. `medium` says only that one of the picks
+ * probably is the place: it is held to the same rule by choice, one rule for
+ * both words.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
   const prompt = String(text || "");
   const results = (res?.results || []).slice(0, picked ? cap : undefined);
-  if (picked && results.length && !isPlace(results[0], asks, prompt)) return [];
+  // Of a picked answer the reply proves one unit a pick, the first: it marks none below it.
+  const place = (unit) => isPlace(unit, asks, prompt, picked && unit === results[0]);
+  if (picked && results.length && !place(results[0])) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
     const pointer = pointerOf(unit);
-    if (seen.has(pointer) || !isPlace(unit, asks, prompt)) return false;
+    if (seen.has(pointer) || !place(unit)) return false;
     seen.add(pointer);
     return true;
   });
@@ -706,14 +735,23 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  *
  * The pick model's word (`pick_confidence`) says how the answer is read.
  * `high` (it is confident of its first pick) or `medium` (one of its picks
- * probably is the place): the model chose the results, and at most `PICK_CAP`
- * are sent under the picked rules of `places`. `low` (probably none of its
- * picks is the place): none is sent. No word: the answer as served, under
- * the plain rules. That is an answer no pick was asked for, a deployment
- * with no pick model, a call the server skipped, cut at the request's
- * deadline or lost, a call its inference gateway refused for the caller, and
- * a page whose first unit is not the pick's first (the server clears the word
- * there and keeps the picked order).
+ * probably is the place): the model put its picks first, and the answer is
+ * sent under the picked rules of `places`. Where the index's risk label, or
+ * the confidence the caller names, admits the answer (`accept`), that is at
+ * most its first `PICK_CAP` results. Where the label holds it back, the
+ * model's word alone admits it, and it sends its first result only: the
+ * server serves the picks first and the rest of its ranking after them, no
+ * field of the reply names their count and no unit is marked as a pick, and
+ * the first result is the one the reply proves a pick (the server clears the
+ * word on a page that opens with another unit). The count in the
+ * `score_explanation` text is taken before the server's per-symbol pass and
+ * its `top_k` cut, so it does not say which units of the page are picks.
+ * `low` (probably none of its picks is the place): none is
+ * sent. No word, which is any other value: the answer as served, under the
+ * plain rules. That is an answer no pick was asked for, a deployment with no
+ * pick model, a call the server skipped, cut at the request's deadline or
+ * lost, a call its inference gateway refused for the caller, and a page
+ * whose first unit is not the pick's first.
  *
  * Beside `high` the server may answer one sentence that states the cause
  * (`pick_cause`): its pick model wrote it from the request and the code of
@@ -726,9 +764,13 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const word = res?.pick_confidence;
   const picked = word === "high" || word === "medium";
-  const cap = picked ? Math.min(topK, PICK_CAP) : topK;
+  // the label holds the answer back: where it is sent, the model's word alone admits it
+  const onWord = picked && !accept(res, minConfidence);
+  const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
   const pointers =
-    accept(res, minConfidence) && word !== "low" ? places(res, { query: body.query, text: prompt, cap, picked }) : [];
+    accept(res, minConfidence, picked) && word !== "low"
+      ? places(res, { query: body.query, text: prompt, cap, picked })
+      : [];
   const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };

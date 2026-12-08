@@ -31,6 +31,25 @@ const HIT: KnowledgeHit = {
   keys_matched: [],
 };
 
+// A passage of a copy a source's worker uploaded, and where the copy came from.
+const SYNCED = {
+  name: "notes",
+  document_id: "page-1",
+  synced_at: "",
+  uploaded_by: "sa:fleet:scout",
+};
+const IMPORTED: KnowledgeHit = {
+  source_uri: `source-doc:00000000-0000-0000-0000-00000000000a:${"9f".repeat(32)}`,
+  chunk_idx: 0,
+  content: "The marrowgate sluice opens two hours before the spring tide.",
+  section: "",
+  score: 0.9,
+  revision: 2,
+  format: "",
+  keys_matched: [],
+  title: "Tide tables",
+};
+
 async function openAndFind(query: string, onOpen = vi.fn(), onHitsShown = vi.fn()) {
   // Inside the page's main landmark, as the Library renders it.
   render(
@@ -264,5 +283,133 @@ describe("LibraryPassages", () => {
     // falls before it rather than inside it.
     expect(row.textContent).toContain(`${"a".repeat(278)}…`);
     expect(row.textContent).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  // Fails when an imported passage is named by its address, hides its age, or its link
+  // sits inside the row's open button or opens without leaving the referrer behind.
+  it("heads an imported passage with its title, says its source and age, and links to the document at the host", async () => {
+    const link = "https://pages.example.com/page-1";
+    vi.mocked(searchKnowledge).mockResolvedValue([
+      {
+        ...IMPORTED,
+        source_link: link,
+        synced_from: { ...SYNCED, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
+      },
+      HIT,
+    ]);
+    const { user, onOpen } = await openAndFind("sluice");
+    const [row, plain] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(row).toHaveTextContent("Tide tables");
+    expect(row).toHaveTextContent("from notes, checked 3h ago");
+    // The address of a copy is a hash: the title stands for it.
+    expect(row).not.toHaveTextContent("source-doc:");
+    const open = within(row).getByRole("button");
+    expect(open).toHaveAccessibleName("Open Tide tables, from notes, checked 3h ago, revision 2");
+    const current = within(row).getByRole("link", { name: "Source link: Tide tables (opens in a new tab)" });
+    expect(current).toHaveAttribute("href", link);
+    expect(current).toHaveAttribute("target", "_blank");
+    expect(current).toHaveAttribute("rel", "noopener noreferrer");
+    expect(open.contains(current)).toBe(false);
+    // A passage of a document with no link keeps its address and gets no link.
+    expect(plain).toHaveTextContent("repo://handbook/retention.pdf");
+    expect(within(plain).queryByRole("link")).toBeNull();
+    expect(plain).not.toHaveTextContent("Source date");
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(open);
+    expect(onOpen).toHaveBeenCalledWith(IMPORTED.source_uri, undefined);
+  });
+
+  // Fails when a title or a source name reaches the page as markup, or a stored link the
+  // check refuses becomes an href.
+  it("shows an imported passage's title and source as text, and no link for one that is not https", async () => {
+    const title = '<img src=x onerror="alert(1)">';
+    vi.mocked(searchKnowledge).mockResolvedValue(
+      ["javascript:alert(1)", "http://pages.example.com/page-1", "https://name@pages.example.com/x", ""].map(
+        (link, i) => ({
+          ...IMPORTED,
+          chunk_idx: i,
+          title,
+          source_link: link,
+          synced_from: { ...SYNCED, name: "<b>notes</b>" },
+        }),
+      ),
+    );
+    await openAndFind("sluice");
+    const list = await screen.findByRole("list", { name: "Passages found" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row).toHaveTextContent(title);
+      // No check has completed: the age is not guessed.
+      expect(row).toHaveTextContent("from <b>notes</b>, last check unknown");
+    }
+    expect(list.querySelector("img, b, a")).toBeNull();
+    expect(within(list).queryByRole("link")).toBeNull();
+  });
+
+  // Fails when only an imported copy gets the link, when the link replaces the button that
+  // opens the document in Loom or sits inside it, when it opens in the same tab or leaves
+  // the referrer behind, or when the document's title and source date are not shown.
+  it("a hit with a source link shows an external link and keeps the row button", async () => {
+    const link = "https://wiki.example.com/retention";
+    vi.mocked(searchKnowledge).mockResolvedValue([
+      { ...HIT, title: "Retention policy", source_link: link, source_modified_at: "2031-02-03T04:05:06+00:00" },
+      { ...HIT, chunk_idx: 5 },
+    ]);
+    const { user, onOpen } = await openAndFind("retention");
+    const [row, bare] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    // The title heads the row, and the address still tells two documents of one title apart.
+    expect(row).toHaveTextContent("Retention policy");
+    expect(row).toHaveTextContent("repo://handbook/retention.pdf");
+    const open = within(row).getByRole("button");
+    expect(open).toHaveAccessibleName(
+      "Open Retention policy, repo://handbook/retention.pdf, Retention > Events, revision 3, page 7",
+    );
+    const external = within(row).getByRole("link", { name: "Source link: Retention policy (opens in a new tab)" });
+    expect(external).toHaveAttribute("href", link);
+    expect(external).toHaveAttribute("target", "_blank");
+    expect(external).toHaveAttribute("rel", "noopener noreferrer");
+    expect(open.contains(external)).toBe(false);
+    expect(row).toHaveTextContent("Source date");
+    expect(row.querySelector("time")).toHaveAttribute("datetime", "2031-02-03T04:05:06.000Z");
+    // A hit of a document with no title, link or date: its address's last part, no link, no date.
+    expect(bare).toHaveTextContent("retention.pdf");
+    expect(within(bare).queryByRole("link")).toBeNull();
+    expect(bare).not.toHaveTextContent("Source date");
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(open);
+    expect(onOpen).toHaveBeenCalledWith(HIT.source_uri, undefined);
+  });
+
+  // Fails when a stored link reaches an `href` without the check: a script or data scheme,
+  // plain http, a user name, a space, or a date that is no time shown as one.
+  it("a script scheme is never rendered as a link", async () => {
+    const refused = [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://wiki.example.com/retention",
+      "https://name@wiki.example.com/retention",
+      "https://wiki.example.com/a b",
+    ];
+    vi.mocked(searchKnowledge).mockResolvedValue(
+      refused.map((source_link, i) => ({
+        ...HIT,
+        chunk_idx: i,
+        title: "Retention policy",
+        source_link,
+        source_modified_at: "soon",
+      })),
+    );
+    const { user, onOpen } = await openAndFind("retention");
+    const list = await screen.findByRole("list", { name: "Passages found" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(refused.length);
+    expect(list.querySelector("a")).toBeNull();
+    expect(list.innerHTML).not.toMatch(/javascript:|data:text/i);
+    expect(list).not.toHaveTextContent("Source date");
+    // The row still opens the document in Loom.
+    await user.click(within(rows[0]).getByRole("button"));
+    expect(onOpen).toHaveBeenCalledWith(HIT.source_uri, undefined);
   });
 });

@@ -1,4 +1,4 @@
-"""Preview a live worker source: prove its selection through the caller's own linked
+"""Preview a worker source: prove its selection through the caller's own linked
 account and say what the source will read and keep, writing nothing.
 
 The caller check comes first, so only a collection writer learns that the deployment,
@@ -37,13 +37,28 @@ from server.knowledge.domain.mcp_worker_setup import (
 )
 from server.knowledge.domain.mcp_worker_source import WorkerFailure
 
-# What each mode reads and keeps, as the preview states it; only `live` is served.
+# What each mode reads and keeps, as the preview states it.
 _DISCLOSURES = {
     "live": (
         "Each read asks the worker for the current resource through the owner's account;"
         " Loom stores no copy and does not index it."
     ),
+    "snapshot": (
+        "Loom reads each resource once through the owner's account and keeps that copy,"
+        " indexed and shown to the owner alone, while the worker confirms the account still"
+        " reads it."
+    ),
+    "selected_refresh": (
+        "Loom reads each resource through the owner's account and replaces its copy at most"
+        " every interval; the copy is indexed and shown to the owner alone, while the worker"
+        " confirms the account still reads it."
+    ),
 }
+# Added for a source the collection's members read too.
+_TEAM_DISCLOSURE = (
+    " Another member reads it only through their own linked account, in the same resource"
+    " realm, and only the resources the owner selected."
+)
 _PROOF_STATUS: dict[WorkerFailure, WorkerPreviewStatus] = {
     "denied": "denied",
     # The account must be linked again, or the worker cannot read a resource.
@@ -110,7 +125,8 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         status="ok",
         reader_policy=preview.reader_policy,
         stores_copy=preview.stores_copy,
-        disclosure=_DISCLOSURES[plan.config.mode],
+        disclosure=_DISCLOSURES[plan.config.mode]
+        + (_TEAM_DISCLOSURE if preview.reader_policy == "current_team_access" else ""),
         selected=len(plan.selection),
         fingerprint=plan.fingerprint,
         evidence=seal_evidence(input.name, grant),

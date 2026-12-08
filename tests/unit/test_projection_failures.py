@@ -131,6 +131,25 @@ async def test_a_graph_replay_inserts_under_the_failures_dedup_token(projection,
         }
 
 
+async def test_an_edges_replay_observes_no_pair_its_row_linked_before_the_write() -> None:
+    """A failed revision that kept the row's value names the pairs the row linked
+    already. A replay of its whole list would add an observation to each."""
+    from server.memory.app.projection_errors import EDGES_LINKED_PAIRS
+
+    written: dict[str, list[tuple[str, str]]] = {}
+
+    class _RowsCH(_GraphCH):
+        async def insert(self, table, rows, settings=None):
+            written.setdefault(table, []).extend((r["entity_a"], r["entity_b"]) for r in rows)
+
+    failure = _graph_failure("entity_edges")
+    failure.payload[EDGES_LINKED_PAIRS] = [["acme", "alice"], ["alice", "bob"]]
+    (result,) = await retry_failures([failure], ch=_RowsCH())
+    assert result.resolved and not result.abandoned
+    for table in ("loom.entity_edge_rows", "loom.entity_edges", "loom.entity_edge_memories"):
+        assert written[table] == [("acme", "bob")]
+
+
 @pytest.mark.parametrize("projection", ["entity_vectors", "entity_edges", "entity_triples"])
 async def test_a_replay_writes_nothing_for_a_row_that_no_longer_holds_its_value(
     projection, monkeypatch
@@ -1141,8 +1160,16 @@ async def test_a_restate_the_sweep_owed_is_finished_by_the_reconcile_replay(monk
         {"links": []},
         {"links": [["m", "sha", "a", "b"]], "close_ids": []},
         {"links": "m", "close_ids": []},
+        {"links": [], "close_ids": [], "kept": ["alice"], "named": {}},
+        {"links": [], "close_ids": [], "kept": {}, "named": {"m": "alice"}},
     ],
-    ids=["no-close-ids", "a-link-without-its-deleted-flag", "links-not-a-list"],
+    ids=[
+        "no-close-ids",
+        "a-link-without-its-deleted-flag",
+        "links-not-a-list",
+        "entity-lists-not-by-row",
+        "a-row-whose-entities-are-no-list",
+    ],
 )
 async def test_a_restore_payload_without_its_links_is_malformed(payload) -> None:
     """A restore replays the links and closes it records: a payload missing them is

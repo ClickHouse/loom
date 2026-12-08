@@ -1,7 +1,9 @@
-"""A path whose bytes are not UTF-8 survives the window: `git_paths` lists every path
-git reported, NUL-separated and undropped, the readers decode each one as UTF-8 with
-`replace` — the key the store holds — and a file whose path bytes change between two
-commits is retired under the old key. A real git repository; no ClickHouse.
+"""A path whose bytes are not UTF-8 is dropped from the window, and every other path
+survives it: `git_paths` lists the paths git reported NUL-separated, so a name holding a
+newline is carried whole, and drops the names that are not UTF-8 (no tier holds a row
+under one), so a file whose path bytes change between two commits is retired under the
+old UTF-8 key and a name that stops being UTF-8 is not indexed. A real git repository;
+no ClickHouse.
 """
 
 from __future__ import annotations
@@ -182,44 +184,42 @@ def _index(tmp_path: Path) -> Path:
 
 
 def test_a_path_that_stops_being_utf8_is_retired_under_its_old_key(tmp_path: Path) -> None:
-    """The window lists the new raw path and the old one, nothing dropped; the old path
-    is the delta's `deleted_files` (the server retires those rows), and the new one is
-    keyed by the `replace` decoding, the same key the store holds for it."""
+    """The window drops the new raw path, which no tier holds a row under, and keeps the
+    old one: it is the delta's `deleted_files` (the server retires those rows)."""
     repo, base = _repo_at(tmp_path, _VALID_BYTES)
     _move(repo, _VALID_BYTES, _INVALID)
     head = _commit(repo, "rename the file to a name whose bytes are not UTF-8")
 
     changed, deleted = _window(repo, base, head, tmp_path / "work")
-    assert changed == _gits_own(repo, base, head, "d") == [_INVALID]
+    assert _gits_own(repo, base, head, "d") == [_INVALID]
+    assert changed == []
     assert deleted == _gits_own(repo, base, head, "D") == [_VALID_BYTES]
-    assert [name.decode("utf-8", "replace") for name in deleted] == [_VALID]
-    assert [name.decode("utf-8", "replace") for name in changed] == [_KEY]
 
     conv = _converter()
     assert conv._path_list(str(tmp_path / "work" / "deleted.txt")) == [_VALID]
-    assert conv._path_list(str(tmp_path / "work" / "changed.txt")) == [_KEY]
-    assert _ts_projects()._read_lines(tmp_path / "work" / "changed.txt") == [_KEY]
+    assert conv._path_list(str(tmp_path / "work" / "changed.txt")) == []
+    assert _ts_projects()._read_lines(tmp_path / "work" / "changed.txt") == []
 
-    delta = conv.convert(str(_index(tmp_path)), {_KEY}, [_VALID], "h" * 40, base, source_root="")
+    delta = conv.convert(str(_index(tmp_path)), set(), [_VALID], "h" * 40, base, source_root="")
     assert delta["deleted_files"] == [_VALID]
-    assert delta["files"] == [] and delta["skipped_files"] == [_KEY]
-    assert delta["stats"]["skipped_failed"] == 1
+    assert delta["files"] == []
 
 
-def test_the_reverse_change_retires_the_replace_key(tmp_path: Path) -> None:
-    """A path that becomes UTF-8 again: the deleted entry is the `replace` key the old
-    document was indexed under, so the rows it names are the rows that exist."""
+def test_the_reverse_change_has_no_row_to_retire(tmp_path: Path) -> None:
+    """A path that becomes UTF-8 again: the old name was never indexed, so the window
+    drops it from the deletions and converts the new one."""
     repo, base = _repo_at(tmp_path, _INVALID)
     _move(repo, _INVALID, _VALID_BYTES)
     head = _commit(repo, "rename the file to a UTF-8 name")
 
     changed, deleted = _window(repo, base, head, tmp_path / "work")
     assert changed == [_VALID_BYTES]
-    assert deleted == [_INVALID] == _gits_own(repo, base, head, "D")
+    assert deleted == []
+    assert _gits_own(repo, base, head, "D") == [_INVALID]
     conv = _converter()
-    assert conv._path_list(str(tmp_path / "work" / "deleted.txt")) == [_KEY]
-    delta = conv.convert(str(_index(tmp_path)), {_VALID}, [_KEY], "h" * 40, base, source_root="")
-    assert delta["deleted_files"] == [_KEY]
+    assert conv._path_list(str(tmp_path / "work" / "deleted.txt")) == []
+    delta = conv.convert(str(_index(tmp_path)), {_VALID}, [], "h" * 40, base, source_root="")
+    assert delta["deleted_files"] == []
     assert [f["path"] for f in delta["files"]] == [_VALID]
 
 
@@ -294,13 +294,12 @@ def _convert_bytes(tmp_path: Path, index: Path, *extra: bytes) -> dict:
     return json.loads(out.read_text())
 
 
-def test_a_deleted_file_under_an_undecodable_project_keeps_the_projects_key(
+def test_a_file_under_an_undecodable_project_is_dropped_with_it(
     tmp_path: Path,
 ) -> None:
     """The module's directory reaches the script as argv text holding a lone surrogate,
-    the window's names as `replace`-decoded text. Both are the same repository path only
-    after one decode: otherwise a deleted file under it carries the prefix twice and
-    names no row, and the module's own document is not the changed one."""
+    and the window's names under it are not UTF-8: no tier holds a row under them, so the
+    lists drop them and the module converts to nothing instead of failing the pass."""
     changed = tmp_path / "changed.bin"
     changed.write_bytes(_BAD_DIR + b"/a.ts\0")
     deleted = tmp_path / "deleted.bin"
@@ -316,8 +315,8 @@ def test_a_deleted_file_under_an_undecodable_project_keeps_the_projects_key(
         b"--deleted-files",
         os.fsencode(deleted),
     )
-    assert [f["path"] for f in delta["files"]] == [_BAD_DIR_KEY + "/a.ts"]
-    assert delta["deleted_files"] == [_BAD_DIR_KEY + "/gone.ts"]
+    assert delta["files"] == []
+    assert delta["deleted_files"] == []
 
 
 def test_merge_keeps_a_document_of_a_member_whose_directory_is_not_utf8(

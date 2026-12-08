@@ -27,6 +27,17 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
+`run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
+rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
+that expiry passes until the sweep clears it and lowers its confidence
+([writer-set expiry](#writer-set-expiry)). Pinned, verified, promoted, locked, `episodic`
+and `reflection` rows are left as they are. It acts once on each row: on the rows the run
+had written when `run.complete` ran, and on a fact a deferred extraction writes under the
+run afterwards, as a coding plugin's SessionEnd capture does, when that fact is written.
+Only the run's closer sets a mode that revises rows: a run the server closes for being
+idle keeps them
+([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
+
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
 days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
 `loom.code_search_outcome` 180 days;
@@ -42,6 +53,13 @@ plugin with its prompt pointers on sends a prompt's text as that query. A restri
 namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
 namespace's rows and a `user_id` erasure the rows that carry the user id;
 `LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
+
+The server stores no chat with the assistant and caches no answer: a question carries its
+earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
+chats in that person's browser for 30 days from last use. An answer saved there is what
+that person was already shown, and may quote content erased since, until the chat expires
+or the person deletes it. Sent back as history, such text is never evidence for a later
+answer ([support](../../architecture/assistant.md#support)).
 
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
@@ -161,8 +179,11 @@ the table's 190-day TTL:
   was read);
 - a receipt that lands after the erasure's census: one is written within about half a
   second of its answer, and later when its process stalls or the store is slow.
-  The erasure reports `completed`, and the next erasure of the same scope deletes the
-  receipt;
+  The erasure reports `completed`. The receipt stays until the TTL, the next erasure of
+  the same scope, or a run of
+  `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
+  while the ledger lists the erasure, for 89 days after its request
+  ([abandoned sagas](#abandoned-sagas));
 - after a `namespace` erasure, receipts of reads its agents made of other namespaces'
   items: a receipt is filed under the namespace that holds the item.
 
@@ -433,9 +454,10 @@ another erasure's step is not counted; one that found it held by a credit retrac
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
-sagas verified since then instead of the failed ones, for the erasures a previous build
-ran during an upgrade; with `--resume` it deletes only their orphan row links
-([maintenance](../../operations/maintenance.md#erasure)). See
+sagas verified since then instead of the failed ones: the erasures a previous build ran
+during an upgrade, and any erasure whose census a read receipt landed after. With
+`--resume` it deletes only their orphan row links and the read receipts that landed
+after their census ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing

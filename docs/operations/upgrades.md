@@ -136,6 +136,13 @@ upgrade does not make older writers participate in those fences
    runs the strict dry run in its preflight and swaps only after the new colour is
    ready.
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
+   Where `LOOM_CH_USER` cannot manage access entities, also run
+   `loom ch-setup --apply-analyst-sql` in the environment of a server running the new
+   build, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access
+   management, so the new build's entities and its `insights.query` caps are written:
+   that server never writes the analyst user, and the probe does not flag an older
+   stored version, so an upgrade can need it with no finding
+   ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
    (`claude plugin update loom@loom` for Claude Code), never through a server deploy.
@@ -143,10 +150,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes only orphan row links: rows of `entity_triple_rows` and `entity_edge_rows`
-   in each erasure's scope whose memory has no live row and no row written since the
-   erasure's census. Without `--resume` it counts them and exits 1 if any are left.
-   Data written after the erasure stays.
+   deletes two things in each erasure's scope: orphan row links (rows of
+   `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
+   written since the erasure's census) and read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -415,9 +425,193 @@ While a migration applies, the old build keeps serving: every migration is addit
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
 
+## Proposals stored as active rows
+
+A build that holds every [proposal](../features/memory/writing.md#proposals) for review
+stores each `memory.set(proposed=true)` as `proposed`, whatever its type or sensitivity. A
+build without that hold stores such a write as an ordinary active row when its type is
+`episodic` or `profile`, or when its value is labelled `high`: `status = 'active'`,
+`requires_review = 0`, served with no review. An upgrade rewrites no stored row, so those
+rows stay served. This procedure lists them in one namespace after an upgrade.
+
+No store holds the `proposed` argument as a column. A request event keeps a digest of the
+whole argument object (`args['_sha256']`, `server/observability/event_args.py`), which
+proves the argument only for a write whose arguments can be rebuilt exactly. So the
+statements list candidates: the served rows of those kinds that a write of such a build
+created. They read keys, ids, types, labels and writers, never a value, and write nothing.
+They are an operator's read on the database, outside Loom's API and its tenant check: bind
+`org` and `ns` every time.
+
+### Which builds hold every proposal
+
+One write tells the builds apart. In a namespace made for the check:
+
+```bash
+loom call memory.set memory_key=review-probe memory_type=episodic value=probe proposed:=true --namespace <scratch>
+loom call memory.delete memory_key=review-probe --namespace <scratch>
+```
+
+The write answers `"status": "proposed"` on a build that holds every proposal for review
+and `"status": ""` on one that does not. `/v1/health` reports the serving build's
+`build_commit`, and every request event records it.
+
+### The oldest event and the builds
+
+The first statement answers one row for each build commit the namespace's events name.
+The first row's `first_event` is the oldest event the namespace still holds:
+
+```sql
+SELECT build_commit,
+       min(ts) AS first_event,
+       max(ts) AS last_event,
+       count() AS events
+FROM loom.agent_events
+WHERE org = {org:String} AND namespace = {ns:String}
+GROUP BY build_commit
+ORDER BY first_event
+```
+
+Take two values from it for the next statement:
+
+- `fixed_builds`: the commits that pass the check above. Every other recorded commit
+  counts as a build that does not hold every proposal, and an empty list counts every
+  recorded commit so.
+- `fixed_since`: for events whose build was not recorded (`build_commit = ''`), the time
+  from which only builds that pass the check served writes, in UTC. Bind any time when no
+  such row is listed.
+
+The statements answer `first_event`, `last_event`, `created_at` and `updated_at` in the
+ClickHouse server's time zone. Run each with `--session_timezone=UTC` on the command line
+to read them in UTC, the zone the time parameters are bound in.
+
+### Candidates the events name
+
+A write's event names the row it wrote in `args['out_memory_id']`. `memory.pin` is read
+beside `memory.set` because it shares the write path and takes `proposed` too:
+
+```sql
+SELECT agent, user_id, session_id, memory_key,
+       toString(memory_id) AS memory_id,
+       memory_type, sensitivity, actor, created_at, updated_at
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND tombstoned_at IS NULL
+  AND status IN ('active', 'conflicted')
+  AND requires_review = 0
+  AND (memory_type IN ('episodic', 'profile') OR sensitivity = 'high')
+  AND ({any_writer:UInt8} = 1 OR actor IN (
+        SELECT actor FROM loom.memory_versions
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND status = 'proposed' AND actor != ''))
+  AND toString(memory_id) IN (
+        SELECT args['out_memory_id'] FROM loom.agent_events
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND operation IN ('memory.set', 'memory.pin') AND success
+          AND build_commit NOT IN {fixed_builds:Array(String)}
+          AND (build_commit != '' OR ts < {fixed_since:DateTime64(3, 'UTC')}))
+ORDER BY created_at, memory_key
+```
+
+`any_writer = 0` keeps the rows of writers that hold a proposed version in the namespace,
+from any time: a writer that never proposes did not send `proposed`, and its plain writes
+are left out. A writer whose every proposal was of the kinds above, and which stopped
+writing before the upgrade, holds no proposed version; `any_writer = 1` lists every
+writer and finds it. The writer compared is the one that wrote the row's newest version
+(`memory.set` and `memory.pin` stamp their caller), so a row that a principal with no
+proposed version has set or pinned since is also found only with `any_writer = 1`. Save
+the statement to a file and bind its parameters on the command line:
+
+```bash
+clickhouse-client --session_timezone=UTC --param_org='<org>' --param_ns='<namespace>' \
+  --param_fixed_builds="['<commit>']" --param_fixed_since='<YYYY-MM-DD hh:mm:ss>' \
+  --param_any_writer=0 --queries-file stored-active.sql
+```
+
+### Candidates by time and writer
+
+The statement above cannot see a period whose events are gone, nor a write that made no
+request. Events are kept `LOOM_RETENTION_AGENT_EVENTS_DAYS` days, or the namespace's
+`retention_days` when it sets one (with neither, for good), and an erasure scrubs them.
+The server's own steps that propose make no request event:
+the session contrast step writes as `process:session_contrast`. A mirror's events are
+kept in `loom.agent_events_private` and name no key or id. For those, the third statement
+replaces the event condition with the versions written in a period, `since` to `until` in
+UTC:
+
+```sql
+SELECT agent, user_id, session_id, memory_key,
+       toString(memory_id) AS memory_id,
+       memory_type, sensitivity, actor, created_at, updated_at
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND tombstoned_at IS NULL
+  AND status IN ('active', 'conflicted')
+  AND requires_review = 0
+  AND (memory_type IN ('episodic', 'profile') OR sensitivity = 'high')
+  AND ({any_writer:UInt8} = 1 OR actor IN (
+        SELECT actor FROM loom.memory_versions
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND status = 'proposed' AND actor != ''))
+  AND memory_id IN (
+        SELECT memory_id FROM loom.memory_versions
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND updated_at >= {since:DateTime('UTC')} AND updated_at < {until:DateTime('UTC')}
+          AND status IN ('active', 'conflicted') AND requires_review = 0
+          AND (memory_type IN ('episodic', 'profile') OR sensitivity = 'high'))
+ORDER BY created_at, memory_key
+```
+
+It takes `--param_since` and `--param_until` in place of `--param_fixed_builds` and
+`--param_fixed_since`. A row pinned or tagged after the period still matches by its
+version written in the period; `any_writer = 0` then compares the writer of the newer
+version.
+
+### What the lists hold and prove
+
+- Every row of the shape above that the events (second statement) or the period (third
+  statement) cover is listed, and no proposal held for review is: a held proposal has
+  `requires_review = 1`.
+- A plain write of the same kind, by a listed writer, from a build that does not hold
+  every proposal, is listed too. So is a row that a sensitivity sweep labelled `high`
+  after it was written, and a row that was rejected, proposed again and accepted since;
+  `memory.history` shows the acceptance.
+- An empty list from the second statement proves nothing before the oldest event of the
+  first statement. For that time the third statement is the read, and its list is wider.
+- The second statement does not see a write that made no request event. Run the third
+  over the whole time before `fixed_since` to include the server's own proposing steps.
+- Under the Postgres memory authority the statements read ClickHouse's copy of the
+  committed rows. Run them when `/v1/health?include=postgres` reports no parked delivery:
+  a parked revision is missing from the copy ([Postgres](./postgres.md)).
+
+### What to do with each row
+
+Keep it when the fact is one the namespace would have accepted: it stays served and
+nothing is written. Otherwise put it back under review, as
+[independent proposal approval](../architecture/rolling-upgrades.md#independent-proposal-approval)
+describes:
+
+1. Read the complete value with `memory.get`, under the row's `agent`, `user_id`,
+   `session_id` and `memory_key`. The read of a `high` row is
+   [audited](../architecture/security.md#sensitivity).
+2. Mark the row rejected with `memory.reject`, under the row's `agent`, `user_id` and
+   `memory_key`. The reject covers the key's live rows in every session of that agent and
+   user: read each of them first (step 1) and propose each again (step 3).
+3. Write the complete value as a proposal with `memory.set(proposed=true)`, under the same
+   identity and key. A key that another identity of the namespace holds as an accepted
+   fact answers 409 `KEY_HOLDS_FACT`: write the proposal under a new key.
+
+The proposal then waits for an administrator other than the one who proposed it. Do not
+clear the review bit by hand, and do not treat a passing grade as approval. The statements
+change no row: each of these steps is a person's call through an operation, with its
+audit.
+
 ## Rollback
 
-Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
+Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. A rollback to a
+build that does not know a curator's drafted answers is not supported while a
+`curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
+namespace and delete those rows first
+([drafted answers](../architecture/curator.md#rolling-back)). Before rolling
 back to a build without assistant-turn learnings, turn `memory_extract_agent_learnings`
 off and delete the rows of `loom.learnings_supporters` and the `assistant_turn` rows of
 `loom.learnings_queue`
@@ -428,6 +622,19 @@ its bot. To prevent that, delete the documents tagged `source-kind:assistant_tur
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
+the previous build runs once skills exist leaves that namespace's skills; run the
+erasure again once the newer build serves alone (rule 84). A rollback to a
+build without regression suites leaves the suites stored and unserved, and a namespace
+erasure that build runs leaves the namespace's suites; run the erasure again once the
+newer build serves (rule 86). The same holds for the result sets recorded for a suite's
+cases, when the rollback is to a build without `knowledge.suites.submit_results`
+(rule 91), and for the draft cases filed for a suite, when the rollback is to a build
+without `knowledge.suites.add_draft` (rule 86). A build that does not check a required
+suite accepts proposals on its keys unchecked; nothing is turned off before the
+rollback, and the stored requirement applies again once the newer build serves
+(rule 102). A publish that build serves writes no `knowledge.suites.requirement` audit
+row: a key, a prefix or a case it removes from a required suite shows only in the
+counts of its `knowledge.suites.publish` row. A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
@@ -452,6 +659,16 @@ build's erasure has no step for the table
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 76). Once the
 newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+An erasure a build without stewardship runs leaves the namespace's rows in
+`loom.stewardship_events`, or the user as steward and actor on them: that build's
+erasure has no step for the table. Run again each erasure that completed while it
+served, once the newer build serves alone
+([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+After a rollback to a build without copy rules, the stored rules stay and nothing reads
+them. A namespace erasure the previous build runs leaves the rules stored in that
+namespace or reading from it: namespace names, conditions and the owner's subject, no
+memory value. Run the erasure again once the newer build serves
+([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

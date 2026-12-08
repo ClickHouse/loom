@@ -124,3 +124,29 @@ def test_only_the_declared_base_survives_when_the_emitter_lists_every_ancestor()
     assert [(e["from_qualified_name"], e["to_qualified_name"]) for e in edges] == [
         ("DB::StorageMergeTree", "DB::MergeTreeData"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_overload_a_location_resolved_reads_the_overrides_edges_of_its_lent_ids() -> None:
+    """A location's overload row keeps its parser id and carries its file's compiler ids in
+    `overload_ids`; the compiler tier's `overrides` edges hang on those ids."""
+    from server.code.app.symbol import dispatch as m
+
+    seeds = [
+        {
+            "symbol_id": "parsed",
+            "qualified_name": "DB::StorageReplicatedMergeTree::read",
+            "kind": "function",
+            "overload_ids": ["ovr", "other"],
+        }
+    ]
+
+    class _Lent(_Repo):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, limit=200):
+            lent = ["ovr"] if "ovr" in ids else ids
+            return await super().edges_for_symbols(
+                org, ns, lent, direction=direction, edge_kinds=edge_kinds, limit=limit
+            )
+
+    out = await m._dispatch_seeds(_Lent(), "o", "n", seeds)  # type: ignore[arg-type]
+    assert [(r["symbol_id"], r["via"]) for r in out] == [("base1", "overrides")]

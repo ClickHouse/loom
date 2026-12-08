@@ -37,9 +37,17 @@ from server.code.domain.units import CodeUnit
 from server.operations.base import MCP_HIDDEN
 
 EDIT_TEST_CONTEXT_LINES = 10
-# not a setting: the request schema and exact clue batching share this maximum.
+# An edit-context batch reads at most this many names, files, git diffs and caller lessons
+# at once, and the read sources of this many targets at a time; exact clue batching shares it.
+# not a setting: the request schema's `names` limit, and `DIFF_NAMES_LISTED` derives from it.
 EDIT_CONTEXT_MAX_NAMES = 8
-_EditName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
+# not a setting: bounds a response field, 32 calls' worth of names, so no diff answers
+# with more than about 256 KB of them; `names_not_listed` counts the rest.
+DIFF_NAMES_LISTED = 32 * EDIT_CONTEXT_MAX_NAMES
+_EditName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EDIT_NAME_CHARS)
+]
 
 
 class CodeEditContextInput(_CodeIdentity, _ResultLessons):
@@ -61,6 +69,27 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         default=True,
         description="Set false after reading extra bodies.",
     )
+    # A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at,
+    # such as a merged PR's merge commit: each is answered at the indexed head, its file
+    # through renames and its line through the changes since (`at_commit` on the output).
+    # '' is the indexed head. Below the head a name gives the file's full repository path.
+    # A commit the mirror cannot place inside the indexed head, or one that holds no file
+    # at a named path, is refused (422), and so is `at_commit` with `clues`; a mirror not
+    # ready yet answers 503.
+    at_commit: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^([0-9a-fA-F]{4,40})?$",
+        json_schema_extra=MCP_HIDDEN,
+    )
+    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
+    # is named `path:line` by the file's old path and line, on the revision the index holds
+    # or at `at_commit` (for a merged PR's diff, its merge base), and the first
+    # `code_edit_context_diff_names` (64) are read as one batch of `names`; the rest are
+    # listed in `names_not_read`. A file it adds, copies or deletes names no line, nor does
+    # a file the index reads no definitions from (docs, plain config) or a path a
+    # `path:line` name cannot spell. Not with `name`, `names` or `clues`.
+    diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -181,6 +210,17 @@ class CodeSymbolInput(_CodeIdentity):
         "coverage and changing PRs; default true.",
         json_schema_extra=MCP_HIDDEN,
     )
+    # A commit (4 to 40 hex chars) the `lead` block answers as of, such as the merge commit
+    # of the reviewed PR: the PRs whose merge it contains, and the tests and callers in
+    # files it holds; '' is the indexed head. Read only with `lead`. A commit the mirror
+    # cannot place inside the indexed head is refused (422), and a mirror not ready yet
+    # answers 503.
+    at_commit: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^([0-9a-fA-F]{4,40})?$",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -254,6 +294,12 @@ class CodeSymbolOutput(BaseModel):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
             data.pop("read_sources", None)
+        if not data.get("at_commit"):
+            data.pop("at_commit", None)
+        if not data.get("names_not_read"):
+            data.pop("names_not_read", None)
+        if not data.get("names_not_listed"):
+            data.pop("names_not_listed", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -266,6 +312,10 @@ class CodeSymbolOutput(BaseModel):
     # level: function | file, fixes, reverts, top: [{pr_number, title, merged_at,
     # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not
     # answer is {unread: deadline | busy | failed | policy | ambiguous | unresolved}.
+    # With `at_commit` the entry carries `at_commit: {sha, head}`; below the head each leg
+    # also carries `dropped`; `changed_by` and `tested` carry `truncated` when they could
+    # not check everything, and a kept `top` row of `callers` or `tested` whose file differs
+    # carries `changed_since_at`.
     # Absent when `lead` is false, no definition qualifies, the answer does not serve it,
     # no time is left to start a leg, or the block does not fit what the uses brief and
     # the definitions leave of `token_budget`.
@@ -276,7 +326,8 @@ class CodeSymbolOutput(BaseModel):
     # Whole linked lessons omitted to preserve definitions within an explicit request budget.
     # Absent when none were omitted; the deployment lesson budget is applied separately.
     lessons_left_out: int = 0
-    # True when the served definitions carry more than one distinct name/signature pair.
+    # True when the served definitions carry more than one distinct name/signature pair,
+    # not counting, for a `path:line`, a definition around another one in the same file.
     ambiguous: bool = False
     # For a class / interface / enum definition, its type hierarchy from the `inherits`
     # edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes":
@@ -342,6 +393,25 @@ class CodeSymbolOutput(BaseModel):
     summary: dict[str, list[str]] = Field(default_factory=dict)
     # Per-requested-name resolution for batched edit context only. Definitions are shared.
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
+    # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,
+    # at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose
+    # line it rewrote or removed: its file renamed, its line moved, or
+    # (`line_changed_since_at`, about the line, not the file) its line rewritten since,
+    # which lands it in what replaced it, or removed, which lands it on the line kept
+    # before the removal. `at_head` is '' when the head no longer holds the file, or
+    # holds it as a submodule or with its type changed between regular file and symlink,
+    # whose name is answered not found; in a range with more added and removed files
+    # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
+    # otherwise.
+    at_commit: dict[str, Any] = Field(default_factory=dict)
+    # code.edit_context with a `diff`: the names of its changed lines past the ones it read
+    # (`code_edit_context_diff_names`), in the diff's order and at most 256, to send as
+    # `names`, eight per call, with the same `at_commit`. Off the wire otherwise.
+    names_not_read: list[str] = Field(default_factory=list)
+    # code.edit_context with a `diff`: how many names past `names_not_read` (one per run
+    # of changed lines) the answer does not list; send a smaller diff for them. Off the
+    # wire when 0.
+    names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 
@@ -506,7 +576,8 @@ class CodeCallersOutput(_LessonsOut):
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
     # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read.
+    # when it is on, "" or how many changed files it did not fully read (a file over
+    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -638,15 +709,16 @@ class CodeImpactOutput(_LessonsOut):
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
     # The test files code.test_gate lists for the same change at its default depth (2,
-    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
-    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
-    # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
-    # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
-    # definition; a test-map row of a seed or impacted path is `why: "test_map"`
-    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. At most
-    # four leads (`static_call` rows at two or more hops, `test_map` and `file_neighbor`
-    # rows) are listed beside the other rows; code.test_gate's `tests_unnamed` says how
-    # many more there are.
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first: each
+    # row as a code.test_gate `tests` row ({test_path, why, evidence, run, run_unknown,
+    # must_run}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path` or
+    # `callees` by `why`). A `coverage` or `static_call` row is about a seed definition; a
+    # test-map row of a seed or impacted path is `why: "test_map"` ({src_path, confidence});
+    # a `file_neighbor` row says nothing about a seed. At most four leads (`static_call`
+    # rows whose test uses a touched definition only through another definition, `test_map`
+    # and `file_neighbor` rows; the file named after an edited module is never one) are
+    # listed beside the other rows; code.test_gate's `tests_unnamed` says how many more
+    # there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
@@ -655,10 +727,11 @@ class CodeImpactOutput(_LessonsOut):
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0
-    # Diff shape only: the symbols the change touches (the functions its changed
-    # lines sit in when a diff was given, else every function in the files), and the files that
-    # historically co-change with the touched set but are absent from it —
-    # the "did you forget to update X?" list.
+    # Diff shape only: the symbols the change touches (the functions its changed lines
+    # sit in when a diff was given, and the class or function a C++ or Python member
+    # line or a C++ prototype outside every function is placed on; else every function
+    # in the files), and the files that historically co-change with the touched set but
+    # are absent from it — the "did you forget to update X?" list.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
     # Diff shape: co-change files absent from the change ({path, prs, of}, at most 5,
     # support at least 4 PRs and 15%); empty for the symbol shape.
@@ -696,11 +769,14 @@ class CodeImpactOutput(_LessonsOut):
     # calls through factories), scip_stale_files (a file the namespace holds
     # marked skipped may hold a caller), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
-    # no function, such as module-level code, a class body, a file with no
-    # definition, or a line the diff adds with no new side read or in a function the
-    # index holds no row of), new_side_unread (diff shape: the new side of a changed
-    # source file was asked for and not read), new_side_failed (with new_side_sha: a read
-    # of it failed, and a later call may read it)}.
+    # no function and is placed on no definition, such as module-level code, a class
+    # body line that is no member line, a file with no definition, or a line the diff
+    # adds with no new side read or in a function the index holds no row of),
+    # new_side_unread (diff shape: the new side of a changed source file was asked for
+    # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
+    # call may read it), placement_pending (with unmapped_changes: a file the request
+    # reads was held, as the re-extraction has not healed it or the namespace's state was
+    # not read; a later call may place the lines)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
@@ -740,7 +816,8 @@ class CodeImpactOutput(_LessonsOut):
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0
     # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read.
+    # when it is on, "" or how many changed files it did not fully read (a file over
+    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

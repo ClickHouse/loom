@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -58,9 +59,11 @@ from server.memory.api.models_temporal import (
     _OutlineSession,
 )
 from server.memory.app import webhooks
+from server.memory.app.past_time import history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.temporal_sql import status_predicate
 from server.memory.domain.webhook_events import memory_change
@@ -399,6 +402,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
+    started_s = int(time.time())
     behind = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads() if behind else nullcontext():
         rows = await memory_repo.list_history(
@@ -413,20 +417,25 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             limit=input.limit,
             scope=request_scope(),
         )
+    guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
+    rows = [r for r in rows if not guard.hides(r)]
     out_rows = [
         _MemoryHistoryRow(
             memory_id=r.memory_id,
             version=r.version,
-            value=memory_repo.parse_memory_value(r.value),
+            value=None if guard.withholds(r) else memory_repo.parse_memory_value(r.value),
             confidence=float(r.confidence),
             source_trace=r.source_trace,
             pinned=bool(r.pinned),
             created_at=r.created_at,
             expires_at=r.expires_at,
             tombstoned_at=r.tombstoned_at,
-            redacted_at=r.redacted_at,
-            redaction_reason=r.redaction_reason,
-            content_sha256=_content_sha256_of_stored(r.value) if r.value else "",
+            redacted_at=guard.redacted_at(r),
+            redaction_reason=guard.redaction_reason(r),
+            content_sha256=(
+                _content_sha256_of_stored(r.value) if r.value and not guard.withholds(r) else ""
+            ),
+            withheld="refused" if guard.refused(r) else None,
             actor=r.actor,
             source_class=r.source_class,
             agent=r.agent,
@@ -453,8 +462,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     audited = [
         {"memory_key": input.memory_key, "memory_id": str(r.memory_id), "version": r.version}
         for r in rows
-        # a redacted version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
     if audited:
         note_budget_shape("audited")
@@ -706,6 +715,7 @@ async def redact_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    records = await _purge_decision_records(org, target, [version, *copies], head_now)
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -752,7 +762,46 @@ async def redact_version(
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
+        records_deleted=records,
     )
+
+
+async def _purge_decision_records(
+    org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
+) -> int:
+    """Delete the typed records of the `redacted` versions of a decision's key, the named
+    version and its later copies (`redaction_lineage.records_of_versions`); returns how
+    many records. A version of any other memory reads no record table, and a key with no
+    record of its writer reads nothing more. A failed read or purge raises: the
+    redaction is not reported as made with a record left."""
+    import server.memory.store as memory_repo
+
+    # A journal revision whose payload was cleared names no type: it is read as a decision.
+    if target.memory_type is not None and not is_decision(target.memory_type, target.tags):
+        return 0
+    key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    records = await memory_repo.decision_records(key)
+    if not records:
+        return 0
+    live = head_now.version if head_now is not None else None
+    memory_ids = {target.memory_id}
+    if head_now is not None:
+        memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
+    history = await memory_repo.key_versions(key, sorted(memory_ids))
+    record_ids = records_of_versions(history, redacted, records, live=live)
+    if not record_ids:
+        return 0
+    await memory_repo.purge_decision_records(org, target.namespace, target.memory_key, record_ids)
+    # A delete moves no write mark: a record read answered before the purge is not reused.
+    await namespace_write_marks.bump(org, target.namespace, "record")
+    return len(record_ids)
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

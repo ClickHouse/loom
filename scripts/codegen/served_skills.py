@@ -40,15 +40,15 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import GeneratedFile  # noqa: E402
 
+# The package limits, which are also what the one client documented to load served
+# skills accepts: larger files or skills do not load there.
+from server.identity.domain.skill_format import FILE_BYTES_MAX, SKILL_BYTES_MAX  # noqa: E402
+
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 TARGET = ROOT / "server" / "transport" / "served_skills"
 MANIFEST = "manifest.json"
 COMMAND = "python scripts/codegen/served_skills.py"
 
-# What the one client documented to load served skills accepts: larger files or
-# skills do not load there.
-FILE_BYTES_MAX = 100_000
-SKILL_BYTES_MAX = 400_000
 # A client puts every served skill's name and description in every request.
 LISTING_CHARS_MAX = 700
 
@@ -107,16 +107,26 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with any error or warning finding that names them — read the block as a\n"
                     "compiler error: fix the named key (same key, `memory.set`; a conflict "
                     "between two rows is\n"
-                    "resolved by the owner in the dashboard's Review queue, since\n"
-                    "`conflicts.resolve` is not on MCP), or say in your report why you left it. "
-                    "The second stop\n"
+                    "settled by the namespace's owner: in a namespace you own or administer, call\n"
+                    "`conflicts.resolve`; in any other, or where the call is refused "
+                    "(`OP_NOT_ON_MCP` from a\n"
+                    "server that does not serve it over MCP), leave it to the owner's Review "
+                    "queue in the\n"
+                    "dashboard), or say in your report why you left it. The second stop\n"
                     "passes; `info` findings never block. A sibling hook "
                     "(`loom-namespace-health`) audits the namespace's usage once per session "
                     "and blocks\n"
                     "the first stop with one line only when a finding is critical; it is not\n"
                     "about your keys but about how the namespace is being used — answer it by\n"
                     "running `/loom-optimize`, not by rewriting rows by hand.\n\n",
-                    "",
+                    "Fix the key a finding names (same key, `memory.set`; a conflict between "
+                    "two rows is\n"
+                    "settled by the namespace's owner: in a namespace you own or administer, call\n"
+                    "`conflicts.resolve`; in any other, or where the call is refused "
+                    "(`OP_NOT_ON_MCP` from a\n"
+                    "server that does not serve it over MCP), leave it to the owner's Review "
+                    "queue in the\n"
+                    "dashboard), or say in your report why you left it.\n\n",
                 ),
                 (
                     "the primer's `<namespace_guide>`\nsection)",

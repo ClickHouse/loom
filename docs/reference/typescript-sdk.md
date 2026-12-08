@@ -105,7 +105,10 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `runId` per call. Its verbs: `remember`, `recall`, `ask`, `ingest`,
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
-  `sdk-ts:<script>` with a warning.
+  `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
+  session's options or the tools' scope) carries it in the body and in the
+  `X-Loom-Run-Id` header, so the server records the call under the run also when
+  the op's input has no `run_id`.
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
@@ -117,7 +120,10 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal` and `retry`.
+`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
+`run_id` on a read filters to the run's own rows). An id that is not a header
+value (a character outside printable ASCII) is not sent.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
@@ -151,6 +157,29 @@ const loom = new LoomClient({ baseUrl, apiKey });
 const out = await loom.call("memory.search", { org, namespace, query: "deploy window", top_k: 10 });
 const same = await loom.memory.search({ org, namespace, query: "deploy window" });
 ```
+
+`memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` take `known_as_of`
+(record time) and `as_of` (world time). The answer then carries `verdict` (on each entry
+of a list) and `coverage`
+([past-time reads](../features/memory/past-time-reads.md)):
+
+```ts
+const then = await loom.memory.get({
+  org,
+  namespace,
+  agent,
+  memory_key: "deploy_window",
+  known_as_of: "2030-01-01T09:00:00Z",
+});
+if (then.verdict === "value") console.log(then.value, then.since);
+if (!then.coverage?.complete) console.log(then.coverage?.summary);
+```
+
+An answer to a request with a time field that carries no `coverage` throws
+`PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
+`PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
+served today's state, as an older build does during a rolling upgrade. The error is
+retryable.
 
 ### Files
 
@@ -316,8 +345,8 @@ dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
 Combine it with `MastraCompositeStore({ id, domains: { memory: storage } })` and
-`@mastra/memory` with semantic recall and observational memory disabled. `storeId`
-defaults to `default` and separates applications under one Loom agent and user.
+a `Memory` from `@mastra/memory@1.41.2` with semantic recall and observational memory disabled.
+`storeId` defaults to `default` and separates applications under one Loom agent and user.
 Lists scan all matching scoped rows; partial updates use hash preconditions. First
 resource updates require server support for `memory.set.if_match_sha256="absent"`;
 older servers safely refuse creation. Deletes use exact observed versions and reject

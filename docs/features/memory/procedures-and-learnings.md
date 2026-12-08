@@ -31,6 +31,11 @@ branches they take when a check fails or needs human review.
 Start with the [worked procedure example](#example) to register a procedure, find it by
 situation, and report one execution.
 
+To inspect a saved procedure in the dashboard, select its namespace in **Memories**
+and open the procedure by its key. The drawer shows when to use it, its steps or
+workflow, and the run outcomes Loom has summarized. Open **Stored value** to see
+the full procedure record.
+
 ## Procedures
 
 A procedure is a directed graph: nodes are steps or tool calls, edges are the allowed
@@ -219,7 +224,15 @@ unfiltered recall, because it is a hypothesis about process, not a fact. Read re
 with `memory.search(memory_type="reflection")`.
 
 - `run.complete(reflection=...)` writes the agent's own lesson ([runs](../runs.md)).
-- The `reflection_distill` worker (off by default; makes model calls) pairs confidently
+- The `reflection_distill` worker (off by default; makes model calls) labels each session
+  from its digest and, when the session's run recorded them, the run's goal and final
+  response. The run is the one the digest records or, when it records none, the newest run
+  of the same agent, user and session. A session whose run is still active waits for the
+  run to complete, up to `reflection_distill_active_run_wait_hours` after it began. Meanwhile
+  it takes no label and none of the pass's `reflection_distill_max_judged_per_pass` slots:
+  the pass reads past it, at most `reflection_distill_max_pages_per_pass` pages of that
+  many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
+  still waiting when its digest leaves the lookback is never labelled. It pairs confidently
   failed sessions with their nearest successful ones and distils the difference.
 
 ## Learnings review queue
@@ -303,6 +316,9 @@ candidate does. Field lists:
 
 Definition drafts from knowledge gaps and query history are visible only to namespace
 admins, including their queue counts and lineage. Approving one publishes its complete
-value, including supporting SQL, to namespace readers. See [definition
+value, including supporting SQL and the tables and columns the source read for it, to
+namespace readers. See [definition
 drafts](../../architecture/definition-drafts.md) for source setup, review conflicts and
 interrupted promotion.
+
+See [Using retrieved guidance](history-and-provenance.md#using-retrieved-guidance) for the next step on a maintained result.

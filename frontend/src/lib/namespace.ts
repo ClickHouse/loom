@@ -44,6 +44,9 @@ export const WILDCARD_NAMESPACE = "*";
  *  letters, digits and hyphens, starting with a letter or digit. */
 export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
+/** A role as a repository names it: viewer is reader, admin is maintainer. */
+export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : role === "admin" ? "maintainer" : role);
+
 /** A collection's name starts with this (server/core/principals.py COLLECTION_PREFIX). */
 export const COLLECTION_PREFIX = "col-";
 
@@ -71,8 +74,9 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
   return isReachableNamespace(m) && !isReferenceKind(m.kind) && !isCollectionName(m.namespace);
 }
 
-/** The server's `kind` for `namespace`, from the list_mine rows the app
- *  holds; undefined when the rows do not name it (or were never loaded). */
+/** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
+ *  plus the rows platform reach added); undefined when the rows do not name it (or were
+ *  never loaded). */
 export function kindOf(
   namespace: string,
   mine: readonly MyNamespaceEntry[] | null,
@@ -82,7 +86,7 @@ export function kindOf(
 
 /** True when `namespace` is a name a memory view may read from: non-empty
  *  and not a code or tracker namespace, nor a collection (the Library shows those). An
- *  unknown kind (no list_mine row, or list_mine failed) reads as memory. */
+ *  unknown kind (no membership row, or list_mine failed) reads as memory. */
 export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceEntry[] | null): boolean {
   return (
     namespace !== "" &&
@@ -98,6 +102,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "sharing",
@@ -111,7 +116,7 @@ export function needsMemoryNamespace(view: View): boolean {
   return MEMORY_VIEWS.has(view);
 }
 
-/** The set the picker may switch into: real claims plus list_mine rows. */
+/** The set the picker may switch into: real claims plus the membership rows. */
 export function reachableNamespaces(claims: readonly string[], mine: readonly MyNamespaceEntry[]): Set<string> {
   const allowed = new Set(claims.filter((ns) => ns !== WILDCARD_NAMESPACE && ns !== ""));
   for (const m of mine) {
@@ -120,8 +125,15 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
   return allowed;
 }
 
-/** Whether a link may open `namespace`, from what the picker lists: a claim names it, or a
- *  list_mine row is an active grant on it. A pending request reads nothing, and without
+/** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
+export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
+  const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
+  return extra.length > 0 ? [...rows, ...extra] : rows;
+}
+
+/** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an
+ *  active row of `mine` does: a grant, a live claim's token row, or a row platform reach
+ *  added (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token whose claim is `*` reads more than
  *  it lists; like the picker, a link to a namespace it does not list finds no access. */
 export function canReadNamespace(
@@ -146,6 +158,17 @@ export function isPersonalCollection(ns: string): boolean {
  *  brand-new account has before it creates or joins anything. */
 export function isPersonalNamespace(ns: string): boolean {
   return ns.startsWith("personal-");
+}
+
+/** The names single sign-on gives a person's namespace (`_SSO_NAMESPACE_RE` in
+ *  server/core/naming.py). */
+const SSO_NAMESPACE = /^u-.{1,40}-[0-9a-f]{8}(-[2-6]|-[0-9a-f]{8})?$/;
+
+/** A person's own place, by the server's rule (`is_personal_namespace` in
+ *  server/knowledge/app/sources.py): a name of a personal form, or a namespace claimed at
+ *  signup, whose registry row names the namespace itself as its owner. */
+export function isOwnPlace(ns: string, ownerEmail?: string): boolean {
+  return isPersonalNamespace(ns) || isPersonalCollection(ns) || SSO_NAMESPACE.test(ns) || ownerEmail === ns;
 }
 
 function ownNamespace(mine: readonly MyNamespaceEntry[]): string | null {

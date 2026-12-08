@@ -21,6 +21,7 @@ from server.memory.domain.read_receipts import (
     DOCUMENT,
     MEMORY,
     NOT_RECORDED,
+    SKILL,
     Item,
     Noted,
     Notes,
@@ -56,6 +57,7 @@ RECEIPTED = {
     "procedure.match",
     "knowledge.search",
     "knowledge.get",
+    "skill.get",
 }
 
 
@@ -186,7 +188,10 @@ def test_a_key_lookups_answer_is_every_noted_revision() -> None:
 
 
 def _table_columns() -> set[str]:
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
+    """The table's columns as schema.sql has them: the creating migration and every
+    migration that adds one."""
+    schema = (ROOT / "schemas" / "schema.sql").read_text()
+    ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {store.TABLE}\n", 1)[1].split(";", 1)[0]
     return set(re.findall(r"^\s+`(\w+)` ", ddl, flags=re.M))
 
 
@@ -232,6 +237,7 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "agent": "codex",
         "user_id": "-",
         "session_id": "-",
+        "consumer": "",
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
@@ -460,6 +466,127 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
+
+
+def _read_bound_as(raw_args: dict[str, Any], auth: Any) -> None:
+    """One receipted read of a request whose consumer the transport bound from its
+    arguments and its token, inside the request's own context."""
+    from server.observability import consumer
+
+    async def _go() -> None:
+        consumer.bind_current_consumer(raw_args, auth)
+        await _op(_note_k)(_INPUT)
+        await after_write.drain()
+
+    asyncio.run(_go())
+
+
+@pytest.mark.parametrize(
+    ("raw_args", "auth", "stored"),
+    [
+        # the token's claim, whatever the request names itself
+        (
+            {"consumer": "loom-ui"},
+            SimpleNamespace(subject="sa:qa", consumer="qa-agent"),
+            "qa-agent",
+        ),
+        # the request's own word, stripped
+        ({"consumer": " loom-ui "}, SimpleNamespace(subject="alice", consumer=""), "loom-ui"),
+        ({"consumer": "billing-bot"}, None, "billing-bot"),
+    ],
+)
+def test_a_row_carries_the_requests_named_consumer(
+    written: list[list[dict[str, Any]]], raw_args: dict[str, Any], auth: Any, stored: str
+) -> None:
+    _read_bound_as(raw_args, auth)
+    [[row]] = written
+    assert row["consumer"] == stored
+    # the agent the request names stays: the client's name is a label beside it
+    assert row["agent"] == "codex"
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,  # anonymous
+        SimpleNamespace(subject="alice", consumer=""),  # user
+        SimpleNamespace(subject="sa:ci", consumer=""),  # service-account
+    ],
+)
+def test_a_request_with_no_named_consumer_stores_an_empty_consumer(
+    written: list[list[dict[str, Any]]], auth: Any
+) -> None:
+    """The ledgers' class fallback names a kind of subject, not a client: a receipt
+    stores none of the three, so "named none" is one value."""
+    from server.observability import consumer
+
+    assert consumer.resolve_consumer_and_source({}, auth)[1] == consumer.SOURCE_CLASS
+    _read_bound_as({}, auth)
+    [[row]] = written
+    assert row["consumer"] == ""
+
+
+async def test_a_receipt_written_before_the_consumer_column_exists_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A build ahead of the service's schema (an isolated server, the deployment before
+    # its boot migration) loses the consumer, not the receipt: the row then reads as
+    # naming none and is counted as served.
+    from server.core import ch as ch_mod
+
+    live = {"org": "String", "item_key": "String"}
+    sent: list[dict[str, Any]] = []
+
+    class Driver:
+        async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            assert sql.startswith("DESCRIBE TABLE ")
+            return SimpleNamespace(column_names=["name", "type"], result_rows=list(live.items()))
+
+        async def insert(self, table: str, data: Any, *, column_names: Any, **_: Any) -> None:
+            assert table == store.TABLE and not set(column_names) - live.keys()
+            sent.extend(dict(zip(column_names, row, strict=True)) for row in data)
+
+    async def table_present(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(ch_mod, "_COLUMN_TYPES", {})
+    monkeypatch.setattr(ch_mod, "_PROJECTION_WARNED", set())
+    monkeypatch.setattr(ch_mod, "_INSERT_OBSERVERS", [])
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", table_present)
+    monkeypatch.setattr(ch_mod.CHClient, "client", property(lambda self: Driver()))
+
+    await store.insert([{"org": "o", "item_key": "k", "consumer": "loom-ui"}], ch=ch_mod.CHClient())
+    assert sent == [{"org": "o", "item_key": "k"}]
+
+
+def test_the_served_fragment_names_every_inspecting_consumer() -> None:
+    from server.memory.store import receipt_reads
+    from server.observability import consumer
+
+    assert receipt_reads.served_params() == {"inspectors": list(consumer.INSPECTOR_CONSUMERS)}
+    assert {"loom-ui", "loom-assistant"} <= set(receipt_reads.served_params()["inspectors"])
+    # the list is bound, never written into the statement
+    assert receipt_reads.SERVED == "consumer NOT IN {inspectors:Array(String)}"
+
+
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_names() -> None:
+    """Their receipts name the user and session the request named to the transport: the
+    design page lists these ops, and that all but `search.query` have no agent field."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    def lacks(name: str, field: str) -> bool:
+        return field not in OPERATIONS_BY_NAME[name].input_model.model_fields
+
+    unnamed = {name for name in RECEIPTED if lacks(name, "user_id") or lacks(name, "session_id")}
+    assert unnamed == {
+        "knowledge.search",
+        "knowledge.get",
+        "search.query",
+        "memory.get_by_id",
+        "memory.for_file",
+        "skill.get",
+    }
+    assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query"}
 
 
 def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
@@ -1453,14 +1580,16 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
 
 
 class _Selected:
-    """Answers the columns a statement selects of one stored row, as ClickHouse does."""
+    """Answers the columns a statement selects of each stored row, as ClickHouse does."""
 
-    def __init__(self, stored: dict[str, Any]) -> None:
+    def __init__(self, *stored: dict[str, Any]) -> None:
         self.stored = stored
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
-        return [{name: value for name, value in self.stored.items() if name in selected}]
+        return [
+            {name: value for name, value in row.items() if name in selected} for row in self.stored
+        ]
 
 
 @pytest.mark.parametrize("redacted", [False, True])
@@ -1519,6 +1648,118 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
 
+def test_a_file_row_behind_its_head_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority a lookup serves a row only at its head, and
+    notes the rows it keeps. A row behind its head has no receipt; a served row's receipt
+    names the revision its guidance was built on."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+    from server.memory.app.served_reads import printed_rows
+
+    def stored(key: str) -> dict[str, Any]:
+        return {
+            "memory_id": f"id-{key}",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": '"v"',
+            "tags": [],
+            "confidence": 1.0,
+            "pinned": 0,
+            "status_text": "active",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "matched_files": ["src/a.py"],
+            "version": 6,
+            "content_sha256": SHA,
+            "redacted_at": None,
+        }
+
+    head_versions = {"served": 6, "behind": 7}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {
+            key: {
+                "memory_id": f"id-{key[-1]}",
+                "version": head_versions[key[-1]],
+                "content_sha256": SHA,
+                "status": "conflicted",  # the head's, which the stored row does not say
+                "sensitivity": "normal",
+            }
+            for key in keys
+        }
+
+    monkeypatch.setattr(for_file.pg, "enabled", lambda: True)
+    monkeypatch.setattr(for_file.memory_reads, "guidance_heads", heads)
+    monkeypatch.setattr(
+        for_file, "get_client", lambda: _Selected(stored("served"), stored("behind"))
+    )
+    input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
+    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    out = _run(handler, input)
+    assert [(h.memory_key, h.use_guidance.lifecycle.status) for h in out.hits] == [
+        ("served", "conflicted")
+    ]
+    assert _receipts(written) == [_receipt(MEMORY, "n", "served", 6, SHA)]
+
+
+def _fact_hit(key: str, *, version: int) -> Any:
+    """A fact hit as its leg leaves it: its writer, and the hash of the body it read."""
+    hit = _hit(key, version=version)
+    hit._row_identity = ("a", "-", "-")
+    hit._row_content_sha256 = SHA
+    return hit
+
+
+def test_a_search_hit_its_head_no_longer_serves_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search reads each fact's head before it answers. A hit whose head is deleted, or
+    holds another body at the version the hit served, is left out of the answer, so the
+    revision its leg noted has no receipt. A served hit's receipt names the search document
+    it was read from, with the content hash of the head its guidance was built on: a write
+    that copied the row and left its content alone moved the head past the document, and
+    the hash still names one revision of the content."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import guidance
+
+    head_of: dict[str, dict[str, Any]] = {
+        "served": {"version": 7, "content_sha256": SHA},
+        "copied": {"version": 9, "content_sha256": SHA},
+        "deleted": {"version": 8, "content_sha256": SHA, "tombstoned_at": _REDACTED_AT},
+        "rewritten": {"version": 7, "content_sha256": OTHER_SHA},
+    }
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {
+            key: {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+            | head_of[key[-1]]
+            for key in keys
+        }
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hits = [_fact_hit(key, version=7) for key in head_of]
+
+    async def handler(input: MemorySearchInput) -> MemorySearchOutput:
+        for hit in hits:  # the leg that ranked the hit read its document
+            rr.note_memory("n", hit.memory_key, version=7, sha256=SHA)
+        served = await guidance.attach_search_guidance(input, hits)
+        return MemorySearchOutput(results=served, embedding_model="e")
+
+    input = MemorySearchInput(org="o", namespace="n", query="q")
+    out = _run(rr.records_receipts(rr.search_items)(handler), input)
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "served", 7, SHA),
+        _receipt(MEMORY, "n", "copied", 7, SHA),
+    ]
+    assert [
+        (h.memory_key, h._guidance_head_version, h._guidance_content_sha256, bool(h.use_guidance))
+        for h in out.results
+    ] == [("served", 7, SHA, True), ("copied", 9, SHA, True)]
+
+
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1567,6 +1808,9 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     def note_both() -> None:
         note_row()
         note_document()
+
+    def note_skill() -> None:
+        rr.note_skill("n", "deploy-notes", revision=2, sha256=SHA)
 
     row = [_receipt(MEMORY, "n", "k", 7, SHA)]
     chunk = [_receipt(DOCUMENT, "n", "doc://a", 3, "", 11, 2)]
@@ -1645,6 +1889,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             chunk,
         ),
         "knowledge.get": (lookup, object(), note_document, document),
+        "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
     }
 
 
@@ -1670,21 +1915,35 @@ def test_exactly_the_recall_ops_are_receipted() -> None:
     assert receipted == RECEIPTED == set(_answers())
 
 
-def test_an_mcp_sessions_run_labels_the_receipted_ops_that_take_a_run() -> None:
-    """Over MCP the session's run is bound for an op whose input has `run_id`, and for
-    `search.query`. A receipt of any other receipted op is filed under no run there, as
-    its op ledger row is: the design page names these ops."""
+def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
+    """Over MCP the session's run is bound for an op whose input has `run_id`, and by
+    name for a receipted op whose input has none. A receipt is filed under the label of
+    its request and cannot take one later, so no receipted op is left without it: the
+    design page names the ops labelled by name. A receipted op is labelled, never
+    stamped: a `run_id` the transport added would narrow the read to that run's rows."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.mcp_runs import takes_run
+    from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
-    unlabelled = {name for name in RECEIPTED if not takes_run(OPERATIONS_BY_NAME[name])}
-    assert unlabelled == {
-        "memory.get_by_id",
-        "memory.for_file",
-        "procedure.match",
-        "knowledge.search",
-        "knowledge.get",
-    }
+    ops = OPERATIONS_BY_NAME
+    assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
+    assert {name for name in RECEIPTED if stamps_run(ops[name])} == set()
+    without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
+    assert (
+        without_field
+        == _LABELLED_READS
+        == {
+            "search.query",
+            "knowledge.search",
+            "knowledge.get",
+            "memory.get_by_id",
+            "memory.for_file",
+            "procedure.match",
+            "skill.get",
+        }
+    )
+    # An op labelled by name has no `run_id` for the transport to add, so it is a read:
+    # a write would be refused for an argument its input does not declare.
+    assert {name for name in _LABELLED_READS if not ops[name].read_only} == set()
 
 
 @pytest.mark.parametrize("name", sorted(RECEIPTED))
@@ -1705,7 +1964,14 @@ def test_each_receipted_op_writes_what_its_answer_carried(
     async def _read(_input: Any) -> Any:
         note()
         # a row the answer does not carry: a candidate that did not rank
-        if name not in {"memory.get", "memory.get_by_id", "memory.bulk_get", "knowledge.get"}:
+        lookups = {
+            "memory.get",
+            "memory.get_by_id",
+            "memory.bulk_get",
+            "knowledge.get",
+            "skill.get",
+        }
+        if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)
         return answer
 

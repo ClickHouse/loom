@@ -161,7 +161,8 @@ name no one and skip the gateway's check. See the [CLI reference](../reference/c
 
 `embedding_worker` covers the rest. It embeds `embedding_dim = 0` stubs newest first; a
 stub labelled with an older model is embedded under the served one and the old stub
-tombstoned. A memory with no embedding row first gets a stub under the served model,
+tombstoned. A memory with no embedding row, once older than
+`orphan_vector_reconcile_grace_seconds`, first gets a stub under the served model,
 copying its `status`, `invalid_at` and attestation. The tracker pass re-embeds rows
 another model wrote.
 
@@ -396,7 +397,11 @@ effort leaves the format in place and a refused format leaves the effort. A 400 
 inside the sent schema (a keyword the API does not take) rejects that schema, not the
 model's structured output: the call is re-sent without the format, the directive still
 names the schema, and later requests send theirs. It strips code
-fences and marks the system block cacheable.
+fences and marks the system block cacheable, for the provider's default five minutes;
+inside `cache_ttl` (the deferred-extraction worker's replays) the breakpoint asks for
+the lifetime the scope names, one hour unless `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`
+is `5m`, and a 400 that names the lifetime drops it for the model like any refused
+field.
 The caller parses (`server/llm/json_text.py`).
 
 **Request shape per model.** `server/llm/traits.py` seeds documented sampling
@@ -413,7 +418,8 @@ reasoning effort and an output cap), and their providers' responses teach them o
 traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
-  `reasoning`, an `output_config`, a cap field under its other name) drops that field:
+  `reasoning`, an `output_config`, a cap field under its other name, the prompt-cache
+  lifetime) drops that field:
   the call is re-sent without it, and later calls leave it out. An error `param` that
   names a field the request cannot go without (`input`, `messages`, the Responses
   `max_output_tokens`) drops nothing;

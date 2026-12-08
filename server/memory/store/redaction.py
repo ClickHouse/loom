@@ -38,6 +38,14 @@ the text of a version, and what this module scrubs:
     unless the live head holds the text too (`shared_copies`,
     `scrub_shared_copies`). A copy an earlier redact scrubbed is reached again. Writes
     racing the redaction are listed on docs/features/memory/history-and-provenance.md.
+  loom.memory_records, loom.memory_record_versions, loom.memory_record_fields and
+    loom.memory_record_conflicts, a decision's typed record: `decision.record` writes
+    the version's row and a record of the same fields under the same key and writer.
+    The records of the redacted versions (`redaction_lineage.records_of_versions`) are
+    deleted from the four tables, a conflict row by either record it names
+    (`decision_record_scrubs`). The live head's record stays. A record of another
+    schema that a caller wrote with `memory.record.write`, and one
+    `memory.set_from_messages` projected from a transcript, are no version's copy.
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace
@@ -73,8 +81,10 @@ from uuid import UUID
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
+    RecordStamp,
     Version,
     is_content_hash,
     later_copies,
@@ -97,6 +107,18 @@ _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# A decision's record is deleted whole, as the version's other derived rows are: the
+# redacted version row is the marker that a version existed.
+_RECORDS_PURGE = "DELETE FROM loom.memory_records"
+_RECORD_VERSIONS_PURGE = "DELETE FROM loom.memory_record_versions"
+_RECORD_FIELDS_PURGE = "DELETE FROM loom.memory_record_fields"
+_RECORD_CONFLICTS_PURGE = "DELETE FROM loom.memory_record_conflicts"
+# A key's decision records: the sort-key prefix of loom.memory_records,
+# loom.memory_record_versions and loom.memory_record_conflicts.
+_DECISION_KEY = (
+    "org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+    "AND memory_key = {key:String}"
+)
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 _MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
@@ -317,6 +339,126 @@ async def _later_copies(
     )
     history = [Version(int(r["version"]), str(r["sha"])) for r in rows]
     return later_copies(history, version, live=live)
+
+
+async def key_versions(
+    key: IdentityKey, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[Version]:
+    """Every version of `key` with its content hash, under any memory id (a key written
+    again after a delete takes a new one), in no order: the stamps a decision's records
+    are matched to. Under the Postgres authority the journal's versions of `memory_ids`
+    under the key are added, so a version not yet delivered to ClickHouse counts."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await ch.query_all(
+        f"""
+        SELECT version, toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+          AND user_id = {{u:String}} AND session_id = {{sid:String}}
+          AND memory_key = {{key:String}}
+        {_SEQUENTIAL}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "u": user_id,
+            "sid": session_id,
+            "key": memory_key,
+        },
+    )
+    versions = [Version(int(r["version"]), str(r["sha"])) for r in rows]
+    if pg.enabled():
+        versions += await pg_memory.key_versions(key, memory_ids)
+    return versions
+
+
+async def decision_records(key: IdentityKey, *, ch: _CHClient | None = None) -> list[RecordStamp]:
+    """The decision records `key`'s writer wrote under the key, each with the first
+    version stamp it was written at and its fields, oldest first. `decision.record`
+    links no memory, so a record with a `memory_id` is a caller's own and is not read.
+    The current rows are read with the version mirror: a copy a write left after a
+    purge of the mirror is still found."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    writer = (
+        f"{_DECISION_KEY} AND identity_agent = {{agent:String}} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_id IS NULL"
+    )
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(record_id) AS rid, min(version) AS first_version,
+               argMin(record_json, version) AS fields
+        FROM (
+            SELECT record_id, version, record_json FROM loom.memory_record_versions
+            WHERE {writer}
+            UNION ALL
+            SELECT record_id, version, record_json FROM loom.memory_records
+            WHERE {writer}
+        )
+        GROUP BY record_id
+        ORDER BY first_version, rid
+        {_SEQUENTIAL}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "schema": SCHEMA_NAME,
+            "key": memory_key,
+            "agent": agent,
+            "u": user_id,
+            "sid": session_id,
+        },
+    )
+    return [RecordStamp(str(r["rid"]), int(r["first_version"]), str(r["fields"])) for r in rows]
+
+
+def decision_record_scrubs(
+    org: str, namespace: str, memory_key: str, record_ids: Sequence[str]
+) -> list[Scrub]:
+    """The purges of the decision records `record_ids` of one key: every row of each
+    record in the three record tables, and every conflict row of the key that names one
+    as its prior or incoming record (it holds that record's value of the field). The
+    version mirror goes last: `decision_records` reads it, so a repeat finds again the
+    records of a purge that failed before it."""
+    ids = sorted(record_ids)
+    keyed = {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "key": memory_key, "ids": ids}
+    of_key = f"{_DECISION_KEY} AND record_id IN {{ids:Array(UUID)}}"
+    return [
+        Scrub("loom.memory_records", _RECORDS_PURGE, of_key, keyed),
+        Scrub(
+            "loom.memory_record_fields",
+            _RECORD_FIELDS_PURGE,
+            "org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+            "AND record_id IN {ids:Array(UUID)}",
+            {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "ids": ids},
+        ),
+        Scrub(
+            "loom.memory_record_conflicts",
+            _RECORD_CONFLICTS_PURGE,
+            f"{_DECISION_KEY} AND (prior_record_id IN {{ids:Array(UUID)}} "
+            "OR incoming_record_id IN {ids:Array(UUID)})",
+            keyed,
+        ),
+        Scrub("loom.memory_record_versions", _RECORD_VERSIONS_PURGE, of_key, keyed),
+    ]
+
+
+async def purge_decision_records(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    record_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the decision records `record_ids` of one key from every record table. The
+    counts that decide whether a statement runs read sequentially, so they see a row
+    another replica just wrote."""
+    with sequential_reads():
+        await run_scrubs(
+            decision_record_scrubs(org, namespace, memory_key, record_ids), apply=True, ch=ch
+        )
 
 
 async def profile_keys_built_from(
@@ -627,7 +769,11 @@ __all__ = [
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "decision_record_scrubs",
+    "decision_records",
     "key_derivative_scrubs",
+    "key_versions",
+    "purge_decision_records",
     "set_chunk_count",
     "profile_keys_built_from",
     "redact_versions",

@@ -10,11 +10,12 @@ new-side hunk overlaps its span) or `unchanged`, and binds the files' call
 sites against the index's name table WITH the PR's own definitions added —
 so an added function is a seed and a caller inside the PR is an edge.
 
-The post-image comes from one of two places. A caller holding the PR's
-checkout sends it (`pr_files` / `pr_diff`, set for the request by
-`reads_post_image`): then no git is read, so any Loom on the service answers,
-one with no mirror (yet) included. Otherwise it is `refs/pull/N/head` on
-the bare mirror, diffed against its merge-base with the entry's branch.
+The post-image comes from one of two places. A caller holding the PR's checkout
+sends it (`pr_files` / `pr_diff`, set for the request by `reads_post_image`):
+then no diff is read from git, so any Loom on the service places the PR's
+lines, one with no mirror (yet) included; the brief of an open PR still reads
+the indexed head's blobs for drift. Otherwise it is `refs/pull/N/head` on the
+bare mirror, diffed against its merge-base with the entry's branch.
 
 Nothing is written. The read paths merge the overlay's rows over the index's
 at request time and say so (`overlay: true`); `epistemic` is untouched — an
@@ -45,7 +46,6 @@ logger = logging.getLogger("loom.code_index.pr_overlay")
 
 OVERLAY_TIER = "overlay"
 MAX_FILES = 50
-MAX_FILE_BYTES = 1_000_000
 MAX_DIFF_BYTES = 1_500_000
 MAX_NAMES = 8000
 NAME_CHUNK = 2000
@@ -78,8 +78,8 @@ def overlay_off(note: str) -> bool:
 def note_may_change(note: str) -> bool:
     """Whether an `overlay_note` names what a later read may change: the overlay was off,
     a changed file was not reached (its parse time spent, or its parse could not run
-    here), or another head was parsed. A file whose parse raised or ran past its limits
-    parses the same way again, so a note of that alone is not."""
+    here), or another head was parsed. A file over the size cap, or whose parse raised or
+    ran past its limits, reads the same way again, so a note of that alone is not."""
     return overlay_off(note) or NOT_REACHED in note or HEAD_MOVED in note
 
 
@@ -491,10 +491,10 @@ async def load_pr_overlay(
         ov.changed_paths = list(ov.hunks)
 
     async def from_mirror(path: str) -> bytes | None:
-        try:
-            return await gitrepo.show_file(git_dir, head, path, max_bytes=MAX_FILE_BYTES)
-        except gitrepo.BlobTooLarge:
-            return None  # not parsed either way
+        # a file over the cap raises BlobTooLarge, which `_capped_read` catches
+        return await gitrepo.show_file(
+            git_dir, head, path, max_bytes=settings.code_ingest_max_file_bytes
+        )
 
     with degradations.unit():
         await _parse_post_image(
@@ -787,8 +787,10 @@ async def _parse_post_image(
     table_at: tuple[str, int] | None,
 ) -> None:
     """Parse the post-image into `ov`, classifying and binding against the name table
-    `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
-    starts no parse once `code_pr_overlay_parse_window_s` have passed since it began."""
+    `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay starts
+    no parse once `code_pr_overlay_parse_window_s` have passed since it began. A file over
+    `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the note counts
+    it when a brief would place its added lines (`diff.new_side_paths`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -797,10 +799,13 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = 0
+    over_cap_paths: set[str] = set()
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
-        source = await read(p)
-        if source is None or len(source) > MAX_FILE_BYTES:
+        # adds p to over_cap_paths when it is over the cap (a tuple result would push this
+        # function past the statement limit)
+        source = await _capped_read(read, p, over_cap_paths)
+        if source is None:
             continue
         digest = _digest(source)
         got = await _file_facts((org, ns), p, source, digest, deadline)
@@ -819,7 +824,7 @@ async def _parse_post_image(
         files[p] = (source, digest, pf, symbols, file_names)
         names |= file_names
     if not files:
-        _note_left_out(ov, timed_out, failed, len(calls_failed))
+        _note_left_out(ov, timed_out, failed, len(calls_failed), over_cap_paths)
         return
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
@@ -856,15 +861,45 @@ async def _parse_post_image(
         if edges_failed:
             calls_failed.add(p)
         ov.edges.extend(found)
-    _note_left_out(ov, timed_out, failed, len(calls_failed))
+    _note_left_out(ov, timed_out, failed, len(calls_failed), over_cap_paths)
 
 
-def _note_left_out(ov: PrOverlay, timed_out: int, failed: int, calls_failed: int) -> None:
-    """`ov.note`: what the overlay left out. A parse past its limits or one that raised,
-    and calls the extractor could not list, fail the same way for the same content: an
-    overlay with only those is cached with this note, and `degraded` does not list them.
-    A file not reached keeps the overlay out of the cache (`load_pr_overlay`)."""
+async def _capped_read(
+    read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: set[str]
+) -> bytes | None:
+    """The post-image of `path`, or None when there is none or it is over
+    `code_ingest_max_file_bytes` (0: no cap), which adds `path` to `over_cap`. A mirror read
+    raises BlobTooLarge for such a file; a posted one is measured here."""
+    from server.code.app.index import gitrepo
+
+    cap = settings.code_ingest_max_file_bytes
+    try:
+        source = await read(path)
+        over = source is not None and bool(cap) and len(source) > cap
+    except gitrepo.BlobTooLarge:
+        source, over = None, True
+    if over:
+        over_cap.add(path)
+        return None
+    return source
+
+
+def _note_left_out(
+    ov: PrOverlay, timed_out: int, failed: int, calls_failed: int, over_cap: set[str]
+) -> None:
+    """`ov.note`: what the overlay left out. A file over the size cap, a parse past its
+    limits or one that raised, and calls the extractor could not list, fail the same way for
+    the same content: an overlay with only those is cached with this note, and `degraded`
+    does not list them. A file not reached keeps the overlay out of the cache
+    (`load_pr_overlay`)."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
+
     parts = []
+    # the files whose added lines a brief would place (`impact._new_side`)
+    placed = new_side_paths(_parse_unified_diff_full(ov.diff)[2]) if over_cap else []
+    oversized = len(over_cap.intersection(placed))
+    if oversized:
+        parts.append(f"{oversized} changed file(s) over code_ingest_max_file_bytes, not parsed")
     if timed_out:
         parts.append(f"{timed_out} changed file(s) whose parse ran past its limits")
     if failed:

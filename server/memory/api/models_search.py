@@ -9,7 +9,6 @@ from pydantic import (
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
-    field_serializer,
     model_serializer,
     model_validator,
 )
@@ -19,6 +18,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
 # ============================================================
@@ -145,8 +145,8 @@ class MemorySearchInput(BaseModel):
     # "why did it change" can be answered from the chain. `retrieval_work`
     # counts `superseded_served` when any were.
     include_superseded: bool = False
-    # `status='proposed'` rows (facts written for trial,
-    # accepted or rejected on graded run outcomes) are served only here, when
+    # `status='proposed'` rows (facts on trial; a human
+    # administrator accepts one, no policy does) are served only here, when
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
@@ -387,7 +387,8 @@ class MemorySearchInput(BaseModel):
     # (LOOM_MEMORY_SEARCH_GRAPH_SEED). Graph mode only; seeds, never a filter.
     graph_seed: Literal["", "query", "recent", "both"] = ""
     # Evidence completion. "session": at most
-    # `diversify_session_cap` hits per source session in the block; the rest
+    # `diversify_session_cap` hits per source session in the block, past which
+    # only a row marked `newest_of_key` is served; the rest
     # of a session's rows yield their slot to the next session in rank order.
     # Without it, ranks 6–10 come from the same sessions again (Recall@5 62.5
     # → Recall@10 62.6 on multi-session conversations); spreading evidence across sessions is what
@@ -396,7 +397,8 @@ class MemorySearchInput(BaseModel):
     # Per-session cap for diversify="session"; None = max(2, top_k // 3).
     diversify_session_cap: int | None = Field(default=None, ge=1, le=50)
     # At most this many digest rows (source summary / entity_summary) in the
-    # final block; None or 0 = unbounded.
+    # final block, past which only one marked `newest_of_key` is served; None
+    # or 0 = unbounded.
     summary_cap: int | None = Field(default=None, ge=0, le=50)
     # Fact rows first: the largest share of the block that verbatim chunk
     # rows may hold; surplus slots go to the best unreached fact rows. None or
@@ -501,18 +503,29 @@ _USAGE_FIELDS: tuple[str, ...] = (
 TermLegStatus = Literal["complete", "empty", "capped", "timed_out", "failed", "off"]
 
 
-class _MemorySearchHit(BaseModel):
-    @field_serializer("agent")
-    def _writer_agent(self, value: str) -> str:
-        return self._row_identity[0] if self._row_identity is not None else value
+def _omit_schema_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
 
+
+class _MemorySearchHit(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
         # requested, so the key is dropped.
         data: dict[str, Any] = handler(self)
+        if not self.version:
+            data.pop("version_text", None)
+        elif "version_text" in data:
+            data["version_text"] = str(self.version)
+        identity = self._row_identity
+        if identity is not None:
+            for name, value in zip(("agent", "user_id", "session_id"), identity, strict=True):
+                if name in data:
+                    data[name] = value
         if self.tags is None:
             data.pop("tags", None)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -568,6 +581,10 @@ class _MemorySearchHit(BaseModel):
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
+    _row_content_sha256: str = ""
+    _guidance_content_sha256: str = ""
+    _guidance_head_version: int = 0
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -626,6 +643,8 @@ class _MemorySearchHit(BaseModel):
     # score_components.rank_score_pre_rerank; a kept order changes no score. A
     # row moved down for stale code (score_components.code_changed_places) scores
     # between its new neighbours; a decision loom_search merges in keeps its own.
+    # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
+    # scores as that place, above its own by score_components.newest_of_key_lift.
     # For the per-component decomposition read score_components (explain=true).
     rank_score: float = 0.0
     # ISO datetime the fact is ABOUT (distinct from valid_at = when it became
@@ -670,6 +689,8 @@ class _MemorySearchHit(BaseModel):
     superseded_by: str | None = None
     superseded_at: str | None = None
     version: int = 0
+    # Exact decimal revision. Unknown revisions have no wire value or schema default.
+    version_text: str = Field(default="", json_schema_extra=_omit_schema_default)
     # Ingest time (ISO, loom.memory_embeddings.created_at); "" when unknown. The
     # arrival-order recency in memory.ask reads it.
     created_at: str = ""
@@ -706,6 +727,8 @@ class _MemorySearchHit(BaseModel):
     # Provenance: how the content entered memory and whether
     # an attestation is live — so a caller can filter on trust post-hoc.
     verified: bool = False
+    # Use guidance for maintained memory, derived from evidence for the served revision.
+    use_guidance: UseGuidance | None = None
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: str = ""
     # Provenance: the `session_id` the memory was written under; "" when the
@@ -757,9 +780,11 @@ class MemorySearchOutput(BaseModel):
     # not the caller's checkout. '' when no hit names code.
     code_note: str = ""
     # render="reader" only: the results as memory.ask's prompt block would read them
-    # ("[date] [key] (type) excerpt", in its order), except that a row served short ends with
-    # a mark naming the call that reads the rest, where one does. The mark is
-    # `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next` is empty.
+    # ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance
+    # names its step after the key ("[date] [key] [use: <step>] (type) excerpt") and a row
+    # served short ends with a mark naming the call that reads the rest, where one does. The
+    # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
+    # is empty.
     reader_block: str = ""
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
@@ -1057,5 +1082,9 @@ class _SearchTraceLogRow(BaseModel):
 
 class SearchTraceLogOutput(BaseModel):
     # Recorded searches, newest first. A non-admin sees only its own principal's rows;
-    # empty when trace logging is off.
+    # rows recorded while the log was on are served after it is turned off.
     rows: list[_SearchTraceLogRow]
+    # Why `rows` is empty: `log_off` (this deployment does not record searches),
+    # `own_rows_only` (you are not an admin of the namespace, so only your own searches
+    # are listed), or empty. A plain string, so a later reason is not a wire break.
+    empty_reason: str = ""

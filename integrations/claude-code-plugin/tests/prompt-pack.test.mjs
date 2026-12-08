@@ -75,6 +75,12 @@ test("accept follows the index's own abstain and risk label, or a named confiden
   assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }, 0.4), false);
   assert.equal(accept({ ...RES, results: [] }), false);
   assert.equal(accept(null), false);
+  // A picked answer (the pick model worded it high or medium) is not held to the label.
+  for (const risk of ["medium", "high"]) assert.equal(accept({ ...RES, retrieval_risk: risk }, null, true), true, risk);
+  // It is held to everything else: an abstention, an empty answer, a threshold the caller names.
+  assert.equal(accept({ ...RES, abstain: true, retrieval_risk: "abstain" }, null, true), false);
+  assert.equal(accept({ ...RES, results: [], retrieval_risk: "medium" }, null, true), false);
+  assert.equal(accept({ ...RES, retrieval_confidence: 0.3, retrieval_risk: "medium" }, 0.4, true), false);
 });
 
 const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
@@ -355,6 +361,72 @@ test("a picked answer lists the first pick's file first", () => {
   const method = { path: "pkg/store.py", start_line: 50, end_line: 90, symbol: "Store::put_object", kind: "function" };
   const query = "objects are written twice when memory runs low";
   assert.deepEqual(places({ results: [long, other, method] }, { query, picked: true }), [method, other]);
+});
+
+test("the first result of a picked answer is a place when it is source outside the definitions", () => {
+  const chunk = (kind, path, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+  const query = "uploaded files get the wrong permissions";
+  const picks = (results, text = query) => places({ results }, { query, text, picked: true });
+  const setting = chunk("other", "pkg/conf/defaults.py", 305, 307);
+  const method = chunk("function", "pkg/files/storage.py", 215, 217, "Storage::file_mode");
+  // The pick model read the candidates and put module-level code first: it is sent, and the places below it.
+  assert.deepEqual(picks([setting, method]), [setting, method]);
+  for (const path of INTENT.definition_source_paths)
+    assert.deepEqual(picks([unit("other", path)]), [unit("other", path)], path);
+  // An answer no model ordered keeps the plain rule: for a request that asks for no test, definitions.
+  assert.deepEqual(places({ results: [setting, method] }, { query }), [method]);
+  // The first result only: below it the plain rule decides, and the same code is a place for a tests request alone.
+  const constant = chunk("other", "pkg/files/storage.py", 1, 9);
+  assert.deepEqual(picks([setting, constant, method]), [setting, method]);
+  assert.deepEqual(picks([method, setting]), [method]);
+  const fixture = "which pytest fixture builds the temporary database";
+  assert.deepEqual(places({ results: [method, setting] }, { query: fixture, picked: true }), [method, setting]);
+  // Every other rule of the place test holds for the first result: its kind, and a path the prompt does not name.
+  const dropped = [
+    chunk("file_header", "pkg/conf/defaults.py", 1, 4),
+    chunk("comment_block", "pkg/conf/defaults.py", 1, 4),
+    { path: "pkg/conf/defaults.py", start_line: 305, end_line: 307 },
+    chunk("other", "", 305, 307),
+    chunk("other", "tests/test_defaults.py", 305, 307),
+    ...INTENT.not_source_paths.map((path) => chunk("other", path, 6, 47)),
+  ];
+  for (const first of dropped) assert.deepEqual(picks([first, method]), [], `${first.kind} ${first.path}`);
+  // A prompt that names the file lifts the rule on its path, as for any place.
+  for (const path of ["setup.py", "tests/test_defaults.py"]) {
+    const named = chunk("other", path, 6, 47);
+    assert.deepEqual(picks([named, method], `${path} sets the wrong mode`), [named, method], path);
+  }
+  // It is a range as any place is: a definition inside it that the prompt names is the pointer.
+  const source = chunk("other", "pkg/core/function.py", 1053, 1227);
+  const skeleton = chunk("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");
+  const create = chunk("function", "pkg/core/function.py", 1268, 1383, "Derivative::__new__");
+  assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
+  assert.deepEqual(picks([source, skeleton, create]), [source, create]);
+
+  // By the model's word: `high` and `medium` send it, `low` none, and no word the answer under the plain rules.
+  const report = "why do uploaded files get the wrong permissions";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { token: "" });
+  assert.equal(body.rerank, PICK);
+  const answer = (word) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: [setting, method],
+    ...(word === undefined ? {} : { pick_confidence: word }),
+  });
+  for (const word of ["high", "medium"]) {
+    const block = pointerBlock(body, answer(word), report);
+    assert.deepEqual(block.pointers, [setting, method], word);
+    assert.match(
+      block.text,
+      /\n- pkg\/conf\/defaults\.py:305-307\n- pkg\/files\/storage\.py:215-217 Storage::file_mode$/,
+      word,
+    );
+    // Where only the word admits the answer, the first pick alone is sent, and it is that unit.
+    assert.deepEqual(pointerBlock(body, { ...answer(word), retrieval_risk: "medium" }, report).pointers, [setting]);
+  }
+  assert.deepEqual(pointerBlock(body, answer("low"), report), { pointers: [], text: "" });
+  for (const word of ["", undefined])
+    assert.deepEqual(pointerBlock(body, answer(word), report).pointers, [method], String(word));
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {
@@ -983,7 +1055,7 @@ test("a picked answer is sent by the model's word: high and medium its first thr
     assert.deepEqual(block.pointers, results.slice(0, 3), word);
     assert.match(block.text, /src\/upload3\.py:10-14 send3$/, word);
   }
-  // the model says probably none of its picks is the place: nothing is sent, the ranking it replaced included
+  // the model says probably none of its picks is the place: none is sent, the ranking it replaced included
   assert.deepEqual(sent(answer("low")), { pointers: [], text: "" });
   // no word (no pick model, a skipped, cut or failed call): the answer as served, under the plain rules
   for (const word of ["", undefined]) assert.deepEqual(sent(answer(word)).pointers, results, String(word));
@@ -991,9 +1063,54 @@ test("a picked answer is sent by the model's word: high and medium its first thr
   const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
   for (const word of ["high", "medium"]) assert.deepEqual(sent(answer(word, misplaced)).pointers, [], word);
   assert.deepEqual(sent(answer("", misplaced)).pointers, results.slice(1));
-  // the index's own label still gates every answer, whatever the model said
-  assert.deepEqual(sent({ ...answer("high"), retrieval_risk: "medium" }).pointers, []);
   assert.deepEqual(sent(null).pointers, []);
+});
+
+test("a pick worded high or medium is sent at a medium or high risk label, as its first unit alone; low, no word and an abstention are not", () => {
+  const report = "why does the upload crash on an empty bucket name";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { topK: 4, token: "" });
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/upload${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `send${n}`,
+    kind: "function",
+  }));
+  const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
+  const answer = (word, risk, units = results) => ({
+    abstain: false,
+    retrieval_confidence: 0.5,
+    retrieval_risk: risk,
+    results: units,
+    ...(word === undefined ? {} : { pick_confidence: word }),
+  });
+  const sent = (res, minConfidence = null) => pointerBlock(body, res, report, { topK: 4, minConfidence }).pointers;
+  for (const risk of ["medium", "high"]) {
+    // The label bands the scores of the search, which ran before the pick model read the
+    // candidates: its word about them is the later reading. Past the label only that word
+    // stands behind the answer, and the reply proves one unit to be the model's: the first.
+    for (const word of ["high", "medium"]) {
+      const block = pointerBlock(body, answer(word, risk), report, { topK: 4 });
+      assert.deepEqual(block.pointers, results.slice(0, 1), `${word} ${risk}`);
+      // The page's other units, which the model read and may not have chosen, are not in the text either.
+      assert.doesNotMatch(block.text, /upload[234]/, `${word} ${risk}`);
+    }
+    // the model says probably none of its picks is the place
+    assert.deepEqual(sent(answer("low", risk)), [], risk);
+    // No word, or a value that is none of the three: no model read the answer, and the label gates it.
+    for (const word of ["", undefined, "sure"]) assert.deepEqual(sent(answer(word, risk)), [], `${word} ${risk}`);
+    // the place test is the same at any label: a first pick that is no place sends nothing
+    for (const word of ["high", "medium"]) assert.deepEqual(sent(answer(word, risk, misplaced)), [], `${word} ${risk}`);
+  }
+  // an abstention sends nothing, whatever word it carries
+  assert.deepEqual(sent({ ...answer("high", "abstain"), abstain: true }), []);
+  // a confidence the caller names is a floor under every answer, a picked one included
+  assert.deepEqual(sent(answer("high", "medium"), 0.6), []);
+  // an answer the caller's confidence admits is sent as one the label admits: its first three
+  for (const word of ["high", "medium"]) assert.deepEqual(sent(answer(word, "medium"), 0.5), results.slice(0, 3), word);
+  assert.deepEqual(sent(answer("", "medium"), 0.5), results);
+  // and it does not send an answer the pick worded low
+  assert.deepEqual(sent(answer("low", "medium"), 0.5), []);
 });
 
 test("the cause sentence is the last line of a block built from a high pick, and of no other", () => {
@@ -1040,10 +1157,14 @@ test("the cause sentence is the last line of a block built from a high pick, and
   for (const word of ["medium", "", undefined])
     assert.equal(text(answer(word, cause)), text(answer(word)), String(word));
   assert.equal(text(answer("low", cause)), "");
-  // no block, no sentence: a first pick that is no place to edit, an answer the index does not stand behind
+  // the sentence goes with the block of a high pick at a medium label too, under its one pointer
+  const first = text({ ...answer("high"), retrieval_risk: "medium" });
+  assert.equal(first.split("\n").length, 2);
+  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), `${first}\n${LABEL} ${cause}`);
+  // no block, no sentence: a first pick that is no place to edit, an answer that abstains
   const misplaced = [{ ...results[0], path: "app/migrations/0001_initial.py" }, ...results.slice(1)];
   assert.equal(text(answer("high", cause, misplaced)), "");
-  assert.equal(text({ ...answer("high", cause), retrieval_risk: "medium" }), "");
+  assert.equal(text({ ...answer("high", cause), abstain: true, retrieval_risk: "abstain" }), "");
   // The server writes the sentence from the reply's picks and the block lists those that are places:
   // a later pick that is none (a test the prompt does not ask for) gets no pointer, and the sentence stays.
   const tested = [results[0], { ...results[1], path: "tests/test_upload2.py" }, ...results.slice(2)];

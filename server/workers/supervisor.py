@@ -34,6 +34,7 @@ from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
+from server.workers.pass_waits import pass_waits
 from server.workers.registry import (
     FIRST_PASS_DUE_TIMEOUT_SECONDS,
     WorkerSpec,
@@ -67,6 +68,41 @@ class _FailureStreaks:
         self.private = 0
         self.ordinary += 1
         return self.ordinary
+
+
+# How long before its deadline a pass logs where it waits (`_bounded_pass`).
+# not a setting: close enough to the cut that the chains are the ones it is cancelled in
+_WAITS_LEAD_S = 1.0
+
+
+def _log_waits(ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None) -> None:
+    """Log where the tasks still running for the pass `ctx` wait, one line per distinct
+    await chain, at WARNING: the pass may still finish in time, and the deadline's own
+    line is the ERROR. A private pass logs nothing: its work stays out of shared
+    diagnostics."""
+    if ctx.private_work:
+        return
+    lines, more = pass_waits(ctx, supervisor_task)
+    for line in lines:
+        log.warning("%s: pass near its deadline waits in %s", ctx.worker, line)
+    if more:
+        log.warning("%s: pass near its deadline waits in %d more chains", ctx.worker, more)
+
+
+async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
+    """Run the pass under `deadline` (TimeoutError past it). A pass still running a second
+    before the deadline logs where each of its tasks waits."""
+    waits = None
+    if deadline > _WAITS_LEAD_S:
+        waits = asyncio.get_running_loop().call_later(
+            deadline - _WAITS_LEAD_S, _log_waits, ctx, asyncio.current_task()
+        )
+    try:
+        async with asyncio.timeout(deadline):
+            await spec.pass_callable()
+    finally:
+        if waits is not None:
+            waits.cancel()
 
 
 def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
@@ -255,7 +291,7 @@ class WorkerSupervisor:
         # scoped to the worker: every llm.*/embed.* span the pass creates
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
-        deadline = spec.deadline_seconds()
+        deadline = spec.deadline_seconds()  # refreshed at each pass's admission
         stagger, state = await _begin_loop(spec)
         if stagger > 0:
             try:
@@ -290,8 +326,13 @@ class WorkerSupervisor:
                     # normally; changing models never cancels it mid-write.
                     started = time.monotonic()
                     in_pass = True
-                    async with asyncio.timeout(deadline):
-                        await spec.pass_callable()
+                    # The deadline is read here, from the live settings: a
+                    # runtime update reaches the next pass, not this one. The
+                    # git timeout it is priced at is the one the pass's checkout
+                    # steps run under (`pass_context.git_fetch_timeout_s`).
+                    ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
+                    deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary

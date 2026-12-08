@@ -8,13 +8,13 @@
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:6b01c06c4a051e82caed3fd80ac0dc0728a5133091a18d8ba97a2a0c27b0f355",
-          "size": 4211
+          "digest": "sha256:716dae73fb6203750bff5f2c55ed4b8df731ff87e71782c7d50d3fd1de6d9e25",
+          "size": 4402
         },
         {
           "path": "reference.md",
-          "digest": "sha256:0a09390008a2261317c926910ceac9e7d35e1d41d3e641978f1a7fe288853404",
-          "size": 8356
+          "digest": "sha256:f017fa47ebb59d1bb4e5836878c05b692b117fc317b52d779680b65afa106588",
+          "size": 10575
         }
       ]
     },

@@ -15,6 +15,8 @@ def test_ordered_section_names_honors_valid_custom_order_and_appends_rest() -> N
     assert _ordered_section_names(["memories", "profile", "memories", "unknown"]) == [
         "memories",
         "profile",
+        "skills",
+        "other_namespaces",
         "working_memory",
         "namespace_health",
         "namespace_guide",
@@ -90,8 +92,16 @@ def test_context_pack_section_order_is_independent_of_completion_order(
     # First block in the default order finishes LAST.
     # `runs` is opt-in and not requested here, so it is not built;
     # `namespace_health` renders only for an unhealthy namespace, `namespace_guide`
-    # only for one with a guide.
-    skipped = ("runs", "namespace_health", "namespace_guide", "mentor")
+    # only for one with a guide, `other_namespaces` only for a caller who took up
+    # another namespace, `skills` only where a skill is published.
+    skipped = (
+        "runs",
+        "namespace_health",
+        "namespace_guide",
+        "mentor",
+        "other_namespaces",
+        "skills",
+    )
     order = [n for n in _DEFAULT_SECTION_ORDER if n not in skipped]
     delay = {name: (len(order) - i) * 0.01 for i, name in enumerate(order)}
 

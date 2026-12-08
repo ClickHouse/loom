@@ -10,6 +10,7 @@ import { GuideDialog } from "../../../flows/GuideDialog";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { callReason } from "../../../lib/callReason";
 import { canCall } from "../../../lib/canCall";
+import { ApiError } from "../../../lib/errors";
 import { useStore } from "../../../lib/state";
 import { ReviewChanges } from "../ReviewChanges";
 
@@ -21,7 +22,8 @@ export const staleReason = (readAt: number | undefined) =>
 /**
  * The tune card's body: the drafts namespace.tune returned, each with the person's own
  * control. A category is registered with one click behind a confirmation (namespace.register_
- * category, a writer's, whose register overwrites a category of the same name); a guide
+ * category, a writer's, sent with the draft's guard, which refuses a name registered since the
+ * drafts were read); a guide
  * draft opens in the guide editor on top of the guide read now; any other draft is copied,
  * and its "How to apply" says who applies it. The assistant applies nothing. The controls
  * write to the namespace the drafts were read in and follow the person's role there, not in
@@ -39,20 +41,35 @@ export function TuneBody({ tune, fresh, readAt }: { tune: NamespaceTune; fresh: 
   const register = async (p: TuneProposal) => {
     const name = String(p.apply.args.name ?? "");
     const description = String(p.apply.args.description ?? "");
+    // The draft's own guard; a draft from a server that predates it carries none.
+    const guard = typeof p.apply.args.if_match_sha256 === "string" ? p.apply.args.if_match_sha256 : undefined;
+    const onExisting = guard
+      ? "A category of this name registered since the drafts were read is not replaced."
+      : "Registering a name that exists replaces its description.";
     const ok = await confirmAction({
       title: `Register the category ${name}?`,
-      message: `Current: ${p.current || "(none)"}\nProposed: ${description}\nRegistering a name that exists replaces its description.`,
+      message: `Current: ${p.current || "(none)"}\nProposed: ${description}\n${onExisting}`,
       confirmLabel: "Register",
     });
     if (!ok) return;
     try {
-      const r = await registerCategory(scope, name, description);
-      toast(
-        r.embedded ? `Registered ${name}` : `Registered ${name}; category search finds it once it is embedded`,
-        "ok",
-      );
+      const r = await registerCategory(scope, name, description, guard);
+      if (r.written === false) toast(`Already registered: ${name}`, "info");
+      else if (guard && r.ignored_args?.includes("if_match_sha256"))
+        // The confirmation said an existing category is kept; this server did not check.
+        toast(
+          `Registered ${name}. The server that answered is older and did not check for an existing category.`,
+          "info",
+        );
+      else
+        toast(
+          r.embedded ? `Registered ${name}` : `Registered ${name}; category search finds it once it is embedded`,
+          "ok",
+        );
     } catch (e) {
-      toastError("Registering the category failed", e);
+      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
+        toast("This category was registered since the drafts were read. Refresh the drafts.", "info");
+      else toastError("Registering the category failed", e);
     }
   };
 

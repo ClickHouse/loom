@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -21,6 +21,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
+import { hasPlatformAdminClaim } from "./lib/role";
 import {
   canReadNamespace,
   deepLinkNamespace,
@@ -28,6 +29,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  reachableNamespaces,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -39,6 +41,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
@@ -47,6 +50,7 @@ import {
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
+  entryNamesThread,
   urlParam,
 } from "./lib/state";
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
@@ -88,8 +92,10 @@ onTokenStored((token, before) => {
 // shown; the shell (header, sidebar, store) is what every page pays for.
 const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Recent })));
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
+const CopyRules = lazy(() => import("./views/CopyRules").then((m) => ({ default: m.CopyRules })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
@@ -105,6 +111,7 @@ const ReviewQueue = lazy(() => import("./views/admin/ReviewQueue").then((m) => (
 const Health = lazy(() => import("./views/admin/Health").then((m) => ({ default: m.Health })));
 const Blacklist = lazy(() => import("./views/admin/Blacklist").then((m) => ({ default: m.Blacklist })));
 const Policies = lazy(() => import("./views/admin/Policies").then((m) => ({ default: m.Policies })));
+const Suites = lazy(() => import("./views/admin/Suites").then((m) => ({ default: m.Suites })));
 const Audit = lazy(() => import("./views/admin/Audit").then((m) => ({ default: m.Audit })));
 const Spending = lazy(() => import("./views/admin/Spending").then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => import("./views/admin/Agents").then((m) => ({ default: m.Agents })));
@@ -132,17 +139,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
 }));
-// A stale chunk the reload handler (lib/staleChunk.ts) takes resolves to nothing: no card.
-const SessionExpiredBar = lazy<() => ReactElement | null>(() =>
-  sessionCard.then((m) => ({ default: m?.default ?? (() => null) })),
+const SessionExpiredBar = optionalLazy(
+  () => sessionCard,
+  (m) => m.default,
 );
-// The health problems banner shows on a degraded deployment only: its own chunk, and none
-// (it is best-effort) when that chunk cannot load.
-const ProblemsBanner = lazy<() => ReactElement | null>(() =>
-  import("./components/ProblemsBanner").then(
-    (m) => ({ default: m?.ProblemsBanner ?? (() => null) }),
-    () => ({ default: () => null }),
-  ),
+// The health problems banner shows on a degraded deployment only, from its own chunk.
+const ProblemsBanner = optionalLazy(
+  () => import("./components/ProblemsBanner"),
+  (m) => m.ProblemsBanner,
 );
 
 // The skip controls, shown on focus.
@@ -214,6 +218,7 @@ export default function App() {
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
   const inspectedOwner = useStore((s) => s.inspectedOwner);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   // Override agent with the writer's identity (captured when the list-view
   // card was clicked) so strict-tuple memory.get doesn't 404 on cross-agent
   // rows. Memoised: a fresh object every render would replay the inspector's seven reads
@@ -223,12 +228,13 @@ export default function App() {
       identity
         ? {
             ...identity,
+            namespace: inspectedScope?.namespace ?? identity.namespace,
             ...(inspectedAgent ? { agent: inspectedAgent } : {}),
             // A row filed under a user or session is read under them, or memory.get misses it.
             ...(inspectedOwner ?? {}),
           }
         : null,
-    [identity, inspectedAgent, inspectedOwner],
+    [identity, inspectedAgent, inspectedOwner, inspectedScope],
   );
   const inspect = useStore((s) => s.inspect);
   const setAuthed = useStore((s) => s.setAuthed);
@@ -260,7 +266,7 @@ export default function App() {
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
   // view (the Graph's walks) restores only what the entry remembers, and its address names
-  // the page's namespace after a switch made since.
+  // the page's namespace after a switch made since; an entry that names a thread reopens it.
   useEffect(() => {
     if (!authed) return;
     const sync = (e: PopStateEvent) => {
@@ -278,7 +284,7 @@ export default function App() {
       }
       const changed = v !== useStore.getState().view;
       const place = readPlace(e.state);
-      if (!changed && !place) return addressPageNamespace();
+      if (!changed && !place && !entryNamesThread(v)) return addressPageNamespace();
       arriveFromHistory(v, place);
       restorePlace(place, changed);
     };
@@ -465,14 +471,30 @@ export default function App() {
         // saved pick still opens (the server answers every read), and any other link's page
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
-        const readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        // A platform admin's link no claim or active grant opens, and the saved pick the
+        // landing rule would pass over behind no link or a denied one, read namespace.get
+        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
+        // needs it, and a failed load leaves the link as the claims and grants decided.
+        const savedUnreached =
+          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
+          readable = await import("./lib/platformReach").then(
+            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+            () => false,
+          );
+        }
+        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        // namespace.get has already answered.
+        mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
         // collection only if collection.list names it.
         const collectionLink = initial === "knowledge" && isCollectionName(urlParam("collection"));
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
-        const pick = readable ? linked : saved;
-        const reach = readable ? [linked] : claims;
+        const opened = readable ? linked : null;
+        const pick = opened ?? saved;
+        const reach = opened ? [opened] : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -484,7 +506,7 @@ export default function App() {
           // An empty namespace is the honest "nothing selected" state; every
           // view's ScopeBadge names it. The provisional paint above usually already
           // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, readable ? linked : null);
+          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
           bootView(initial);
         } else {
           // The bare root: the default-namespace chain (saved pick → own memory namespace →
@@ -504,11 +526,7 @@ export default function App() {
               () => setup,
             );
           }
-          bootIdentity(
-            { org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" },
-            denied,
-            readable ? linked : null,
-          );
+          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
 
@@ -669,6 +687,7 @@ export default function App() {
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}
+            verifyWriter={inspectedScope?.exact}
             memoryKey={inspectedKey}
             onClose={() => inspect(null)}
             onChanged={() => useStore.getState().bumpMemoriesVersion()}
@@ -718,10 +737,14 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Recent />;
     case "recall":
       return <RecallLab />;
+    case "copy-rules":
+      return <CopyRules />;
     case "profile":
       return <Profile />;
     case "knowledge":
       return <Documents />; // file unchanged, just relabelled
+    case "skills":
+      return <Skills />;
     case "sharing":
       return <Sharing />;
     case "sessions":
@@ -748,6 +771,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Blacklist />; // file unchanged, just relabelled
     case "admin:policies":
       return <Policies />; // history-policy rules
+    case "admin:suites":
+      return <Suites />;
     case "admin:activity":
       return <Audit />; // file unchanged, just relabelled
     case "admin:usage":

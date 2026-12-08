@@ -13,6 +13,7 @@ from typing import Any
 
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
+from server.core.naming import present
 from server.tasks.domain.session_runs import ledger_subject, session_run_id
 
 log = logging.getLogger(__name__)
@@ -37,9 +38,27 @@ _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
 # update that names none keeps it.
 _RUN_SCOPED_OPS = frozenset({"conversation.update"})
-# Reads the session run labels although their input carries no `run_id`:
-# `search.query` (the `loom_search` tool) is the read agents call most.
-_LABELLED_READS = frozenset({"search.query"})
+# Ops whose handler reads the `run_id` it is given in the call's own namespace and refuses
+# one that namespace does not hold. The session's run is filed in the session's default
+# namespace, so such an op takes it only in a call addressed there (`addressed_home`),
+# and only once the run's row is written (`row_written`). They stay labelled on the ledger.
+_RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
+# Reads the session run labels although their input carries no `run_id`: every op of
+# that kind that writes a read receipt. A receipt is filed under the label of its request
+# and cannot take one later, so one written without it joins no run. `knowledge.search`
+# is listed for that rule alone: only the assistant toolset serves it over MCP, and an
+# assistant call is filed under its answer.
+_LABELLED_READS = frozenset(
+    {
+        "search.query",
+        "knowledge.search",
+        "knowledge.get",
+        "memory.get_by_id",
+        "procedure.match",
+        "memory.for_file",
+        "skill.get",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -53,17 +72,21 @@ class Caller:
     session_id: str = "-"
 
     @classmethod
-    def of_call(cls, auth: Any, arguments: dict[str, Any]) -> Caller | None:
-        """The caller as the call's read scope resolves it, so the run row stays
-        inside that scope; None when it does not resolve."""
+    def of_call(cls, auth: Any, op: Any, arguments: dict[str, Any]) -> Caller | None:
+        """The caller the read scope gate's scope resolves to (`gates.read_scope`), so
+        the run row stays inside that scope; None when the gate resolves none. The gate
+        reads the op's input, so a key the input does not declare is not read here
+        either: it never changes who the caller is."""
         from server.core.errors import AuthInsufficientError, IdentityIncompleteError
         from server.identity.domain.read_scope import resolve_read_filters
 
+        declared = op.input_model.model_fields
+        named = {k: v for k, v in arguments.items() if k in declared}
         try:
             scope = resolve_read_filters(
-                requested=arguments.get("read_scope"),
-                user_id=arguments.get("user_id"),
-                session_id=arguments.get("session_id"),
+                requested=named.get("read_scope"),
+                user_id=named.get("user_id"),
+                session_id=named.get("session_id"),
                 auth=auth,
             )
         except (AuthInsufficientError, IdentityIncompleteError):
@@ -127,21 +150,52 @@ def takes_run(op: Any) -> bool:
     return "run_id" in fields
 
 
-def stamps_run(op: Any) -> bool:
+def stamps_run(op: Any, *, at_home: bool = True) -> bool:
     """Whether a registry op's `run_id` argument takes the session run: an op
     that is not `read_only` (a read's `run_id` is a filter) among those
     `takes_run` admits — the rule the MCP `readOnlyHint` reads, so an
     audited or `writes` op a viewer may call is stamped like any write — except
     ops whose `run_id` scopes or binds the row (`_RUN_SCOPED_PREFIXES`,
-    `_RUN_SCOPED_OPS`)."""
+    `_RUN_SCOPED_OPS`), and except an op that reads its run (`_RUN_READ_OPS`) in a
+    call that is not `at_home`: addressed to the namespace that holds the session's run
+    (`addressed_home`)."""
     name = str(getattr(op, "name", ""))
     if not takes_run(op) or name.startswith(_RUN_SCOPED_PREFIXES) or name in _RUN_SCOPED_OPS:
+        return False
+    if name in _RUN_READ_OPS and not at_home:
         return False
     return not op.read_only
 
 
+def reads_run(op: Any) -> bool:
+    """Whether the op's handler reads the `run_id` it is given in the call's namespace
+    (`_RUN_READ_OPS`), so a run stamped into it must have its row there."""
+    return str(getattr(op, "name", "")) in _RUN_READ_OPS
+
+
+def addressed_home(arguments: dict[str, Any], defaults: dict[str, str]) -> bool:
+    """Whether a call acts in the org and namespace `defaults` name, where `ensure` files
+    the session's run. `arguments` is the call once the caller's defaults are filled in,
+    and each name is compared as the gates read it: a padded one is the name it pads."""
+    return all(present(arguments.get(k)) == present(defaults.get(k)) for k in ("org", "namespace"))
+
+
 def current(run_id: str) -> SessionRun | None:
     return _RUNS.get(run_id)
+
+
+def session_label(session_id: str | None, defaults: dict[str, str] | None, subject: str) -> str:
+    """The id of the session's run, which its reads are labelled with, without beginning
+    the run. '' when the session has none: with no session id, or with no default org,
+    namespace or agent. `run.begin` records it on the run it opens. It is the same on
+    every web process: the wait after a failed begin is this process's alone
+    (`run_id_for`), and another process labels the session's reads meanwhile."""
+    if not session_id or not defaults:
+        return ""
+    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
+    if any(v in ("", "-") for v in (org, namespace, agent)):
+        return ""
+    return session_run_id(org, subject, session_id)
 
 
 def run_id_for(
@@ -152,14 +206,13 @@ def run_id_for(
     now: float | None = None,
 ) -> str | None:
     """The run id `ensure` answers with for this call, without beginning the run:
-    None with no session or caller identity, or while a failed begin waits out
-    CHECK_INTERVAL_S."""
-    if not session_id or not defaults or caller is None:
+    None with no caller identity, when the session has no run (`session_label`), or
+    while a failed begin waits out CHECK_INTERVAL_S on this process."""
+    if caller is None:
         return None
-    org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
-    if any(v in ("", "-") for v in (org, namespace, agent)):
+    run_id = session_label(session_id, defaults, caller.subject)
+    if not run_id:
         return None
-    run_id = session_run_id(org, caller.subject, session_id)
     now = time.monotonic() if now is None else now
     failed_at = _BEGIN_FAILED_AT.get(run_id)
     if run_id not in _RUNS and failed_at is not None and now - failed_at < CHECK_INTERVAL_S:
@@ -266,6 +319,27 @@ async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
             _BEGIN_FAILED_AT[run.run_id] = now
 
 
+async def row_written(run_id: str, timeout_s: float) -> bool:
+    """Whether the ledger holds the row of the session run `run_id` that this process
+    registered (`ensure`). It waits at most `timeout_s` for the begin or the check in
+    flight, which goes on past the wait, and reads nothing: a first begin that ended
+    wrote the row or found it. False for a first begin that failed or has not ended by
+    then, and for a run this process does not hold."""
+    run = _RUNS.get(run_id)
+    if run is None:
+        return False
+    begin = run.begin_task
+    if begin is not None and not begin.done():
+        if timeout_s <= 0:
+            return False
+        # `wait`, not `wait_for`: a wait that ends first leaves the begin running.
+        await asyncio.wait({begin}, timeout=None if timeout_s == float("inf") else timeout_s)
+        if not begin.done():
+            return False
+    # A failed first begin forgets the run (`_begin`).
+    return _RUNS.get(run_id) is run
+
+
 async def drain_ledger_writes() -> None:
     """Await every in-flight begin and check (a test's sync point)."""
     if len(_PENDING):
@@ -312,12 +386,16 @@ __all__ = [
     "SESSION_RUN_CAP",
     "Caller",
     "SessionRun",
+    "addressed_home",
     "close_session",
     "current",
     "drain_ledger_writes",
     "ensure",
+    "reads_run",
     "reset",
+    "row_written",
     "run_id_for",
+    "session_label",
     "stamps_run",
     "subject_of",
     "takes_run",

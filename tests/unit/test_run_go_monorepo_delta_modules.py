@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,10 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# The converter's last argument is the delta it writes.
+# The path filter runs for real; the converter's last argument is the delta it writes.
+case "${1-}" in
+  *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
+esac
 printf '{}\\n' >"${!#}"
 """
 
@@ -83,6 +87,7 @@ def _run(
         "INDEXED": str(indexed),
         "DELTA_OUT_DIR": str(out_dir),
         "PYTHON": str(bin_dir / "python"),
+        "REAL_PYTHON": sys.executable,
         "SCIP_GO": str(bin_dir / "scip-go"),
         "MIN_GO_FILES": "1",
         "JOBS": "1",
@@ -141,8 +146,8 @@ def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> Non
 
 
 # Every shape a directory can take against the failure line's own framing: a line break,
-# the escape character, the text the worker splits the line at, a name the retry
-# classifier reads, and a byte that is not UTF-8.
+# the escape character, the text the worker splits the line at, and a name the retry
+# classifier reads.
 _FAILING_DIRS = [
     "svc/e\n",
     "svc/b\\n",
@@ -153,7 +158,6 @@ _FAILING_DIRS = [
     'svc/q"uote',
     "svc/sp ace",
     "svc/p%41",
-    os.fsdecode(b"svc/n\xff"),
 ]
 
 
@@ -174,6 +178,17 @@ def test_a_failed_module_directory_is_named_whole(tmp_path: Path, weird: str) ->
     shown_broken, shown_unreachable = printed.module_failures()
     assert len(shown_broken) == 1 and not shown_unreachable
     assert "connection refused" in shown_broken[0]
+
+
+def test_a_module_directory_that_is_not_utf8_is_left_out(tmp_path: Path) -> None:
+    """No tier holds a row under a name that is not UTF-8, so the listing drops the module
+    with a warning and the pass indexes the others."""
+    weird = os.fsdecode(b"svc/n\xff")
+    repo = _repo(tmp_path, ["svc/api", weird])
+    proc, indexed = _run(tmp_path, repo)
+    assert proc.returncode == 0, proc.stderr
+    assert _indexed_dirs(indexed, repo) == ["svc/api"]
+    assert "skipping a path that is not UTF-8" in proc.stderr
 
 
 def test_a_directory_cannot_forge_a_failure_line_in_the_other_lines(tmp_path: Path) -> None:

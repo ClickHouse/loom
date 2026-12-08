@@ -13,7 +13,7 @@ import {
   type BrowseEntry,
   type MyNamespaceEntry,
 } from "../api";
-import { sharedMine } from "../lib/sharedReads";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { pendingKey } from "../lib/pendingKey";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
@@ -22,6 +22,7 @@ import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollecti
 import { canEditGuide, roleOnNamespace } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
+import { InvitationCard } from "./InvitationCard";
 import { useStore, useIdentity } from "../lib/state";
 import { RowSkeleton } from "../components/Skeleton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, Panel, SectionHeading, Tip } from "../components/ui";
@@ -192,6 +193,7 @@ export function Browse() {
     setJoining(ns);
     try {
       const r = await joinNamespace(identity.org, ns, { role });
+      invalidateShared("mine:");
       const isPending = r.status === "pending";
       if (isPending) {
         const admins = (r.pending_admins || []).slice(0, 3).join(", ") || "an admin";
@@ -355,6 +357,7 @@ export function Browse() {
     try {
       await cancelNamespaceRequest(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
+      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Cancel failed", e);
@@ -373,6 +376,7 @@ export function Browse() {
     try {
       await leaveNamespace(identity.org, ns);
       toast(`Left ${ns}`, "ok");
+      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Leave failed", e);
@@ -437,6 +441,7 @@ export function Browse() {
         A namespace is a project's or an agent's memory. Join public namespaces in your org, or invite people into the
         ones you manage.
       </p>
+      <InvitationCard />
       {/* The Repositories hint: under the description, or inside the folded code section when there is one. */}
       {managedCode.length === 0 && repoHint && <div className="mb-3">{repoHint}</div>}
 
@@ -678,6 +683,7 @@ export function Browse() {
           org={identity.org}
           namespace={manageNs}
           kind={(rows?.find((r) => r.namespace === manageNs) ?? adminNs.find((r) => r.namespace === manageNs))?.kind}
+          startAdding
         />
       )}
       {settingsNs && (
@@ -1109,6 +1115,7 @@ function RequestAccessCard({
     setError(null);
     try {
       const r = await joinNamespace(org, typedName, { role });
+      invalidateShared("mine:");
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");

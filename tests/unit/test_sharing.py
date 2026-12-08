@@ -200,6 +200,19 @@ def test_a_group_grant_on_a_parent_reaches_its_child(org_state: dict[str, Any]) 
     assert _shared(_user("alice")) == ["col-q3", "col-q3-docs"]
 
 
+def test_a_subjects_grants_alone_reach_a_collection_through_a_group_and_a_parent(
+    org_state: dict[str, Any],
+) -> None:
+    """What an invitation's maker holds: the role `sharing.roles` reads, with no token."""
+    from server.auth.authz import subject_grant_role
+
+    org_state["grants"] = {"group:finance": {"col-q3": 3}}
+    role = asyncio.run(subject_grant_role(ORG, "col-q3-docs", "user:alice"))
+    assert role is Role.ADMIN
+    assert asyncio.run(subject_grant_role(ORG, "col-q3-docs", "user:bob")) is None
+    assert asyncio.run(subject_grant_role(ORG, "col-gone", "user:alice")) is None
+
+
 def test_the_best_role_of_every_principal_wins(org_state: dict[str, Any]) -> None:
     org_state["grants"] = {"group:finance": {"col-q3": 1}, "user:alice": {"col-q3-docs": 2}}
     assert _role(_user("alice"), "col-q3-docs") is Role.WRITER
@@ -635,10 +648,10 @@ def test_a_grant_to_a_principal_in_another_case_is_refused(subject: str) -> None
     """In another case, or after a `/` (the shape of an end user's revocation
     key): no token carries such a subject, so no grant names one."""
     from server.core.errors import ValidationError
-    from server.identity.app.grants import _enforce_principal_target
+    from server.identity.app.grants import enforce_principal_target
 
     with pytest.raises(ValidationError, match="well-formed principal"):
-        _enforce_principal_target("col-hr", subject)
+        enforce_principal_target("col-hr", subject)
 
 
 @pytest.mark.parametrize(
@@ -1208,11 +1221,11 @@ def test_a_grant_to_everyone_reaches_every_member_of_the_org(org_state: dict[str
 def test_everyone_holds_grants_on_collections_only_and_no_token_is_it() -> None:
     from server.core.errors import ValidationError
     from server.core.principals import is_reserved_subject
-    from server.identity.app.grants import _enforce_principal_target
+    from server.identity.app.grants import enforce_principal_target
 
-    _enforce_principal_target("col-hr", "everyone")
+    enforce_principal_target("col-hr", "everyone")
     with pytest.raises(ValidationError, match="collections only"):
-        _enforce_principal_target("team", "everyone")
+        enforce_principal_target("team", "everyone")
     assert is_reserved_subject("Everyone"), "no token, in any case, is everyone"
 
 

@@ -76,7 +76,9 @@ Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set)
 to each served hit: the ranking signals and, after a reranker, its move (`rerank_from`,
 `rerank_pos`, `rerank_delta`) and, when the reranker changed the order, its own fused score
 (`rank_score_pre_rerank`). A row moved down because its linked code changed carries the
-places it moved (`code_changed_places`).
+places it moved (`code_changed_places`). A key's newest row served in the place of a
+better-ranked row of that key carries `newest_of_key` and, in `newest_of_key_lift`, how
+far the place's score is above its own.
 
 ```python
 out = await agent.call("memory.search", {"query": "refund window", "explain": True})
@@ -115,6 +117,9 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
 default is `off`, so by default the rows carry keys and scores without the question).
+An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
+not record searches, `own_rows_only` when the caller is not an admin of the namespace
+and so sees only its own searches.
 
 ## Diagnose coding-agent overhead
 

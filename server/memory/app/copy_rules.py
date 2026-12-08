@@ -1,0 +1,525 @@
+"""memory.copy_rule.set / list / delete / run.
+
+A copy rule is stored in the namespace it writes into, so that namespace's role checks
+govern it and its administrators can list and delete it. It names a source namespace of
+the same org, typed conditions and the person who owns it, and is paused until enabled.
+Saving and deleting run under one deployment-wide claim a namespace, so the ceiling on
+live rules holds and two saves of one id are ordered: the second sees the first's row.
+
+`run` evaluates a rule memory by memory. It reads the rule, the source memories the
+conditions select, the destination's rows at their keys and the copies the rule's runs
+proposed. A preview writes nothing. A run by the rule's owner writes each new match as a
+proposal under the owner's name (`copy_ops.copy_one`), up to the rule's bound of
+undecided proposals, so the destination's review decides every copy and the owner cannot
+accept their own. Runs of one rule write one at a time, under a claim on the rule.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections import Counter
+from collections.abc import Sequence
+from contextlib import nullcontext
+from datetime import datetime
+from typing import Any, NamedTuple
+
+from fastapi import HTTPException
+
+import server.memory.store as memory_repo
+from server.auth.authz import row_in_scope
+from server.auth.context import current_auth
+from server.auth.machines import fleet_at
+from server.core import leases
+from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
+from server.core.errors import (
+    AuthInsufficientError,
+    LoomServerError,
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.core.logging_config import request_id_var
+from server.identity.app.namespace import refuse_unwritable_name
+from server.identity.app.request_scope import request_scope
+from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.reviewers import person
+from server.memory.api.models_copy_rules import (
+    CopyRule,
+    CopyRuleRow,
+    MemoryCopyRuleDeleteInput,
+    MemoryCopyRuleDeleteOutput,
+    MemoryCopyRuleListInput,
+    MemoryCopyRuleListOutput,
+    MemoryCopyRuleRunInput,
+    MemoryCopyRuleRunOutput,
+    MemoryCopyRuleSetInput,
+    MemoryCopyRuleSetOutput,
+)
+from server.memory.app.apply import _REFUSED_STATUS
+from server.memory.app.copy_ops import copy_one
+from server.memory.app.search import pg_validation
+from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.copy_rules import (
+    MAX_CANDIDATES,
+    MAX_PENDING,
+    MAX_RULES,
+    STOPPED_LISTED,
+    CopyRuleConditions,
+    canonical,
+    matches,
+    stored_conditions,
+)
+from server.memory.domain.delete_marks import copy_rule_trace
+from server.memory.domain.sensitivity import HIGH
+from server.memory.domain.trust import hash_is_set
+from server.memory.store import copy_rules as repo
+from server.operations.base import Role
+
+log = logging.getLogger(__name__)
+
+# The migration that made loom.memory_copy_rules: a build below it has no erasure step
+# for a rule, so none is stored while such a build can run an erasure.
+COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the file
+
+
+def _claim(org: str, namespace: str) -> str:
+    return "copy-rules:" + json.dumps([org, namespace])
+
+
+_BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
+
+# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals, four
+# statements each, end within the share of the TTL a claim's work gets (48 s), and one
+# statement within 18 s.
+# not a setting: it follows from the bound of proposals one run writes
+RUN_CLAIM_TTL_S = 120
+
+
+def _run_claim(org: str, namespace: str, rule_id: str) -> str:
+    return "copy-rule-run:" + json.dumps([org, namespace, rule_id])
+
+
+async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
+    """Store the rule, or replace the caller's own. A refusal stores nothing."""
+    if input.from_namespace == input.namespace:
+        raise ValidationError("a copy rule reads another namespace than the one it writes into")
+    for name in (input.namespace, input.from_namespace):
+        refuse_unwritable_name(name)
+    owner = person()
+    if owner is None:
+        raise AuthInsufficientError("a person saves a copy rule")
+    if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
+        raise OverloadedError(
+            "not every replica serves copy rules yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    # The same answer whether the source exists or not.
+    if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
+        raise AuthInsufficientError(
+            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it"
+        )
+    conditions = canonical(input.conditions)
+    # A save is three reads and one insert, four reads for a new rule, which also counts
+    # the namespace's live rules; the TTL is margin for a slow insert.
+    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+        if not held:
+            raise OverloadedError(_BUSY)
+        stored = await repo.find(input.org, input.namespace, input.rule_id)
+        now = naive_utc_now()
+        if stored is not None and stored["tombstoned_at"] is None:
+            if stored["owner"] != owner.subject:
+                raise AuthInsufficientError("another person owns this copy rule")
+            if stored["from_namespace"] != input.from_namespace:
+                raise PreconditionFailedError("a rule keeps its source: delete it and save another")
+            revised = stored["conditions"] != conditions
+            if not revised and bool(stored["enabled"]) == input.enabled:
+                return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
+            revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
+        else:
+            if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
+                raise PreconditionFailedError(
+                    f"a namespace holds at most {MAX_RULES} copy rules: delete one first"
+                )
+            # Above a deleted rule's revision: a number names one body for the id's life.
+            revised = True
+            revision, created_at = (int(stored["revision"]) if stored else 0) + 1, now
+        await repo.insert(
+            repo.rule_row(
+                org=input.org,
+                namespace=input.namespace,
+                rule_id=input.rule_id,
+                revision=revision,
+                owner=owner.subject,
+                enabled=input.enabled,
+                from_namespace=input.from_namespace,
+                conditions=conditions,
+                created_at=created_at,
+                updated_at=now,
+                tombstoned_at=None,
+                version=await repo.next_rule_version(input.org, input.namespace, input.rule_id),
+            )
+        )
+        saved = await repo.find(input.org, input.namespace, input.rule_id)
+    if saved is None or saved["tombstoned_at"] is not None:
+        raise OverloadedError("the rule was removed while it was being saved; save it again")
+    return MemoryCopyRuleSetOutput(rule=_view(saved), revised=revised)
+
+
+async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRuleListOutput:
+    """The namespace's live rules by id, or the one named."""
+    if input.rule_id is None:
+        rows = await repo.list_live(input.org, input.namespace, MAX_RULES)
+    else:
+        row = await repo.find(input.org, input.namespace, input.rule_id)
+        rows = [row] if row is not None and row["tombstoned_at"] is None else []
+    return MemoryCopyRuleListOutput(rules=[_view(row) for row in rows])
+
+
+async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
+    """Tombstone the rule: its owner may, and so may an administrator of the namespace,
+    a service account included, since stopping a feed needs no person."""
+    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+        if not held:
+            raise OverloadedError(_BUSY)
+        stored = await repo.find(input.org, input.namespace, input.rule_id)
+        if stored is None:
+            raise NotFoundError(f"no copy rule {input.rule_id!r} in this namespace")
+        if stored["tombstoned_at"] is not None:
+            return MemoryCopyRuleDeleteOutput(rule_id=input.rule_id, deleted=False)
+        caller = current_auth()
+        owns = caller is not None and caller.subject == stored["owner"]
+        if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
+            raise AuthInsufficientError(
+                "a copy rule is deleted by its owner or an administrator of the namespace"
+            )
+        version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
+        await repo.insert(repo.tombstoned(stored, at=naive_utc_now(), version=version))
+    return MemoryCopyRuleDeleteOutput(rule_id=input.rule_id, deleted=True)
+
+
+async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleRunOutput:
+    """Evaluate the rule and answer what a run would propose; with `dry_run: false`,
+    propose each new match. A preview evaluates a paused rule as an enabled one. Four
+    reads: the rule, the source memories its conditions select, the destination's rows
+    at their keys and the copies the rule's runs proposed."""
+    stored = await repo.find(input.org, input.namespace, input.rule_id)
+    if stored is None or stored["tombstoned_at"] is not None:
+        raise NotFoundError(f"no copy rule {input.rule_id!r} in this namespace")
+    text = str(stored["conditions"])
+    body, readable = stored_conditions(text)
+    if not readable:
+        # Never the conditions this build does know: they would select more.
+        raise ValidationError(
+            f"this server cannot evaluate the conditions of copy rule {input.rule_id!r}; "
+            "a newer server saved it"
+        )
+    if not input.dry_run:
+        _admit_run(stored, input)
+    conditions = CopyRuleConditions.model_validate(body)
+    source = str(stored["from_namespace"])
+    # On every call: the grant that let the owner save the rule may be gone, and the
+    # caller need not be the owner.
+    if not await row_in_scope(input.org, source, Role.VIEWER):
+        raise AuthInsufficientError(
+            f"the caller cannot read {input.org}/{source}, the source of copy rule "
+            f"{input.rule_id!r}"
+        )
+    await note_restricted_access(
+        current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
+    )
+    now, ch = naive_utc_now(), get_client()
+    # Runs of one rule write one at a time: each counts the undecided proposals after
+    # the run before it wrote, so two runs at once cannot both fill the rule's bound. A
+    # second run does not wait. A preview writes nothing and takes no claim.
+    claim = (
+        nullcontext(True)
+        if input.dry_run
+        else leases.holding(
+            _run_claim(input.org, input.namespace, input.rule_id), ttl_s=RUN_CLAIM_TTL_S
+        )
+    )
+    async with claim as held:
+        if not held:
+            raise OverloadedError("another run of this copy rule is writing; retry shortly")
+        judged = await _evaluate(input, source, conditions, now=now, ch=ch)
+        outcomes = judged.outcomes
+        if not input.dry_run:
+            origin = copy_rule_trace(input.rule_id, int(stored["revision"]))
+            outcomes = [
+                await _propose(
+                    row,
+                    outcome,
+                    namespace=input.namespace,
+                    origin=origin,
+                    selects=lambda src: matches(conditions, src, now),
+                    now=now,
+                    ch=ch,
+                )
+                if outcome.status == "would_apply"
+                else outcome
+                for row, outcome in zip(judged.rows, outcomes, strict=True)
+            ]
+    counts = Counter(outcome.status for outcome in outcomes)
+    reasons = Counter(o.reason for o in outcomes if o.reason)
+    if judged.stopped:
+        reasons["stopped_matching"] = judged.stopped
+    listed = [
+        _row(row, outcome)
+        for row, outcome in zip(judged.rows, outcomes, strict=True)
+        if outcome.status != "already_copied"
+    ] + [_stopped_row(*copy) for copy in judged.stopped_rows]
+    return MemoryCopyRuleRunOutput(
+        rule_id=input.rule_id,
+        revision=int(stored["revision"]),
+        from_namespace=source,
+        conditions_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        matched=len(judged.rows),
+        would_apply=counts["would_apply"],
+        noop=counts["noop"] + judged.stopped,
+        refused=counts["refused"],
+        already_copied=counts["already_copied"],
+        truncated=judged.truncated,
+        reasons=dict(reasons),
+        # A run's answer names every proposal it wrote, whatever the limit.
+        rows=[r for n, r in enumerate(listed) if n < input.limit or r.status == "applied"],
+        dry_run=input.dry_run,
+        applied=counts["applied"],
+        failed=counts["failed"],
+        pending=judged.pending,
+    )
+
+
+def _admit_run(stored: dict[str, Any], input: MemoryCopyRuleRunInput) -> None:
+    """Refuse a run that writes, before a memory is read: the caller is the person who
+    owns the rule, names the revision the rule is at, and the rule is enabled."""
+    caller = person()
+    if caller is None:
+        raise AuthInsufficientError("a person runs a copy rule")
+    if caller.subject != stored["owner"]:
+        raise AuthInsufficientError("only its owner runs a copy rule")
+    revision = int(stored["revision"])
+    if input.revision is None:
+        raise ValidationError(
+            "a run names the revision it previewed: preview the rule and send its `revision`"
+        )
+    if input.revision != revision:
+        raise PreconditionFailedError(f"the rule changed: preview revision {revision} and run that")
+    if not stored["enabled"]:
+        raise PreconditionFailedError("the rule is paused")
+
+
+class _Evaluation(NamedTuple):
+    # The source memories evaluated and each one's outcome, in candidate order.
+    rows: list[Any]
+    outcomes: list[Outcome]
+    truncated: bool
+    # The rule's undecided proposals in the destination.
+    pending: int
+    # The rule's accepted copies whose source memory is not among `rows`: how many,
+    # and the first of them as (memory_key, memory_id, source memory id).
+    stopped: int
+    stopped_rows: list[tuple[str, str, str]]
+
+
+async def _evaluate(
+    input: MemoryCopyRuleRunInput,
+    source: str,
+    conditions: CopyRuleConditions,
+    *,
+    now: datetime,
+    ch: Any,
+) -> _Evaluation:
+    """The one evaluation a preview and a run share. A run that would cover only a part
+    of what the rule selects is refused before the destination is read."""
+
+    def still(_: Any, head: Any) -> bool:
+        return head.tombstoned_at is None and matches(conditions, head, now)
+
+    # Under the Postgres authority ClickHouse holds what both namespaces committed, or
+    # the call fails: no answer comes from a projection that is behind, and a run's
+    # bound is exact for what is published.
+    async with pg_validation.published_reads(input.org, [source, input.namespace]):
+        read = await repo.candidates(
+            input.org,
+            source,
+            conditions,
+            now=now,
+            scope=request_scope(),
+            limit=MAX_CANDIDATES + 1,
+            ch=ch,
+        )
+        rows = (await memory_repo.current_heads(read, still))[:MAX_CANDIDATES]
+        truncated = len(read) > MAX_CANDIDATES
+        if truncated and not input.dry_run:
+            raise ValidationError(
+                f"copy rule {input.rule_id!r} selects more than {MAX_CANDIDATES} memories: "
+                "narrow its conditions",
+                reason="rule_too_wide",
+            )
+        excluded = [source_exclusion(row, now=now) for row in rows]
+        keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
+        held = await memory_repo.rows_at_keys(input.org, input.namespace, keys, ch=ch)
+        mine = await repo.copies(
+            input.org,
+            input.namespace,
+            input.rule_id,
+            source,
+            [str(row.memory_id) for row in rows],
+            listed=STOPPED_LISTED,
+            ch=ch,
+        )
+    # A source past the first 1000 is not known to have stopped matching.
+    stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
+    outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
+    return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
+
+
+def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
+    """`outcomes` with every new match after the first `room` deferred, in candidate
+    order: a rule holds at most `MAX_PENDING` undecided proposals."""
+    out: list[Outcome] = []
+    for outcome in outcomes:
+        if outcome.status == "would_apply":
+            if room <= 0:
+                outcome = Outcome("noop", "deferred", outcome.target_memory_id)
+            room -= 1
+        out.append(outcome)
+    return out
+
+
+async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
+    """`row` proposed (`copy_ops.copy_one`). A refusal or a failure of its write is the
+    row's outcome and never fails the run: a 403, 409, 422 or 423 is `refused` with a
+    code, and anything else is `failed` with the error's code, for the next run to try
+    again."""
+    try:
+        outcome = await copy_one(row, **write)
+        return outcome._replace(
+            target_memory_id=outcome.target_memory_id or judged.target_memory_id
+        )
+    except HTTPException as e:
+        detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
+        status, code, why = e.status_code, str(detail.get("code") or ""), ""
+    except LoomServerError as e:
+        status, code, why = e.status_code, e.code, str(e.extra.get("reason") or "")
+    except Exception:  # one row's failure must not fail the run
+        log.exception("memory.copy_rule.run: the copy of %s failed", row.memory_key)
+        status, code, why = 500, "INTERNAL_ERROR", ""
+    # An error that names no code is reported by its HTTP status.
+    code = code or str(status)
+    if status not in _REFUSED_STATUS:
+        log.warning(
+            "memory.copy_rule.run: the copy of %s failed with %s (request %s)",
+            row.memory_key,
+            code,
+            request_id_var.get() or "-",
+        )
+        return Outcome("failed", code.lower(), judged.target_memory_id)
+    # A deleted value's refusal is the removal it records; a 423 is a lock on the key.
+    reason = "removed" if why == "forgotten" else "held" if status == 423 else code.lower()
+    return Outcome("refused", reason, judged.target_memory_id)
+
+
+def _outcomes(
+    rows: list[Any], excluded: Sequence[str | None], held: list[dict[str, Any]]
+) -> list[Outcome]:
+    """Each candidate's outcome, in candidate order. Of two candidates with one key the
+    first a run would write keeps the key, and every later one collides with it."""
+    at_key: dict[str, list[dict[str, Any]]] = {}
+    for h in held:
+        at_key.setdefault(str(h["memory_key"]), []).append(h)
+    taken: set[str] = set()
+    outcomes: list[Outcome] = []
+    for row, why in zip(rows, excluded, strict=True):
+        if why is not None:
+            outcomes.append(Outcome("refused", why, ""))
+            continue
+        outcome = destination_outcome(row, at_key.get(row.memory_key, []))
+        if row.memory_key in taken:
+            outcome = Outcome("refused", "collision", outcome.target_memory_id)
+        elif outcome.status == "would_apply":
+            taken.add(row.memory_key)
+        outcomes.append(outcome)
+    return outcomes
+
+
+def _row(row: Any, outcome: Outcome) -> CopyRuleRow:
+    assert outcome.status != "already_copied"  # counted, never listed
+    # A `high` memory's hash is withheld, as a proposals listing withholds it.
+    shown = row.sensitivity != HIGH and hash_is_set(row.content_sha256)
+    return CopyRuleRow(
+        memory_key=row.memory_key,
+        agent=row.agent,
+        session_id=row.session_id,
+        memory_id=str(row.memory_id),
+        content_sha256=row.content_sha256 if shown else "",
+        status=outcome.status,
+        reason=outcome.reason,
+        target_memory_id=outcome.target_memory_id,
+    )
+
+
+def _stopped_row(memory_key: str, memory_id: str, source_id: str) -> CopyRuleRow:
+    """A copy this rule proposed whose source memory the rule no longer selects. The
+    source was not read, so the row names it by id alone."""
+    return CopyRuleRow(
+        memory_key=memory_key,
+        agent="",
+        session_id="",
+        memory_id=source_id,
+        content_sha256="",
+        status="noop",
+        reason="stopped_matching",
+        target_memory_id=memory_id,
+    )
+
+
+def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -> dict[str, Any]:
+    """What a call's audit row records: the rule, the revision and hash of the
+    conditions evaluated, the source, whether the call wrote, and the counts. A preview
+    names no memory. A run names each proposal it wrote by the source's key, the copy's
+    id and the content hash copied, and holds no memory text: `loom.audit_log` outlives
+    the memories."""
+    fields = (
+        "rule_id",
+        "revision",
+        "conditions_sha256",
+        "from_namespace",
+        "dry_run",
+        "matched",
+        "would_apply",
+        "applied",
+        "failed",
+        "noop",
+        "refused",
+        "already_copied",
+        "pending",
+        "truncated",
+        "reasons",
+    )
+    receipt = ("memory_key", "target_memory_id", "content_sha256")
+    applied = [
+        {name: row[name] for name in receipt}
+        for row in response["rows"]
+        if row["status"] == "applied"
+    ]
+    return {**{name: response[name] for name in fields}, "applied_rows": applied}
+
+
+def _view(row: dict[str, Any]) -> CopyRule:
+    conditions, readable = stored_conditions(str(row["conditions"]))
+    return CopyRule(
+        rule_id=str(row["rule_id"]),
+        from_namespace=str(row["from_namespace"]),
+        conditions=conditions,
+        enabled=bool(row["enabled"]),
+        revision=int(row["revision"]),
+        owner=str(row["owner"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        readable=readable,
+    )

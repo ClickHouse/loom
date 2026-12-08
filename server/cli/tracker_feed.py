@@ -8,15 +8,29 @@ import json
 import os
 import sys
 from contextlib import suppress
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from server.core.github_values import FeedInputError
 from server.core.retirement import unfinished
+
+if TYPE_CHECKING:
+    from server.clients.github_feed import Application
 
 _TOKEN_ENV = {
     "github": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
     "linear": "LOOM_TRACKER_FEED_LINEAR_API_KEY",
 }
+# The application values of configure and sync: each is its flag, else its variable.
+_APPLICATION = {
+    "app_id": ("--app-id", "LOOM_TRACKER_FEED_APP_ID"),
+    "installation_id": ("--installation-id", "LOOM_TRACKER_FEED_INSTALLATION_ID"),
+    "app_key_file": ("--app-key-file", "LOOM_TRACKER_FEED_APP_KEY_FILE"),
+}
+_APPLICATION_HELP = (
+    "Mint a short-lived installation token from an application key file at each run. "
+    "Nothing about the application is stored."
+)
 
 
 def _token_variable(args: argparse.Namespace) -> str:
@@ -24,11 +38,56 @@ def _token_variable(args: argparse.Namespace) -> str:
     return args.token_env or _TOKEN_ENV[args.provider]
 
 
+def _application(args: argparse.Namespace) -> Application | None:
+    """The application whose key mints this run's token, with the key file's text as it
+    is now; None when no application value is given."""
+    from server.clients.github_feed import Application
+
+    values = {
+        name: getattr(args, name) or os.environ.get(variable, "")
+        for name, (_flag, variable) in _APPLICATION.items()
+    }
+    if not any(values.values()):
+        return None
+    missing = [flag for name, (flag, _variable) in _APPLICATION.items() if not values[name]]
+    if missing:
+        raise FeedInputError("an application key needs three values; missing: " + " ".join(missing))
+    installation = values["installation_id"]
+    if not (installation.isascii() and installation.isdecimal() and 0 < int(installation) < 2**64):
+        raise FeedInputError("installation id must be a positive number")
+    try:
+        key = Path(values["app_key_file"]).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        key = ""
+    if not key.strip():
+        raise FeedInputError(
+            f"application key file is missing, unreadable or empty: {values['app_key_file']}"
+        )
+    return Application(values["app_id"], int(installation), key)
+
+
 def _environment(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
         raise FeedInputError(f"required credential environment variable is empty: {name}")
     return value
+
+
+def _say(line: str) -> None:
+    print(f"tracker feed: {line}", file=sys.stderr)
+
+
+def _configured_token(args: argparse.Namespace, application: Application | None) -> str:
+    """The token configure seals; none with an application, whose values win."""
+    if application is None:
+        if not args.read_only_token:
+            raise FeedInputError("token permission attestation requires --read-only-token")
+        return _environment(_token_variable(args))
+    variable = _token_variable(args)
+    # A token was given too, by a flag or in the variable: say which credential won.
+    if args.token_env or args.read_only_token or os.environ.get(variable):
+        _say(f"application key in use: {variable} is not read and no token is sealed")
+    return ""
 
 
 async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
@@ -112,6 +171,55 @@ async def _validate_writer(client: Any, database: str) -> None:
         raise FeedInputError("unsupported feed record table engine; use a dedicated feed record")
 
 
+async def _work(
+    args: argparse.Namespace,
+    record: Any,
+    owner: str,
+    allowed: set[str],
+    open_repos: set[str],
+    application: Application | None,
+) -> dict[str, Any]:
+    """Run the command on the connected record and return what it prints."""
+    from server.tracker.app import github_feed as feed
+
+    scope = dict(org=args.org, owner_uuid=owner)
+    if args.feed_command == "init":
+        await feed.initialize(record, args.org, owner)
+        return {"initialized": True}
+    if args.feed_command == "configure":
+        await feed.configure(
+            record,
+            **scope,
+            repo=args.repo,
+            token=_configured_token(args, application),
+            allowed_repos=allowed,
+            provider_name=args.provider,
+            open_repos=open_repos,
+            max_pages=args.max_pages,
+            application=application,
+        )
+        return {"configured": True}
+    if args.feed_command == "documents":
+        return await feed.documents(
+            record, **scope, repo=args.repo, allowed_repos=allowed, rebuild=args.rebuild
+        )
+    if args.feed_command == "ignore":
+        return await feed.ignore(
+            record,
+            **scope,
+            add={"label": args.label, "login": args.login},
+            remove={"label": args.remove_label, "login": args.remove_login},
+        )
+    return await feed.sync(
+        record,
+        **scope,
+        repo=args.repo,
+        allowed_repos=allowed,
+        application=application,
+        say=_say,
+    )
+
+
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
@@ -119,11 +227,12 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from server.core.ch import get_client, set_query_tag
     from server.insights.app.provider_command import model_command
     from server.settings import settings
-    from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
     if not settings.tracker_org or args.org != settings.tracker_org:
         raise FeedInputError("feed organization must match the configured tracker organization")
+    # Before any connection: a missing id or key file reads and writes nothing.
+    application = _application(args) if args.feed_command in ("configure", "sync") else None
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
@@ -145,34 +254,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     endpoint, allowed, open_repos, _reader = await _registered(args)
                 record = await _connection(args, endpoint, deployment)
-                if args.feed_command == "init":
-                    await feed.initialize(record, args.org, owner)
-                    result: dict[str, Any] = {"initialized": True}
-                elif args.feed_command == "configure":
-                    if not args.read_only_token:
-                        raise FeedInputError(
-                            "token permission attestation requires --read-only-token"
-                        )
-                    await feed.configure(
-                        record,
-                        org=args.org,
-                        owner_uuid=owner,
-                        repo=args.repo,
-                        token=_environment(_token_variable(args)),
-                        allowed_repos=allowed,
-                        provider_name=args.provider,
-                        open_repos=open_repos,
-                        max_pages=args.max_pages,
-                    )
-                    result = {"configured": True}
-                else:
-                    result = await feed.sync(
-                        record,
-                        org=args.org,
-                        owner_uuid=owner,
-                        repo=args.repo,
-                        allowed_repos=allowed,
-                    )
+                result = await _work(args, record, owner, allowed, open_repos, application)
             except BaseException:  # Keep work failure through the owned record close.
                 if record is not None:
                     with suppress(BaseException):
@@ -208,6 +290,17 @@ def _command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _application_arguments(command: argparse.ArgumentParser) -> None:
+    group = command.add_argument_group("application key", _APPLICATION_HELP)
+    helps = {
+        "app_id": "The application's id or client id",
+        "installation_id": "The id of the application's installation that holds the repository",
+        "app_key_file": "File that holds the application's private key, read at each run",
+    }
+    for name, (flag, variable) in _APPLICATION.items():
+        group.add_argument(flag, help=f"{helps[name]} (or {variable})")
+
+
 def register_tracker_feed(sub: Any) -> None:
     parser = sub.add_parser(
         "tracker-feed", help="Maintain a team's GitHub or Linear tracker record"
@@ -215,13 +308,24 @@ def register_tracker_feed(sub: Any) -> None:
     commands = parser.add_subparsers(dest="feed_command", required=True)
     helps = {
         "init": "Initialize the team's tracker record database",
-        "configure": "Seal the provider token and enable one allowlisted repository for a source",
+        "configure": (
+            "Enable one allowlisted repository for a source, with a sealed provider token "
+            "or an application key"
+        ),
         "sync": (
             "Import issues, pull requests and comments from an allowlisted repository "
             "into the tracker record"
         ),
+        "documents": (
+            "Show the issue documents of the feed; --rebuild composes them again from the "
+            "stored rows."
+        ),
+        "ignore": (
+            "Leave issues with these labels, and issues and comments by these logins, out "
+            "of the feed's documents. The tracker's own rows keep everything."
+        ),
     }
-    for name in ("init", "configure", "sync"):
+    for name in ("init", "configure", "sync", "documents", "ignore"):
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
@@ -254,6 +358,33 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument(
                 "--insecure", action="store_true", help="Use HTTP for a private development record"
             )
+        elif name == "documents":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            command.add_argument(
+                "--repo",
+                help=(
+                    "One repository in the source's allowlist; without it, every configured "
+                    "repository of the source"
+                ),
+            )
+            command.add_argument(
+                "--rebuild",
+                action="store_true",
+                help=(
+                    "Compose every document again from the stored rows, 500 issues at a "
+                    "time; a cut run resumes from its cursor"
+                ),
+            )
+        elif name == "ignore":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            lists = {
+                "--label": "Ignore issues that carry this label; repeat for more",
+                "--login": "Ignore issues and comments by this login; repeat for more",
+                "--remove-label": "Take this label off the list; repeat for more",
+                "--remove-login": "Take this login off the list; repeat for more",
+            }
+            for flag, text in lists.items():
+                command.add_argument(flag, action="append", default=[], help=text)
         else:
             command.add_argument("--source", required=True, help="Name of the tracker source")
             command.add_argument(
@@ -261,6 +392,7 @@ def register_tracker_feed(sub: Any) -> None:
                 required=True,
                 help="A repository in the source's allowlist: owner/name, or workspace/TEAM",
             )
+            _application_arguments(command)
         if name == "configure":
             command.add_argument(
                 "--provider",
@@ -276,7 +408,10 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument(
                 "--read-only-token",
                 action="store_true",
-                help="Attest the token or API key has only read permissions",
+                help=(
+                    "Attest the token or API key has only read permissions; "
+                    "an application key's token is checked instead"
+                ),
             )
             command.add_argument(
                 "--max-pages", type=int, default=5, help="Pages per stream, from 2 to 100"

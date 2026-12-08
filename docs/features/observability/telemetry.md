@@ -22,7 +22,7 @@ changed what, with tamper evidence.
 Loom enables self-hosted adoption telemetry by default. It measures deployment and
 feature usage to inform product development. The server aggregates activity locally
 and sends one report per completed 12-hour UTC window. It also sends snapshots of
-today's activity for eligible contact domains every five minutes.
+today's activity for eligible contact domains every 30 minutes.
 
 ### Where telemetry is sent
 
@@ -38,9 +38,9 @@ Replicas sharing that authority report under one UUID. If the worker detail show
 `missing_deployment_id` on a deployment that applies migrations manually, start the
 server once with `LOOM_BOOT_MIGRATE=true` to record its authority. Completed windows
 start at midnight and noon UTC and allow an hour for ledger rows to arrive. The
-worker checks for reports and snapshots every five minutes. It also checks as
-soon as it acquires the lease if the latest completed window is unacknowledged.
-A failed delivery is retried while its window is the latest completed one.
+worker checks for due reports and snapshots every five minutes. It checks for
+an unacknowledged report when it acquires the lease. It retries a failed report
+while that report covers the latest completed window.
 
 ### What is sent
 
@@ -124,7 +124,7 @@ pagination only affect the directory rows on screen.
 
 The directory assigns an installation to its sole reported email domain,
 including personal email providers. When several domains are reported, it uses
-the sole company domain if one is present. The `—` row collects installations
+the sole company domain if one is present. The **No domain assigned** row collects installations
 with authentication off or without an unambiguous domain. A report from a build
 that does not say whether authentication is required is assigned by its domain.
 The active-domain count excludes this row. An installation stays unassigned in a
@@ -229,6 +229,10 @@ builds and retries. Self-hosted reports measure activity after installation.
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
 passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
 this table.
+
+A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
+encoded. The same holds for `loom.events`, `loom.memory_usage_events`,
+`loom.memory_drops`, `loom.memory_exposures` and `loom.policy_decisions`.
 
 Successful `code.*` answers also carry numeric content counts in `args`:
 
@@ -392,6 +396,9 @@ The `ch` exporter writes the tables ClickStack/HyperDX reads, so the stock stack
 dashboards with no collector. See [ClickStack](../integrations/clickstack.md) and
 `deploy/hyperdx_dashboards.md`.
 
+The `ch` exporter stores a string in a span, a log line or a metric point that UTF-8 cannot
+encode with `?` in place of what cannot be encoded.
+
 ## Metrics
 
 Metrics are exported every `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S`. With the `ch` exporter
@@ -439,6 +446,54 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 | `loom.auth.trust_agents`            | gauge   | live agents of an active trust (a released one does not count), as the cap counts them; computed by the workers-lease holder every five minutes                          |
 | `loom.auth.trust_agents_used_ratio` | gauge   | `loom.auth.trust_agents` over the trust's `--max-agents`; at 1 every new agent is refused                                                                                |
 
+### Session protection
+
+A request to an op that reads session content, sent without the session-protection
+declaration, waits for one proof against ClickHouse before it is admitted, and
+requests that wait at the same time share that proof
+([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
+records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
+the requests to such an op, declared or not, which share it the same way.
+
+| Metric                                  | Type      | Meaning                                                                                                   |
+| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
+| `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
+
+- `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
+  proofs hold), `channel_open` (taking the coordination session's connection: a kept
+  one, or a new one, on which the driver sends its start-up statements and the proof
+  none) and `statements` (everything after, from the statement that creates the session
+  to a refused proof's cleanup of its own key).
+- `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
+  request, the confirmed write for `ensure`), `unreadable` (the proof passed its
+  deadline or met a store too busy to run a statement) and `unavailable` (every other
+  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
+  while it has time left, and answers 503 or 409 by the last proof it waited for. A
+  cancelled proof reached no decision and records nothing.
+- `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
+  latch and confirming it, which enters two sessions and adds them up).
+
+`members` counts the requests still waiting when the proof decided. A request that
+stopped waiting first, at its own 5-second deadline or because its client disconnected,
+is not counted, so a proof that outlived every request records 0. The proofs a process
+runs are the count of this histogram; its sum over that count is the requests a proof
+serves.
+
+The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
+aside. The wait for a proof's first slot is outside it: a group of requests waits for a
+slot for as long as one of them has time left, so a high `gate_wait` is a process whose
+four slots are held by slow proofs. One wait counts inside the deadline and in
+`gate_wait`: an `ensure` proof's wait for the slot of its second session. A high
+`channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
+out on its session's own connection and wait for no pooled one. At most once a minute
+per process, `statements` also counts one read of the migration ledger, which waits up
+to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the
+pending-migration set a minute old makes it, and that statement may be a proof's. Under
+`ensure`, `statements` also counts the latch write between its two sessions, which does
+wait for a pooled connection.
+
 ### Retrieval quality
 
 These catch a search that is fast and wrong, which HTTP metrics cannot see.
@@ -454,7 +509,15 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0) |
 | `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                      |
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error    |
+| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered  |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                      |
+
+- `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
+  group of chunks of one score), `rows` (the group's rows were read and ordered by exact
+  distance) and `shortlist` (the group ran past twice the page, and one statement took
+  its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
+  A rising share of `shortlist` means many chunks tie: one text stored many times, or
+  chunks of one length that hold the query's words equally often.
 
 ### Memory writes
 
@@ -494,6 +557,7 @@ A level is expected to be non-zero and to drain.
 | `loom.health.problems`                                                                                                       | gauge     | 1 per open `/v1/health` problem on this process, by `code` and `severity` (`provider` for `provider_failing`), except those `/v1/health` finds with a ClickHouse read (`otel_erasure_index`); a resolved problem stops reporting, so an alert reads a window of at least `LOOM_OTEL_GAUGE_HEARTBEAT_S` plus one `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` (two intervals without a heartbeat): with the `ch` exporter and a heartbeat, an unchanged value is written at the first export after each heartbeat |
 | `loom.ledger.dropped`                                                                                                        | counter   | ledger rows this process lost since it started, by `reason` (`queue_full`, `flush_failed`, and `batch_repeat`: server faults an MCP batch did not write past its ten rows); the SLIs undercount by as much                                                                                                                                                                                                                                                                                                |
 | `loom.ledger.batch_repeats`                                                                                                  | counter   | a caller's refusal rows an MCP batch did not write again (each is ledgered once per batch); the caller's doing, not a loss                                                                                                                                                                                                                                                                                                                                                                                |
+| `loom.audit.dropped`                                                                                                         | counter   | rows of the [fail-open](./audit.md#limits-and-failure-modes) audit writes whose insert raised since this process started, by `event_type`: the operation succeeded and its row is missing unless the insert landed before it raised, so the count is an upper bound; for `memory.auto_supersede` it counts failed attempts, as the projection repair writes that record later; a series starts at the first counted row of its event type                                                                 |
 | `loom.worker.passes`                                                                                                         | counter   | passes by `worker` and `outcome`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.worker.pass_duration_ms`                                                                                               | histogram | pass wall time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `loom.worker.consecutive_failures`                                                                                           | gauge     | current failure streak per worker; alert at 3                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -521,20 +585,22 @@ backlog: aggregate these gauges with `max`, not `sum`.
 
 ### Integrity invariants
 
-Each should read 0 forever. A non-zero value is a defect that has already happened and
-will not drain.
+Each should read 0 forever, except `loom.integrity.graph_facts_unlinked`. A non-zero
+value of any other is a defect that has already happened and will not drain; that gauge
+is what the last `graph_relink` pass linked, and reads 0 on the pass after.
 
-| Metric                                                          | A non-zero value means                                                          | Repair                                          |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory | investigate the write path                      |
-| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                       | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                         | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                    | `loom erasure-re-verify --orphan-graph --erase` |
-| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                         | register the namespace                          |
-| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                 | `loom integrity-repair --apply`                 |
-| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                | listed by `loom integrity-repair`               |
-| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                           | listed by `loom integrity-repair`               |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                      | `loom sensitivity-sweep --apply`                |
+| Metric                                                          | A non-zero value means                                                                                      | Repair                                          |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                             | investigate the write path                      |
+| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                   | `orphan_vector_reconcile` worker                |
+| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                                                     | `orphan_vector_reconcile` worker                |
+| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                | `loom erasure-re-verify --orphan-graph --erase` |
+| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                     | register the namespace                          |
+| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                             | `loom integrity-repair --apply`                 |
+| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                            | listed by `loom integrity-repair`               |
+| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                       | listed by `loom integrity-repair`               |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                  | `loom sensitivity-sweep --apply`                |
+| `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked | none: the next pass reads 0                     |
 
 ### Code plane
 

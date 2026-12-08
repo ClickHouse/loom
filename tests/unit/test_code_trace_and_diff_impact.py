@@ -119,14 +119,15 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
     _, names, changes = _parse_unified_diff_full(_CONTEXT_DIFF)
     first, second = changes["pkg/m.py"]
     assert names["pkg/m.py"] == {"before", "other"}
-    assert first == Hunk(
+    assert first._replace(old_lines=()) == Hunk(
         "before",
         ((12, 13),),
         (Insertion(14),),
-        # each run of changed lines with its text: old lines from `after + 1`, new from `new`
+        # each run of changed lines with its text: old lines from `after + 1`, new from
+        # `new`, and the context line above it
         (
-            Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",)),
-            Block(14, 14, (), ("", "NEW = 1")),
+            Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",), "def edited(y):"),
+            Block(14, 14, (), ("", "NEW = 1"), "    return a"),
         ),
         (8, 10),
     )
@@ -134,8 +135,12 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
         "-- a removed line that reads like a file header",
         "++ and its replacement",
     )
-    assert second == Hunk(
-        "other", ((41, 41),), (), (Block(40, 42, (header,), (replacement,)),), (41, 3)
+    assert second._replace(old_lines=()) == Hunk(
+        "other",
+        ((41, 41),),
+        (),
+        (Block(40, 42, (header,), (replacement,), "def decorated():"),),
+        (41, 3),
     )
 
 
@@ -160,7 +165,9 @@ def test_a_hunk_sent_without_its_lines_changes_what_its_header_says() -> None:
     }
     # the same changes; only the hunks sent with their lines carry their text
     got = _parse_unified_diff_full(whole)[2]
-    assert {p: [h._replace(blocks=()) for h in hunks] for p, hunks in got.items()} == sent
+    assert {
+        p: [h._replace(blocks=(), old_lines=()) for h in hunks] for p, hunks in got.items()
+    } == sent
 
 
 def test_added_text_says_whether_it_decorates_or_continues_the_line_above() -> None:

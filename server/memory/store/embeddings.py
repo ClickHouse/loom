@@ -6,7 +6,7 @@ override), and the status reconciliation against loom.memory.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +20,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
+    IDENTITY_COLUMNS,
     IdentityKey,
     KeyInNamespace,
     build_embedding_row,
@@ -29,6 +30,7 @@ from server.memory.store.rows import (
     next_version,
     reemit_version,
 )
+from server.memory.store.sweeps import memory_mirror_rows_for_keys
 
 _log = logging.getLogger(__name__)
 
@@ -410,7 +412,7 @@ async def reemit_embedding_rows_for_keys(
         for r in rows:
             key = identity_key(r)
             want = (of_content or {}).get(key)
-            if want is not None and str(r.get("content_sha256") or "") != want:
+            if want is not None and hash_text(r.get("content_sha256")) != want:
                 continue
             overrides = by_key.get(key)
             row = _copy_row(r, overrides) if overrides is not None else None
@@ -449,6 +451,26 @@ async def head_sensitivities(
     return heads
 
 
+async def stub_heads(
+    keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
+) -> dict[IdentityKey, dict[str, Any]]:
+    """The live head of each identity key as the embedding worker reads it before a fill
+    (absent when there is none): its `sensitivity`, which decides whether the key may
+    keep a vector, and the `memory_type`, `value` and `content_sha256` the fill's texts
+    are built from. `_HEAD_READ_BATCH` keys per statement."""
+    ch = ch or _default_client()
+    heads: dict[IdentityKey, dict[str, Any]] = {}
+    for start in range(0, len(keys), _HEAD_READ_BATCH):
+        rows = await _head_columns(
+            ch,
+            keys[start : start + _HEAD_READ_BATCH],
+            sequential,
+            ("sensitivity", "memory_type", "value", "content_sha256"),
+        )
+        heads |= {identity_key(r): r for r in rows}
+    return heads
+
+
 async def _live_rows_for_keys(
     ch: _CHClient,
     keys: list[IdentityKey],
@@ -481,6 +503,113 @@ async def _live_rows_for_keys(
             "k": list(cols[5]),
         },
     )
+
+
+def embedding_stub_row(mirror: Mapping[str, Any], *, embedding_model: str) -> dict[str, Any]:
+    """The `embedding_dim = 0` row that queues a memory for the embedding worker, from its
+    embedding-mirror row (`memory_mirror_rows_for_keys`). `embedding_model` is the model
+    the fill is written under: it is part of the sort key, so a stub of another model is
+    another row and the fill never replaces it. The stub takes the memory row's version:
+    a later write of the key, a 'high' one's fence included, lands above the stub and
+    above its fill at + 1."""
+    return build_embedding_row(
+        **mirror,
+        embedding_model=embedding_model,
+        embedding_dim=0,
+        embedding=[],  # dim 0 marks the stub; the insert pads the vector to the column's width
+        tombstoned_at=None,
+        embed_attempts=0,
+        embed_last_error="",
+        embed_failed_at=None,
+    )
+
+
+_STUB_SCOPE = EMBEDDING_PERSISTED_COLS["scope"]
+
+
+async def queue_for_embedding(
+    keys: Sequence[IdentityKey], *, embedding_model: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Queue the memories at `keys` for the embedding worker: one stub
+    (`embedding_stub_row`) per key whose live head is embedded, so a 'high' row, a type
+    with no vector, an empty value and a deleted key get none. A key that holds a live
+    embedding row of the head's content in the stub's own slot (its scope, under
+    `embedding_model`) gets none either: that row is its vector, or the stub already
+    queued. A row of another model or scope is another row of the sort key: it does not
+    stand in for the served one. For a writer that stores a memory without its vector,
+    called after its memory insert with the keys it wrote. Returns the stubs written
+    (`queue_heads_for_embedding`)."""
+    from server.memory.store.sql import read_your_writes_enabled
+
+    ch = ch or _default_client()
+    sequential = read_your_writes_enabled()
+    wanted = sorted(set(keys))
+    queued: list[dict[str, Any]] = []
+    for start in range(0, len(wanted), _HEAD_READ_BATCH):
+        heads = await memory_mirror_rows_for_keys(
+            wanted[start : start + _HEAD_READ_BATCH], ch=ch, sequential=sequential
+        )
+        queued += await queue_heads_for_embedding(heads, embedding_model=embedding_model, ch=ch)
+    return queued
+
+
+async def queue_heads_for_embedding(
+    heads: Sequence[Mapping[str, Any]], *, embedding_model: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`queue_for_embedding` for heads already read as embedding-mirror rows
+    (`memory_mirror_rows_for_keys`, or the embedding worker's orphan scan): one stub for
+    each whose key holds no live embedding row of its content in the stub's slot, read
+    by key, `_HEAD_READ_BATCH` heads per statement.
+
+    The insert admits a stub only under the hash of its head's value
+    (`refusals.publication`), so it refuses the stub of a head replaced since it was
+    read and of a head stored without a content hash. Those are not written, and their
+    count is logged. Returns the stubs written."""
+    from server.memory.store.sql import read_your_writes_enabled
+
+    if not heads:
+        return []
+    ch = ch or _default_client()
+    sequential = read_your_writes_enabled()
+    built = 0
+    queued: list[dict[str, Any]] = []
+    for start in range(0, len(heads), _HEAD_READ_BATCH):
+        batch = heads[start : start + _HEAD_READ_BATCH]
+        held = await _live_rows_for_keys(
+            ch,
+            [identity_key(h) for h in batch],
+            sequential=sequential,
+            columns=(*IDENTITY_COLUMNS, "scope", "embedding_model", "content_sha256"),
+        )
+        mirrored = {
+            (identity_key(e), hash_text(e.get("content_sha256")))
+            for e in held
+            if e.get("scope") == _STUB_SCOPE and e.get("embedding_model") == embedding_model
+        }
+        stubs = [
+            embedding_stub_row(h, embedding_model=embedding_model)
+            for h in batch
+            if not _mirrored(h, mirrored)
+        ]
+        built += len(stubs)
+        queued += await insert_embedding_rows(stubs, ch=ch)
+    if len(queued) < built:
+        _log.warning(
+            "%d of %d embedding stubs were not admitted by the embeddings insert: the head "
+            "of each changed during the write, or its stored content hash is not the hash "
+            "of its value",
+            built - len(queued),
+            built,
+        )
+    return queued
+
+
+def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:
+    """A live embedding row in the stub's slot carries the head's content hash. A head
+    stored without a hash is never taken as mirrored (two defaults prove no shared text):
+    its stub is built, and the insert refuses it."""
+    sha = hash_text(head.get("content_sha256"))
+    return is_content_hash(sha) and (identity_key(head), sha) in mirrored
 
 
 def _unproven_retirement(row: Mapping[str, Any], overrides: Mapping[str, Any] | None) -> bool:
@@ -587,11 +716,20 @@ async def _head_sensitivity(
 ) -> dict[IdentityKey, str]:
     """The live head's sensitivity per identity key (absent when there is none): the
     narrow keyed read the post-copy check needs."""
+    rows = await _head_columns(ch, keys, sequential, ("sensitivity",))
+    return {identity_key(r): str(r.get("sensitivity") or "") for r in rows}
+
+
+async def _head_columns(
+    ch: _CHClient, keys: list[IdentityKey], sequential: bool, columns: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """The identity and the named columns of each key's live head, in one keyed FINAL
+    read (the sort key in PREWHERE)."""
     from server.memory.store.sql import _SEQUENTIAL
 
-    rows = await ch.query_all(
+    return await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, sensitivity
+        SELECT org, namespace, agent, user_id, session_id, memory_key, {", ".join(columns)}
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String, String, String))}}
@@ -600,7 +738,6 @@ async def _head_sensitivity(
         """,
         params={"keys": [tuple(k) for k in keys]},
     )
-    return {identity_key(r): str(r.get("sensitivity") or "") for r in rows}
 
 
 _EMB_SHARED_PREWHERE = (

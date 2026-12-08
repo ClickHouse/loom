@@ -55,10 +55,16 @@ require_base() {
 # git_paths <git args...>: `git <args>` printing each path NUL-separated exactly as
 # the tree names it (core.quotePath off, so a non-ASCII name is not C-quoted). NUL
 # ends every name, so one holding a tab, a newline, a quote or a backslash is carried
-# whole: a list never drops a path, and a deletion always names the row the store
-# holds. Callers pass -z; the Python readers decode each name as UTF-8 with `replace`.
+# whole: a list never drops one of those, and a deletion always names the row the store
+# holds. Callers pass -z. A name that is not UTF-8 is dropped with a warning
+# (utf8_paths.py -z): no index holds a row under it, and a step that reads the list as
+# text (a Python `open`, a locale-aware grep) would fail on it.
 git_paths() {
-  git -c core.quotePath=false "$@"
+  local -a status
+  git -c core.quotePath=false "$@" | "$PYTHON" "$HARNESS_DIR/utf8_paths.py" -z
+  status=("${PIPESTATUS[@]}")
+  ((status[1] == 0)) || return "${status[1]}"
+  return "${status[0]}"
 }
 
 # path_count <file>: the number of NUL-terminated names a git_paths list holds.

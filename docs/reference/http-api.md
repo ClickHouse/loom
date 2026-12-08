@@ -19,14 +19,14 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                        |
-| ---------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                       |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                     |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                        |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                        |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                   |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                          |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                        |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                           |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                           |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                                                                                      |
 
 ### Health and keys
 
@@ -38,6 +38,13 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 The health body, its problem codes and how to use it as a readiness check are
 in [Monitoring](../operations/monitoring.md).
+
+`?include=events` adds `events`, the answering process's own counts: `agent_events`
+(the ledger's queue depth and the rows it lost), `stream` (the same for the events
+stream) and `audit`, the rows of the
+[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
+whose insert raised since the process started, as `dropped` (the total) and
+`by_event_type` (a count per event type; `{}` while none raised).
 
 ### Streams and downloads
 
@@ -270,8 +277,8 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 
 ## Unknown and removed fields
 
-Input models ignore keys they have no field for, so Loom names them instead of
-dropping them silently (`server/transport/arg_check.py`):
+An op's input model ignores a top-level key it has no field for, so Loom names
+the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
@@ -282,8 +289,17 @@ dropping them silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- The nested objects of `memory.apply` (`target`, `target.filter`,
+  `target.search` and the `expire`, `lock`, `label` and `demote` blocks) refuse
+  a key they have no field for with `422 VALIDATION_FAILED`: a filter the
+  caller did not write must not select rows. The key's entry in
+  `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
+  (`["target", "filter", "tag_any"]`). The call is refused before it runs, with
+  `dry_run` on or off. Over MCP the refusal also names the field a near miss
+  most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
-  `ignored_args`, so an older client keeps running without the feature.
+  `ignored_args`, so an older client keeps running without the feature. A field
+  removed from one of `memory.apply`'s nested objects is refused instead.
 - An op may report a field it reads but did not apply. That field is listed
   first in `ignored_args` and in the header, before the unread keys.
   `memory.set_from_messages` does this for `agent_learnings=true` while
@@ -376,7 +392,9 @@ error's kind only; the full text is in the server log.
   - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
     including a parse or call extraction that failed, which each overlay built from them
     names;
-  - 5 seconds: each of `ops.incidents`' ClickHouse sources.
+  - 5 seconds: `ops.incidents`' worker streaks and the org's request counts; 60
+    seconds: its failing sources per collection reach. A read that failed is cached as
+    long.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.
@@ -401,14 +419,22 @@ Read the catalogue once at start-up rather than probing routes and reading
 operation with its `name` and (`server/operations/capabilities.py`,
 `capability_snapshot`; `server/insights/api/models_ops.py`, `OpCapability`):
 
-| Field                               | Meaning                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `path`, `mcp_tool`                  | the HTTP path and the MCP tool name                                                                         |
-| `required_role`                     | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                  |
-| `budget_p99_ms`                     | the declared latency budget; per-shape budgets are on `GET /v1/operations` (`shape_budgets_p99_ms`)         |
-| `idempotent`, `audit`               | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                |
-| `request_fields`, `response_fields` | the input and output fields, sorted                                                                         |
-| `mcp_tier`, `toolsets`              | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op |
+| Field                                     | Meaning                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                 |
+| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                          |
+| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                      |
+| `held_budget_ms`, `held_shape_budgets_ms` | the p99 target this deployment holds your requests to, for the consumer this request resolves to: the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER` |
+| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                        |
+| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                 |
+| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
+
+Set a client timeout with headroom above `held_budget_ms`: a call may run past it. Send
+`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer they
+do. The held budgets follow the deployment's runtime overrides, which an administrator may
+change at any time: read them again after a run of timeouts. A held budget of `0` or less
+(an override of `0`, or a `LOOM_LATENCY_BUDGET_MULTIPLIER` of `0` or below), or none (an
+older build; the Rust SDK reads it as `0`), is not usable: read `budget_p99_ms`.
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may
@@ -486,16 +512,22 @@ Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
-`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` aside),
-`knowledge.add`, `code`, `insights.query`, `assistant.ask` (its chat route too) and
-`default` (`server/core/ratelimit.py`,
+`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
+`knowledge.citations.check` aside, the admin reads `knowledge.suites.get`,
+`knowledge.suites.list` and `knowledge.suites.results`, and the writer reads
+`knowledge.corrections.get` and `knowledge.corrections.list`), `knowledge.citations.check`,
+`knowledge.add`,
+`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
+`source.worker.poll` (`knowledge.source.worker.claim` and
+`knowledge.source.worker.stored`), `source.worker.write`
+(`knowledge.source.worker.commit` and `knowledge.source.worker.put`) and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Three tiers must all admit it:
 
-| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                 |
-| --------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `default` 50 / 10 |
-| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget                                                                                                                                                   |
-| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                               |
+| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
+| --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
+| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
+| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
 
 - The limits are deployment-wide targets: each process holds the limit divided by
   the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
@@ -511,6 +543,10 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
+- `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
+  calling agent's own namespace, or for a subject that is no agent's on a slot of its
+  own per subject, and its 429 carries `Retry-After` and `detail.retry_after_s` without
+  the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

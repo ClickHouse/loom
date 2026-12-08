@@ -45,6 +45,7 @@ from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
+from server.settings import settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -89,13 +90,22 @@ def destination_id(org: str, namespace: str) -> UUID:
 
 
 def intent_of(setup: WorkerSourceSetup) -> SetupIntent:
-    return SetupIntent(tuple(setup.selection), setup.mode, share_with_team=setup.team_access)
+    return SetupIntent(
+        tuple(setup.selection),
+        setup.mode,
+        interval_seconds=setup.interval_seconds,
+        share_with_team=setup.team_access,
+    )
 
 
 def servable(setup: WorkerSourceSetup) -> bool:
-    """Only a live registration is served. A snapshot or selected refresh needs a stored
-    copy and its refresh, and team access a linked team reader, none of which ships."""
-    return setup.mode == "live" and not setup.team_access
+    """A live registration, owner-only or, while the deployment serves team reads, shared
+    with the collection; or an owner-only snapshot or selected refresh while it keeps
+    worker copies. A team source keeps no copy: each reader reads live, through their own
+    account."""
+    if setup.team_access:
+        return setup.mode == "live" and settings.knowledge_source_worker_team_reads_enabled
+    return setup.mode == "live" or settings.knowledge_source_worker_copies_enabled
 
 
 @dataclass(frozen=True, repr=False)
@@ -145,6 +155,10 @@ class SetupAuthority:
             _FIRST_SELECTION,
             _UNVERSIONED,
             now,
+            # The sync keeps a copy in the mirror, whose retirement queue and erasure
+            # remove it, only while copies are on.
+            store_qualified=settings.knowledge_source_worker_copies_enabled,
+            erasure_qualified=settings.knowledge_source_worker_copies_enabled,
         )
 
 
@@ -184,6 +198,9 @@ async def resolve(
     if row is None or row[0] != digest or not row[1].active:
         raise SetupRefused("denied")
     state = row[1]
+    # Team reads need the provision's team access for the mode as well as the approval's:
+    # each read checks both again (`CurrentRead`, `fence_live_delivery`).
+    team = approval.team_access and routes.permits(worker, org, digest, setup.mode, True)
     account = ApprovedWorkerAccount(
         org,
         ReaderConnection(owner, worker, setup.connection_id, state.generation, digest),
@@ -191,10 +208,10 @@ async def resolve(
         active=True,
         modes=modes,
         verified_resource_space=state.resource_space,
-        # No operation links a team reader, so no registration checks one.
-        exact_reader_checks=False,
+        # Every team read checks its reader's own link, account and realm.
+        exact_reader_checks=team,
     )
-    return SetupAuthority(org, setup.namespace, account, approval.team_access)
+    return SetupAuthority(org, setup.namespace, account, team)
 
 
 async def require_caller(setup: WorkerSourceSetup, auth: AuthInfo, owner: str) -> None:

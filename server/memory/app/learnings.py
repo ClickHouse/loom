@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_learnings import (
@@ -22,12 +22,19 @@ from server.memory.api.models_learnings import (
     _LearningEntry,
 )
 from server.memory.api.models_lifecycle import MemoryPromoteInput
-from server.memory.app import blacklist_guard
+from server.memory.app import blacklist_guard, curator_draft_review
 from server.memory.app.definition_queue import writing
-from server.memory.app.learning_access import private_candidates_visible
+from server.memory.app.learning_access import (
+    private_candidates_visible,
+    private_candidates_visible_in,
+)
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import assistant_rules
-from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    DEFINITION_DRAFT_KINDS,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.domain.memory_types import is_definition
 from server.memory.store import learnings as learnings_repo
 from server.memory.store.rows import version_over
@@ -42,7 +49,7 @@ async def handle_learnings_list(
     exclude = (
         ()
         if await private_candidates_visible(input.org, input.namespace)
-        else DEFINITION_DRAFT_KINDS
+        else PRIVATE_CANDIDATE_KINDS
     )
     rows = await learnings_repo.list_by_status(
         input.org,
@@ -56,10 +63,16 @@ async def handle_learnings_list(
     entries = []
     for r in rows:
         r = {**r, **support.get(str(r["candidate_id"]), {})}
-        try:
-            proposed_value = json.loads(r["proposed_value"]) if r["proposed_value"] else None
-        except (ValueError, TypeError):
-            proposed_value = r["proposed_value"]
+        # What a reviewer accepts a draft by, and what the draft rests on. Its value
+        # comes from the decode its hash is taken over.
+        draft = r.get("source_kind") == CURATOR_DRAFT_KIND
+        if draft:
+            proposed_value = curator_draft_review.value(r)
+        else:
+            try:
+                proposed_value = json.loads(r["proposed_value"]) if r["proposed_value"] else None
+            except (ValueError, TypeError):
+                proposed_value = r["proposed_value"]
         entries.append(
             _LearningEntry(
                 candidate_id=str(r["candidate_id"]),
@@ -74,6 +87,8 @@ async def handle_learnings_list(
                 rationale=r["rationale"],
                 source_kind=r.get("source_kind", "memory_supporters"),
                 source_resource_id=str(r.get("source_resource_id") or ""),
+                content_sha256=curator_draft_review.content_sha256(r) if draft else "",
+                evidence=curator_draft_review.pointer(r) if draft else None,
                 agent=str(r.get("agent") or ""),
                 status=r["status"],
                 proposed_at=r["proposed_at"],
@@ -144,7 +159,7 @@ async def handle_learnings_quality(
         where += " AND source_kind = {sk:String}"
         params["sk"] = input.source_kind
     private_namespaces = None
-    if input.source_kind is None or input.source_kind in DEFINITION_DRAFT_KINDS:
+    if input.source_kind is None or input.source_kind in PRIVATE_CANDIDATE_KINDS:
         private_namespaces = await _private_quality_namespaces(input, where, params)
     rows = await learnings_repo.quality_by_namespace(where, params, private_namespaces)
     return LearningsQualityOutput(
@@ -173,7 +188,7 @@ async def _private_quality_namespaces(
     if input.namespace:
         return None if await private_candidates_visible(input.org, input.namespace) else []
     names = await learnings_repo.private_candidate_namespaces(where, params)
-    return [name for name in names if await private_candidates_visible(input.org, name)]
+    return await private_candidates_visible_in(input.org, names)
 
 
 async def handle_learnings_review(
@@ -189,6 +204,12 @@ async def handle_learnings_review(
     it rejected and leaves what the promotion wrote (delete a knowledge
     promotion's `learning://<candidate_id>` document with knowledge.delete to
     stop serving it). A bot's rule whose last supporter was erased answers 404.
+
+    A `curator_draft` is read and decided by the namespace's administrators only
+    (404 below that). Promoting one needs a person signed in under their own name
+    and `approved_sha256`, the `content_sha256` `learnings.list` served; it
+    becomes the curator's namespace-wide fact with the reviewer as its `actor`.
+    A service account may reject one. A decided draft takes no other decision.
     """
     from fastapi import HTTPException
 
@@ -197,7 +218,7 @@ async def handle_learnings_review(
         input.namespace,
         input.candidate_id,
     )
-    if row is not None and row.get("source_kind") in DEFINITION_DRAFT_KINDS:
+    if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         if not await private_candidates_visible(input.org, input.namespace):
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
         from server.core import leases
@@ -209,7 +230,10 @@ async def handle_learnings_review(
                 raise OverloadedError("another reviewer is deciding this draft", retry_after_s=1)
             from server.memory.app.definition_review import require_draft_fleet
 
-            await require_draft_fleet()
+            if row.get("source_kind") == CURATOR_DRAFT_KIND:
+                await curator_draft_review.require_fleet()
+            else:
+                await require_draft_fleet()
             row = await learnings_repo.find_candidate(
                 input.org, input.namespace, input.candidate_id
             )
@@ -230,7 +254,7 @@ async def _review(
 ) -> LearningsReviewOutput:
     from fastapi import HTTPException
 
-    if row is not None and row.get("source_kind") in DEFINITION_DRAFT_KINDS:
+    if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         if not row.get("proposed_value"):
             row = None
     # A bot rule with no supporter left (blanked once decided, deleted once pending
@@ -254,11 +278,16 @@ async def _review(
             },
         )
 
-    private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
+    private = row.get("source_kind") in PRIVATE_CANDIDATE_KINDS
     now = naive_utc_now()
     target_status: Literal["promoted", "rejected"] = (
         "promoted" if input.decision == "promote" else "rejected"
     )
+    if row.get("source_kind") == CURATOR_DRAFT_KIND:
+        if input.decision == "promote":
+            # Before the repeat's answer below: a promotion is a person's, every time.
+            await curator_draft_review.require_acceptance(input, row)
+        curator_draft_review.refuse_other_decision(input, row)
 
     if row["status"] == target_status:
         return LearningsReviewOutput(
@@ -268,59 +297,11 @@ async def _review(
             decided_at=now,
         )
 
-    # Route promotion to memory, knowledge, or both.
-    promoted_to_shared = False
-    promoted_to_knowledge = False
-    knowledge_source_uri = ""
+    promoted_to_shared, knowledge_source_uri = False, None
     if input.decision == "promote":
-        # A bot rule is promoted with the confidence the reviewer saw: the mean over
-        # its supporters, not the filing session's own. Only the promotion reads it;
-        # the status row below keeps the candidate's own columns.
-        promoted = {**row, "confidence_avg": float(support[0]["confidence"])} if support else row
-        destination = input.destination or ("knowledge" if agent_rule else "memory")
-        if agent_rule:
-            # A pattern added after the rule was filed still refuses it, on every
-            # destination: memory.set checks the blacklist, knowledge.upsert does not.
-            await blacklist_guard.enforce_on_insert(
-                org=input.org, namespace=input.namespace, value=str(_proposed_value(row))
-            )
-        wants_memory = destination in ("memory", "both")
-        wants_knowledge = destination in ("knowledge", "both")
-        if private_definition:
-            if destination != "memory":
-                raise ValidationError("a definition draft is promoted only to memory")
-            from server.memory.app.definition_review import promote_candidate
-
-            assert uncertain is not None  # private reviews hold the evidence writer fence
-            await promote_candidate(
-                input.org, input.namespace, row, input.reason, uncertain=uncertain
-            )
-            promoted_to_shared = True
-        if wants_memory and is_definition(row) and not private_definition:
-            # A definition reaches memory only through memory.promote of its namespace-wide
-            # row, which checks the approved hash.
-            raise ValidationError(
-                "a definition candidate is not promoted to memory by review: write the "
-                "definition as the namespace-wide row and promote it with memory.promote"
-            )
-        if wants_memory and not private_definition:
-            await _do_promote(
-                input.org,
-                input.namespace,
-                promoted,
-                input.approver,
-                input.reason,
-            )
-            promoted_to_shared = True
-        if wants_knowledge:
-            knowledge_source_uri = await _do_promote_to_knowledge(
-                input.org,
-                input.namespace,
-                promoted,
-                input.approver,
-                input.reason,
-            )
-            promoted_to_knowledge = True
+        promoted_to_shared, knowledge_source_uri = await _promote(
+            input, row, support, agent_rule=agent_rule, uncertain=uncertain
+        )
 
     # ReplacingMergeTree(version): new status row; FINAL reads the latest, so every
     # column is carried from the candidate — `seeded_from_*` keeps its conversation
@@ -343,18 +324,14 @@ async def _review(
             "source_kind": row.get("source_kind", "memory_supporters"),
             "source_resource_id": str(row.get("source_resource_id") or ""),
             "agent": str(row.get("agent") or ""),
+            # A draft's pointer stays on its decided row, which a later pass reads.
+            "evidence": str(row.get("evidence") or ""),
             "seeded_from_thread_id": row.get("seeded_from_thread_id"),
             "seeded_from_msg_id": row.get("seeded_from_msg_id"),
             "status": target_status,
-            "proposed_at": row.get("proposed_at")
-            if private_definition
-            else row.get("proposed_at") or now,
+            "proposed_at": row.get("proposed_at") if private else row.get("proposed_at") or now,
             "decided_at": now,
-            "decided_by": (
-                writer_actor("learnings-reviewer")
-                if row.get("source_kind") in DEFINITION_DRAFT_KINDS
-                else input.approver
-            ),
+            "decided_by": writer_actor("learnings-reviewer") if private else input.approver,
             "decision_reason": input.reason,
             "version": version_over(int(row.get("version") or 0)),
         }
@@ -367,10 +344,83 @@ async def _review(
         candidate_id=str(row["candidate_id"]),
         new_status=target_status,
         promoted_to_shared=promoted_to_shared,
-        promoted_to_knowledge=promoted_to_knowledge,
-        knowledge_source_uri=knowledge_source_uri,
+        promoted_to_knowledge=knowledge_source_uri is not None,
+        knowledge_source_uri=knowledge_source_uri or "",
         decided_at=now,
     )
+
+
+async def _promote(
+    input: LearningsReviewInput,
+    row: dict[str, Any],
+    support: list[dict[str, Any]],
+    *,
+    agent_rule: bool,
+    uncertain: Callable[[bool], None] | None,
+) -> tuple[bool, str | None]:
+    """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
+    was written and the knowledge document's `source_uri` (None when none was written)."""
+    from fastapi import HTTPException
+
+    private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
+    curator_draft = row.get("source_kind") == CURATOR_DRAFT_KIND
+    # A bot rule is promoted with the confidence the reviewer saw: the mean over
+    # its supporters, not the filing session's own. Only the promotion reads it;
+    # the status row keeps the candidate's own columns.
+    promoted = {**row, "confidence_avg": float(support[0]["confidence"])} if support else row
+    destination = input.destination or ("knowledge" if agent_rule else "memory")
+    if agent_rule:
+        # A pattern added after the rule was filed still refuses it, on every
+        # destination: memory.set checks the blacklist, knowledge.upsert does not.
+        await blacklist_guard.enforce_on_insert(
+            org=input.org, namespace=input.namespace, value=str(_proposed_value(row))
+        )
+    wants_memory = destination in ("memory", "both")
+    promoted_to_shared = False
+    if private_definition:
+        if destination != "memory":
+            raise ValidationError("a definition draft is promoted only to memory")
+        from server.memory.app.definition_review import promote_candidate
+
+        assert uncertain is not None  # private reviews hold the evidence writer fence
+        await promote_candidate(input.org, input.namespace, row, input.reason, uncertain=uncertain)
+        promoted_to_shared = True
+    if wants_memory and is_definition(row) and not private_definition:
+        # A definition reaches memory only through memory.promote of its namespace-wide
+        # row, which checks the approved hash.
+        raise ValidationError(
+            "a definition candidate is not promoted to memory by review: write the "
+            "definition as the namespace-wide row and promote it with memory.promote"
+        )
+    if wants_memory and not private_definition:
+        if curator_draft:
+            assert uncertain is not None  # private reviews hold the evidence writer fence
+            uncertain(True)
+        try:
+            # A refused write (a row now under a draft's key, a lock on it, the blacklist,
+            # a pinned conflict, a text a deletion refuses or another row states) bubbles
+            # up and the candidate stays pending.
+            await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
+        except (
+            HTTPException,
+            PreconditionFailedError,
+            ValidationError,
+            ChecksRequiredError,
+        ) as refusal:
+            # No insert is on its way: the org's writer fence is released now. Only a
+            # write of unknown outcome leaves it to expire.
+            if uncertain is not None and curator_draft_review.outcome_known(refusal):
+                uncertain(False)
+            raise
+        if curator_draft:
+            assert uncertain is not None
+            uncertain(False)
+        promoted_to_shared = True
+    if destination in ("knowledge", "both"):
+        return promoted_to_shared, await _do_promote_to_knowledge(
+            input.org, input.namespace, promoted, input.approver, input.reason
+        )
+    return promoted_to_shared, None
 
 
 def _proposed_value(candidate_row: dict[str, Any]) -> Any:
@@ -470,9 +520,18 @@ async def _promote_via_memory_set(
     seeder candidate lands under the approver's `user_id`, judged against that user's
     rows as any write naming its user is; a bot rule (`assistant_turn`) as its agent's
     namespace-wide row (`user_id` '-'), which reads bounded to one user do not serve,
-    with the supporters' mean confidence."""
+    with the supporters' mean confidence. A curator's draft lands as the curator's
+    namespace-wide row under the draft's key, only where no row is
+    (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing.
+    A write that stored no row, because another row states the text, is refused."""
     from server.memory.app.write import handle_memory_set
 
+    if candidate_row.get("source_kind") == CURATOR_DRAFT_KIND:
+        write = curator_draft_review.fact(org, namespace, candidate_row)
+        if not await curator_draft_review.written(write):
+            # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
+            curator_draft_review.require_stored(await handle_memory_set(write))
+        return
     deserialized = _proposed_value(candidate_row)
 
     # In both cases the approver is the row's `actor`, stamped from the review's token.

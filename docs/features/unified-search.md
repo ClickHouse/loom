@@ -92,7 +92,7 @@ The tool has no `namespace` argument; the server picks.
 ### What it withholds
 
 Each rule reports what it withheld in `withheld` and in the text summary, and a withheld memory row leaves the reader
-block too. `explain=true` keeps everything.
+block too. `explain=true` keeps everything these rules withhold.
 
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
@@ -106,6 +106,23 @@ block too. `explain=true` keeps everything.
    another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
+
+### One issue, one entry
+
+An issue can be a tracker record and a document at once: the document's `source_link` is the issue's address. When a
+general tracker match (`mode="search"`) has the `url` of a knowledge hit the answer serves, the tracker row is left out
+and the knowledge hit stays. The hit carries the passage that matched, the link and the source date; the tracker row
+carries the kind, number, title, state and link, so the issue's open or closed state is not in the answer unless the
+passage says it. The two links are compared without a fragment and without a trailing slash, so a link to one comment
+of an issue names the issue.
+
+- `tracker.duplicate_dropped` counts the rows left out and is absent when there are none. The section is not refilled:
+  it can hold fewer than `top_k` rows, or none, and the text summary lists the rows that remain.
+- A knowledge hit that a rule above withheld, or one with no `source_link`, stands for no issue: its tracker row stays.
+- A duplicate-check verdict is served whole, because its rows answer whether the defect is already reported.
+- `explain=true` does not bring a left-out row back. Because it serves the knowledge hits the rules above withhold,
+  it can leave out a row the plain answer serves; the count says how many.
+- The knowledge section is never changed, and a tracker leg that failed or timed out drops nothing.
 
 ### Reading the memory section
 
@@ -155,6 +172,19 @@ Abstain codes are listed in [search and ask](./memory/search-and-ask.md).
 
 The text block starts with a count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0
 conversation hit.`), then the sections with hits, then a clause for anything withheld.
+
+A knowledge hit's line names its document, so an answer can cite it:
+
+```text
+  - [<source_uri>] <title> (<source_link>, <date>) <passage>
+```
+
+`<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
+last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
+compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
+out, and their hit lines are the same.
 
 ### `search.query` over HTTP and the SDKs
 
@@ -207,7 +237,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp.                                                                                                                                                                                                                                    |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills` and `other_namespaces` sections are served on top of it: `rendered` is longer by them, at most 200 and 400 tokens and their tags.                                                                                     |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -215,10 +245,26 @@ plugins' session primer and per-prompt recall call it.
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
-Section order: `working_memory`, `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`,
-`memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent sections lead, so
-the start of `rendered` is the same bytes for every question until working memory, profile, pins or the namespace's
-guide change.
+Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
+`mentor`, `memory_stack`, `memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent
+sections lead, so the start of `rendered` is the same bytes for every question until working memory, profile, pins
+or a guide change.
+
+- `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
+  up, one line a skill: its namespace, its name and the first 96 characters of its description
+  ([what a session is listed](./skills.md#what-a-session-is-listed)). It is served on top of `token_budget` as
+  `other_namespaces` is, by at most its default budget of 200 tokens in every mode and its tags
+  (`section_meta.skills.added_chars`). A line is kept whole or left out: the last line counts the skills left out,
+  as does `section_meta.skills.left_out`, and `skill.list` lists them. The section is absent when no skill is
+  published and listed, and for a token narrowed to one user or session.
+- `other_namespaces` holds the guide and the pinned rows of up to three other namespaces the caller has taken up
+  ([what a session is given from other namespaces](./namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)).
+  It is served on top of `token_budget`: the pack is cut at `token_budget * 4` characters plus the section's
+  `section_meta.other_namespaces.added_chars`, so every other section is the same bytes with and without it. The
+  addition is the section's length with its tags, and never more than its default budget of 400 tokens:
+  `section_token_budgets` can raise the section, and what it holds past 400 tokens is spent from `token_budget`. A
+  `block_order` that puts a home section ahead of `skills` or `other_namespaces` gives the guarantee up: the
+  pack's cut can then fall inside the section.
 
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
@@ -232,7 +278,9 @@ guide change.
   the block charges and judges that summary by its head. Its line ends with
   `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
   key and agent, and its user and session where they are not `-`.
-- `tokens_estimate` and `fill_ratio` report budget pressure.
+- `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
+  `fill_ratio` is the tokens without the `skills` and `other_namespaces` sections over `token_budget`, so it is
+  the same figure with and without them.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
@@ -256,7 +304,9 @@ guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide).
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `other_namespaces` renders only when one of the
+  first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for a token
+  narrowed to one user or session.
 
 Section contents and limits: [working memory and profiles](./memory/working-memory-and-profiles.md),
 [procedures and learnings](./memory/procedures-and-learnings.md).
@@ -312,3 +362,5 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 - [Retrieval and ranking](../concepts/retrieval-and-ranking.md): why a hit ranks where it does.
 - [MCP reference](../reference/mcp.md): toolsets, identity defaults and the code-scope header.
 - [Tracker](./tracker/overview.md): the duplicate check behind the tracker leg.
+
+See [Using retrieved guidance](memory/history-and-provenance.md#using-retrieved-guidance) for the next step on a maintained result.

@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
@@ -43,6 +44,8 @@ class HistoryVersion:
     actor: str
     source_class: str
     agent: str
+    user_id: str
+    session_id: str
     status: str
     conflict_with: tuple[str, ...]
     tags: tuple[str, ...]
@@ -72,6 +75,8 @@ class HistoryVersion:
             actor=str(r.get("actor") or ""),
             source_class=str(r.get("source_class") or ""),
             agent=str(r.get("agent") or ""),
+            user_id=str(r.get("user_id") or "-"),
+            session_id=str(r.get("session_id") or "-"),
             status=str(r.get("status") or "active"),
             conflict_with=tuple(str(c) for c in r.get("conflict_with") or ()),
             tags=tuple(r.get("tags") or ()),
@@ -99,6 +104,12 @@ class HistoryTarget:
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
     tags: tuple[str, ...] = ()
+    redacted_at: str | None = None
+    expires_at: str | None = None
+    source_trace: str = ""  # names the review candidate an accepted draft came from
+    # None when the store does not hold it: a journal revision whose payload was cleared
+    # names neither its type nor its tags.
+    memory_type: str | None = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
@@ -113,6 +124,10 @@ class HistoryTarget:
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
             tags=tuple(r.get("tags") or ()),
+            redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
+            expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
+            source_trace=str(r.get("source_trace") or ""),
+            memory_type=r.get("memory_type", ""),
         )
 
 
@@ -157,8 +172,9 @@ async def list_history(
     # of the listed versions alone — 13.6 MB → under 1 MB for eight versions.
     cols = """memory_id, version, confidence, source_trace, pinned,
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
-               actor, source_class, agent, status, conflict_with, tags, sensitivity,
-               verified_at, verified_by, verified_sha256, lock_mode, lock_reason, lock_until"""
+               actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
+               sensitivity, verified_at, verified_by, verified_sha256,
+               lock_mode, lock_reason, lock_until"""
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -245,22 +261,26 @@ async def find_history_target(
     ch = ch or _default_client()
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
-        "toStringCutToZero(content_sha256) AS content_sha256, tags"
+        "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
+        "source_trace, memory_type"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
-    r = await ch.query_one(
-        f"""
+    with sequential_reads():
+        r = await ch.query_one(
+            f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, version, content_sha256, tags
+               memory_key, version, content_sha256, tags, redacted_at, expires_at,
+               source_trace, memory_type
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL
             SELECT {cols} FROM loom.memory WHERE {at}
         )
+        ORDER BY isNotNull(redacted_at) DESC
         LIMIT 1
         """,
-        params={"org": org, "mid": memory_id, "v": version},
-    )
+            params={"org": org, "mid": memory_id, "v": version},
+        )
     return None if r is None else HistoryTarget.from_row(r)
 
 
@@ -382,18 +402,20 @@ async def earliest_version_in_namespace(
     org: str,
     namespace: str,
     *,
+    scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
 ) -> int:
-    """Oldest version stamp the history holds for a namespace; 0 when none.
-    A rollback earlier than this would tombstone every key, so the handler
-    refuses it."""
+    """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
+    none. A rollback earlier than this would tombstone every key, so the handler
+    refuses it; a read of the past reports it as the start of retained history."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
     row = await ch.query_one(
-        """
+        f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{scope_and(scope, params)}
         """,
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return int((row or {}).get("v") or 0)
 

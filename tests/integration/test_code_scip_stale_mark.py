@@ -289,7 +289,7 @@ async def test_a_window_with_nothing_to_apply_keeps_the_mark(
     await _failed_retry(repo, org, ns, monkeypatch)
     await repo.set_state(org, ns, "git_head", "d" * 40)
 
-    async def no_git(*a: Any, **kw: Any) -> None:
+    async def no_git(*a: Any, **kw: Any) -> None:  # `move_checkout`: the fetch and the checkout
         return None
 
     async def no_delta(*a: Any, **kw: Any) -> tuple[int, str, Unmasked]:
@@ -300,7 +300,7 @@ async def test_a_window_with_nothing_to_apply_keeps_the_mark(
         "_resolve_paths",
         lambda cfg: (tmp_path, str(tmp_path / "scip-clang"), tmp_path, None),
     )
-    monkeypatch.setattr(delta_worker, "git", no_git)
+    monkeypatch.setattr(delta_worker, "move_checkout", no_git)
     monkeypatch.setattr(delta_worker, "run_harness", no_delta)
     result = delta_worker.CodeScipDeltaResult()
     await delta_worker._run_repo(repo, repo_config(org=org, namespace=ns), result)

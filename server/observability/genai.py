@@ -154,6 +154,11 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "ask_synthesize_deep",
         # The background conflict resolver's one call per marked row.
         "conflict_resolver",
+        # The curator's `assist` pass: the namespace's guide and one pending proposal.
+        "curator_advice",
+        # The curator's `assist` pass: one repeated question and passages of one shared
+        # document that answers it.
+        "curator_answer",
         # `loom decisions extract`: per window of a document, the read of its decisions
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",

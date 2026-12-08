@@ -226,7 +226,12 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
                 "blob_content_type",
                 "original_filename",
             )
-        } | {"content_preview": content.encode("utf-8")[:220].decode("utf-8", "replace")}
+        } | {
+            "content_preview": content.encode("utf-8")[:220].decode("utf-8", "replace"),
+            # The row's metadata holds no source link and no source date.
+            "source_link": "",
+            "source_modified_at": "",
+        }
         assert await source_documents.list_chunk_count(org, mirror, uri, 0, serving) == 2
         assert (
             await source_documents.list_projection(org + "-other", mirror, uri, row["version"], 0)

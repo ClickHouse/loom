@@ -12,6 +12,7 @@ from server.memory.app.projections import (
     end_triples_now,
 )
 from server.memory.app.triple_projections import (
+    FACET_LINKS_SQL,
     after_the_close,
     linked_triples,
     write_follow_plan,
@@ -160,6 +161,21 @@ async def follow_row_supersessions(
     return FollowOutcome(closed, inserted, unfollowed)
 
 
+async def kept_links(
+    input: Any, pairs: list[tuple[str, str]], *, ch: Any, hops: int = _CHAIN_HOPS
+) -> list[tfr.RowLink]:
+    """The links `follow_row_supersessions` writes for the triples the winners of
+    `pairs` keep (`FollowPlan.links`), planned and merged as it plans and merges them,
+    for a caller that writes links and closes nothing."""
+    canonical_pairs = [(_canonical_id(lo), _canonical_id(wi)) for lo, wi in pairs]
+    followed = [(lo, wi) for lo, wi in canonical_pairs if lo and wi]
+    plans: list[tfr.FollowPlan] = []
+    for i in range(0, len(followed), _FOLLOW_CHUNK):
+        plan, _unread = await _plan_chunk(input, followed[i : i + _FOLLOW_CHUNK], ch=ch, hops=hops)
+        plans.append(plan)
+    return tfr.merge_plans(plans).links
+
+
 class _Held(NamedTuple):
     """A pair still retired behind its winner; `head` is the live end of the
     winner's chain, None when that end is deleted or erased."""
@@ -265,18 +281,21 @@ async def _triples_stated(
     """By row id: what the extractor stated for its current value, and the
     successors written for it with the hashes of the values each was written for
     (a revision keeps the id, so they are read whatever value it holds now). A row
-    written before rows were linked has neither."""
+    written before rows were linked has neither. A facet edge is left out: no
+    retirement closes it."""
     keys = sorted({(str(r["id"]), str(r.get("content_sha256") or "")) for r in rows})
     if not keys:
         return {}, {}
     found = await ch.query_all(
-        """
+        f"""
         SELECT toString(memory_id) AS id, toString(content_sha256) AS sha, inferred,
                subject, relation, object
         FROM loom.entity_triple_rows
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND ((NOT inferred AND (memory_id, content_sha256) IN {keys:Array(Tuple(UUID, String))})
-               OR (inferred AND memory_id IN {ids:Array(UUID)}))
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ((NOT inferred
+                AND (memory_id, content_sha256) IN {{keys:Array(Tuple(UUID, String))}})
+               OR (inferred AND memory_id IN {{ids:Array(UUID)}}))
+          AND (subject, relation, object) NOT IN ({FACET_LINKS_SQL})
         SETTINGS select_sequential_consistency = 1, apply_mutations_on_fly = 1
         """,
         params={

@@ -357,5 +357,36 @@ async def test_aggregate_is_bounded_by_the_read_identity() -> None:
 @pytest.mark.asyncio
 async def test_aggregate_without_identity_reads_the_namespace() -> None:
     sql, params = await _agg_where(agent="*")
-    assert "agent =" not in sql and "user_id" not in sql and "session_id" not in sql
+    assert "agent =" not in sql and "user_id =" not in sql and "session_id =" not in sql
+    assert "session_id IN {" not in sql
     assert set(params) == {"org", "ns", "subject"}
+
+
+@pytest.mark.asyncio
+async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts() -> None:
+    """Fails when the scalars or the item list read loom.derived_facts without the
+    liveness test, when that test reads another org or namespace, or when it reads
+    loom.memory beyond the matched operands' keys."""
+    from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+
+    ch = _GrabCH([[{"cnt": 1, "s": 2.0, "a": 2.0}], [{"object": "tea", "numeric_value": 2.0}]])
+    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", category="drinks")
+    assert out is not None and out["count"] == 1
+    matched = (
+        "org = {org:String} AND namespace = {ns:String} AND subject = {subject:String} "
+        "AND (category = {category:String} OR "
+        "hasAny(splitByChar(' ', category), {cat_tokens:Array(String)}))"
+    )
+    live = (
+        " AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key "
+        f"FROM loom.derived_facts WHERE {matched}) AND {GRAPH_HOLDER_SQL})"
+    )
+    assert len(ch.calls) == 2
+    for sql, params in ch.calls:
+        assert f"FROM loom.derived_facts WHERE {matched}{live}" in sql
+        assert sql.endswith(" SETTINGS use_skip_indexes = 0")
+        assert (params["org"], params["ns"]) == ("dev", "ns")

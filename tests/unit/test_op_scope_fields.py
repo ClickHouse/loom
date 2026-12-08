@@ -45,6 +45,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("namespace.register", "budget_alert_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
+    ("namespace.register", "reminder_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
@@ -76,6 +79,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("memory.copy_to", "from_namespace"): _COPY,
     ("memory.copy_to", "to_namespace"): _COPY,
     ("memory.copy_to", "from_org"): _COPY,
+    # read the source to save a rule that copies from it
+    ("memory.copy_rule.set", "from_namespace"): "server.memory.app.copy_rules.handle_copy_rule_set",
     ("procedure.fork", "from_namespace"): (
         "server.memory.app.procedure_evolve._assert_can_read_namespace"
     ),

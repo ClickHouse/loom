@@ -192,9 +192,11 @@ What the plugins do and the SDKs do not:
   pasted traceback and the names spelled as code. With
   `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
   that text, whose line breaks tell a pasted code block from a sentence
-  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
-  SDKs send the query alone, so for such a task the two searches can answer
-  differently.
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). That
+  page also gives the rule for a long report that pastes a block: a name the report
+  writes without an owner places no class, struct or Java record. The SDKs send the
+  query alone, so for a request a plugin sends with its lines the two searches can
+  answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
@@ -208,13 +210,20 @@ What the plugins do and the SDKs do not:
 - **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
   asks for the listwise pick and sends the answer by the model's word
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
-  The SDK method never asks for it.
+  With `LOOM_PROMPT_PACK_MIN_CONF` unset, at a `medium` or `high` `retrieval_risk` it
+  still sends the first pick of an answer the model words `high` or `medium`. The
+  SDK method never asks for it, so every answer of its search is held to
+  [the low-risk label](#send-nothing-when-the-index-does-not-stand-behind-its-answer).
 - **Print the cause sentence.** After a pick the model is confident of, the server's
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
   prints it as the last line of the block, under a label that calls it unchecked:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
+- **Count a first pick outside the definitions as a place.** The first result of an
+  answer the pick model words `high` or `medium` is a place also when it is module-level
+  code or the lines of a class outside its methods. An SDK's answer has no pick, so the
+  rule for its first result is the rule for every result.
 - **The install's options.** The test line under the pointers reads the checkout, and
   `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
   no test line.

@@ -97,6 +97,17 @@ pub struct ClientBuilder {
 }
 
 impl Client {
+    pub(crate) fn file_scope(&self) -> Result<(String, String), Error> {
+        let scope = |key: &str| {
+            self.identity
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Input(format!("file operations require an explicit {key}")))
+        };
+        Ok((scope("org")?, scope("namespace")?))
+    }
     typed_call!(
         health,
         health_with_options,
@@ -548,6 +559,13 @@ impl Client {
                         }
                     }
                     if status.is_success() {
+                        if let Some(error) = past_time_not_answered(op, &body, &bytes) {
+                            log::error!(target: "clickhouse_loom", "{op} past_time_not_answered attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result =
                             serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
                                 status: status.as_u16(),
@@ -1002,6 +1020,32 @@ impl fmt::Debug for ClientBuilder {
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// The error for a request that asked `op` for another time and got an answer with no
+/// coverage block: a server that did not read the time field served today's state.
+/// `None` for an operation whose answer never carries the block, a request with no
+/// time field, and an answer that carries the block.
+fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
+    let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
+        .iter()
+        .find(|(name, _, _)| *name == op)?;
+    let sent: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|field| request.get(field).is_some_and(|value| !value.is_null()))
+        .collect();
+    if sent.is_empty() {
+        return None;
+    }
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    if answer.get(block).is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    Some(Error::PastTimeNotAnswered {
+        op: op.into(),
+        fields: sent.join(", "),
+    })
 }
 
 #[cfg(test)]

@@ -15,10 +15,14 @@ abstain flags and confidence. `explain=true` on the call keeps everything.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
-from typing import Any
+from functools import lru_cache
+from typing import Any, get_args
 
+from server.core.naming import SENTINEL
+from server.core.past_time import Coverage
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -129,6 +133,39 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     return payload
 
 
+@lru_cache(maxsize=1024)
+def coverage_field(output_model: Any) -> str | None:
+    """The output field typed as the shared coverage block of an answer about another
+    time, or None. Found by type: other outputs have a `coverage` field of their own
+    (an extraction report, a level, a ratio), and those are not this block."""
+    fields = getattr(output_model, "model_fields", None) or {}
+    for name, info in fields.items():
+        if info.annotation is Coverage or Coverage in get_args(info.annotation):
+            return str(name)
+    return None
+
+
+def keep_coverage(output_model: Any, full: Any, leaned: Any) -> Any:
+    """`leaned` with the coverage block of `full` whole: its empty `gaps` says the answer
+    is complete and its null fields say what was not asked, so none is trimmed."""
+    name = coverage_field(output_model)
+    if name is None or not isinstance(full, dict) or not isinstance(leaned, dict):
+        return leaned
+    block = full.get(name)
+    return {**leaned, name: block} if isinstance(block, dict) else leaned
+
+
+def tool_text(output_model: Any, leaned: Any) -> str:
+    """The text block of a tool result: the result as JSON, after the coverage
+    sentence when the answer carries the block, so a reader of the text alone sees what
+    the answer covers first."""
+    text = json.dumps(leaned, default=str)
+    name = coverage_field(output_model)
+    block = leaned.get(name) if name and isinstance(leaned, dict) else None
+    summary = block.get("summary") if isinstance(block, dict) else None
+    return f"{summary}\n{text}" if summary else text
+
+
 def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
     """`payload` trimmed unless the caller asked to explain. A non-dict
     payload passes through unchanged."""
@@ -159,14 +196,14 @@ def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
 # breakpoints acts on, and that harness calls /v1/context.pack (the plugin
 # hooks do). Untrimmed, a pack of tokens_estimate ~1,000 costs ~3,600
 # response tokens over MCP.
-PACK_KEEP: tuple[str, ...] = ("rendered", "truncated")
+PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
 
 
 def lean_pack(payload: Any) -> Any:
     """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), `truncated` when
-    set, and the memory section's abstain / retrieval_risk verdict — the
-    one piece of section accounting a reader acts on."""
+    citations of its blocks (deduplicated, in pack order), guidance for
+    rendered items, `truncated` when set, and the memory section's abstain / retrieval_risk verdict.
+    """
     if not isinstance(payload, dict) or "rendered" not in payload:
         return payload
     out: dict[str, Any] = {k: payload[k] for k in PACK_KEEP if payload.get(k)}
@@ -419,7 +456,8 @@ def lean_search_result(
     `similarity` (rank_score carries the order), `status` (always active on a
     served row), `source_class`, `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
-    `code_state` (the day a memory that names code was written), and
+    `code_state` (the day a memory that names code was written), `user_id` when
+    it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
     when `why` is given."""
@@ -443,6 +481,8 @@ def lean_search_result(
             h.pop(k, None)
         if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
+        if h.get("user_id") == SENTINEL:
+            h.pop("user_id", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
     for k in ("bodies_returned", "bodies_elided", "tokens_returned", "scratchpad_blocks"):

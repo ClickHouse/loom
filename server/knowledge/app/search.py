@@ -1,6 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, URI prefix,
-session, class, format, block type), and their reciprocal-rank fusion.
+and the exact-key leg, each under the same filters (tags, recency, the document's
+date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
+A search ordered by date runs the lexical leg alone, newest document first.
 """
 
 from __future__ import annotations
@@ -10,11 +11,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
-from server.core import bm25
+from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_metadata import read_structure
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.search_cursor import Position
+from server.knowledge.domain.search_order import newest_first
+from server.knowledge.store import source_candidates
 
 
 class _CHClient(Protocol):
@@ -34,7 +39,12 @@ class HybridSearchQuery:
     query_vec: list[float]
     top_k: int
     tags: list[str] = field(default_factory=list)
+    # Every one of `tags` must be on the chunk, not any one.
+    tags_every: bool = False
+    # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
+    # Only chunks of documents dated inside the range (`dated_at`); None = any date.
+    dated: DateRange | None = None
     # Directory scope: keep chunks whose source_uri starts with any of these prefixes.
     # `source_uri` is the sort-key column after embedding_model, so each prefix is a
     # primary-key range, not a scan.
@@ -52,6 +62,16 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # The lexical leg orders by the document's date, newest first, one row per document
+    # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
+    recent: bool = False
+    # The position a later page of a search ordered by date continues from (its
+    # `cursor`): only documents that sort after it are read. None reads the first page.
+    after: Position | None = None
+    # Only chunks of documents written for no one user (`user_id` is '-'). Set in
+    # process, by a read made for the namespace and not for a caller; no operation
+    # carries it.
+    shared_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +110,11 @@ class ChunkHit:
     keys_matched: tuple[str, ...] = ()
     # The chunk's section is labelled noise (`section_value`).
     noise: bool = False
+    # A mirrored chunk's stored document, `(mirror, source_uri)`, kept when the hit is
+    # renamed to its original namespace and address; None for any other chunk.
+    stored_at: tuple[str, str] | None = None
+    # The document's date (`dated_at`), on a hit of a search ordered by date; else None.
+    dated_at: datetime | None = None
 
     @property
     def section(self) -> str:
@@ -239,7 +264,7 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "namespace IN {nss:Array(String)}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
-        live_chunk_sql(),
+        live_chunk_sql(namespaces="nss", model="model"),
     ]
     params: dict[str, Any] = {
         "org": q.org,
@@ -248,13 +273,24 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    if q.shared_only:
+        where.append("user_id = '-'")
     if q.tags:
-        where.append("hasAny(tags, {tags:Array(String)})")
+        match = "hasAll" if q.tags_every else "hasAny"
+        where.append(f"{match}(tags, {{tags:Array(String)}})")
         params["tags"] = q.tags
     if q.since_seconds is not None:
         cutoff = datetime.now(UTC) - timedelta(seconds=q.since_seconds)
         where.append("ingested_at >= {since:DateTime}")
         params["since"] = cutoff
+    # The source's date, under its own parameter names: `since` above is the write time,
+    # and a request may send both.
+    if q.dated is not None and q.dated.since is not None:
+        where.append("dated_at >= {dated_since:DateTime}")
+        params["dated_since"] = q.dated.since
+    if q.dated is not None and q.dated.until is not None:
+        where.append("dated_at <= {dated_until:DateTime}")
+        params["dated_until"] = q.dated.until
     if q.session_ids:
         where.append("session_id IN {sessions:Array(String)}")
         params["sessions"] = list(q.session_ids)
@@ -287,79 +323,114 @@ async def lexical_search(
     *,
     ch: _CHClient | None = None,
 ) -> list[ChunkHit]:
-    """The lexical leg: Okapi BM25 over the query tokens (`server.core.bm25`;
-    tf and the document length both counted in the words of the chunk's context and
-    text), restricted by the text indexes to chunks whose context or text contains at
-    least one token, top-K by BM25 descending.
-    Each hit also carries its cosine distance so fusion has both legs for every
-    candidate. Returns [] when the query has no tokens or the corpus statistics are
-    cold (no avgdl yet)."""
+    """The lexical leg: Okapi BM25 over the query tokens (`server.core.bm25`; tf and the
+    document length both counted in the words of the chunk's context and text) among
+    the chunks in which a query token has a positive count, top-K by BM25 descending,
+    then by distance, then by key (`lexical_leg.rank`). Each hit also carries its
+    cosine distance so fusion has both legs for every candidate. Returns [] when the
+    query has no tokens or the corpus statistics are cold (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
+        return []
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.rank(q, ch=ch)).hits
+
+
+@dataclass(frozen=True)
+class RecentPage:
+    """One read of the lexical leg ordered by date: its hits, and the position of the
+    last row the order statement returned, its document version included, when it
+    returned as many as it was asked for, so rows may follow it; None when the
+    statement reached the end."""
+
+    hits: list[ChunkHit]
+    cut_at: Position | None = None
+
+
+async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> RecentPage:
+    """The lexical leg of a search ordered by date: the chunks that hold a query word,
+    newest document first, one per document version, `q.top_k` of them, after the
+    position `q.after` when the request continues an earlier page. ClickHouse orders,
+    cuts and limits the page over the narrow columns
+    (`source_candidates.recent_statement`); the hit columns are then read at the page's
+    exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
+    two reads drops out and no other version stands in. No vector is read and no hit
+    is scored: its distance is 1 and its score 0. No hit without tokens."""
+    if not q.tokens:
+        return RecentPage([])
+    ch = ch or _default_client()
+    where, params = _common_where(q)
+    sql, params = source_candidates.recent_statement(
+        where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
+    )
+    page = await ch.query_all(sql, params=params)
+    cut_at = None
+    if page and len(page) >= q.top_k:
+        last = page[-1]
+        cut_at = newest_first(
+            parse_iso_dt(last["dated_at"]),
+            last["namespace"],
+            last["source_uri"],
+            int(last["doc_version"]),
+        )
+    keys = [source_candidates.chunk_key(r) for r in page]
+    columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
+    for start in range(0, len(keys), 64):
+        batch = keys[start : start + 64]
+        for read in await source_candidates.chunks(
+            q.org, q.embedding_model, batch, ch=ch, mirrored=False
+        ):
+            columns.setdefault(source_candidates.chunk_key(read), read)
+    hits = [
+        ChunkHit(
+            namespace=key[0],
+            source_uri=key[1],
+            chunk_idx=key[2],
+            doc_version=key[3],
+            content=columns[key]["content"],
+            context=columns[key]["context"],
+            tags=list(columns[key]["tags"] or []),
+            distance=1.0,
+            **_structure(columns[key].get("chunk_metadata")),
+            ingested_at=columns[key].get("ingested_at"),
+            dated_at=parse_iso_dt(ordered["dated_at"]),
+            **_provenance(columns[key]),
+        )
+        for ordered, key in zip(page, keys, strict=True)
+        if key in columns
+    ]
+    return RecentPage(hits, cut_at)
+
+
+async def answered_before(
+    q: HybridSearchQuery, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[ChunkHit]:
+    """For the documents of a later page (`addresses`): one live chunk of each version
+    of each that matches the query at or before the position `q.after`, as a key with
+    no text (`source_candidates.answered_statement`). A document that holds one the
+    head check serves answered on an earlier page; a version the head refuses says
+    nothing about the document's other versions, so the caller judges every one.
+    Nothing without a position."""
+    if q.after is None or not addresses or not q.tokens:
         return []
     ch = ch or _default_client()
     where, params = _common_where(q)
-    params["toks"] = q.tokens
-    params["idfs"] = [float(x) for x in q.idfs]
-    params["avgdl"] = float(q.avgdl)
-    # Both text indexes use the df views' tokeniser; a part without one of them
-    # (merged, or inserted before the context index) is read in full.
-    where.append(
-        "(hasAnyTokens(content_lc, {toks:Array(String)})"
-        " OR hasAnyTokens(context_lc, {toks:Array(String)}))"
+    sql, params = source_candidates.answered_statement(
+        where, {**params, "toks": q.tokens}, after=q.after, addresses=addresses
     )
-    # A chunk with no text is left out of the corpus statistics and the df views, so it
-    # is no lexical candidate either, whatever its context.
-    where.append("content != ''")
-    # The row is split once; tf and dl both read the one array.
-    bm25_expr = bm25.bm25_sum_sql(
-        bm25.tf_array_sql("countEqual(words, tok)", "{toks:Array(String)}"),
-        "{idfs:Array(Float32)}",
-        dl="length(words)",
-        avgdl="{avgdl:Float32}",
-    )
-    # Direct read is off (the SETTINGS line), as the memory, tracker and code-grep
-    # text-index legs set it: it can drop rows under ORDER BY ... LIMIT.
-    sql = f"""
-        WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            {bm25_expr} AS lexical
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY lexical DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-        SETTINGS query_plan_direct_read_from_text_index = 0
-    """
-    rows = await ch.query_all(sql, params=params)
     return [
         ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            **_structure(r.get("chunk_metadata")),
-            lexical_score=float(r["lexical"] or 0.0),
-            ingested_at=r.get("ingested_at"),
-            score=float(r["lexical"] or 0.0),
-            **_provenance(r),
+            namespace=row["namespace"],
+            source_uri=row["source_uri"],
+            chunk_idx=int(row["chunk_idx"]),
+            content="",
+            tags=[],
+            distance=1.0,
+            doc_version=int(row["doc_version"]),
+            revision=int(row["revision"]),
         )
-        for r in rows
+        for row in await ch.query_all(sql, params=params)
     ]
 
 

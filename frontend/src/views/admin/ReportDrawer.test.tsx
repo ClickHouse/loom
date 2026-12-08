@@ -1,0 +1,480 @@
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { getReport, listReports, type ReportDetail } from "../../api/reports";
+import { ApiError } from "../../lib/errors";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { useStore } from "../../lib/state";
+import { ReportDrawer } from "./ReportDrawer";
+import { ReportsPanel } from "./Reports";
+
+vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listMine: vi.fn(async () => []),
+}));
+
+const TAB = "/admin/review_queue?tab=reports";
+const query = (key: string) => new URLSearchParams(window.location.search).get(key);
+const SCOPE = { org: "acme", namespace: "team" };
+const MISSING = "This report does not exist, or it is not yours.";
+const CHANGED = "This item changed after the report was filed.";
+const UNREADABLE = "This item was deleted, or you cannot read it.";
+const WORDS_UNREADABLE =
+  "The reporter's words and the maintainer's reason are not shown while the item cannot be read.";
+const WORDS_CHANGED =
+  "The reporter's words and the maintainer's reason are not shown: the document changed since the report was filed.";
+const REASON_UNREADABLE = "The maintainer's reason is not shown while the item cannot be read.";
+/** A memory version: its row's write time in nanoseconds, above what a number holds. */
+const VERSION = "1765000000000000123";
+const WRITTEN = new Date(1765000000000).toISOString();
+
+const person: WhoAmI = {
+  authenticated: true,
+  subject: "o@example.com",
+  org: "acme",
+  roles: ["USER"],
+  namespaces: ["team"],
+};
+const admin: MyNamespaceEntry = {
+  namespace: "team",
+  role: "admin",
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+};
+
+const report = (id: string, over: Partial<ReportDetail> = {}): ReportDetail => ({
+  report_id: id,
+  version: 1,
+  kind: "incorrect",
+  state: "open",
+  target_kind: "memory",
+  target_key: "refund-window",
+  target_version_text: VERSION,
+  reporter: "ana@example.com",
+  assignee: "",
+  created_at: "2026-11-02T10:00:00Z",
+  updated_at: "2026-11-03T10:00:00Z",
+  target_changed: false,
+  problem: "The window is 14 days.",
+  target_readable: true,
+  target_agent: "support",
+  target_user_id: "u-7",
+  target_session_id: "s-1",
+  ...over,
+});
+const DOCUMENT: Partial<ReportDetail> = {
+  target_kind: "document",
+  target_key: "handbook/refunds.md",
+  target_version_text: "3",
+  target_agent: "",
+  target_user_id: "",
+  target_session_id: "",
+};
+const GONE: Partial<ReportDetail> = { target_readable: false, target_changed: true, target_agent: "" };
+
+const onClose = vi.fn();
+const onOpen = vi.fn();
+/** The dialog of one report as the server answers it, read and drawn. */
+async function open(over: Partial<ReportDetail> = {}): Promise<HTMLElement> {
+  vi.mocked(getReport).mockResolvedValue({ found: true, report: report("rep-1", over) });
+  render(<ReportDrawer {...SCOPE} reportId="rep-1" onClose={onClose} onOpen={onOpen} />);
+  const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+  await within(dialog).findByText("rep-1");
+  return dialog;
+}
+/** The Reports tab at an address, for what the address opens. */
+function tab(at: string) {
+  window.history.replaceState(null, "", at);
+  return render(<ReportsPanel />);
+}
+/** What stands under a label of the dialog. */
+const under = (dialog: HTMLElement, label: string) => within(dialog).getByText(label).nextElementSibling;
+
+beforeEach(() => {
+  resetNamespaceRoleCache();
+  vi.mocked(listReports).mockReset();
+  vi.mocked(getReport).mockReset();
+  onClose.mockReset();
+  onOpen.mockReset();
+  vi.mocked(listReports).mockResolvedValue({ reports: [report("rep-1"), report("rep-2")] });
+  vi.mocked(getReport).mockImplementation(async (_id, reportId) => ({ found: true, report: report(reportId) }));
+  act(() => {
+    useStore.setState({
+      identity: { ...SCOPE, agent: "loom-ui" },
+      whoami: person,
+      myNamespaces: [admin],
+      inspectedMemoryKey: null,
+    });
+  });
+});
+afterEach(() => {
+  cleanup();
+  useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null });
+});
+
+describe("one problem report", () => {
+  // Fails when the report in the address is ignored on load, or after Back or Forward.
+  it("opens the report named in the address", async () => {
+    tab(`${TAB}&report=rep-2`);
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    expect(await within(dialog).findByText("rep-2")).toBeVisible();
+    expect(vi.mocked(getReport).mock.calls.map(([id, reportId]) => [id, reportId])).toEqual([[SCOPE, "rep-2"]]);
+    act(() => {
+      window.history.replaceState(null, "", `${TAB}&report=rep-5`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await within(await screen.findByRole("dialog")).findByText("rep-5")).toBeVisible();
+    act(() => {
+      window.history.replaceState(null, "", TAB);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The list under the dialog was read once, whatever was opened.
+    expect(listReports).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a reason asked of the reporter is under "Reason", a dismissal is not under
+  // "Dismissed because", or a resolution is missing or drawn as a raw version.
+  it.each<[string, Partial<ReportDetail>, string, string]>([
+    ["needs evidence", { state: "needs_evidence", reason: "Which run showed it?" }, "Evidence asked for", "Which run"],
+    ["dismissed", { state: "dismissed", reason: "The window is right." }, "Dismissed because", "The window is right."],
+    ["reopened", { state: "open", reason: "Still wrong after the fix." }, "Reason", "Still wrong after the fix."],
+    ["a memory's revision", { state: "resolved", resolution_revision: "1765000000000000456" }, "Resolved with", ""],
+    ["a document's", { ...DOCUMENT, state: "resolved", resolution_revision: "4" }, "Resolved with", "Revision 4"],
+    [
+      "words, with no target",
+      {
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_revision: "Added the runbook.",
+      },
+      "Resolved with",
+      "Added the runbook.",
+    ],
+  ])("shows what was decided under a label that follows the state: %s", async (_case, over, label, words) => {
+    const dialog = await open(over);
+    expect(within(dialog).getByRole("heading", { name: "What was decided" })).toBeVisible();
+    if (words) expect(under(dialog, label)).toHaveTextContent(words);
+    for (const other of ["Evidence asked for", "Dismissed because", "Reason", "Resolved with"])
+      if (other !== label) expect(within(dialog).queryByText(other)).toBeNull();
+    // A memory revision is its written time, never the version's digits.
+    if (!words) expect(under(dialog, label)?.querySelector("time")).toHaveAttribute("datetime", WRITTEN);
+  });
+
+  // Fails when a reference is drawn as the bare digits of its revision, without the item
+  // it names, a memory's revision is not its written time, or a memory row's agent is not
+  // the agent badge every page draws an agent as.
+  it.each<[string, Partial<ReportDetail>, string[], boolean, string?]>([
+    [
+      "a memory row",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "docs-bot" },
+      ["Memory", "policy/refunds"],
+      true,
+      "docs-bot",
+    ],
+    [
+      "a memory row under no agent",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "-" },
+      ["Memory", "policy/refunds"],
+      true,
+      "No agent (admin / me)",
+    ],
+    ["the shared copy", { resolution_kind: "shared", resolution_key: "policy/refunds" }, ["Shared memory"], true],
+    [
+      "a document",
+      { resolution_kind: "document", resolution_key: "handbook/refunds.md", resolution_revision: "4" },
+      ["Document", "handbook/refunds.md", "Revision 4"],
+      false,
+    ],
+  ])("shows the item a report with no target was resolved with: %s", async (_case, over, words, timed, agent) => {
+    const dialog = await open({
+      state: "resolved",
+      kind: "missing",
+      target_kind: "",
+      target_key: "",
+      resolution_revision: "1765000000000000456",
+      ...over,
+    });
+    const shown = under(dialog, "Resolved with");
+    for (const word of words) expect(shown).toHaveTextContent(word);
+    expect(shown).not.toHaveTextContent("1765000000000000456");
+    if (timed) expect(shown?.querySelector("time")).toHaveAttribute("datetime", WRITTEN);
+    else expect(shown?.querySelector("time")).toBeNull();
+    const badge = shown?.querySelector(".agent-badge") ?? null;
+    expect(badge?.textContent ?? null).toBe(agent ?? null);
+  });
+
+  // Fails when either banner is missing or stands for the other, or an item the caller
+  // cannot read still has a link.
+  it.each<[string, Partial<ReportDetail>, string, string, boolean]>([
+    ["a changed item", { target_changed: true }, CHANGED, UNREADABLE, true],
+    ["an unreadable item", GONE, UNREADABLE, CHANGED, false],
+    ["an unreadable document", { ...DOCUMENT, ...GONE }, UNREADABLE, CHANGED, false],
+  ])("shows that the target changed: %s", async (_case, over, banner, other, linked) => {
+    const dialog = await open(over);
+    expect(within(dialog).getByText(banner)).toBeVisible();
+    expect(within(dialog).queryByText(other)).toBeNull();
+    const key = over.target_key ?? "refund-window";
+    expect(under(dialog, "Item")).toHaveTextContent(key);
+    expect(within(dialog).queryAllByRole("button", { name: key })).toHaveLength(linked ? 1 : 0);
+  });
+
+  // Fails when withheld words render as a blank report, a changed document is said to be
+  // unreadable, the reporter loses their own words or the line for a reason that must exist,
+  // or a report with no reason shows a reason line.
+  it.each<[string, Partial<ReportDetail>, string[], string[]]>([
+    [
+      "an item that cannot be read",
+      { ...GONE, state: "dismissed", problem: "", reason: "" },
+      [WORDS_UNREADABLE],
+      ["Dismissed because", REASON_UNREADABLE, "What was decided"],
+    ],
+    [
+      "a document that changed",
+      { ...DOCUMENT, target_changed: true, problem: "" },
+      [WORDS_CHANGED, CHANGED],
+      [WORDS_UNREADABLE, UNREADABLE],
+    ],
+    [
+      "the reporter's own words",
+      { ...GONE, state: "dismissed", reason: "", filed_by_me: true },
+      ["The window is 14 days.", "Dismissed because", REASON_UNREADABLE],
+      [WORDS_UNREADABLE],
+    ],
+    [
+      "an open report with no reason",
+      {},
+      ["The window is 14 days."],
+      ["Reason", "What was decided", REASON_UNREADABLE],
+    ],
+  ])(
+    "says the words and the reason are withheld when the target cannot be read: %s",
+    async (_case, over, shown, not) => {
+      const dialog = await open(over);
+      for (const text of shown) expect(within(dialog).getByText(text)).toBeVisible();
+      for (const text of not) expect(within(dialog).queryByText(text)).toBeNull();
+    },
+  );
+
+  // Fails when the memory opens without the agent, user and session the server served or
+  // without `exact`, which would open another holder of the key; or when a report whose
+  // answer carries no identity shows a link.
+  it("opens the memory row the report is about", async () => {
+    const inspect = vi.fn();
+    const held = useStore.getState().inspect;
+    useStore.setState({ inspect });
+    try {
+      const dialog = await open();
+      await userEvent.click(within(dialog).getByRole("button", { name: "refund-window" }));
+      expect(inspect.mock.calls).toEqual([
+        ["refund-window", { agent: "support", userId: "u-7", sessionId: "s-1", namespace: "team", exact: true }],
+      ]);
+      cleanup();
+      // A server one release behind sends no identity: the key is text.
+      const plain = await open({ target_agent: undefined, target_user_id: undefined, target_session_id: undefined });
+      expect(under(plain, "Item")).toHaveTextContent("refund-window");
+      expect(within(plain).queryByRole("button", { name: "refund-window" })).toBeNull();
+    } finally {
+      useStore.setState({ inspect: held });
+    }
+  });
+
+  // Fails when a memory reference opens without its agent, under a user or a session, or
+  // without `exact`, which would open another holder of the key; when a shared reference
+  // opens under one agent; or when a document opens as a memory.
+  it.each<[string, Partial<ReportDetail>, string, unknown[] | null]>([
+    [
+      "a memory row",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "docs-bot" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "docs-bot", userId: "-", sessionId: "-", namespace: "team", exact: true }],
+    ],
+    [
+      "a memory row under no agent",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "-" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "-", userId: "-", sessionId: "-", namespace: "team", exact: true }],
+    ],
+    [
+      "the shared copy",
+      { resolution_kind: "shared", resolution_key: "policy/refunds" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "*", namespace: "team" }],
+    ],
+    [
+      "a document",
+      { resolution_kind: "document", resolution_key: "handbook/refunds.md", resolution_revision: "4" },
+      "handbook/refunds.md",
+      null,
+    ],
+  ])("links the item a resolved report names: %s", async (_case, over, key, inspected) => {
+    const inspect = vi.fn();
+    const openDocument = vi.fn();
+    const held = useStore.getState();
+    useStore.setState({ inspect, openDocument });
+    try {
+      const dialog = await open({
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_revision: "1765000000000000456",
+        ...over,
+      });
+      const link = within(dialog).getByRole("button", { name: key });
+      expect(under(dialog, "Resolved with")).toContainElement(link);
+      // What opens for a shared reference is the memory at the key, which the link says to
+      // the keyboard too.
+      act(() => link.focus());
+      if (over.resolution_kind === "shared")
+        expect(await screen.findByRole("tooltip")).toHaveTextContent("Open the memory at this key");
+      else expect(screen.queryByRole("tooltip")).toBeNull();
+      await userEvent.click(link);
+      expect(inspect.mock.calls).toEqual(inspected ? [inspected] : []);
+      expect(openDocument.mock.calls).toEqual(inspected ? [] : [[key]]);
+    } finally {
+      useStore.setState({ inspect: held.inspect, openDocument: held.openDocument });
+    }
+  });
+
+  // Fails when a resolution that names no reference, a revision of the reported item or
+  // words stored by an earlier resolve, is drawn as a link, or loses what was stored.
+  it.each<[string, Partial<ReportDetail>, string]>([
+    ["the revision of a document", { ...DOCUMENT, state: "resolved", resolution_revision: "4" }, "Revision 4"],
+    [
+      "words, with no target",
+      {
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_revision: "Added the runbook.",
+      },
+      "Added the runbook.",
+    ],
+    [
+      "a reference of a kind this build does not know",
+      {
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_kind: "skill" as ReportDetail["resolution_kind"],
+        resolution_key: "refund-playbook",
+      },
+      "refund-playbook",
+    ],
+  ])("shows an earlier resolution as before: %s", async (_case, over, words) => {
+    const dialog = await open(over);
+    const shown = under(dialog, "Resolved with") as HTMLElement;
+    expect(shown).toHaveTextContent(words);
+    expect(within(shown).queryByRole("button")).toBeNull();
+  });
+
+  // Fails when the dialog stays over the memory drawer, the report leaves the address, or a
+  // write from the drawer leaves the report as it was read before.
+  it("closes while the memory is inspected and opens again after", async () => {
+    tab(`${TAB}&report=rep-1`);
+    await screen.findByRole("dialog", { name: "Problem report" });
+    act(() => useStore.setState({ inspectedMemoryKey: "refund-window" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(query("report")).toBe("rep-1");
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(2));
+    act(() => useStore.setState({ inspectedMemoryKey: null }));
+    expect(await screen.findByRole("dialog", { name: "Problem report" })).toBeVisible();
+    expect(query("report")).toBe("rep-1");
+    expect(listReports).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the revision is read from the number, which JSON parsing rounds: the answer
+  // here carries a number that is not the version.
+  it("shows a memory revision as its written time", async () => {
+    const dialog = await open({ target_version: 0 } as Partial<ReportDetail>);
+    const revision = under(dialog, "Reported revision");
+    expect(revision?.querySelector("time")).toHaveAttribute("datetime", WRITTEN);
+    expect(revision).not.toHaveTextContent(VERSION);
+    cleanup();
+    // A document's revision is its number.
+    expect(under(await open(DOCUMENT), "Reported revision")).toHaveTextContent("Revision 3");
+  });
+
+  // Fails when a related report does not open in place, or opening it adds a history entry.
+  it("opens a related report in the same dialog", async () => {
+    vi.mocked(getReport).mockImplementation(async (_id, reportId) => ({
+      found: true,
+      report: report(
+        reportId,
+        reportId === "rep-1" ? { related: ["rep-2"] } : { problem: "The same, on another page." },
+      ),
+    }));
+    tab(`${TAB}&report=rep-1`);
+    const entries = window.history.length;
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "rep-2" }));
+    expect(await screen.findByText("The same, on another page.")).toBeVisible();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(query("report")).toBe("rep-2");
+    expect(window.history.length).toBe(entries);
+    expect(vi.mocked(getReport).mock.calls.map(([, reportId]) => reportId)).toEqual(["rep-1", "rep-2"]);
+  });
+
+  // Fails when a report that is not there, or not the caller's, opens a dialog or says which
+  // of the two it is, or its dismissed notice comes back on a reload.
+  it("says a report does not exist or is not yours", async () => {
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    const page = tab(`${TAB}&report=rep-gone`);
+    const notice = (await screen.findByText(MISSING)).closest<HTMLElement>("[role='status']");
+    expect(notice).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(page.container.textContent).not.toContain("rep-gone");
+    // The list under the notice is the caller's own.
+    expect(await screen.findByRole("table", { name: "Reports" })).toBeVisible();
+    await userEvent.click(within(notice as HTMLElement).getByRole("button", { name: "close" }));
+    expect(screen.queryByText(MISSING)).toBeNull();
+    expect(query("report")).toBeNull();
+    expect(query("tab")).toBe("reports");
+  });
+
+  // Fails when the rows under the notice cannot be reached with the arrow keys: a report
+  // that was not found is not open, and no dialog owns the keys.
+  it("leaves the rows to the keyboard under the notice", async () => {
+    vi.mocked(getReport).mockResolvedValue({ found: false });
+    const page = tab(`${TAB}&report=rep-gone`);
+    await screen.findByText(MISSING);
+    await screen.findByRole("table", { name: "Reports" });
+    const row = (id: string) => page.container.querySelector<HTMLElement>(`[data-focus-key="report:${id}"]`);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(row("rep-1")).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(row("rep-2")).toHaveFocus();
+  });
+
+  // Fails when a report that cannot be read replaces the list, reads as an empty report or
+  // as one that does not exist, offers no Retry, or Retry does not read again.
+  it("keeps the list usable when one report cannot be read", async () => {
+    vi.mocked(getReport).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the role could not be verified" }),
+    );
+    tab(`${TAB}&report=rep-1`);
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't load this report: .*the role could not be verified/);
+    expect(screen.queryByText(MISSING)).toBeNull();
+    expect(within(dialog).queryByText("Kind")).toBeNull();
+    // The rows stay behind the dialog, which hides them from assistive technology meanwhile.
+    expect(await screen.findByRole("table", { name: "Reports", hidden: true })).toBeInTheDocument();
+    expect(listReports).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByText("The window is 14 days.")).toBeVisible();
+    expect(getReport).toHaveBeenCalledTimes(2);
+    expect(listReports).toHaveBeenCalledTimes(1);
+  });
+});

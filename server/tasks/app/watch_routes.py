@@ -147,7 +147,7 @@ async def _resolve_key(
     from server.auth import tenancy
     from server.auth.authz import may_act_in_org
     from server.identity.app.restricted_access import note_restricted_access
-    from server.tasks.app.common import _caller_subject, _in_scope
+    from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
 
     if auth is not None and not may_act_in_org(auth, org):
@@ -168,9 +168,7 @@ async def _resolve_key(
         return task_wakeups.inbox_key(org, inbox), inbox, None
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
-    subject = _caller_subject(from_subject)
-    if not subject:
-        raise _err(422, "VALIDATION_FAILED", "no caller subject; name from_subject in dev mode")
+    subject = _poster_cursor_subject(from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
 
 

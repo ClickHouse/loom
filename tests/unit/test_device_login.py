@@ -328,6 +328,7 @@ def test_denied_grant_ends_with_access_denied(_world) -> None:
     _approve(c, grant["user_code"], page, decision="deny")
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
     assert [n for n, _ in _world["events"]] == ["auth.device_denied"]
+    assert "roles" not in _world["events"][0][1]["subject"]  # nothing was minted
 
 
 def test_a_replayed_device_code_ends_the_session(_world, monkeypatch) -> None:
@@ -533,7 +534,7 @@ def sso(monkeypatch):
         return f"https://idp.example/authorize?state={state}"
 
     async def exchange(**kw: Any) -> dict[str, Any]:
-        out: dict[str, Any] = {"id_token": "t"}
+        out: dict[str, Any] = {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
         if idp["refresh"]:
             out["refresh_token"] = idp["refresh"]
         return out
@@ -544,17 +545,18 @@ def sso(monkeypatch):
             "email_verified": True,
             "iss": "https://idp.example",
             **({"hd": idp["hd"]} if "hd" in idp else {}),
+            **({"groups": idp["groups"]} if "groups" in idp else {}),
         }
 
     async def issuer_ok(iss: str) -> bool:
         return iss in ("", "https://idp.example")
 
-    async def refresh(token: str) -> str:
+    async def refresh(token: str) -> oidc.Refreshed:
         if idp["upstream"] == "refused":
             raise oidc.UpstreamRefused
         if idp["upstream"] == "down":
             raise oidc.UpstreamUnavailable("ConnectError")
-        return token + "+"
+        return oidc.Refreshed(token + "+", "", "")
 
     async def by_email(email: str) -> Any:
         return _USER if email == "alice@example.com" else None
@@ -738,6 +740,40 @@ def test_declining_another_orgs_account_with_jit_off_is_denied_and_ends_the_gran
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
     denied = [s for n, s in _world["events"] if n == "auth.signin_denied"]
     assert denied and "ask your" not in str(denied[-1])  # the bare reason, not the page's advice
+
+
+@pytest.mark.parametrize("named_later", ["loom-admins", "", "other-admins"])
+@pytest.mark.parametrize("decision", ["link", "not_mine"])
+def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
+    sso, bobs_password_account, _world, monkeypatch, decision: str, named_later: str
+) -> None:
+    # The link page finishes from the stored sign-in, after the ID token is gone.
+    from server.settings import settings
+
+    async def jit_account(email: str) -> Any:
+        return ("u-bob-1a2b3c4d", "corp", ["u-bob-1a2b3c4d"], ["writer"])
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    monkeypatch.setattr(settings, "oidc_jit_org", "corp")
+    monkeypatch.setattr(jit, "jit_provision_for_email", jit_account)
+    sso["groups"] = ["loom-admins"]
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    # The operator keeps, clears or changes the setting while the link page is open.
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", named_later)
+    if decision == "link":
+        r = _link(c, page.text, "bobpw")
+    else:
+        r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
+    assert r.status_code == 200, r.text
+    _approve(c, grant["user_code"], r.text)
+    tokens = _poll(c, grant["device_code"]).json()
+    claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
+    want = ["platform_admin"] if named_later == "loom-admins" else ["writer"]
+    assert claims["roles"] == want
+    approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
+    assert approved[-1]["subject"]["roles"] == want  # the log names the admin
 
 
 def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, monkeypatch) -> None:
@@ -1092,6 +1128,24 @@ def test_mcp_connect_under_sso_asks_before_it_sends_a_code(sso, _world) -> None:
     assert "auth.connect_approved" in [n for n, _ in _world["events"]]
 
 
+def test_a_group_admins_connect_approval_names_the_role(sso, _world, monkeypatch) -> None:
+    # Loom keeps no copy of the group: the approval row is where the admin shows up.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    sso["groups"] = ["loom-admins"]
+    c = _client()
+    ticket = _ticket(_connect_through_sso(c).text)
+    r = c.post(
+        "/oauth/authorize/approve",
+        data={"ticket": ticket, "decision": "approve"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 302 and "code=" in r.headers["location"]
+    approved = [kw for name, kw in _world["events"] if name == "auth.connect_approved"]
+    assert approved[-1]["subject"]["roles"] == ["platform_admin"]
+
+
 def test_a_connect_approved_after_a_minute_still_gives_a_live_code(
     sso, _world, monkeypatch
 ) -> None:
@@ -1117,6 +1171,8 @@ def test_denying_mcp_connect_sends_the_client_an_error(sso, _world) -> None:
         follow_redirects=False,
     )
     assert "error=access_denied" in r.headers["location"] and not _world["store"].records("code")
+    denied = [kw for name, kw in _world["events"] if name == "auth.connect_denied"]
+    assert "roles" not in denied[-1]["subject"]  # nothing was minted
 
 
 async def test_logout_survives_an_unreachable_identity_provider(monkeypatch) -> None:

@@ -110,6 +110,18 @@ def verification_state(
     return "stale"
 
 
+# ClickHouse form of the `stale` state, over the unaliased columns of `loom.memory`: an
+# actor, and an attested hash that does not bind the row's stored content hash. For a
+# row with an actor it holds exactly where `memory.store.sql.attested_sql` does not. A
+# row whose stored hash is unset is stale here, though a single-row read confirms it by
+# hashing the value (`live_sha256`): every attestation `memory.verify` writes stores the
+# hash.
+STALE_SQL = (
+    "verified_by != '' AND (verified_sha256 = '' OR content_sha256 IN ('', '0')"
+    " OR verified_sha256 != content_sha256)"
+)
+
+
 def row_verification(r: Mapping[str, Any]) -> VerificationState:
     """Verification state of a selected row; `value` is the stored JSON text, so it is
     hashed as selected."""

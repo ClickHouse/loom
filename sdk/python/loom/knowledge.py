@@ -10,8 +10,11 @@ import builtins
 import hashlib
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from loom.errors import LoomError
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -32,6 +35,20 @@ class SearchHit:
     section: str = ""
     # The section is noise: unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # The document's title ('' for none), the https link to it at its source and when
+    # that source last changed, ISO 8601 in UTC; None when the document has none.
+    title: str = ""
+    source_link: str | None = None
+    source_modified_at: str | None = None
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    """One page of a search ordered by date: its hits, and the cursor that reads the
+    next page (None when no document follows)."""
+
+    hits: list[SearchHit]
+    next_cursor: str | None = None
 
 
 def _hit(payload: dict[str, Any]) -> SearchHit:
@@ -46,11 +63,31 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         section_path=tuple(str(x) for x in (payload.get("section_path") or ())),
         section=str(payload.get("section") or ""),
         noise=bool(payload.get("noise")),
+        title=str(payload.get("title") or ""),
+        source_link=payload.get("source_link") or None,
+        source_modified_at=payload.get("source_modified_at") or None,
     )
 
 
 # The states a knowledge.ingest job ends in; any other is still running.
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
+
+
+def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
+    """The source link and source date of a write, each sent only when given."""
+    given = {"source_link": source_link, "source_modified_at": source_modified_at}
+    return {name: value for name, value in given.items() if value}
+
+
+def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
+    """The `since` and `until` of a search or a list, each sent only when given: a
+    datetime as its ISO 8601 text, a text as it is."""
+    given = {"since": since, "until": until}
+    return {
+        name: at.isoformat() if isinstance(at, datetime) else at
+        for name, at in given.items()
+        if at is not None
+    }
 
 
 class KnowledgeClient:
@@ -78,7 +115,11 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
+        """Add a document. `source_link` is an https link to where it came from;
+        `source_modified_at` is when its source last changed, ISO 8601 with an offset."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -89,6 +130,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -137,9 +179,13 @@ class KnowledgeClient:
         title: str = "",
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
-        soft-superseded; search returns the latest content by default."""
+        soft-superseded; search returns the latest content by default. The title,
+        tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
+        upsert that omits the link or the date stores a document with none."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -150,6 +196,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -171,12 +218,26 @@ class KnowledgeClient:
     async def bulk_add(
         self,
         entries: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+        source_class: str | None = None,
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
-        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`.
-        Returns {"written": [{source_uri, doc_id, chunks_created}, ...]}."""
+        `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
+        `source_link`, `source_modified_at`.
+        `replace=True` reloads a corpus: each entry replaces the document at its
+        `source_uri`, and one its live document already matches is skipped.
+        `source_class` declares content that is not the writer's own (`derived`,
+        `external` or `imported`).
+        Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
+        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
+        came from a server that added the entries without replacing."""
         payload = self._scope()
         payload["entries"] = entries
+        if replace:
+            payload["replace"] = True
+        if source_class is not None:
+            payload["source_class"] = source_class
         return await self._agent.transport.post(
             "/v1/knowledge.bulk_add",
             payload,
@@ -364,15 +425,25 @@ class KnowledgeClient:
         namespaces: list[str] | None = None,
         uri_prefix: list[str] | None = None,
         fields: list[str] | None = None,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        order: Literal["ingested", "recent"] = "ingested",
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
         Returns {"rows": [...], "next_cursor": str | None}; each row names its
-        namespace. Walk pages by threading next_cursor back in. `namespaces`
+        namespace. Walk pages by threading next_cursor back in, with the same
+        `order`: the default lists newest first by write time, and
+        `order="recent"` by the document's date (the one `since` compares). A
+        server that does not know `order` names it in the answer's `ignored_args`
+        and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
-        `fields` names the row fields to return."""
+        `fields` names the row fields to return. `since` and `until` keep the
+        documents dated inside them, both inclusive (a datetime with a zone, or ISO
+        8601 text with an offset): a document's date is its `source_modified_at`,
+        or its write time when it has none."""
         payload = self._scope()
         payload.update(
             {
@@ -391,6 +462,9 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if fields:
             payload["fields"] = list(fields)
+        if order != "ingested":
+            payload["order"] = order
+        payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
     async def delete(
@@ -434,19 +508,91 @@ class KnowledgeClient:
         since_seconds: int | None = None,
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
+        tags_every: bool = False,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        order: Literal["relevance", "recent"] = "relevance",
+        cursor: str | None = None,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
         source_uri starts with one of the prefixes (a
-        primary-key range, not a post-filter). `**extra` rides the body as-is:
-        any field the server accepts is reachable without an
+        primary-key range, not a post-filter). `tags` keeps the chunks carrying
+        any one of them, exact case; `tags_every=True` needs every one.
+        `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
+        keep the documents dated inside them, both inclusive (a datetime with a
+        zone, or ISO 8601 text with an offset): a document's date is its
+        `source_modified_at`, or its write time when it has none.
+        `order="recent"` returns the documents that hold a word of the query,
+        newest first by that date, one hit per document; it is sent with
+        `search_mode="lexical"`, the one mode it is served in, unless the call
+        names another, and its hits carry no score. `cursor` reads
+        the page after the one that answered it (`search_page` returns each
+        page with its cursor). `**extra` rides
+        the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them."""
+        page = await self.search_page(
+            query,
+            tags=tags,
+            since_seconds=since_seconds,
+            top_k=top_k,
+            uri_prefix=uri_prefix,
+            tags_every=tags_every,
+            since=since,
+            until=until,
+            order=order,
+            cursor=cursor,
+            **extra,
+        )
+        return page.hits
+
+    async def search_page(
+        self,
+        query: str,
+        *,
+        tags: builtins.list[str] | None = None,
+        since_seconds: int | None = None,
+        top_k: int = 5,
+        uri_prefix: builtins.list[str] | None = None,
+        tags_every: bool = False,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        order: Literal["relevance", "recent"] = "recent",
+        cursor: str | None = None,
+        **extra: Any,
+    ) -> SearchPage:
+        """One page of `search` with the cursor of the next: pass `next_cursor` back as
+        `cursor`, with the same query and filters, until it is None. Only a search with
+        `order="recent"` (the default here) is paged, and it is sent with
+        `search_mode="lexical"`, the one mode that order is served in, unless the call
+        names another; a page can hold fewer than `top_k` hits and still have a
+        `next_cursor`.
+
+        Raise `LoomError` when the server does not know `cursor`: it answered the
+        first page again, so reading on would repeat it."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
             payload["since_seconds"] = since_seconds
         if uri_prefix:
             payload["uri_prefix"] = list(uri_prefix)
+        if tags_every:
+            payload["tags_every"] = True
+        payload.update(_date_range(since, until))
+        if order != "relevance":
+            payload["order"] = order
+        if cursor is not None:
+            payload["cursor"] = cursor
         payload.update(extra)
+        if order == "recent":
+            # The one mode an order by date is served in; the server's default is hybrid.
+            payload.setdefault("search_mode", "lexical")
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
-        return [_hit(r) for r in result.get("results", [])]
+        if "cursor" in payload and "cursor" in (result.get("ignored_args") or ()):
+            raise LoomError(
+                "this server does not page knowledge.search: it answered the first page again"
+            )
+        return SearchPage(
+            hits=[_hit(r) for r in result.get("results", [])],
+            next_cursor=result.get("next_cursor"),
+        )

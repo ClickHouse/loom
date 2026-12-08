@@ -11,6 +11,7 @@ from server.core import lease_writes
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
+    ChecksRequiredError,
     OverloadedError,
     PreconditionFailedError,
     SensitiveDefinitionRefusedError,
@@ -23,7 +24,7 @@ from server.memory.app import promote
 from server.memory.app.sensitivity_level import decoded_text, detect_level
 from server.memory.domain import definition_review as plan
 from server.memory.domain.definition_check import sensitivity_lapse
-from server.memory.domain.definitions import definition_names, fold_name
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, definition_names, fold_name
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -80,24 +81,30 @@ async def promote_candidate(
         raise PreconditionFailedError("the shared definition changed while planning this review")
     if plan.write_needed(head, shared_value, value, now=naive_utc_now()):
         uncertain(True)
-        await handle_memory_set(
-            MemorySetInput(
-                org=org,
-                namespace=namespace,
-                agent="-",
-                memory_key=key,
-                memory_type="definition",
-                tags=[f"candidate-id:{row['candidate_id']}"],
-                value=value,
-                clear_expiry=True,
-                source_class="derived",
-                source_trace=f"learning:{row['candidate_id']}",
-                source_resource_id=str(row.get("source_resource_id") or ""),
-                if_match_sha256=(
-                    served_content_sha256(head.value) if head is not None else "absent"
-                ),
+        try:
+            await handle_memory_set(
+                MemorySetInput(
+                    org=org,
+                    namespace=namespace,
+                    agent="-",
+                    memory_key=key,
+                    memory_type="definition",
+                    tags=[f"candidate-id:{row['candidate_id']}"],
+                    value=value,
+                    clear_expiry=True,
+                    source_class="derived",
+                    source_trace=f"learning:{row['candidate_id']}",
+                    source_resource_id=str(row.get("source_resource_id") or ""),
+                    if_match_sha256=(
+                        served_content_sha256(head.value) if head is not None else "absent"
+                    ),
+                )
             )
-        )
+        except ChecksRequiredError:
+            # A required suite refuses before any insert: nothing is on its way, the
+            # draft stays pending and the writer fence is released now.
+            uncertain(False)
+            raise
         uncertain(False)
     uncertain(True)
     result = await promote.handle_memory_promote(
@@ -132,19 +139,44 @@ async def promote_candidate(
     )
 
 
-async def redact_candidates(org: str, target: Any, head: Any) -> None:
-    """Scrub private drafts of the redacted text, serially with their review decisions."""
+async def _scrub(org: str, namespace: str, cid: str) -> None:
+    """Blank one private candidate, serially with its review decision."""
     from server.core import leases
-    from server.core.ch import set_query_tag
     from server.memory.store import learnings
 
+    async with leases.holding(f"definition.review/{org}/{namespace}/{cid}", ttl_s=30) as held:
+        if not held:
+            raise OverloadedError("a draft is being reviewed; retry redaction", retry_after_s=1)
+        async with lease_writes.fenced(f"definition.writer/{org}") as uncertain:
+            uncertain(True)
+            await learnings.scrub_private_candidate(org, namespace, cid)
+            uncertain(False)
+
+
+async def redact_candidates(org: str, target: Any, head: Any) -> None:
+    """Scrub private drafts of the redacted text, serially with their review decisions.
+
+    A definition's drafts are found by the text's hash or the row's `candidate-id:` tag.
+    The fact an accepted curator draft became names its candidate in its `source_trace`
+    under any key, so that candidate is read by id and no page is scanned."""
+    from server.core.ch import set_query_tag
+    from server.memory.app import curator_draft_review
+    from server.memory.store import learnings
+
+    if head is not None and head.content_sha256 == target.content_sha256:
+        return
+    drafted = curator_draft_review.candidate_of(target.agent, target.source_trace)
+    if drafted:
+        set_query_tag("memory.redact.candidates")
+        candidate = await learnings.find_candidate(org, target.namespace, drafted)
+        if candidate is not None and candidate.get("source_kind") == CURATOR_DRAFT_KIND:
+            await _scrub(org, target.namespace, drafted)
+        return
     if (target.agent, target.user_id, target.session_id) != (
         "-",
         "-",
         "-",
     ) or not target.memory_key.startswith("definition/"):
-        return
-    if head is not None and head.content_sha256 == target.content_sha256:
         return
     tagged = {t.removeprefix("candidate-id:") for t in target.tags if t.startswith("candidate-id:")}
     after = ""
@@ -164,15 +196,5 @@ async def redact_candidates(org: str, target: Any, head: Any) -> None:
                 matches = False
             if not matches and cid not in tagged:
                 continue
-            async with leases.holding(
-                f"definition.review/{org}/{target.namespace}/{cid}", ttl_s=30
-            ) as held:
-                if not held:
-                    raise OverloadedError(
-                        "a draft is being reviewed; retry redaction", retry_after_s=1
-                    )
-                async with lease_writes.fenced(f"definition.writer/{org}") as uncertain:
-                    uncertain(True)
-                    await learnings.scrub_private_candidate(org, target.namespace, cid)
-                    uncertain(False)
+            await _scrub(org, target.namespace, cid)
         after = rows[-1]["candidate_id"]

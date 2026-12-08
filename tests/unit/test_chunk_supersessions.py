@@ -6,8 +6,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from server.erasure.store import census as erasure_census
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL, live_chunk_sql
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL, live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -27,8 +29,14 @@ def test_no_server_code_updates_loom_chunks_in_place() -> None:
 def test_liveness_is_decided_in_one_place() -> None:
     """Erasure's `doc_superseded_at` column alone is not liveness; only the
     predicate (and erasure's own ALTER mutation, which writes that column)
-    names it."""
-    allowed = {"server/knowledge/domain/live_chunks.py", "server/erasure/store/steps_memory.py"}
+    names it. One more statement does: a restore's fill of the index table copies
+    retired ingestions that no erasure stamped, which the liveness predicate cannot
+    select."""
+    allowed = {
+        "server/knowledge/domain/live_chunks.py",
+        "server/erasure/store/steps_memory.py",
+        "server/knowledge/store/vector_index.py",
+    }
     hits = []
     for p in _server_py():
         rel = str(p.relative_to(ROOT))
@@ -43,11 +51,30 @@ def test_liveness_is_decided_in_one_place() -> None:
 
 
 def test_predicate_shape() -> None:
-    assert LIVE_CHUNK_SQL.startswith(
-        "doc_superseded_at IS NULL AND (org, namespace, embedding_model, source_uri, doc_version) NOT IN ("
+    head = (
+        "doc_superseded_at IS NULL AND (org, namespace, embedding_model, source_uri, doc_version)"
+        " NOT IN (SELECT org, namespace, embedding_model, source_uri, doc_version"
+        " FROM loom.chunk_supersessions"
     )
-    assert "FROM loom.chunk_supersessions" in LIVE_CHUNK_SQL
-    assert live_chunk_sql("c").startswith("c.doc_superseded_at IS NULL AND (c.org, c.namespace,")
+    assert LIVE_CHUNK_SQL_ALL == head + ")"
+    scoped = head + " WHERE org = {org:String} AND namespace"
+    assert live_chunk_sql(namespace="ns") == scoped + " = {ns:String})"
+    assert live_chunk_sql(namespaces="nss") == scoped + " IN {nss:Array(String)})"
+    assert live_chunk_sql(namespaces="nss", model="model") == (
+        scoped + " IN {nss:Array(String)} AND embedding_model = {model:String})"
+    )
+    assert live_chunk_sql(namespace="ns", alias="c").startswith(
+        "c.doc_superseded_at IS NULL AND (c.org, c.namespace,"
+    )
+
+
+def test_a_scoped_predicate_names_exactly_one_namespace_form() -> None:
+    """Fails when a statement can ask for the predicate without a namespace, which
+    would read every namespace's retired ingestions, or with both forms."""
+    with pytest.raises(ValueError, match="one of namespace and namespaces"):
+        live_chunk_sql()
+    with pytest.raises(ValueError, match="one of namespace and namespaces"):
+        live_chunk_sql(namespace="ns", namespaces="nss")
 
 
 def test_every_chunk_writer_stamps_its_ingestion() -> None:

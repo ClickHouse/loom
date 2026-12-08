@@ -286,6 +286,41 @@ async def test_non_searchable_type_has_nothing_to_compare(wired) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "change", "written"),
+    [
+        # Another text is not the one the rule's run wrote.
+        ("copy_rule:shared@3", {"value": "Deploys happen on Thursday"}, ""),
+        # The same text, sent again or left out, is.
+        ("copy_rule:shared@3", {"value": "Deploys happen on Tuesday"}, "copy_rule:shared@3"),
+        ("copy_rule:shared@3", {"value": None, "tags": ["runbook"]}, "copy_rule:shared@3"),
+        # A caller's trace says nothing about the text.
+        ("ticket 12", {"value": "Deploys happen on Thursday"}, "ticket 12"),
+    ],
+)
+async def test_another_text_drops_a_copy_rules_marker(
+    wired, stored: str, change: dict[str, Any], written: str
+) -> None:
+    """Fails when a revision that holds another text still says a copy rule's run wrote
+    it, or when one that keeps the text, or a caller's trace, loses the row's trace."""
+    copy = _row(
+        status="active",
+        conflict_with=[],
+        source_trace=stored,
+        cross_promoted_from_namespace="notes",
+    )
+    ch, _calls = wired(ConflictResult(verdict="clear", peers=[]), row=copy)
+    out = await update_mod.handle_memory_update(_input(**change))
+    assert out.updated
+    ((_, rows),) = ch.inserts
+    # The lineage stays: the row is still the copy's.
+    assert (rows[0]["source_trace"], rows[0]["cross_promoted_from_namespace"]) == (
+        written,
+        "notes",
+    )
+
+
+@pytest.mark.asyncio
 async def test_update_by_id_reports_the_same_verdict(wired, monkeypatch) -> None:
     from server.memory.api.models_crud import MemoryUpdateByIdInput
 
