@@ -86,9 +86,14 @@ def build(
     return references
 
 
+def oversized(keys: Iterable[str]) -> bool:
+    """Whether cited keys alone are past what a row stores."""
+    return sum(len(key.encode("utf-8", "surrogatepass")) for key in set(keys)) > MAX_STORED_BYTES
+
+
 def refuse_oversized(keys: Iterable[str]) -> None:
     """Refuse cited keys that alone are past what a row stores, before any read."""
-    if sum(len(key.encode("utf-8", "surrogatepass")) for key in set(keys)) > MAX_STORED_BYTES:
+    if oversized(keys):
         raise _too_large()
 
 
@@ -124,10 +129,16 @@ def parse(grounding: str, evidence: object, namespace: str) -> list[dict[str, An
         return []
     if not isinstance(stored, dict) or set(stored) != {"citations"}:
         return []
-    listed = stored["citations"]
-    if not isinstance(listed, list) or not 1 <= len(listed) <= MAX_REFERENCES:
+    return listed(stored["citations"], namespace)
+
+
+def listed(held: object, namespace: str) -> list[dict[str, Any]]:
+    """The references of `held`, the decoded list a row in `namespace` stores; empty
+    when it is not a list of 1 to `MAX_REFERENCES` references, or holds more tokens
+    than one quote check takes. Never raises, and holds no size: its caller does."""
+    if not isinstance(held, list) or not 1 <= len(held) <= MAX_REFERENCES:
         return []
-    references = [_reference(item, namespace) for item in listed]
+    references = [_reference(item, namespace) for item in held]
     if any(r is None for r in references):
         return []
     kept = [r for r in references if r is not None]
@@ -196,6 +207,13 @@ def rechecks(references: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def read_head(answer: Any) -> bool:
+    """Whether the check that gave `answer` read the document's head under the caller's
+    token, so the caller may be told which document it is: every verdict but
+    `unchecked`, and `unchecked` as `superseded` or `too_large`."""
+    return answer.verdict != "unchecked" or answer.reason in _HEAD_READ
+
+
 def summarize(references: Sequence[Mapping[str, Any]], answers: Sequence[Any]) -> dict[str, Any]:
     """What a reader is told of `references`, from the quote check's `answers` for their
     tokens in the order of `rechecks`: `verdict_counts` with the three verdicts,
@@ -218,7 +236,7 @@ def summarize(references: Sequence[Mapping[str, Any]], answers: Sequence[Any]) -
             if answer.reason:
                 reason_counts[answer.reason] = reason_counts.get(answer.reason, 0) + 1
         verdict_counts["not_in_cited_revision"] += r["missed"]
-        if own and all(a.verdict != "unchecked" or a.reason in _HEAD_READ for a in own):
+        if own and all(read_head(a) for a in own):
             # The line reads as its worst token: not there, then not compared, then found.
             worst = min(own, key=lambda a: _WORST_FIRST.index(a.verdict))
             documents.append(

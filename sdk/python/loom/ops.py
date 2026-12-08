@@ -12149,7 +12149,7 @@ class CitationAnswer(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
-    "End an open correction, as its opener or an admin of the namespace; anyone else is"
+    "End an open correction, or reject the change plan of a closed one, with a reason."
 
     org: Required[str]
     namespace: Required[str]
@@ -12158,7 +12158,7 @@ class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
-    "End an open correction, as its opener or an admin of the namespace; anyone else is"
+    "End an open correction, or reject the change plan of a closed one, with a reason."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12184,6 +12184,11 @@ class Correction(TypedDict, total=False):
     result: NotRequired[str]
     reason: NotRequired[str]
     decided_by: NotRequired[str]
+    plan: NotRequired[list["CorrectionPlanItemServed"]]
+    plan_sha256: NotRequired[str]
+    plan_state: NotRequired[str]
+    plan_items: NotRequired[int]
+    applied_items: NotRequired[int]
     cost_usd: NotRequired[float]
     limits: Required["CorrectionLimits"]
     inputs: NotRequired[list["CorrectionInput"]]
@@ -12193,6 +12198,74 @@ class Correction(TypedDict, total=False):
     action_reasons: NotRequired[dict[str, str]]
     opened_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class CorrectionPlanItemServed(TypedDict, total=False):
+    "One change of a plan as you read it now. `existing`, the citations' verdicts and"
+
+    item: Required[str]
+    action: Required[Literal["revise", "add"]]
+    target: Required["CorrectionPlanTargetServed"]
+    proposed: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    existing: NotRequired[Optional["CorrectionPlanExisting"]]
+    target_changed: NotRequired[Optional[bool]]
+    citations: NotRequired[list["CorrectionPlanCitation"]]
+    verdict_counts: NotRequired[dict[str, int]]
+    reason_counts: NotRequired[dict[str, int]]
+    note: NotRequired[str]
+    supports: NotRequired[list["CorrectionPlanReference"]]
+    conflicting: NotRequired[list["CorrectionPlanReference"]]
+    resolves: NotRequired[list[str]]
+    readers: Required[Literal["namespace", "user"]]
+    affects: NotRequired[list["CorrectionPlanAffected"]]
+
+
+class CorrectionPlanTargetServed(TypedDict, total=False):
+    "The row a stored plan item changes, as the server read it at submission: the"
+
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    content_sha256: NotRequired[str]
+    memory_key: NotRequired[str]
+    memory_type: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+
+
+class CorrectionPlanExisting(TypedDict, total=False):
+    "What the row an item revises holds now, as you read it."
+
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    version: Required[int]
+    version_text: NotRequired[str]
+    content_sha256: Required[str]
+
+
+class CorrectionPlanCitation(TypedDict, total=False):
+    "One citation of an item as your token checks it now."
+
+    namespace: NotRequired[Optional[str]]
+    key: NotRequired[Optional[str]]
+    version: NotRequired[Optional[int]]
+    verdict: Required[Literal["found", "not_in_cited_revision", "unchecked"]]
+    reason: NotRequired[str]
+    passage: NotRequired[str]
+    quote_spans: NotRequired[list[list[int]]]
+
+
+class CorrectionPlanReference(TypedDict, total=False):
+    ref: NotRequired[Optional[str]]
+    kind: Required[Literal["report", "memory", "document", "gap", "run", "reflection"]]
+    readable: Required[bool]
+
+
+class CorrectionPlanAffected(TypedDict, total=False):
+    kind: NotRequired[Literal["memory"]]
+    memory_id: NotRequired[str]
+    memory_key: Required[str]
+    version_text: NotRequired[str]
 
 
 class CorrectionLimits(TypedDict, total=False):
@@ -12301,23 +12374,59 @@ class KnowledgeCorrectionsCheckpointOutput(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsCloseInput(TypedDict, total=False):
-    "End an open correction you opened with a result. Closing a correction again with"
+    "End an open correction you opened with a result. `awaiting_review` takes `plan`,"
 
     org: Required[str]
     namespace: Required[str]
     correction_id: Required[str]
-    result: Required[Literal["no_correction_needed", "evidence_unavailable", "budget_exhausted"]]
+    result: Required[
+        Literal[
+            "no_correction_needed", "evidence_unavailable", "budget_exhausted", "awaiting_review"
+        ]
+    ]
     reason: Required[str]
+    plan: NotRequired[Optional[list["CorrectionPlanItem"]]]
+
+
+class CorrectionPlanItem(TypedDict, total=False):
+    "One change a plan proposes, as its author submits it."
+
+    item: Required[str]
+    action: Required[Literal["revise", "add"]]
+    target: Required["CorrectionPlanTarget"]
+    value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    citations: NotRequired[list["Citation"]]
+    conflicting: NotRequired[list[str]]
+    supports: NotRequired[list[str]]
+    resolves: NotRequired[list[str]]
+
+
+class CorrectionPlanTarget(TypedDict, total=False):
+    "The row a plan item changes. A `revise` names `memory_id`, `version` and"
+
+    memory_id: NotRequired[str]
+    version: NotRequired[Union[int, str]]
+    content_sha256: NotRequired[str]
+    memory_key: NotRequired[str]
+    memory_type: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
 
 
 class KnowledgeCorrectionsCloseBody(TypedDict, total=False):
-    "End an open correction you opened with a result. Closing a correction again with"
+    "End an open correction you opened with a result. `awaiting_review` takes `plan`,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     correction_id: Required[str]
-    result: Required[Literal["no_correction_needed", "evidence_unavailable", "budget_exhausted"]]
+    result: Required[
+        Literal[
+            "no_correction_needed", "evidence_unavailable", "budget_exhausted", "awaiting_review"
+        ]
+    ]
     reason: Required[str]
+    plan: NotRequired[Optional[list["CorrectionPlanItem"]]]
 
 
 class KnowledgeCorrectionsCloseOutput(TypedDict, total=False):
@@ -21512,21 +21621,23 @@ class NamespaceValidateFinding(TypedDict, total=False):
 
 
 class NamespaceWorklistInput(TypedDict, total=False):
-    "The live memories of one namespace that wait for a person's decision, by kind,"
+    "List what waits for a person's decision in one namespace, by kind."
 
     org: Required[str]
     namespace: Required[str]
     window_days: NotRequired[int]
     limit: NotRequired[int]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
-    "The live memories of one namespace that wait for a person's decision, by kind,"
+    "List what waits for a person's decision in one namespace, by kind."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_days: NotRequired[int]
     limit: NotRequired[int]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -21536,6 +21647,9 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     window_days: Required[int]
     kinds: Required[list["WorklistKind"]]
     items: Required[list["WorklistItem"]]
+    entries: NotRequired[list["WorklistEntry"]]
+    not_listed: NotRequired[list["WorklistNotListed"]]
+    unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
 
@@ -21547,6 +21661,8 @@ class WorklistKind(TypedDict, total=False):
     reason: Required[str]
     settle_op: Required[str]
     settle_role: Required[str]
+    listing_role: NotRequired[str]
+    capped: NotRequired[bool]
 
 
 class WorklistItem(TypedDict, total=False):
@@ -21569,6 +21685,29 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+
+
+class WorklistEntry(TypedDict, total=False):
+    "One waiting thing that is not a memory row. It carries no count and no value or"
+
+    kind: Required[str]
+    target_kind: Required[str]
+    target_key: Required[str]
+    agent: Required[str]
+    ref: Required[str]
+    revision: Required[Optional[int]]
+    state: Required[str]
+    label: Required[str]
+    waiting_since: Required[str]  # date-time as ISO-8601 text
+
+
+class WorklistNotListed(TypedDict, total=False):
+    "A kind that was not read for the caller. It has no total: nothing here says"
+
+    kind: Required[str]
+    cause: Required[str]
+    listing_role: Required[str]
+    code: Required[str]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):

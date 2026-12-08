@@ -153,7 +153,7 @@ module ClickHouse
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations].freeze, %w[org namespace citations].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[org namespace correction_id reason].freeze, %w[org namespace correction_id reason].freeze),
         "knowledge.corrections.checkpoint" => OpSpec.new("knowledge.corrections.checkpoint", "knowledge", "corrections_checkpoint", true, false, "writer", "experimental", %w[org namespace correction_id stage outcome reason inspected external outputs cost].freeze, %w[org namespace correction_id stage outcome].freeze),
-        "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason].freeze, %w[org namespace correction_id result reason].freeze),
+        "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason plan].freeze, %w[org namespace correction_id result reason].freeze),
         "knowledge.corrections.get" => OpSpec.new("knowledge.corrections.get", "knowledge", "corrections_get", true, false, "writer", "experimental", %w[org namespace correction_id].freeze, %w[org namespace correction_id].freeze),
         "knowledge.corrections.list" => OpSpec.new("knowledge.corrections.list", "knowledge", "corrections_list", true, false, "writer", "experimental", %w[org namespace states plan_states interrupted report_id limit cursor].freeze, %w[org namespace].freeze),
         "knowledge.corrections.open" => OpSpec.new("knowledge.corrections.open", "knowledge", "corrections_open", true, false, "writer", "experimental", %w[org namespace agent user_id session_id inputs limits run_id].freeze, %w[org namespace inputs].freeze),
@@ -342,7 +342,7 @@ module ClickHouse
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals].freeze, %w[org namespace].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -1409,7 +1409,7 @@ module ClickHouse
         end
 
         # `knowledge.corrections.cancel` (writer, writes, Idempotency-Key, experimental).
-        # End an open correction, as its opener or an admin of the namespace; anyone else is
+        # End an open correction, or reject the change plan of a closed one, with a reason.
         # Required: org, namespace, correction_id, reason.
         def corrections_cancel(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.cancel", body, fields, request_options)
@@ -1423,7 +1423,7 @@ module ClickHouse
         end
 
         # `knowledge.corrections.close` (writer, writes, Idempotency-Key, experimental).
-        # End an open correction you opened with a result. Closing a correction again with
+        # End an open correction you opened with a result. `awaiting_review` takes `plan`,
         # Required: org, namespace, correction_id, result, reason.
         def corrections_close(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.close", body, fields, request_options)
@@ -2713,7 +2713,7 @@ module ClickHouse
         end
 
         # `namespace.worklist` (viewer, read-only, experimental).
-        # The live memories of one namespace that wait for a person's decision, by kind,
+        # List what waits for a person's decision in one namespace, by kind.
         # Required: org, namespace.
         def worklist(body = nil, request_options: nil, **fields)
           call_op("namespace.worklist", body, fields, request_options)

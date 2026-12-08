@@ -20291,6 +20291,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "worklist": {
+     "prog": "loom worklist",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -20370,7 +20394,8 @@
     "copy-rule": "loom copy-rule",
     "proposals": "loom proposals",
     "history": "loom history",
-    "corrections": "loom corrections"
+    "corrections": "loom corrections",
+    "worklist": "loom worklist"
    },
    "choices_help": [
     {
@@ -20757,6 +20782,11 @@
      "dest": "corrections",
      "help": "List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`).",
      "metavar": "corrections"
+    },
+    {
+     "dest": "worklist",
+     "help": "Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`).",
+     "metavar": "worklist"
     }
    ]
   }

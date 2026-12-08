@@ -563,9 +563,12 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A
-  `namespace.worklist` runs with `limit: 5`, whatever the call sends, and its listing
-  offers no `limit`: it answers five rows of each kind with the kind's `total`, where the
-  op over HTTP lists up to 100. `memory.search` and `knowledge.search`, which the other
+  `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
+  a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
+  A call that names no kind answers every kind's `total` and no rows, a call that names
+  one kind adds five of its rows, and a call that names two is refused with
+  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
+  `memory.search` and `knowledge.search`, which the other
   listings leave to `loom_search`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
