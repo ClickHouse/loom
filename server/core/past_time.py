@@ -283,8 +283,8 @@ def summary_sentence(
     todays: list[str],
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
-    each further kind's level, what is today's, and the two sentences every answer
-    about the past ends with."""
+    the level of each further kind a read of the past reads, what is today's, and the
+    two sentences every answer about the past ends with."""
     first = kinds[0] if kinds else None
     subject = (first.kind if first else "memory").capitalize()
     recorded = f"as recorded at {_stamp(known_as_of)}"
@@ -302,7 +302,11 @@ def summary_sentence(
     # An answer that names no namespace (an id that resolves to none) names none here.
     where = f" in namespace {namespace}" if namespace else ""
     parts = [f"{lead}{where}: {state}"]
-    parts += [f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}." for k in kinds[1:]]
+    parts += [
+        f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}."
+        for k in kinds[1:]
+        if k.level != "none"
+    ]
     shown = [t for t in todays if t != "access"]
     if shown:
         verb = "is" if len(shown) == 1 else "are"

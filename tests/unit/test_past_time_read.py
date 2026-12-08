@@ -2651,6 +2651,64 @@ async def test_coverage_with_no_time_field_is_the_instant_now(
             await op.handle_namespace_history_coverage(_coverage_input(**fields))
 
 
+async def test_coverage_of_a_period_is_priced_as_its_own_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A period notes the `period` shape, held to the budget of `memory.changes`, whose
+    counts pass it runs over the whole window; an instant notes no shape and keeps the
+    op's own budget. Priced at the instant's budget, a period inside the change list's
+    would report a violation."""
+    from server.identity.app import namespace_history_coverage as op
+    from server.observability.budget_shape import current_budget_shape, note_budget_shape
+    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+
+    async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    note_budget_shape("")
+    await op.handle_namespace_history_coverage(_coverage_input(known_as_of=NOW - timedelta(days=1)))
+    assert current_budget_shape() == ""
+    await op.handle_namespace_history_coverage(_coverage_input(since=NOW - timedelta(days=2)))
+    assert current_budget_shape() == "period"
+    shapes = OP_SHAPE_BUDGETS_P99_MS["namespace.history_coverage"]
+    assert shapes == {"period": OP_BUDGETS_P99_MS["memory.changes"]}
+    assert shapes["period"] > OP_BUDGETS_P99_MS["namespace.history_coverage"]
+
+
+async def test_coverage_over_a_ceiling_says_what_a_caller_can_narrow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read that dates the history covers the namespace's whole version range
+    whatever the request's times. Over a ceiling of one request it is refused, and the
+    refusal says that a shorter window narrows a period only: fails when it tells a
+    caller of an instant to send a shorter window."""
+    from server.core import ch as ch_core
+    from server.core.errors import ValidationError
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    over = RuntimeError(
+        "Code: 158. DB::Exception: Limit for rows (controlled by 'max_rows_to_read' setting)"
+        " exceeded, max rows: 1.00 thousand, current rows: 8.19 thousand. (TOO_MANY_ROWS)"
+    )
+
+    async def _capped(*_a: Any, **_k: Any) -> int:
+        ch_core._raise_if_caller_cap(over)
+        raise over
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _capped)
+    with pytest.raises(ValidationError) as refused:
+        await past_time.scope_coverage("o", "ns", INSTANTS)
+    hint = str(refused.value)
+    assert "narrow it (a shorter window for a period;" in hint
+    assert hint.endswith("whole version range and cannot be narrowed)")
+
+
 def test_coverage_mcp_text_starts_with_the_sentence_of_the_instant() -> None:
     """The answer holds two blocks; the text of a tool result starts with the sentence
     of `coverage`, the instant asked or the period's end, never the start's."""

@@ -318,15 +318,19 @@ can answer for, before any content is read. Its answer holds no key, no value an
 identifier of a row.
 
 - An instant: `known_as_of`, `as_of`, both, or neither. Neither asks about now. The
-  answer's `coverage` is the block a `memory.get`, a `memory.list` or a `memory.changes`
-  at the same scope and time carries: the same clock, instants, gaps, precision and
-  retention window. It differs in three fields. `kinds` names every kind of content,
-  `retained_from` of memory is always read, and `valid_basis` is null, since no answer
-  is counted.
+  answer's `coverage` states what holds for the whole namespace, as the block of a
+  `memory.get` or a `memory.list` at the same scope and time states it: the same clock,
+  instants, precision and retention window, and the gaps `before_retained_history`,
+  `retention_window` and `pending`. A gap that one key or one page decides (`cut`,
+  `date_not_stated`, `below_precision`, a key that is `not_retained` or whose history is
+  behind) is listed by the read of content alone, so that read may be incomplete where
+  this answer is complete. `kinds` names every kind of content, `retained_from` of
+  memory is always read, and `valid_basis` is null, since no answer is counted.
 - A period: `since`, with `until` defaulting to now, both record times. `coverage` is
   the block at `until`, `coverage_start` the block at `since`, and `changes` holds the
   counts of `memory.changes` for the same bounds: `added`, `revised`, `retired`,
-  `deleted` and `restored`.
+  `deleted` and `restored`. `memory.changes` lists `before_retained_history` in its one
+  block when `since` is before the history; here that gap is in `coverage_start`.
 
 A request names an instant or a period. `until` without `since`, `since` beside
 `known_as_of` or `as_of`, and an `until` at or before `since` are refused with
@@ -361,7 +365,7 @@ usage event.
 An instant reads the oldest version of the namespace, one aggregate over its version
 range: on 250,000 keys with ten versions each it answers in 108 ms at the median and
 187 ms at the 95th percentile, inside its 500 ms budget. A period adds the counts pass
-of the change list.
+of the change list and is held to that list's budget of 1.5 s.
 
 ```bash
 LOOM_PAST_TIME_KEYS=250000 python -m pytest tests/integration/test_history_coverage.py -m slow -s
@@ -378,14 +382,14 @@ sets "As recorded at" to the start of the history.
 
 ## Refusals
 
-| Code                    | When                                                                                                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                                                                      |
-| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                          |
-| `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned` or `contains`.                                                              |
-| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                 |
-| `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                           |
-| `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes`. |
+| Code                    | When                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                                                                                                                                                                                                          |
+| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                                                              |
+| `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned` or `contains`.                                                                                                                                                                                                  |
+| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
+| `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
+| `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |
 
 A read of the past writes nothing: it counts no recall and refreshes no expiry.
 `memory.bulk_get` with a time field reads each key under the identity the request names,

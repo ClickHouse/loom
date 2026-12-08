@@ -210,10 +210,10 @@ State what a read of a namespace at another time can answer for, without reading
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `known_as_of` | `datetime \| None` | `None` | Record time of the instant: what the namespace held by then. |
+| `known_as_of` | `datetime \| None` | `None` | Record time of the instant, now when unset: what the namespace held by then. |
 | `as_of` | `datetime \| None` | `None` | World time of the instant: what held at that time, as recorded by `known_as_of`. |
 | `since` | `datetime \| None` | `None` | Record time a period starts at, exclusive; not with `known_as_of` or `as_of`. |
-| `until` | `datetime \| None` | `None` | Record time the period ends at, inclusive; needs `since`. |
+| `until` | `datetime \| None` | `None` | Record time the period ends at, inclusive, now when unset; needs `since`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

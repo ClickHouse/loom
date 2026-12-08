@@ -226,6 +226,20 @@ def test_kind_levels_come_from_one_table() -> None:
     assert [kind for kind, _, _ in rows] == list(KIND_LEVELS)
 
 
+def test_the_sentence_names_no_kind_a_read_of_the_past_does_not_read() -> None:
+    """A block that names every kind states in its sentence only the further kinds a
+    read of the past reads: "Documents: none." would read as a namespace that holds no
+    documents. The kinds stay in `kinds`. Fails when a kind at `none` is in the sentence."""
+    kinds = [kind_coverage("memory", retained_from=RETAINED)]
+    kinds += [kind_coverage(kind) for kind in KIND_LEVELS if kind != "memory"]
+    block = _build(_record(), [], kinds=kinds)
+    assert [k.kind for k in block.kinds] == list(KIND_LEVELS)
+    assert block.summary == (
+        "Memory as recorded at 2026-03-04 10:00:00 UTC in namespace team-a: complete from "
+        "2025-11-02. Graph: today only." + STANDING
+    )
+
+
 def test_a_time_before_retained_history_says_where_the_history_starts() -> None:
     """The sentence of an answer for a time before the retained history names the day
     the history starts when the block states it, and keeps its words when it does not."""

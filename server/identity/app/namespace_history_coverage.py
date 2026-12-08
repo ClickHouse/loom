@@ -1,7 +1,8 @@
 """namespace.history_coverage: what a read of a namespace at another time can answer for.
 
-The answer is the coverage block a read of memory at the same scope and time carries,
-gathered by the memory plane with no key, value or row read
+The answer states what holds for the whole namespace, as the coverage block of a read of
+memory at the same scope and time states it; a gap one key or one page decides is on
+that read alone. It is gathered by the memory plane with no key, value or row read
 (`server.memory.app.past_time.scope_coverage`), and it names every kind of content
 with the level a read of the past reconstructs it at (`server.core.past_time.KIND_LEVELS`).
 A period answers the block of each end and the counts `memory.changes` gives for it.
@@ -22,6 +23,7 @@ from server.identity.api.models import (
 )
 from server.memory.app import past_time
 from server.memory.app.changes import period_bounds
+from server.observability.budget_shape import note_budget_shape
 
 
 def _asked(input: NamespaceHistoryCoverageInput) -> tuple[Instants, Instants | None]:
@@ -53,6 +55,8 @@ async def handle_namespace_history_coverage(
     delivery barrier or answers 503; a store or an erasure ledger that fails fails the
     request."""
     instants, since = _asked(input)
+    if since is not None:
+        note_budget_shape("period")
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
     return NamespaceHistoryCoverageOutput(
         coverage=read.at, coverage_start=read.start, changes=read.changes

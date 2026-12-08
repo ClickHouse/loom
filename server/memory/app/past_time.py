@@ -811,7 +811,10 @@ async def read_keys(
 
 
 # How a statement of what a namespace can answer for asks for less.
-_NARROW_COVERAGE = "a shorter window"
+_NARROW_COVERAGE = (
+    "a shorter window for a period; where the history starts is read over the namespace's "
+    "whole version range and cannot be narrowed"
+)
 
 
 @dataclass(frozen=True, slots=True)

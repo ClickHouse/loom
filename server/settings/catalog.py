@@ -7131,8 +7131,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A claim on the guide (two KeeperMap writes), one point read, one insert.
     "namespace.guide_set": 250,
     # One minimum over the namespace's version range for an instant (measured by
-    # tests/integration/test_history_coverage.py); a period adds the counts pass of
-    # memory.changes, which has that op's budget.
+    # tests/integration/test_history_coverage.py); a period is the "period" shape.
     "namespace.history_coverage": 500,
     # Nine concurrent namespace-sized aggregates, the widest a GROUP BY over live memory;
     # a collection's members leg reads the cached tree first.
@@ -7418,6 +7417,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
+    # "period": the two blocks and the counts pass of memory.changes over the whole
+    # window, held to that op's budget.
+    "namespace.history_coverage": {"period": 1500},
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
