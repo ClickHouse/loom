@@ -421,7 +421,8 @@ def _register_process_gauges(meter: Any) -> None:
     # more than a moment is the process running out of connections;
     # `overloaded_total` counts the requests refused with 503 OVERLOADED
     # after waiting `ch_pool_wait_ms`; `timeouts_total` the statements
-    # cut at their class deadline. Cumulative counters read as gauges so a
+    # cut at their class deadline; `share_in_use` and `share_waiters` the
+    # review brief's share of the pool (`bulk_share()`). Cumulative counters read as gauges so a
     # panel can `delta()` them; no store is touched.
     def _pool_cb(key: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:

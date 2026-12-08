@@ -526,17 +526,13 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
 # connection pool per process; a statement that cannot get a slot inside
 # `ch_pool_wait_ms` fails the request with 503 OVERLOADED instead of queueing
 # in the HTTP connector for the length of a read timeout. The counts below
-# feed the `loom.ch.pool.*` gauges.
-_POOL_WAITERS = 0
+# feed the `loom.ch.pool.*` gauges, with the pool share's (`bulk_share()`).
 _POOL_IN_USE = 0
+_SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
-# The pool's share (`bulk_share()`). Half the pool per process, so a request that fans out
-# more statements at once than the pool holds leaves the other half to the process's
-# other requests. A share statement waits for a share slot up to its class deadline, and
-# its pool wait, when it runs out, is tried once more after the refusal's retry-after.
-_SHARE_WAITERS = 0
-_SHARE_IN_USE = 0
+# The Retry-After of a refused statement, and how long a share statement backs off
+# before its second pool wait.
 _POOL_RETRY_AFTER_S = 1
 
 
@@ -560,9 +556,36 @@ class _Refusals:
         return since
 
 
-# No pool slot within ch_pool_wait_ms; ClickHouse short of the server's or the user's memory.
+class _Waiting:
+    """The statements waiting for one gate's slots, for its gauge."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def acquire(self, sem: asyncio.Semaphore, timeout_s: float) -> bool:
+        """One of `sem`'s slots within `timeout_s` (0: no ceiling); False when none came."""
+        if not sem.locked():
+            await sem.acquire()
+            return True
+        self.count += 1
+        try:
+            if timeout_s > 0:
+                await asyncio.wait_for(sem.acquire(), timeout=timeout_s)
+            else:
+                await sem.acquire()
+        except TimeoutError:
+            return False
+        finally:
+            self.count -= 1
+        return True
+
+
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
+_POOL_WAITING = _Waiting()
+_SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
 # has room for them beside the pool.
@@ -722,9 +745,9 @@ def pool_reading() -> dict[str, int]:
     return {
         "limit": int(settings.ch_pool_maxsize),
         "in_use": _POOL_IN_USE,
-        "waiters": _POOL_WAITERS,
+        "waiters": _POOL_WAITING.count,
         "share_in_use": _SHARE_IN_USE,
-        "share_waiters": _SHARE_WAITERS,
+        "share_waiters": _SHARE_WAITING.count,
         "overloaded_total": _POOL_REFUSALS.total,
         "timeouts_total": _POOL_TIMEOUTS_TOTAL,
     }
@@ -1019,21 +1042,14 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
-async def _wait_for_pool(sem: asyncio.Semaphore, wait_ms: int) -> bool:
-    """One pool slot within `wait_ms`, counted among the pool's waiters while it waits;
-    False when none came."""
-    global _POOL_WAITERS
-    if not sem.locked():
-        await sem.acquire()
-        return True
-    _POOL_WAITERS += 1
-    try:
-        await asyncio.wait_for(sem.acquire(), timeout=wait_ms / 1000.0)
-    except TimeoutError:
-        return False
-    finally:
-        _POOL_WAITERS -= 1
-    return True
+def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `overloaded_total`
+    and on the request, with a log line when one is due."""
+    since = _POOL_REFUSALS.count()
+    request_work.note_ch_refused()
+    if since is not None:
+        log.warning("ch %s: %s (%d refused since last line) — 503 OVERLOADED", op_name, why, since)
+    return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
 async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
@@ -1051,7 +1067,7 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
 
         raise OverloadedError(
             f"every {what} of this process is busy; retry shortly",
-            retry_after_s=1,
+            retry_after_s=_POOL_RETRY_AFTER_S,
         ) from None
 
 
@@ -1385,27 +1401,18 @@ class CHClient:
         wait_ms = int(settings.ch_pool_wait_ms)
         if sem is None or wait_ms <= 0:
             return False
-        took = await _wait_for_pool(sem, wait_ms)
+        took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
         if not took and retry:
+            # Back off as a client does after a 503, out of the queue, so the request
+            # statements queued behind it are not held up by a brief's.
             await asyncio.sleep(_POOL_RETRY_AFTER_S)
-            took = await _wait_for_pool(sem, wait_ms)
+            took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
         if not took:
-            since = _POOL_REFUSALS.count()
-            request_work.note_ch_refused()
-            if since is not None:
-                log.warning(
-                    "ch %s: no pool slot within %d ms (%d refused since last line; "
-                    "limit %d, in use %d, waiting %d) — 503 OVERLOADED",
-                    op_name,
-                    wait_ms,
-                    since,
-                    int(settings.ch_pool_maxsize),
-                    _POOL_IN_USE,
-                    _POOL_WAITERS,
-                )
-            raise OverloadedError(
+            raise _refusal(
+                op_name,
+                f"no pool slot within {wait_ms} ms (limit {int(settings.ch_pool_maxsize)}, "
+                f"in use {_POOL_IN_USE}, waiting {_POOL_WAITING.count})",
                 "every ClickHouse connection of this process is busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
             )
         _POOL_IN_USE += 1
         return True
@@ -1415,41 +1422,21 @@ class CHClient:
         `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns whether
         a slot was taken (False outside a block, or when the share or the pool gate is
         off)."""
-        global _SHARE_WAITERS, _SHARE_IN_USE
+        global _SHARE_IN_USE
         sem = self._share_slots
         if sem is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
             return False
-        if sem.locked():
-            limit = class_timeout_s(cls)
-            started = time.monotonic()
-            _SHARE_WAITERS += 1
-            try:
-                if limit > 0:
-                    await asyncio.wait_for(sem.acquire(), timeout=limit)
-                else:
-                    await sem.acquire()
-            except TimeoutError:
-                since = _POOL_REFUSALS.count()
-                request_work.note_ch_refused()
-                if since is not None:
-                    log.warning(
-                        "ch %s: no share slot within %g s (%d refused since last line; "
-                        "share in use %d, waiting %d) — 503 OVERLOADED",
-                        op_name,
-                        limit,
-                        since,
-                        _SHARE_IN_USE,
-                        _SHARE_WAITERS - 1,
-                    )
-                raise OverloadedError(
-                    "every share slot of this process is busy; retry shortly",
-                    retry_after_s=_POOL_RETRY_AFTER_S,
-                ) from None
-            finally:
-                _SHARE_WAITERS -= 1
-            request_work.note_share_wait((time.monotonic() - started) * 1000.0)
-        else:
-            await sem.acquire()
+        limit = class_timeout_s(cls)
+        started = time.monotonic()
+        took = await _SHARE_WAITING.acquire(sem, limit)
+        request_work.note_share_wait((time.monotonic() - started) * 1000.0)
+        if not took:
+            raise _refusal(
+                op_name,
+                f"no share slot within {limit:g} s (share in use {_SHARE_IN_USE}, "
+                f"waiting {_SHARE_WAITING.count})",
+                "every share slot of this process is busy; retry shortly",
+            )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)
         return True

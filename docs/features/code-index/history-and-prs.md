@@ -391,13 +391,12 @@ build per stored row and version, and the old brief answers until a build of a h
 version tries again. Only a row whose marker could not be written is built again by the
 next read.
 
-A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or
-a note naming `OVERLOADED`) is the exception: it writes no marker. That server process
-serves the old brief with `stale_brief_served (rebuild failed)` and the refusal's notes
-for 30 seconds without building it, and a read after that builds again: at most one try
-per process every 30 seconds. A stored marker whose
-notes name `OVERLOADED` does not stop a rebuild either: the read builds the brief, and
-stores it or replaces the marker with one that names the cause the build met instead.
+A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or a
+note naming `OVERLOADED`) is the exception: it writes no marker. That server process serves
+the old brief with `stale_brief_served (rebuild failed)` and the refusal's notes for 30
+seconds without building it, and a read after that builds again. A stored marker whose notes
+name `OVERLOADED` does not stop a rebuild either: the read builds the brief, and stores it
+or replaces the marker with one that names the cause the build met instead.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.

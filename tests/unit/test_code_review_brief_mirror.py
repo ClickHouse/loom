@@ -972,6 +972,20 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
 
 
 _BUSY = "every ClickHouse connection of this process is busy; retry shortly"
+
+
+def _cache_clock(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A manual clock for the code plane's TTL caches alone."""
+    from types import SimpleNamespace
+
+    import server.code.app.ttl_cache as ttl_cache_mod
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(ttl_cache_mod, "time", SimpleNamespace(monotonic=clock.monotonic))
+    return clock
+
+
 _REFUSED = f"code.review_brief: symbols_failed (OVERLOADED: {_BUSY})"
 
 
@@ -996,14 +1010,11 @@ async def test_a_rebuild_refused_by_the_pool_writes_no_marker(
 ) -> None:
     """A refused rebuild is the pool's, not the brief's: no marker, the stale brief served
     with the refusal's notes for `PROBE_ERROR_TTL_S` without building, then built again."""
-    import server.code.app.ttl_cache as ttl_cache_mod
     from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.core import request_work
     from server.core.errors import OverloadedError
-    from tests.unit.clock_fake import ManualClock
 
-    clock = ManualClock()
-    monkeypatch.setattr(ttl_cache_mod.time, "monotonic", clock.monotonic)
+    clock = _cache_clock(monkeypatch)
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
     _impact_refused(monkeypatch, counted=True, error=OverloadedError(_BUSY, retry_after_s=1))
@@ -1013,14 +1024,39 @@ async def test_a_rebuild_refused_by_the_pool_writes_no_marker(
     assert notes[:2] == [STALE, _REFUSED]
     assert repo.inserted == [] and len(demo["mirror"]) == 1
     # held: served with the same cause and notes, nothing built, not "placement pending"
+    clock.advance(PROBE_ERROR_TTL_S - 1)
     again, held = await _read()
     assert held == notes and len(demo["mirror"]) == 1 and repo.inserted == []
-    clock.advance(PROBE_ERROR_TTL_S + 1)
+    clock.advance(2)
     monkeypatch.setattr(h, "call_code_op", _demo_calls)
     out, notes = await _read()
     assert out.stored is True and notes == [] and len(demo["mirror"]) == 2
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_refused_rebuild_serves_the_brief_another_replica_stored_meanwhile(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import OverloadedError
+
+    repo = demo["repo"]
+    stale = await _stale_row(demo)
+    fresh = {
+        **stale,
+        "payload": json.dumps({**json.loads(stale["payload"]), "v": rb.PAYLOAD_VERSION}),
+    }
+    reads = iter([stale, fresh])
+
+    async def _point_read(org: str, ns: str, **kw: Any) -> dict[str, Any] | None:
+        return next(reads)
+
+    monkeypatch.setattr(repo, "review_brief", _point_read)
+    _impact_refused(monkeypatch, counted=False, error=OverloadedError(_BUSY, retry_after_s=1))
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [] and repo.inserted == []
+    assert "brief:v2" not in out.verdict_causes
 
 
 @pytest.mark.asyncio
@@ -1536,6 +1572,7 @@ async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
     brief is not built again for five minutes."""
     from server.code.app.symbol import impact
 
+    clock = _cache_clock(monkeypatch)
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
     builds = len(demo["mirror"])
@@ -1565,10 +1602,11 @@ async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
     assert repo.inserted == [] and len(demo["mirror"]) > builds
     # the next read within five minutes builds nothing; one after it does
     builds = len(demo["mirror"])
+    clock.advance(impact.STAGE_READ_TTL_S - 1)
     out, notes = await _read()
     assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
     assert repo.inserted == [] and len(demo["mirror"]) == builds
-    h._HELD_REBUILDS.clear()
+    clock.advance(2)
     out, _ = await _read()
     assert "brief:v2" not in out.verdict_causes
     [(_table, [row])] = repo.inserted

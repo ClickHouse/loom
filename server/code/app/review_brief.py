@@ -326,8 +326,8 @@ _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
 # Stored briefs, by org, namespace, PR, the row's commit (an open PR's head or the merge
-# commit) and payload version, served stale and unbuilt on this replica, with the cause and
-# notes of the last build: one that reported `placement_pending`, for as long as a stage
+# commit) and payload version, served stale and unbuilt by this server process, with the
+# cause and notes of the last build: one that reported `placement_pending`, for as long as a stage
 # read is kept (`impact.STAGE_READ_TTL_S`); one refused OVERLOADED, for as long as a failed
 # probe is (`PROBE_ERROR_TTL_S`)
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], tuple[str, list[str] | None]] = TtlCache(
@@ -410,12 +410,12 @@ async def _rebuild(
             # a file the stored brief does not list was held: no marker, as above
             _HELD_REBUILDS.put(held_key, (PLACEMENT_PENDING, None))
             return _stale_served(stale, PLACEMENT_PENDING)
-    if request_work.ch_refused() > refused_before or _refused(notes):
-        # A busy pool is not the brief's fault: no marker, and a read after the hold builds
-        # again. The notes test also sees what the count cannot: a probe's cached refusal,
-        # one counted on another request's bag, and the stream and heartbeat gates.
+    # A busy pool is not the brief's fault: no marker, and a read after the hold builds
+    # again. The notes test also sees what the count cannot: a probe's cached refusal, one
+    # counted on another request's bag, and the stream and heartbeat gates.
+    refused = request_work.ch_refused() > refused_before or _refused(notes)
+    if refused:
         _HELD_REBUILDS.put(held_key, (REBUILD_FAILED, notes), ttl_s=PROBE_ERROR_TTL_S)
-        return _stale_served(stale, REBUILD_FAILED, notes)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -427,6 +427,8 @@ async def _rebuild(
             # a build of this or a newer version marked it meanwhile
             return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
         stale = latest
+        if refused:
+            return _stale_served(stale, REBUILD_FAILED, notes)
         marked = review_brief_build.brief_row(
             org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_NOTES: notes}
         )

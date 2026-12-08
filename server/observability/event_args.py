@@ -596,8 +596,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
     onto the row: `out_ch_statements`,
     `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from the
     response summaries of every statement the request issued; `out_ch_refused`, its
-    statements answered 503 OVERLOADED; `out_ch_share_wait_ms` and `out_ch_share_peak`,
-    the longest wait for a slot of the pool's share and the most share slots held at once;
+    statements refused OVERLOADED, best-effort ones included; `out_ch_share_wait_ms` and
+    `out_ch_share_peak`, the longest wait for a slot of the pool's share and the most share
+    slots held at once;
     `out_injected_facts` / `out_injected_chunks` from identifier injection;
     `schema_skipped` — the tables a pending migration creates that a leg tried
     to read and continued without; and, when the handler marked stages of its

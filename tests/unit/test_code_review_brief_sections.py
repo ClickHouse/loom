@@ -7,6 +7,7 @@ point."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import re
@@ -1138,16 +1139,25 @@ async def test_a_brief_on_a_busy_pool_serves_every_section(
         monkeypatch.setattr(settings, key, value)
     client = ch_mod.CHClient()
     client._client = _Driver()
-    with degradations.scoped():
-        payload = await review_brief_build.build_brief(
-            _inputs(),
-            call=_BusyCalls(client),
-            repo=_Repo(),
-            tracker_rows=_tracker_served,
-            now=_fixed_now,
-        )
-        assert degradations.current() == []
+
+    async def _build() -> tuple[dict[str, Any], list[str]]:
+        with degradations.scoped():
+            payload = await review_brief_build.build_brief(
+                _inputs(),
+                call=_BusyCalls(client),
+                repo=_Repo(),
+                tracker_rows=_tracker_served,
+                now=_fixed_now,
+            )
+            return payload, degradations.current()
+
+    payload, notes = await _build()
+    assert notes == []
     assert not [n for n, sec in payload["sections"].items() if sec.get("failed")]
+    # the same fan-out outside the share is refused
+    monkeypatch.setattr(ch_mod, "bulk_share", contextlib.nullcontext)
+    _payload, notes = await _build()
+    assert any("(OVERLOADED:" in n for n in notes)
 
 
 @pytest.mark.asyncio

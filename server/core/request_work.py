@@ -52,13 +52,13 @@ class RequestWork:
     ch_read_rows: int = 0
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
-    # Statements answered 503 OVERLOADED before they were sent (no pool or share slot, a
-    # best-effort lane full) or by ClickHouse short of memory. A lower bound: the stream
-    # and heartbeat gates are not counted.
+    # Statements refused OVERLOADED before they were sent (no pool or share slot, a
+    # best-effort lane full, which the request may still answer 200) or by ClickHouse
+    # short of memory. A lower bound: the stream and heartbeat gates are not counted.
     ch_refused: int = 0
     # The pool's share (`ch.bulk_share()`): the longest one statement waited for a share
-    # slot (a maximum: a sum over a fan-out says nothing of the queue), and the most share
-    # slots the request held at once.
+    # slot, a refused wait included (a maximum: a sum over a fan-out says nothing of the
+    # queue), and the most share slots the request held at once.
     ch_share_wait_ms: float = 0.0
     ch_share_in_use: int = 0
     ch_share_peak: int = 0
@@ -269,14 +269,14 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
 
 
 def note_ch_refused() -> None:
-    """Count one of the request's statements answered 503 OVERLOADED."""
+    """Count one of the request's statements refused OVERLOADED."""
     bag = current()
     if bag is not None:
         bag.ch_refused += 1
 
 
 def ch_refused() -> int:
-    """The request's statements answered 503 OVERLOADED so far; 0 when no bag is bound."""
+    """The request's statements refused OVERLOADED so far; 0 when no bag is bound."""
     bag = current()
     return bag.ch_refused if bag is not None else 0
 

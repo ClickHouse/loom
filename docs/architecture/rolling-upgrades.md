@@ -1771,23 +1771,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the ingest, or N re-extracts after a parser change and has not healed those files), and
      a brief N builds then whose build names `placement_pending` is not stored. On a
      rebuild, that server process then serves the old brief for five minutes without
-     building it; a
-     later read once placement runs builds it. Which files N holds during its re-extraction
-     is rule 4's. A build that cannot store its brief writes the old one again with
-     `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
-     any build stored later replaces it, and neither build tries that row again until a
-     higher version serves, whatever made the build fail, except an `OVERLOADED` refusal; a
-     row whose marker could not be written is built again by the next read. N writes no
-     marker for a build refused with `OVERLOADED`, serving the old brief per process for 30
-     seconds before it tries again, and builds again a marker whose notes name
-     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1
-     keeps honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its host's clock: on
-     a host whose clock runs behind the stale row's writer by more than the time since that
-     write, the stored rebuild loses to the row, and reads build again until the clock
-     passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer
-     rows N-1 serves as they are ([PR history](../features/code-index/history-and-prs.md)).
-     No gate holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     building it; a later read once placement runs builds it. Which files N holds during its
+     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
+     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
+     one, so any build stored later replaces it, and neither build tries that row again
+     until a higher version serves, whatever made the build fail, except an `OVERLOADED`
+     refusal; a row whose marker could not be written is built again by the next read. N
+     writes no marker for a build refused with `OVERLOADED`, and that server process serves
+     the old brief for 30 seconds before a read builds it again; N builds again a marker
+     whose notes name `OVERLOADED`, such as one N-1 writes for a refused build while both
+     serve; N-1 keeps honoring N's markers, none of which name `OVERLOADED`. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
