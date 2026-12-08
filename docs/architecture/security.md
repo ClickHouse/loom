@@ -1423,12 +1423,18 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
   carry `high` rows on purpose and write one per row. `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
-  own credentials, carries `high` rows into its owner-only bundle, and writes none. A
-  conversation row has no label, so `erasure.export` labels `high` a turn or thread whose
-  text reads as high and audits it the same way. `memory.copy_to` and
-  `memory.cross_promote` read a `high` row by key and copy it to another namespace with
-  its label; each writes its own audit row (both are `audit=True` ops), which records the
-  copy.
+  own credentials, carries `high` rows into its owner-only bundle, and writes none. The
+  same export over the API (`instance.export`) answers only a platform admin's own token,
+  never a delegated or impersonating one, on a deployment with auth on; it stores the
+  bundle in ClickHouse for its retention, which only `instance.bundle.get_part` serves,
+  and writes one `instance.export` audit row for the whole bundle and one
+  `instance.bundle.get_part` row, by transfer and part, for each part read. A bundle's
+  bytes stay out of every diagnostic and the replay cache. An erasure in any of its orgs
+  drops it whole. A conversation row has no label, so `erasure.export` labels `high` a
+  turn or thread whose text reads as high and audits it the same way. `memory.copy_to`
+  and `memory.cross_promote` read a `high` row by key and copy it to another namespace
+  with its label; each writes its own audit row (both are `audit=True` ops), which
+  records the copy.
   `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
