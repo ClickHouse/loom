@@ -4416,6 +4416,7 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
     from uuid import uuid4
 
     from server.core.ch import get_client
+    from server.memory.domain.code_link_keys import LINK_KEY
     from server.memory.store import code_links as store
 
     monkeypatch.setattr(store, "SWEEP_ROWS_PER_WRITE", 1)
@@ -4442,12 +4443,13 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
         if after[:2] != (ORG, TRUNK):
             break
         assert dropped == 0
+        # no page twice: ClickHouse orders a UUID by its value, not its text
         assert after not in pages
         pages.add(after)
     # earlier tests' memories share the remote, so some of them are linked here too
     assert set(mids) <= {page[-1] for page in pages}
-    assert after[:2] == (ORG, adjacent["code_namespace"])
-    assert after[-1] == adjacent["memory_id"] and dropped == 1
+    assert after == tuple(str(adjacent[c]) for c in LINK_KEY)
+    assert dropped == 1
     left = await get_client().query_all(
         f"SELECT count() AS n FROM {store.TABLE} WHERE org = {{org:String}} "
         "AND code_namespace = {ns:String}",
