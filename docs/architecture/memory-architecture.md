@@ -850,8 +850,9 @@ the drop read, and no other: the entities on a plain row may be the entity worke
 of which its writer linked no pair, so a link that write made to a pair the row did not
 link when the drop read its links stays deleted until the row's next write. A failed restore
 is recorded as `entity_edges_restore`, which `projection_repair` replays against the rows
-as they are then; the record holds no entity list, so the replay links every pair a row
-still `high` at one of those values names, and a link that exists replaces itself; a row
+as they are then; the record holds the DELETE's two entity lists for each row, so the
+replay writes back the links the restore would have, and a record without them writes
+back only links the drop read; a row
 made `high` again since gets its links back and its drop runs
 again. A close recorded
 for a high row names no value: its repair ends each of the row's values with an open

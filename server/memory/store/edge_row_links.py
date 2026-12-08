@@ -70,7 +70,7 @@ def pairs_outside(
 ) -> list[tuple[str, str]]:
     """The pairs of `entities` (entity_a < entity_b, as a link stores them) whose link
     `delete_links_outside` matches for a row with the lists `kept` and `named`: the two
-    are in neither list together. With no list, every pair."""
+    are in neither list together. With two empty lists, every pair."""
     first, second = set(kept), set(named)
     return [
         pair

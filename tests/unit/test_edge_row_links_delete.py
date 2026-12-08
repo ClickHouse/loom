@@ -192,8 +192,9 @@ def test_the_pairs_a_delete_takes_are_inside_neither_of_the_rows_lists() -> None
 
 
 def test_with_no_list_every_pair_of_the_entities_is_taken() -> None:
-    # Fails when the replay of a restore, which has no list of the delete, leaves a pair
-    # of the row's entities out, or pairs an entity with itself.
+    # Fails when a row that named no entity at either read of the drop, so that the
+    # delete took every link of its value, has a pair of its entities left out, or when
+    # an entity is paired with itself.
     names = ["bob", "alice", "dave", "alice"]
     assert edge_row_links.pairs_outside(names, (), ()) == [
         ("alice", "bob"),
@@ -225,9 +226,36 @@ def test_the_unread_links_of_a_row_are_those_of_the_value_it_holds_while_high() 
         (row, held, "alice", "erin"),
         (row, held, "bob", "erin"),
     }
-    # A replay has no list of the delete: every pair the high row names.
-    assert edge_links._links_taken_unread(current, deleted, {}, {}) == {
-        (row, held, "alice", "bob"),
-        (row, held, "alice", "erin"),
-        (row, held, "bob", "erin"),
+    # A record with no list of the delete for a row names no pair the delete took
+    # unread: the row gets no link.
+    assert edge_links._links_taken_unread(current, deleted, {}, {}) == set()
+    assert edge_links._links_taken_unread(current, deleted, lists, {}) == set()
+
+
+def test_a_restore_record_holds_the_deletes_lists_of_each_row_it_named() -> None:
+    # Fails when the record of an owed restore leaves out the two entity lists of the
+    # delete, or holds those of a row whose links the delete left: its replay would
+    # link every pair a row names, or none.
+    import json
+
+    from server.memory.app import edge_links
+
+    row, left = _ids(2)
+    sha = "a" * 64
+    drop = [(row, sha, "alice", "carol"), (left, sha, "alice", "carol")]
+    kept = {row: {"bob", "alice"}, left: {"alice", "bob"}}
+    named = {row: {"alice", "dave", "bob"}, left: {"alice", "bob", "carol"}}
+    record = edge_links.restore_payload(drop, {drop[0]}, ["c1"], kept, named)
+    payload = json.loads(json.dumps(record))
+    assert payload == {
+        "links": [[row, sha, "alice", "carol", True], [left, sha, "alice", "carol", False]],
+        "close_ids": ["c1"],
+        "kept": {row: ["alice", "bob"]},
+        "named": {row: ["alice", "bob", "dave"]},
     }
+    # The replay applies the rule of the direct restore to those lists: Erin is in
+    # neither, and Alice and Bob are together in both.
+    current = {row: {"sha": sha, "sensitivity": "high", "entities": ["alice", "bob", "erin"]}}
+    assert edge_links._links_taken_unread(
+        current, {drop[0]}, payload["kept"], payload["named"]
+    ) == {(row, sha, "alice", "erin"), (row, sha, "bob", "erin")}

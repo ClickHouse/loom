@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1770,12 +1770,18 @@ _WITH_ERIN = {
 
 
 async def _drop_with_a_write_before_its_delete(
-    ch: Any, org: str, monkeypatch: Any, write: Callable[[], Awaitable[Any]], **patches: Any
+    ch: Any,
+    org: str,
+    monkeypatch: Any,
+    write: Callable[[], Awaitable[Any]],
+    *,
+    entities: Sequence[str] = ("Alice Smith", "Bob Lane"),
+    **patches: Any,
 ) -> Any:
-    """The row `contact`, written plain and mined, is made high naming Alice Smith and
-    Bob Lane, and its drop runs here with `write` awaited between the drop's last read
-    of the row and its DELETE. `patches` replace functions of `edge_links` while the
-    drop runs. Returns the scope the drop ran as."""
+    """The row `contact`, written plain and mined, is made high naming `entities`, and
+    its drop runs here with `write` awaited between the drop's last read of the row and
+    its DELETE. `patches` replace functions of `edge_links` while the drop runs. Returns
+    the scope the drop ran as."""
     from server.memory.app import edge_links
     from server.memory.app.projection_errors import ProjectionScope
 
@@ -1787,7 +1793,7 @@ async def _drop_with_a_write_before_its_delete(
     with monkeypatch.context() as m:
         m.setattr(edge_links, "drop_undeclared_links", nothing)  # the drop runs below
         out = await _high_set(
-            org, "s1", "contact", _MEETING, sensitivity="high", entities=["Alice Smith", "Bob Lane"]
+            org, "s1", "contact", _MEETING, sensitivity="high", entities=list(entities)
         )
     head = await ch.query_one(
         "SELECT version FROM loom.memory FINAL WHERE org = {org:String}"
@@ -1857,9 +1863,10 @@ async def test_a_replayed_restore_writes_the_links_of_the_rows_entities(
     ch, org, monkeypatch
 ) -> None:
     """The same order with the restore failing: the DELETE took the links to Erin Vale,
-    and the replay of the owed restore, which has no entity list of the DELETE, writes
-    the link of every pair the row names. A second replay of the same record leaves the
-    same links. Fails when the replay writes back only links the drop read."""
+    and the replay of the owed restore, whose record holds the DELETE's two entity lists
+    for the row, writes the link of every pair the row names inside neither. A second
+    replay of the same record leaves the same links. Fails when the replay writes back
+    only links the drop read."""
     from server.core.hashing import sha256_value
     from server.memory.app import edge_links
     from server.memory.app.projection_failures import retry_projection_failures
@@ -1877,7 +1884,7 @@ async def test_a_replayed_restore_writes_the_links_of_the_rows_entities(
     owed: list[dict[str, Any]] = []
 
     async def restore_lost(input: Any, drop: Any, deleted: Any, close_ids: Any, **kw: Any) -> None:
-        owed.append(edge_links.restore_payload(drop, deleted, close_ids))
+        owed.append(edge_links.restore_payload(drop, deleted, close_ids, kw["kept"], kw["named"]))
         raise RuntimeError("restore lost")
 
     scope = await _drop_with_a_write_before_its_delete(
@@ -1894,6 +1901,45 @@ async def test_a_replayed_restore_writes_the_links_of_the_rows_entities(
     await edge_links.restore_kept_links(payload, scope, ch=ch, op="memory.set")
     assert await _links_by_value(ch, org) == {(sha, *pair) for pair in _WITH_ERIN}
     assert await _open_edge_pairs(ch, org) == _WITH_ERIN
+
+
+async def test_a_replayed_restore_links_no_pair_the_row_never_linked(ch, org, monkeypatch) -> None:
+    """A row is made high naming Alice Smith, Bob Lane and Xi, a name too short to be a
+    graph node: its write links Alice to Bob and no pair of Xi. No write lands during
+    its drop, whose restore fails and is replayed. The record holds the DELETE's two
+    entity lists for the row, each naming all three, so the replay writes what the
+    restore would have: no link. Fails when the replay links every pair the row names:
+    the row gets two links to Xi that no write made."""
+    from server.core.hashing import sha256_value
+    from server.memory.app.projection_failures import retry_projection_failures
+
+    async def no_write() -> None:
+        return None
+
+    async def restore_lost(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("restore lost")
+
+    await _drop_with_a_write_before_its_delete(
+        ch,
+        org,
+        monkeypatch,
+        no_write,
+        entities=["Alice Smith", "Bob Lane", "Xi"],
+        _restore_kept_links=restore_lost,
+    )
+    row = await ch.query_one(
+        "SELECT entities FROM loom.memory FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    assert "xi" in row["entities"]
+    linked = {(sha256_value(_MEETING), "alice smith", "bob lane")}
+    assert await _links_by_value(ch, org) == linked
+
+    (replayed,) = await retry_projection_failures(org=org, projection="entity_edges_restore", ch=ch)
+    assert replayed.resolved
+    assert await _links_by_value(ch, org) == linked
+    assert await _open_edge_pairs(ch, org) == {("alice smith", "bob lane")}
 
 
 @pytest.mark.parametrize("then", ["plain", "new value"])
