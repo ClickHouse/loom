@@ -752,8 +752,8 @@ def test_a_finding_whose_repair_fails_is_kept(monkeypatch: pytest.MonkeyPatch, r
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app, "_write_under_lease", write)
     asyncio.run(app.reprobe())
-    ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and problem == "loom_analyst holds grants outside the allowlist"
+    # A server that writes the entities keeps health's default fix.
+    assert app.analysis_state() == (False, "loom_analyst holds grants outside the allowlist", "")
 
 
 def _clean_ran(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1217,7 +1217,18 @@ def test_a_refused_canary_login_logs_clickhouses_error_line(
     monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
-    # Loom's user cannot manage access, so the write the text names is an admin's.
+    monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
+    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    asyncio.run(app.reprobe())
+    assert app.analysis_state()[1].startswith(_REFUSED_LOGIN_PROBLEM)
+    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
+
+
+def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The write the refused login's text names never comes from this server: an admin's does.
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
@@ -1228,10 +1239,10 @@ def test_a_refused_canary_login_logs_clickhouses_error_line(
         "server never writes the analyst user",
         "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): "
         "the next probe writes the analyst user, and later builds keep it current. Or run "
-        "`loom ch-setup --apply-analyst-sql` with existing access-management credentials, "
-        "each time this finding appears.",
+        "`loom ch-setup --apply-analyst-sql` with existing access-management credentials "
+        "now, and again after each upgrade and each change to the insights.query caps: no "
+        "finding says when a newer build's grants or caps are missing.",
     )
-    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
 
 
 def test_a_finding_no_write_repairs_keeps_its_text_without_access_management(

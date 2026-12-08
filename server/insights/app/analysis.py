@@ -441,8 +441,9 @@ _CANNOT_WRITE = (
 _ADMIN_WRITES = (
     "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): the "
     "next probe writes the analyst user, and later builds keep it current. Or run "
-    "`loom ch-setup --apply-analyst-sql` with existing access-management credentials, "
-    "each time this finding appears."
+    "`loom ch-setup --apply-analyst-sql` with existing access-management credentials "
+    "now, and again after each upgrade and each change to the insights.query caps: no "
+    "finding says when a newer build's grants or caps are missing."
 )
 # ClickHouse's own socket timeout and network error: no answer reached it.
 _NETWORK_CODES = frozenset({209, 210})
