@@ -721,7 +721,7 @@ describe("a link's namespace", () => {
     serve(MINE);
     render(<App />);
     // The page, not only the store's view: the page is what opens the thread.
-    await screen.findByRole("heading", { name: "Conversations" });
+    await until(() => screen.queryByRole("heading", { name: "Conversations" }) !== null);
     const read = (thread: string) =>
       calls.find((c) => c.path === "conversation.get" && c.body?.thread_id === thread)?.body;
     const arrive = async (state: Record<string, unknown>, url: string, thread: string) => {
@@ -730,9 +730,10 @@ describe("a link's namespace", () => {
       await act(async () => {
         window.dispatchEvent(new PopStateEvent("popstate", { state }));
       });
-      // The dialog reads the thread and draws the answer.
+      // The dialog reads the thread and draws the answer: the stub's has no `found`, so
+      // "Thread not found".
       await until(() => read(thread) !== undefined);
-      await screen.findByText("Thread not found. It may have been deleted.");
+      await until(() => screen.queryByText("Thread not found. It may have been deleted.") !== null);
       expect(screen.getByText(thread)).toBeTruthy();
     };
     // A thread of the page's own namespace.
