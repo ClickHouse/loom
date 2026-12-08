@@ -925,11 +925,12 @@ async def _edit_context_at_commit(
         caller_name: dict[str, str] = {}
         targets: list[CodeEditContextTarget] = []
         for name, head in zip(asked, at_head, strict=True):
-            # the first of the caller's names that reads as this head name
-            caller_name.setdefault(head, name)
             if not head:
                 targets.append(CodeEditContextTarget(name=name, status="not_found"))
-            elif head in answered:
+                continue
+            # the first of the caller's names that reads as this head name
+            caller_name.setdefault(head, name)
+            if head in answered:
                 targets.append(answered[head].model_copy(update={"name": name}))
         out.edit_targets = targets
         out.names_not_read = [caller_name[head] for head in out.names_not_read]
@@ -1053,21 +1054,18 @@ async def _named_edit_targets(
     file_lines: dict[str, list[int]] = {}
     for path, line in lines.values():
         file_lines.setdefault(path, []).append(line)
-    at = {
-        path: definitions_at_lines(definitions[path], path_lines)
-        for path, path_lines in file_lines.items()
-    }
+    containing: dict[str, dict[int, list[dict[str, Any]]]] = {}
     # A line in no definition is answered with the definitions nearest it.
     outside: dict[str, dict[int, list[dict[str, Any]]]] = {}
     for path, path_lines in file_lines.items():
-        missed = [line for line in path_lines if not at[path][line]]
-        if missed:
-            outside[path] = near_line_candidates(definitions[path], missed)
+        containing[path] = definitions_at_lines(definitions[path], path_lines)
+        missed = [line for line in path_lines if not containing[path][line]]
+        outside[path] = near_line_candidates(definitions[path], missed)
     resolved: dict[str, list[dict[str, Any]]] = {}
     for name in names:
         if name in lines:
             path, line = lines[name]
-            resolved[name] = at[path][line]
+            resolved[name] = containing[path][line]
         else:
             resolved[name] = named_rows[name]
     # `path:line` and `path:symbol` name their file; every other name is bare.

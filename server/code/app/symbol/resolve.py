@@ -87,14 +87,25 @@ def _parse_file_symbol(name: str) -> tuple[str, str] | None:
     return match.group("path"), match.group("name")
 
 
+def _span(row: dict[str, Any]) -> tuple[int, int]:
+    """A row's first and last line, 0 where the row has none."""
+    return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
+
+
 def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [
-        r for r in rows if int(r.get("start_line") or 0) <= line <= int(r.get("end_line") or 0)
-    ]
-    return sorted(inside, key=lambda r: int(r.get("end_line") or 0) - int(r.get("start_line") or 0))
+
+    def contains(r: dict[str, Any]) -> bool:
+        lo, hi = _span(r)
+        return lo <= line <= hi
+
+    def width(r: dict[str, Any]) -> int:
+        lo, hi = _span(r)
+        return hi - lo
+
+    return sorted(filter(contains, rows), key=width)
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
@@ -111,11 +122,6 @@ async def _symbols_at_location(
     name in other files, such as a declaration in a header, are not the code at that
     line."""
     return _containing(await definitions_at_head(repo, org, ns, [path]), line)[:2]
-
-
-def _span(row: dict[str, Any]) -> tuple[int, int]:
-    """A row's first and last line, 0 where the row has none."""
-    return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
 
 
 def definitions_at_lines(
@@ -159,6 +165,8 @@ def near_line_candidates(
     """The candidates `near_misses` gives each of `lines`, lines of one file in no
     definition, from one sort of its rows by end and one by start: the rows nearest such
     a line end just before it or start just after it."""
+    if not lines:
+        return {}
     spans = [_span(row) for row in rows]
     # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
     by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
@@ -303,11 +311,11 @@ async def _functions_near(
     return _nearest(await definitions_at_head(repo, org, ns, [path]), line, limit=limit)
 
 
-def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int = 10) -> list[dict[str, Any]]:
+def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int) -> list[dict[str, Any]]:
     """`rows` ordered by distance to `line`, the first `limit`."""
 
     def dist(r: dict[str, Any]) -> int:
-        lo, hi = int(r.get("start_line") or 0), int(r.get("end_line") or 0)
+        lo, hi = _span(r)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
     return heapq.nsmallest(limit, rows, key=dist)
@@ -351,13 +359,14 @@ async def near_misses(
 
 def _near_miss(r: dict[str, Any]) -> dict[str, Any]:
     """A row as a `near_misses` candidate."""
+    start, end = _span(r)
     return {
         "qualified_name": str(r["qualified_name"]),
         "path": str(r["path"]),
         "kind": str(r.get("kind") or "function"),
         "tier": str(r["tier"]),
-        "start_line": int(r.get("start_line") or 0),
-        "end_line": int(r.get("end_line") or 0),
+        "start_line": start,
+        "end_line": end,
     }
 
 

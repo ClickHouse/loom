@@ -284,22 +284,22 @@ and a name on a decorator whose `@` line the hunk shows, that line or a line of 
 moves down past the decorators the hunk shows to the definition they decorate. The old side
 is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
 merged PR's merge base. The names are answered in one call, as one batch of `names`,
-under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live) and the 256 names a
-response lists.
+under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live; "the bound" below) and
+the 256 names a response lists.
 
-- Placed: the first 64 + 256 runs, stopping before the first run of a file past the first
-  64 files. The call reads each placed file's definitions once and, under `at_commit`,
-  runs one git diff per placed file.
-- Read: every placed run in the first 64 definitions the runs reach, wherever those runs
-  fall in the diff, since runs in one definition share its read. A run in a nested
-  function, such as a lambda, reads it with the function around it, a read apart from
-  that function's own.
-- Answered without a read: the first 64 placed runs in no definition, such as an include
-  or a top-level registration. Each is `not_found` with the definitions near its line as
-  `candidates`, as a `names` item is, from the read that placed its file.
+- Placed: the first runs, up to the bound + 256, stopping before the first run of a file
+  once as many files as the bound are placed. The call reads each placed file's
+  definitions once and, under `at_commit`, runs one git diff per placed file.
+- Read: every placed run in the first definitions the runs reach, up to the bound,
+  wherever those runs fall in the diff, since runs in one definition share its read. A
+  run in a nested function, such as a lambda, reads it with the function around it, a
+  read apart from that function's own.
+- Answered without a read: the first placed runs in no definition, up to the bound, such
+  as an include or a top-level registration. Each is `not_found` with the definitions
+  near its line as `candidates`, as a `names` item is, from the read that placed its file.
 - Listed: `names_not_read` holds, in the diff's order, one name for each definition past
-  the first 64 (its first changed line, which stands for all of its runs), each run in no
-  definition past the first 64, and each run the call did not place, at most 256 names.
+  the bound (its first changed line, which stands for all of its runs), each run in no
+  definition past the bound, and each run the call did not place, at most 256 names.
   Send them as `names`, eight per call, with the same `at_commit`. `names_not_listed`
   counts the runs past them.
 

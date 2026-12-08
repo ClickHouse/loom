@@ -2107,9 +2107,8 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
-    # Definitions a `diff` code.edit_context reads per call; it also caps the files it reads
-    # and the runs outside any definition it answers; the rest go to `names_not_read`. 8 to
-    # 64: `diff_batch` prices 64.
+    # Definitions, files and runs outside any definition a `diff` code.edit_context answers
+    # per call; the rest go to `names_not_read`. 8 to 64 (`diff_batch` prices 64).
     code_edit_context_diff_reads: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
