@@ -332,6 +332,49 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     assert refused.status == status
 
 
+async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:
+    """Fails when a coalesced set whose text a required regression suite holds comes
+    back as a result: alone, memory.set answers 409 CHECKS_REQUIRED, and a caller that
+    read a result would take the value for written."""
+    from loom.errors import LoomError
+
+    held = {"memory_key": "d", "suite": "deploys", "revision": 3, "content_sha256": "c" * 64}
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "checks_required"}
+    t.bulk_extra = {"skipped_checks_required": [held, {**held, "memory_key": "z"}]}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, {"v": k}) for k in "abcde"], return_exceptions=True
+    )
+    (refused,) = [r for r in results if isinstance(r, BaseException)]
+    assert isinstance(refused, LoomError)
+    assert (refused.code, refused.status) == ("CHECKS_REQUIRED", 409)
+    assert refused.detail["held"] == [held] and refused.detail["held_total"] == 1
+
+
+async def test_two_held_texts_of_one_key_each_raise_with_their_own_hash(agent: Agent) -> None:
+    """Fails when a coalesced set reads every held entry of its key: two callers that
+    set one key to two held texts would each be told the other's content hash too,
+    where memory.set alone lists only the hash of the text it was sent."""
+    from loom.errors import LoomError
+
+    first = {"memory_key": "d", "suite": "deploys", "revision": 3, "content_sha256": "1" * 64}
+    second = {**first, "content_sha256": "2" * 64}
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "checks_required"}
+    t.bulk_extra = {"skipped_checks_required": [first, second]}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, {"v": k}) for k in "abc"],
+        agent.memory.set("d", {"v": "one"}),
+        agent.memory.set("d", {"v": "two"}),
+        return_exceptions=True,
+    )
+    (bulk,) = [body for path, body in t.calls if path == "/v1/memory.bulk_set"]
+    assert [e["value"]["v"] for e in bulk["entries"] if e["memory_key"] == "d"] == ["one", "two"]
+    refused = [r for r in results if isinstance(r, LoomError)]
+    assert [r.detail["held"] for r in refused] == [[first], [second]]
+    assert [r.detail["held_total"] for r in refused] == [1, 1]
+
+
 @pytest.mark.parametrize(
     ("verdict", "extra", "point_keys", "peer_ids"),
     [

@@ -55,6 +55,26 @@ class _Identity(BaseModel):
     run_id: str = Field(default=SENTINEL)
 
 
+class ChecksHeld(BaseModel):
+    """An entry a batch write left out because a required regression suite holds its
+    text: what the 409 `CHECKS_REQUIRED` of a point write lists for the key."""
+
+    memory_key: str
+    # The required suite that covers the key, and its current revision.
+    suite: str
+    revision: int
+    # The state of the entry's text under that revision; '' for a token narrowed below
+    # the namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash to record results under with knowledge.suites.submit_results; the same
+    # entry is then written.
+    content_sha256: str = ""
+
+
 def run_next_hint(run_id: str | None) -> str:
     """The `next` nudge attached to recall responses made under a run_id.
 

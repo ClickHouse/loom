@@ -36,9 +36,8 @@ async def test_the_join_fake_plays_the_join_s_reads_and_writes(
     spellings = ["alice", "alice@x.com"]
     assert await grants_repo.stored_spellings("o", "ns", spellings) == []
 
-    async def _held(org: str, namespace: str, subject: str, **_: Any) -> GrantState | None:
-        status = {"alice": "pending", "alice@x.com": "active"}[subject]
-        return GrantState.from_row({"role": "viewer", "status": status, "granted_by": "ops"})
+    async def _held(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({"role": "viewer", "status": "active", "granted_by": "ops"})
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _held)
     assert await grants_repo.stored_spellings("o", "ns", spellings) == spellings
