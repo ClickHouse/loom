@@ -249,7 +249,9 @@ async def check_authorized(
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is one a repository's member may call there
     (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there can name the join: a scoped
-    token's (`_scoped_refusal`), and a delegated token's ceiling refusal (`_check_delegated`)."""
+    token's (`_scoped_refusal`), and a delegated token's ceiling refusal (`_check_delegated`).
+    A scoped token whose write claim leaves the repository out is asked for a live grant
+    there, not one that allows the role (`_write_claim_refusal`)."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -433,8 +435,9 @@ async def _check_authorized_claims(
         )
     if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
-        # grant gives, not whose it is, so building it reads nothing. Beside a claim that
-        # covers the namespace too: a token minted naming it is capped at this grant.
+        # grant gives, not whose it is, so building it reads nothing. Beside a `*` claim too:
+        # raising the grant admits the call, where a token minted naming the namespace is
+        # capped at the subject's own grant there.
         raise PermissionError(
             f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
             f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
