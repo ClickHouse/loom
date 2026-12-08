@@ -420,49 +420,85 @@ async def _check_authorized_claims(
             "the repository registry could not be read", operation="code_repos"
         )
 
+    raise _claims_refusal(
+        auth,
+        required_role,
+        org,
+        namespace,
+        grant_role,
+        capped=capped,
+        covered=covered,
+        member_write=member_write,
+    )
+
+
+def _claims_refusal(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    grant_role: Role | None,
+    *,
+    capped: bool,
+    covered: bool,
+    member_write: bool,
+) -> PermissionError:
+    """The refusal of a flat claim on (org, namespace) that no grant admits: `grant_role` is
+    the live grant held there, `capped` whether a grant row caps the claim and `covered`
+    whether the claim or platform authority covers the namespace."""
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
     # there is a member already, so these refusals do not tell them to join: their remedy is
     # a raised grant, which an admin gives directly or by approving their request for it.
+    # A reader's join admits a read, and a member's own write where the claim reaches the
+    # repository (`member_writes`); any other call needs a maintainer's grant.
+    is_read = required_role.value <= Role.VIEWER.value
+    join = _JOIN_HINT if is_read or member_write else _MAINTAINER_HINT
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
-        raise _refused(
+        return _refused(
             f"{_capped_message(org, namespace, required_role)} {_RAISE_GRANT}",
             org,
             namespace,
             offer_join=grant_role is None,
+            hint=join,
         )
     if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
         # grant gives, not whose it is, so building it reads nothing. Beside a `*` claim too:
         # raising the grant admits the call, where a token minted naming the namespace is
         # capped at the subject's own grant there.
-        raise PermissionError(
+        return PermissionError(
             f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
             f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
         )
     if not covered:
-        # An end user's grant comes from an admin: the join ops are not open to it.
-        raise _refused(
+        # An end user's grant comes from an admin: the join ops are not open to it. The member
+        # rule refuses a claim that leaves the repository out: a reader's join admits a read.
+        return _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
             f"(JWT namespaces + no grant)",
             org,
             namespace,
             offer_join=not principal_id(auth.subject, USER),
+            hint=_JOIN_HINT if is_read else _MAINTAINER_HINT,
         )
-    # A claim that names the namespace holds no grant row there (`cap` is None); a token
-    # minted naming it would be capped at any row a `*` or platform claim's subject holds.
+    # No live grant is held here, and a claim that names the namespace has no row there (`cap`
+    # is None). A `*` claim's subject may hold a pending request or a revoked grant there,
+    # which caps a token minted naming it at no access.
     capped_mint = (
         ""
         if names_namespace(auth, org, namespace)
-        else " (capped at any grant its subject holds there)"
+        else ", which holds nothing while its subject has a pending request or a revoked "
+        "grant there"
     )
-    raise _refused(
+    return _refused(
         f"role {required_role.name} required; "
         f"principal has {[r.name for r in auth.roles]} "
         f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
         f"{org}/{namespace}, or a token minted with {required_role.name} on it{capped_mint}.",
         org,
         namespace,
+        hint=join,
     )
 
 
@@ -593,7 +629,7 @@ async def _check_delegated(
                 and await _grant() is None
                 and await _creator_join_admits_member(auth, org, namespace)
             ):
-                raise _refused(denied, org, namespace, hint=_creator_join_hint("viewer"))
+                raise _refused(denied, org, namespace, hint=_creator_join_hint(True))
             raise PermissionError(denied)
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
@@ -610,8 +646,7 @@ async def _check_delegated(
             and _is_code_namespace(org, namespace)
             and await _creator_join_admits_member(auth, org, namespace)
         )
-        hint = _creator_join_hint("viewer" if reader else "admin")
-        raise _refused(denied, org, namespace, hint=hint)
+        raise _refused(denied, org, namespace, hint=_creator_join_hint(reader))
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -842,6 +877,7 @@ def _scoped_refusal(
             org,
             namespace,
             offer_join=live is None and own.value >= required_role.value,
+            hint=_JOIN_HINT if required_role.value <= Role.VIEWER.value else _MAINTAINER_HINT,
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
@@ -1045,19 +1081,32 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
 
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
+# A repository's join as a refusal's remedy: a reader's, or where only a maintainer's grant
+# admits the call, a request for it, which waits for a maintainer. A closed repository takes
+# neither, and its rule is not read here (`_refused` reads nothing).
 _JOIN_HINT = (
     " This is a repository namespace: join it from the dashboard's Repositories page, "
     "or call code.repos to see what you can join."
 )
+_MAINTAINER_HINT = (
+    " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
+    "access from the dashboard's Repositories page or with namespace.join and role admin."
+)
 
 
-def _creator_join_hint(role: str) -> str:
-    """The join that admits a delegated token through its creator, at `role`. A closed
-    repository takes no join, and its rule is not read here (`_refused` reads nothing)."""
+def _creator_join_hint(reader: bool) -> str:
+    """The join that admits a delegated token through its creator: a reader's, else a request
+    for maintainer access. The creator can be a service account, with no dashboard sign-in,
+    and namespace.join asks for writer unless told, which a repository refuses."""
+    how = (
+        "join it from the dashboard's Repositories page or with namespace.join and role viewer"
+        if reader
+        else "ask its maintainers for maintainer access from the dashboard's Repositories page "
+        "or with namespace.join and role admin"
+    )
     return (
         " This is a repository namespace: unless it is closed, the account that created this "
-        "token can join it from the dashboard's Repositories page or with namespace.join and "
-        f"role {role}."
+        f"token can {how}."
     )
 
 
