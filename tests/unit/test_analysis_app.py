@@ -1217,12 +1217,31 @@ def test_a_refused_canary_login_logs_clickhouses_error_line(
     monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
+    # Loom's user cannot manage access, so the write the text names is an admin's.
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
     asyncio.run(app.reprobe())
-    assert app.analysis_state() == (False, _REFUSED_LOGIN_PROBLEM, "")
+    assert app.analysis_state() == (
+        False,
+        f"{_REFUSED_LOGIN_PROBLEM}; LOOM_CH_USER cannot manage access entities, so this "
+        "server never writes the analyst user",
+        "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): "
+        "the next probe writes the analyst user, and later builds keep it current. Or run "
+        "`loom ch-setup --apply-analyst-sql` with existing access-management credentials, "
+        "each time this finding appears.",
+    )
     _named_in_the_log_only(caplog, app._problem, "Authentication failed")
+
+
+def test_a_finding_no_write_repairs_keeps_its_text_without_access_management(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # Only a write's repair needs access management; this finding names its own cause.
+    _clean_ran(monkeypatch)
+    monkeypatch.setattr(app, "_probe", _returns(("loom_analyst was not refused a read", False, "")))
+    asyncio.run(app.reprobe())
+    assert app.analysis_state() == (False, "loom_analyst was not refused a read", "")
 
 
 @pytest.mark.parametrize("reads", [True, False])

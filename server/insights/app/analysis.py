@@ -427,10 +427,23 @@ async def reprobe() -> None:
             _probe_failed(f"checking for row policies {_LOOM_DID_NOT_WRITE} failed", e)
             return
         detail = f"{detail}; the repair or its re-check did not finish: {error_line(e)}"
-    _set_problem(problem, detail.lstrip("; "))
+    fix = ""
+    if problem and repairable and not manages:
+        # The write that repairs it never comes from this server.
+        problem, fix = f"{problem}; {_CANNOT_WRITE}", _ADMIN_WRITES
+    _set_problem(problem, detail.lstrip("; "), fix)
 
 
 _LOOM_DID_NOT_WRITE = "Loom did not write"
+_CANNOT_WRITE = (
+    "LOOM_CH_USER cannot manage access entities, so this server never writes the analyst user"
+)
+_ADMIN_WRITES = (
+    "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): the "
+    "next probe writes the analyst user, and later builds keep it current. Or run "
+    "`loom ch-setup --apply-analyst-sql` with existing access-management credentials, "
+    "each time this finding appears."
+)
 # ClickHouse's own socket timeout and network error: no answer reached it.
 _NETWORK_CODES = frozenset({209, 210})
 

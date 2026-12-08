@@ -471,8 +471,10 @@ that writes the entities itself writes them again under the lease after a check 
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
 passed since the row's stored time, as `loom doctor` does, since a server still applying
-a rotation looks the same), a grant outside the allowlist. Elsewhere `loom doctor` names
-`loom ch-setup` as the fix. A policy Loom did not write, which a write cannot remove, is
+a rotation looks the same), a grant outside the allowlist. Elsewhere the finding adds that the server never writes
+the analyst user, and its fix names an admin's two ways: give `LOOM_CH_USER` access
+management, which the next probe uses and later builds keep current, or run
+`loom ch-setup --apply-analyst-sql` each time the finding appears. A policy Loom did not write, which a write cannot remove, is
 left to an admin: `loom doctor` reports it, and the server log names it where Loom's
 user can list policies, or the table that admits rows in the reserved scope where it
 cannot. The canary shows only that its own policy has the key; a single table's policy
