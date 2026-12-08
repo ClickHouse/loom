@@ -460,6 +460,16 @@ foreign row and a missing row look the same.
 | `tests/unit/test_op_inputs_after_gate.py`                | No input model answers 422 before the gate runs.                                                                                                                                                                                                                                                                                                                                  |
 | `tests/unit/test_op_scope_fields.py`                     | A declaration list it keeps complete: every input field naming another namespace, org or inbox (`namespaces`, `to_namespace`, `inbox`, ...) is listed with the function meant to check it, and that function exists; that the handler calls it is a review matter. The gate checks only `org` and `namespace`.                                                                    |
 
+The leakage suite keeps a core list of reads it must exercise with a well-formed body: a
+core read whose body it cannot build, or that answers 422, fails the suite. The list
+holds the reports that name who writes in a namespace and what in it needs attention:
+`namespace.inventory`, `namespace.audit`, `mentor.brief`, `curator.status` and
+`facts.path`. Each has a positive control: an administrator of the seeded namespace reads
+the writing agent, the sampled key, the fact reported as harmful and the middle entity of
+a path, through the body the suite sends as another tenant, so an empty answer never
+passes. `curator.` is a covered group: `curator.status` needs the admin role, so it is not
+a read-only op, and the group is what brings it into the walk.
+
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either
