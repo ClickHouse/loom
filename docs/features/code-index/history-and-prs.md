@@ -227,24 +227,25 @@ name such as `(anonymous namespace)::f`, reads the bare name, as does a form pas
 op's 300-character name bound; a record of another file's definition is `unknown`.
 A row whose counts make the section `regressions` carries that record's `regression_prs`,
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
-brief stored by an earlier build has the counts without it. The rows are ordered by what
-the PR changed. A regression PR that last touched replaced lines in the row's file
-carries `lines_blamed`, the lines the `blame` section blames on it in that file summed
-over its ranges, and comes first in its row, and a row with one comes first. That count
-is a floor: the `blame` section reads the largest replaced ranges only, the PRs that last
-touched most of their lines, and no added line. It is file-level: a blamed line in
-another function of the file counts too. A function whose name is called from at least
-`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests, counting the busiest definition
-of the name, in this file or another (a symbols row carries that count as `fan_in_name`
-when it exceeds the row's `fan_in_nontest`), is marked `hub`. Its record holds fixes made
-for its callers, so its history is read after the other functions': a hub past the
-section's cap of touched functions is not read, its issues included, and is counted in
-`not_read`. A hub row that traces no issue and shares no changed line comes last. When a
-tracker namespace a record may rest on, the one bound to the code namespace or the one
-the record says it read, is restricted, the brief carries the counts without
-`regression_prs`, as it leaves that tracker out of its `qa` section. When its
-classification cannot be read, the brief leaves them out too and is not stored, so the
-next read builds it again.
+brief stored by an earlier build has the counts without it. When a tracker namespace a
+record may rest on, the one bound to the code namespace or the one the record says it
+read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
+that tracker out of its `qa` section. When its classification cannot be read, the brief
+leaves them out too and is not stored, so the next read builds it again.
+
+The rows are ordered by what the PR changed. A regression PR that last touched replaced
+lines in the row's file carries `lines_blamed`, the lines the `blame` section blames on
+it in that file summed over its ranges, and comes first in its row, and a row with one
+comes first. That count is a floor: the `blame` section reads the largest replaced ranges
+only, up to three PRs per range, those that last touched the most of its lines, and no
+added line. It is file-level: a blamed line in another function of the file counts too. A
+function whose name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites
+outside tests, counting the busiest definition of the name, in this file or another (a
+symbols row carries that count as `fan_in_name` when it exceeds the row's
+`fan_in_nontest`), is marked `hub`. Its record holds fixes made for its callers, so its
+history is read after the other functions': a hub past the section's cap of touched
+functions is not read, its issues included, and is counted in `not_read`. A hub row that
+traces no issue and shares no changed line comes last.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -318,8 +319,8 @@ values are tried in this order:
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched definitions and
-four settings, regression records for the first six touched definitions, hubs last
-(above; a name in two files is two), facts for the first eight settings, and the first 30
+four settings, regression records for the first six touched definitions (a name in two
+files is two; hubs last, as above), facts for the first eight settings, and the first 30
 touched definitions. Each cap that leaves a subject out is a cause of its section, so the
 verdict stays `unsettled`; so is a subject an op refuses to read, such as a compiler-tier
 name past a field's 300 characters, since every build refuses it the same way. The paths
