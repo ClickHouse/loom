@@ -416,7 +416,9 @@ function Repairs({ scope, onDone }: { scope: Scope; onDone: () => void }) {
         const kept = r.clusters_failed;
         const why = r.clusters_refused_lossy ? ` (${r.clusters_refused_lossy} because the merge lost a detail)` : "";
         const failed = kept ? `; ${kept} left as ${kept === 1 ? "it was" : "they were"}${why}` : "";
-        return `Merged ${r.consolidated.length} of ${r.clusters_found} clusters${failed}.`;
+        const held = r.clusters_checks_required ?? 0;
+        const covered = held ? `; ${held} left alone because a required regression suite covers a key` : "";
+        return `Merged ${r.consolidated.length} of ${r.clusters_found} clusters${failed}${covered}.`;
       },
     );
 

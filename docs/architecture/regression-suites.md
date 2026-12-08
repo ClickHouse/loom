@@ -386,6 +386,59 @@ held.
 A promotion to shared memory is not checked: `memory.promote` copies a served row into
 the shared layer and writes no memory row.
 
+### A batch write
+
+The commit refuses a batch whole, so one held entry would stop every other entry of a
+bulk write. A batch route therefore asks before it builds anything, leaves the held
+entries out, writes the rest and reports each entry it left out:
+
+| Operation or command                    | Where a refused entry is reported                                                                                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.bulk_set`                       | The entry's result has `version: 0` and `conflict_verdict: checks_required`; `skipped_checks_required` lists it with its suite, revision, state and hash.      |
+| `memory.import`                         | `outcome: refused`, `reason: checks_required`, the hash in `content_sha256`, counted in `totals.refused`. A dry run answers the same.                          |
+| `memory.set_from_messages`              | A `refused[]` entry with `verdict: checks_required` and no hash: the text is the model's and is not kept. Deferred extraction reports it the same way.         |
+| `memory.import_curated`                 | The section's row has `verdict: rejected_checks_required` and the refusal's message as `rejection_reason`, counted in `rejected`. The other sections are kept. |
+| `memory.consolidate`                    | `clusters_checks_required` counts the clusters left alone.                                                                                                     |
+| `loom import-okf`                       | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
+| `loom import-recall`                    | Prints the refusal's message for each refused write. Exit code 1.                                                                                              |
+| `loom import-clickgap`                  | Asks once for every lesson before its first write. With a held lesson it prints the count, writes nothing and exits 1.                                         |
+| `loom instance import` into a namespace | The receipt counts the entries as `memories_checks_required`, apart from `memories_not_admitted`.                                                              |
+
+- **The read.** `server/memory/app/suite_holds.py::held_now` asks the reader the commit
+  asks, for every entry that would be served, and applies the commit's check
+  (`suite_gate.held`). It judges each entry against the head its key serves, not only
+  the newest entry of a key: a batch that names a key twice gets an answer for each
+  entry, where the commit would refuse the batch for the earlier one. A bulk write
+  passes the live rows it already read, so the read is one selections statement a call
+  and one counts statement only when an entry's key is covered, with no read of memory
+  rows. A caller that holds no heads has the heads read for the entries the suites
+  would hold, so an entry that restates what its key serves is not held. A read that
+  fails ends the call with 503 before anything is written.
+- **The order.** In `memory.bulk_set` the suite's check is the last of the skip gate,
+  after an unchanged restatement, an identity duplicate, a lock and a pin, so an entry
+  is reported under the first refusal a point write would give it. The blacklist runs
+  after the skip gate and is not consulted for an entry the suite left out.
+- **The commit stays the backstop.** A requirement published between that read and the
+  commit refuses the batch whole with 409 `CHECKS_REQUIRED` naming every held key.
+  `memory.append_batch` is all or nothing and makes no such read: the commit refuses
+  the whole call when one of its keys is held.
+- **What it serves.** An entry follows the refusal's rules: a token narrowed below the
+  namespace reads `state` as `''` and no counts. A bulk entry and an import item carry
+  their value, so their hash is served.
+- **The cost.** `pytest tests/integration/test_required_suite_batches.py -s` writes 500
+  entries in one call, three times with no suite and three times with a required suite
+  that holds 10 of them. On a machine that ran other work the median call took 2,268 ms
+  with no suite and 2,228 ms with the required suite, under the ClickHouse authority.
+
+An automatic writer does not revise a key a required suite covers. `memory.consolidate`
+reads which keys the required suites cover (`suite_holds.required_cover`, one
+sequentially consistent selections statement, only when it found a cluster to merge) and
+leaves a cluster with a covered key as it is before it asks the model, in a dry run too.
+A summary key the model made up under a covered prefix is refused at the commit; the
+cluster's sources stay as they were and the pass goes on. A person's or a pipeline's
+batch Expand or Revise of a covered key waits for results, entry by entry. A restatement
+inside a batch, which reinforces, is not held.
+
 A requirement is lowered by turning it off, or by removing a key, a prefix or a case
 from a required suite. Each of those, and turning it on, writes
 `knowledge.suites.requirement` with `audit.emit_strict` under the publish's claim and

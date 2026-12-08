@@ -302,6 +302,14 @@ class _SetCoalescer:
             refusal = _COALESCED_REFUSALS.get(row["conflict_verdict"])
             if refusal is not None:
                 status, detail = _refusal_detail(row, *refusal)
+                if detail["code"] == "CHECKS_REQUIRED":
+                    # The suite and the hash to record results under, as the 409 lists them.
+                    detail["held"] = [
+                        h
+                        for h in res.get("skipped_checks_required") or []
+                        if h.get("memory_key") == row["memory_key"]
+                    ]
+                    detail["held_total"] = len(detail["held"])
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
             fut.set_result(row)
@@ -338,8 +346,11 @@ def _value_bytes(entry: dict[str, Any]) -> int:
 
 
 # Verdicts of a row the server answered before the blacklist read its value: unchanged
-# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one.
-_NOT_CHECKED_VERDICTS = frozenset({"clear", "pinned", "locked", "blacklist_unchecked"})
+# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one, a
+# text a required regression suite holds.
+_NOT_CHECKED_VERDICTS = frozenset(
+    {"clear", "pinned", "locked", "blacklist_unchecked", "checks_required"}
+)
 
 
 def _entries_within(
@@ -363,6 +374,11 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
+    "checks_required": (
+        409,
+        "CHECKS_REQUIRED",
+        "the value is held by a required regression suite",
+    ),
 }
 
 
@@ -2203,11 +2219,14 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` / `skipped_locked` (the live
         row is pinned or locked), `skipped_blacklisted`, `merged`,
-        `rejected_pinned`. A row not written has version 0, and its
-        `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked`
-        (too long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked` or `rejected` (close to a pinned row), with
-        `pinned_blocker_id` naming the pinned row for the last two.
+        `rejected_pinned`, and `skipped_checks_required` (entries whose text a
+        required regression suite holds, each with its suite and the
+        `content_sha256` to record results under). A row not written has
+        version 0, and its `conflict_verdict` says why: `blacklisted`,
+        `blacklist_unchecked` (too long for this request's blacklist regexes:
+        send it in a smaller request), `pinned`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
+        `rejected`) or `checks_required`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

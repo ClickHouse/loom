@@ -406,6 +406,15 @@ A `dry_run` call makes the same LLM call per cluster, writes no memory and recor
 consolidation run. A merging call asks the model again, so its merges can differ from the
 preview.
 
+`memory.consolidate` leaves alone a cluster one of whose keys a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:
+it asks the model nothing for it, in a `dry_run` too, counts it in
+`clusters_checks_required` and, outside a `dry_run`, records a consolidation run with
+`status: skipped` and the reason `checks_required: a required regression suite covers
+<key>`. When the model names a summary key such a suite covers, the write is refused: the
+cluster is recorded as `failed` with the reason `checks_required`, counted in
+`clusters_checks_required` and in `clusters_failed`, and its memories stay as they were.
+
 ## Refusal: the blacklist
 
 `blacklist.add(pattern, scope)` registers a pattern no write may store. `memory.set` and

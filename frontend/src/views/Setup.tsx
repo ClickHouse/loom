@@ -251,7 +251,14 @@ const VERDICT_STATES: Record<string, BadgeState> = {
   merged: "info",
   duplicate: "info",
   rejected_pinned: "danger",
+  rejected_checks_required: "danger",
 };
+
+/** The sections a required regression suite refused, for the result line: "" when none. */
+function suiteRefused(rows: ImportCuratedResult["rows"]): string {
+  const keys = rows.filter((r) => r.verdict === "rejected_checks_required").map((r) => r.memory_key);
+  return keys.length ? ` · ${keys.length} refused by a required regression suite: ${keys.join(", ")}` : "";
+}
 
 /** `unavailable`: why the caller cannot import. The tab closes this dialog when it appears;
  *  the guard in run covers the render before it does. */
@@ -315,6 +322,7 @@ function ImportCuratedPanel({ unavailable }: { unavailable: string | null }) {
         <div className="border-t border-border pt-3">
           <div className="text-xs text-text-muted mb-2">
             Result · {result.rows.length} section{result.rows.length === 1 ? "" : "s"}
+            {suiteRefused(result.rows)}
           </div>
           <div className="space-y-1.5">
             {result.rows.map((r, i) => (

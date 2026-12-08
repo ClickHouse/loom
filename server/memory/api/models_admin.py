@@ -76,6 +76,12 @@ class MemoryConsolidateOutput(BaseModel):
     # text lost a date, quantity, identifier, name or negation one source
     # carried; the sources stay as they were.
     clusters_refused_lossy: int = 0
+    # Clusters left as they are because a required regression suite covers one of their
+    # keys: left out before the merge model is asked (recorded with status='skipped'), or
+    # refused when the model named such a key for the summary (also counted in
+    # `clusters_failed`). A person revises such a key once the suite holds passing
+    # results for the new text.
+    clusters_checks_required: int = 0
     # Always 0: rows newer than `min_age_seconds` are left out of the read, not
     # counted.
     skipped_in_flight: int = 0

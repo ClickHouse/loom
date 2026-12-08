@@ -36961,6 +36961,24 @@ pub struct BulkSetResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ChecksHeld {
+    pub memory_key: String,
+    pub suite: String,
+    pub revision: Integer,
+    #[serde(default = "default_checks_held_state")]
+    pub state: String,
+    #[serde(default = "default_checks_held_passed")]
+    pub passed: Option<Integer>,
+    #[serde(default = "default_checks_held_failed")]
+    pub failed: Option<Integer>,
+    #[serde(default = "default_checks_held_unavailable")]
+    pub unavailable: Option<Integer>,
+    #[serde(default = "default_checks_held_content_sha256")]
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryBulkSetOutput {
     pub written: Vec<BulkSetResult>,
     #[serde(default = "default_memory_bulk_set_output_skipped_pinned")]
@@ -36969,6 +36987,8 @@ pub struct MemoryBulkSetOutput {
     pub skipped_locked: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_blacklisted")]
     pub skipped_blacklisted: Vec<String>,
+    #[serde(default = "default_memory_bulk_set_output_skipped_checks_required")]
+    pub skipped_checks_required: Vec<ChecksHeld>,
     #[serde(default = "default_memory_bulk_set_output_merged")]
     pub merged: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_value_updates_linked")]
@@ -40690,6 +40710,8 @@ pub struct MemoryConsolidateOutput {
     pub clusters_failed: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_refused_lossy")]
     pub clusters_refused_lossy: Integer,
+    #[serde(default = "default_memory_consolidate_output_clusters_checks_required")]
+    pub clusters_checks_required: Integer,
     #[serde(default = "default_memory_consolidate_output_skipped_in_flight")]
     pub skipped_in_flight: Integer,
     #[serde(default = "default_memory_consolidate_output_tokens_in")]
@@ -44170,6 +44192,8 @@ pub enum MemoryImportResultReason {
     Locked,
     #[serde(rename = "pinned_peer")]
     PinnedPeer,
+    #[serde(rename = "checks_required")]
+    ChecksRequired,
     #[serde(rename = "merge")]
     Merge,
     #[serde(rename = "identity_duplicate")]
@@ -44225,6 +44249,8 @@ pub struct MemoryImportResult {
     pub reason: MemoryImportResultReason,
     #[serde(default = "default_memory_import_result_held_by")]
     pub held_by: String,
+    #[serde(default = "default_memory_import_result_content_sha256")]
+    pub content_sha256: String,
     #[serde(default = "default_memory_import_result_note")]
     pub note: MemoryImportResultNote,
 }
@@ -77611,6 +77637,24 @@ fn default_memory_bulk_set_output_skipped_locked() -> Vec<String> {
 fn default_memory_bulk_set_output_skipped_blacklisted() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_checks_held_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_checks_held_passed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_checks_held_failed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_checks_held_unavailable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_checks_held_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_bulk_set_output_skipped_checks_required() -> Vec<ChecksHeld> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_bulk_set_output_merged() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -78049,6 +78093,9 @@ fn default_memory_consolidate_output_clusters_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_clusters_refused_lossy() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_consolidate_output_clusters_checks_required() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_skipped_in_flight() -> Integer {
@@ -78758,6 +78805,9 @@ fn default_memory_import_result_reason() -> MemoryImportResultReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_held_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_import_result_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_note() -> MemoryImportResultNote {

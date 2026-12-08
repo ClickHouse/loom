@@ -66,6 +66,13 @@ loom import-clickgap \
 - the permanent (no-TTL) row count;
 - the highest `recall_count`, read back.
 
+Before its first write the importer asks whether a
+[required regression suite](../architecture/regression-suites.md#a-batch-write) of the
+destination holds any lesson. If one does, it prints how many of the lessons are held,
+writes nothing and exits 1. Record passing results for those lessons
+(`knowledge.suites.submit_results`), or import into a namespace whose required suites do
+not cover `lesson_` keys, then run it again.
+
 `lesson_recalls` (the per-recall event log) is **not** imported by default: the
 denormalized `recall_count` columns already carry the ranking signal. Pass
 `--seed-recall-events` only if you need the per-event log in `loom.memory_usage_events` for

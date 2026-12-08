@@ -386,3 +386,100 @@ def test_the_imports_categories_take_the_lease_and_a_version_above_the_row_they_
         ('namespace-category:["o", "n", "ops"]', "ops", 1_000),
     ]
     assert all(r["embedding"] == [0.1, 0.2] and r["embedding_dim"] == 2 for _, r in written)
+
+
+@pytest.mark.suite_gate
+def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the importer writes any row, or embeds anything, in a run one of whose
+    lessons a required regression suite of the destination holds, or when a run with no
+    held lesson is stopped too."""
+    import json
+    import sqlite3
+    from types import SimpleNamespace
+    from typing import Any
+
+    import server.core.ch as ch_mod
+    from server.cli import import_clickgap as cli
+    from server.core.hashing import sha256_value
+    from server.memory.domain.suite_gate import Check, SuiteAnswer
+    from server.memory.store import suite_gate
+
+    path = tmp_path / "memory.db"
+    sdb = sqlite3.connect(path)
+    cols = ", ".join(f"{c} TEXT" for c in _LESSON if c != "id")
+    sdb.execute(f"CREATE TABLE lessons (id INTEGER, {cols})")
+    sdb.execute("CREATE TABLE lesson_entities (lesson_id INTEGER, entity TEXT, entity_kind TEXT)")
+    sdb.execute(
+        "CREATE TABLE lesson_categories (id INTEGER, name TEXT, description TEXT, summary TEXT)"
+    )
+    sdb.execute("CREATE TABLE lesson_category_items (lesson_id INTEGER, category_id INTEGER)")
+    for lesson_id, text in ((7, _LESSON["text"]), (8, "never OPTIMIZE FINAL in a loop")):
+        row = {**_LESSON, "id": lesson_id, "text": text}
+        sdb.execute(
+            f"INSERT INTO lessons ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+            list(row.values()),
+        )
+    sdb.commit()
+    sdb.close()
+
+    held_sha = sha256_value(json.loads(_clickgap_value_json(str(_LESSON["text"]), None)))
+    satisfied: set[str] = set()
+    asked: list[list[tuple[str, str]]] = []
+
+    async def _required(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        asked.append(sorted(pairs))
+        state = "satisfied" if held_sha in satisfied else "missing"
+        return SuiteAnswer(
+            answered=frozenset((org, namespace, key, sha) for key, sha in pairs),
+            checks={
+                (org, namespace, key, sha): Check("lessons", 1, state)
+                for key, sha in pairs
+                if key == "lesson_7"
+            },
+        )
+
+    class _Reached(Exception):
+        """The run went on to its first write."""
+
+    async def _enroll(*_a: Any, **_k: Any) -> Any:
+        raise _Reached
+
+    async def _no_heads(keys: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    async def _disconnect(_ch: Any) -> None:
+        return None
+
+    inserts: list[str] = []
+    ch = SimpleNamespace(insert=lambda table, *_a, **_k: inserts.append(table))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
+    monkeypatch.setattr("server.cli._ch.disconnect", _disconnect)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _no_heads)
+    monkeypatch.setattr(cli, "_clickgap_enroll", _enroll)
+    args = SimpleNamespace(
+        sqlite=str(path),
+        org="o",
+        namespace="n",
+        agent=None,
+        dry_run=False,
+        batch_size=10,
+        seed_recall_events=False,
+    )
+    before = suite_gate._reader
+    suite_gate.use_reader(_required)
+    try:
+        assert cli._cmd_import_clickgap(args) == 1
+        assert "holds 1 of 2 lessons; nothing was written" in capsys.readouterr().err
+        assert inserts == []
+        # One read for the whole run, asking for every lesson as the row it would write.
+        assert [[key for key, _ in pairs] for pairs in asked] == [["lesson_7", "lesson_8"]]
+        assert dict(asked[0])["lesson_7"] == held_sha
+        # With passing results for the held text the same run goes on to its writes.
+        satisfied.add(held_sha)
+        with pytest.raises(_Reached):
+            cli._cmd_import_clickgap(args)
+    finally:
+        suite_gate.use_reader(before)

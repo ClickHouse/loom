@@ -245,4 +245,31 @@ describe("DuplicatesPanel", () => {
     // It deletes the merged memories, so it asks as a deletion does.
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ danger: true, confirmLabel: "Merge" }));
   });
+
+  it("the merge result says how many clusters a required suite left alone", async () => {
+    vi.mocked(api.consolidateMemories).mockResolvedValueOnce({
+      consolidated: [{ canonical_key: "k", canonical_value: "v", merged_keys: ["a", "b"], cluster_size: 2 }],
+      examined: 10,
+      clusters_found: 3,
+      clusters_failed: 0,
+      clusters_refused_lossy: 0,
+      clusters_checks_required: 2,
+    });
+    render(<DuplicatesPanel />);
+    const merge = await screen.findByRole("button", { name: "Merge near-duplicates" });
+    await userEvent.click(screen.getByLabelText("Agent"));
+    const item = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[cui-select-item][data-value="claude-code"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    await userEvent.click(item);
+    await userEvent.click(merge);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Merged 1 of 3 clusters; 2 left alone because a required regression suite covers a key.",
+        "ok",
+      ),
+    );
+  });
 });

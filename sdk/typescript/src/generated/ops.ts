@@ -6827,11 +6827,23 @@ export interface MemorySetPeer {
   similarity?: number;
 }
 
+export interface ChecksHeld {
+  memory_key: string;
+  suite: string;
+  revision: number;
+  state?: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  content_sha256?: string;
+}
+
 export interface MemoryBulkSetOutput {
   written: BulkSetResult[];
   skipped_pinned?: string[];
   skipped_locked?: string[];
   skipped_blacklisted?: string[];
+  skipped_checks_required?: ChecksHeld[];
   merged?: string[];
   value_updates_linked?: number;
   rejected_pinned?: string[];
@@ -7507,6 +7519,7 @@ export interface MemoryConsolidateOutput {
   clusters_found?: number;
   clusters_failed?: number;
   clusters_refused_lossy?: number;
+  clusters_checks_required?: number;
   skipped_in_flight?: number;
   tokens_in?: number;
   tokens_out?: number;
@@ -8358,8 +8371,9 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
+  content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
 }
 

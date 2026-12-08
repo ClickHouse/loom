@@ -332,6 +332,25 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     assert refused.status == status
 
 
+async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:
+    """Fails when a coalesced set whose text a required regression suite holds comes
+    back as a result: alone, memory.set answers 409 CHECKS_REQUIRED, and a caller that
+    read a result would take the value for written."""
+    from loom.errors import LoomError
+
+    held = {"memory_key": "d", "suite": "deploys", "revision": 3, "content_sha256": "c" * 64}
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "checks_required"}
+    t.bulk_extra = {"skipped_checks_required": [held, {**held, "memory_key": "z"}]}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, {"v": k}) for k in "abcde"], return_exceptions=True
+    )
+    (refused,) = [r for r in results if isinstance(r, BaseException)]
+    assert isinstance(refused, LoomError)
+    assert (refused.code, refused.status) == ("CHECKS_REQUIRED", 409)
+    assert refused.detail["held"] == [held] and refused.detail["held_total"] == 1
+
+
 @pytest.mark.parametrize(
     ("verdict", "extra", "point_keys", "peer_ids"),
     [

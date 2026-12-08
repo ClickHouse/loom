@@ -15968,6 +15968,7 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     skipped_pinned: NotRequired[list[str]]
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
+    skipped_checks_required: NotRequired[list["ChecksHeld"]]
     merged: NotRequired[list[str]]
     value_updates_linked: NotRequired[int]
     rejected_pinned: NotRequired[list[str]]
@@ -15997,6 +15998,19 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+
+
+class ChecksHeld(TypedDict, total=False):
+    "An entry a batch write left out because a required regression suite holds its"
+
+    memory_key: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    state: NotRequired[str]
+    passed: NotRequired[Optional[int]]
+    failed: NotRequired[Optional[int]]
+    unavailable: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
 
 
 class MemoryApplyInput(TypedDict, total=False):
@@ -16962,6 +16976,7 @@ class MemoryConsolidateOutput(TypedDict, total=False):
     clusters_found: NotRequired[int]
     clusters_failed: NotRequired[int]
     clusters_refused_lossy: NotRequired[int]
+    clusters_checks_required: NotRequired[int]
     skipped_in_flight: NotRequired[int]
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
@@ -18209,6 +18224,7 @@ class MemoryImportResult(TypedDict, total=False):
             "pinned",
             "locked",
             "pinned_peer",
+            "checks_required",
             "merge",
             "identity_duplicate",
             "unchanged",
@@ -18226,6 +18242,7 @@ class MemoryImportResult(TypedDict, total=False):
         ]
     ]
     held_by: NotRequired[str]
+    content_sha256: NotRequired[str]
     note: NotRequired[
         Literal[
             "",
