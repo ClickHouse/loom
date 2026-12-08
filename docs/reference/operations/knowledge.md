@@ -638,7 +638,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 ## `knowledge.query_history.add`
 
-Register a read-only ClickHouse query-history source for definition drafts.
+Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only.
 
 `POST /v1/knowledge.query_history.add` · MCP `loom_knowledge_query_history_add` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
@@ -650,10 +650,11 @@ Register a read-only ClickHouse query-history source for definition drafts.
 | `host` | `str` | required | ClickHouse host; follows the tracker's host-vetting policy. |
 | `port` | `int` | `8443` | The ClickHouse HTTP interface port; default 8443. |
 | `secure` | `bool` | `True` | Whether the HTTP connection uses TLS; default true. |
-| `user` | `str` | required | Read-only ClickHouse account with SELECT on system.query_log. |
+| `user` | `str` | required | Read-only ClickHouse account; a drafting source's needs SELECT on system.query_log. |
 | `password` | `str` | required | Sealed at rest and never returned. |
 | `databases` | `list[str]` | required | Only queries whose databases all belong to this allowlist are considered. |
 | `cluster` | `str` | `''` | Optional configured ClickHouse cluster, read through clusterAllReplicas. |
+| `query_log` | `bool` | `True` | Whether the source's query log is read to draft definitions; false registers the source for schema checks only. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -666,6 +667,7 @@ Register a read-only ClickHouse query-history source for definition drafts.
 | `user` | `str` |  |
 | `databases` | `list[str]` |  |
 | `cluster` | `str` |  |
+| `query_log` | `bool` | False for a source registered for schema checks only: its query log is never read. |
 | `created_at` | `datetime` |  |
 
 ## `knowledge.query_history.list`
@@ -683,7 +685,7 @@ List the namespace's registered query-history sources.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `enabled` | `bool` | Whether the operator permits new registrations and query-history turns. |
+| `enabled` | `bool` | Whether the operator permits drafting sources and query-history turns. |
 | `sources` | `list[QueryHistorySource]` |  |
 
 ## `knowledge.query_history.remove`
@@ -859,6 +861,28 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
+
+## `knowledge.schema_checks.set`
+
+Attach a schema check to a shared memory or a document: the tables and columns of a registered source its content depends on.
+
+`POST /v1/knowledge.schema_checks.set` · MCP `loom_knowledge_schema_checks_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
+| `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document, which is one row whatever agent the call carries. |
+| `if_match_sha256` | `str \| None` | `None` | The `content_sha256` served with the content that was read (memory.get's for a memory, knowledge.get's for a document), required with a non-empty `objects`. |
+| `source` | `str` | `''` | The name of a source registered for the namespace with knowledge.query_history.add, of either form; required with a non-empty `objects`. |
+| `objects` | `list[SchemaCheckObject]` | required | The columns the content depends on, at most 200 in at most 20 tables, each in a database of the source; an empty list detaches the check. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `changed` | `bool` | False when the stored check already says what was sent, or a detach found no check: nothing was written. |
+| `item` | `SchemaCheckItem \| None` | The attached check; null after a detach. |
 
 ## `knowledge.search`
 

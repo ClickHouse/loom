@@ -173,7 +173,7 @@ async def find_embedding_stubs(
 
 def _oldest_first(rows: list[dict[str, Any]]) -> None:
     """Sort the rows of several sliced reads by `created_at`, oldest first, as each
-    slice's statement ordered its own (a row with none, as a test's fake answers, last)."""
+    slice's statement ordered its own."""
     rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
 
 
