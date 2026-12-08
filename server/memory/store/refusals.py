@@ -579,24 +579,6 @@ async def lock_postgres(
         await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
 
 
-# The unfinished erasures that may reach namespace $2 of org $1, as units -1 rows for
-# `_wait_for_erasures`; the caller appends the LIMIT parameter.
-_PG_ERASURES = (
-    "SELECT -1::bigint AS units, scope_type AS erasure_type, scope_value AS erasure_value "
-    "FROM loom.erasure_ledger WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
-    "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT "
-)
-
-
-async def wait_for_erasures_postgres(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Answer 503 while an unfinished erasure may reach a namespace of `rows`: the ledger
-    read of `check_postgres` on its own, which a commit repeats after it waits for its
-    generation row."""
-    for org, namespace in sorted({(str(r["org"]), str(r["namespace"])) for r in rows}):
-        ledger = await conn.fetch(_PG_ERASURES + "$3", org, namespace, _ERASURE_ROWS)
-        _wait_for_erasures(ledger, namespace)
-
-
 async def _matches_postgres(
     conn: Any,
     key: tuple[str, str, str],
@@ -619,7 +601,9 @@ async def _matches_postgres(
         "UNION ALL SELECT 0::bigint, ''::text, ''::text WHERE EXISTS (SELECT 1 "
         "FROM loom.memory_refusals WHERE org=$1 AND " + scope + " AND kind='anchor' "
         "AND units<=$4) "
-        "UNION ALL (" + _PG_ERASURES + "$6)",
+        "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
+        "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
+        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $6)",
         *key,
         longest,
         refusals.ANCHOR,

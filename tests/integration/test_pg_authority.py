@@ -1391,50 +1391,6 @@ async def test_an_erasure_waits_for_a_commit_that_read_its_evidence_then_removes
 
 
 @pytest.mark.usefixtures("process_ch")
-async def test_a_commit_that_queued_while_a_user_erasure_began_answers_503(
-    call: Any, pg_conn: Any, org: str, holding: Holding
-) -> None:
-    """A user erasure registered while a commit of another identity waits for its
-    namespace's generation row refuses that commit: the erasure's capture records
-    refusals for other identities under no lock, and its Postgres step removes only its
-    user's rows."""
-    from server.core.errors import BackendUnavailableError
-    from server.memory.store import rows
-
-    ns = f"pg-{uuid.uuid4().hex[:8]}"
-    assert (await call("memory.set", _set(ns, "k", "the gate code is 9753"))).status_code == 200
-    head = await _head_row(pg_conn, org, ns)
-    watcher, tx, tasks = holding
-    await pg_conn.execute(
-        "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
-        org,
-        ns,
-    )
-    commit = asyncio.create_task(_commit({**head, "version": rows.next_version()}))
-    tasks.append(commit)
-    await eventually(
-        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
-        description="the commit waits for the namespace's generation row",
-    )
-    saga = uuid.uuid4()
-    await watcher.execute(
-        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
-        "VALUES ($1, $2, 'user_id', $3, now())",
-        org,
-        saga,
-        f"u-{uuid.uuid4().hex[:6]}",
-    )
-    try:
-        await tx.rollback()
-        with pytest.raises(BackendUnavailableError, match="unfinished erasure"):
-            await asyncio.wait_for(commit, timeout=30)
-    finally:
-        await watcher.execute(
-            "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = $2", org, saga
-        )
-
-
-@pytest.mark.usefixtures("process_ch")
 async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
     call: Any, pg_conn: Any, org: str
 ) -> None:

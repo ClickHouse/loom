@@ -6115,7 +6115,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return None
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            if "loom.memory_refusals" in sql or "loom.erasure_ledger" in sql:
+            if "loom.memory_refusals" in sql:
                 return []
             if "loom.memory_current c" in sql:
                 return [{**row, "row": pg_memory.encode_row(head)}]
