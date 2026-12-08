@@ -21,6 +21,7 @@ import { generatedOpsText } from "../test/opNames";
 import { type View, useStore } from "../lib/state";
 import { Agents } from "./admin/Agents";
 import { Audit } from "./admin/Audit";
+import { Documents } from "./Documents";
 import { Health } from "./admin/Health";
 import { Setup } from "./Setup";
 
@@ -262,6 +263,16 @@ describe("with no namespace picked", () => {
     expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Memory/ })).toBeNull();
     await settle();
+    expect(blank()).toEqual([]);
+  });
+
+  it("the Library opens the person's own files and reads nothing with a blank namespace", async () => {
+    const personal = { namespace: "col-alice", parent: "", personal: true, role: "admin", title: "", description: "" };
+    answers = { "collection.list": { collections: [personal], next_cursor: null } };
+    render(<Documents />);
+    await settle();
+    // It opens the person's own files, and reads there.
+    expect(posts.some((p) => p.op === "knowledge.list" && p.body.namespace === "col-alice")).toBe(true);
     expect(blank()).toEqual([]);
   });
 
