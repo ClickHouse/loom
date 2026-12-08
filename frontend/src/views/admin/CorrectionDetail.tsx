@@ -130,7 +130,7 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
       } catch (error) {
         if (!live()) return;
         // An id the server does not take as one names no correction: a Retry cannot find it.
-        const refusedId = error instanceof ApiError && (error.status === 400 || error.status === 422);
+        const refusedId = error instanceof ApiError && error.status === 422;
         setRead(refusedId ? { at: "missing" } : { at: "failed", error });
       }
     },
@@ -391,17 +391,20 @@ function CancelDialog({
     inFlight.current = true;
     setBusy(true);
     setLine(null);
+    let sent = false;
     try {
       // The server judges the correction as it is now, and on one that closed with a plan
       // the same call rejects that plan: nothing is sent unless it is still open.
       const now = await getCorrection({ org, namespace }, correctionId);
       if (now.found && now.correction?.state === "open") {
+        sent = true;
         await cancelCorrection({ org, namespace }, correctionId, typed);
       }
       // Either way the detail and the list behind it read again.
       if (mounted.current) onDone();
     } catch (error) {
-      if (mounted.current) setLine(errorLine(error));
+      // A failure of the read before the write left nothing behind.
+      if (mounted.current) setLine(errorLine(error, { read: !sent }));
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);

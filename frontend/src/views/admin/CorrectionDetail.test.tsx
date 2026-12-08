@@ -259,6 +259,41 @@ describe("One correction", () => {
     ]);
   });
 
+  // Fails if a failed read before the write is worded as a write that may have been saved,
+  // or the cancel is sent after it.
+  it("words a failed read before the cancel as a read", async () => {
+    const fetchMock = stubFetch(
+      json({ found: true, correction: correction() }),
+      json({ detail: { code: "INTERNAL_ERROR", message: "boom" } }, 500),
+    );
+    render(<CorrectionDetail org="acme" namespace="team" correctionId={ID} onBack={() => {}} onChanged={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel correction…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this correction" });
+    const field = within(dialog).getByRole("textbox", { name: "Reason" });
+    await userEvent.type(field, "the host stopped");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel correction" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Loom hit an internal error");
+    expect(alert).not.toHaveTextContent("It may have been saved");
+    expect(field).toHaveValue("the host stopped");
+    expect(fetchMock.mock.calls.map(([url]) => String(url).split("/v1/")[1])).toEqual([
+      "knowledge.corrections.get",
+      "knowledge.corrections.get",
+    ]);
+  });
+
+  // Fails if a 400 on the read, which is never about the id, reads as a missing correction
+  // with no error and no Retry.
+  it("shows a 400 on the read as a failed read with retry", async () => {
+    stubFetch(json({ detail: { code: "VALIDATION_FAILED", message: "Body is not valid JSON" } }, 400));
+    render(<CorrectionDetail org="acme" namespace="team" correctionId={ID} onBack={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Body is not valid JSON");
+    expect(
+      screen.queryByText("This correction is not available: it does not exist, or you cannot read it."),
+    ).toBeNull();
+  });
+
   // Fails if a correction that does not exist, one the caller may not read and an id the
   // server does not take as one differ, or any of them shows a Retry or an error.
   it("says one thing for a missing and an unreadable correction", async () => {
