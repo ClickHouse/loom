@@ -250,8 +250,9 @@ async def check_authorized(
     `member_write`: the op is one a repository's member may call there
     (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there can name the join: a scoped
     token's (`_scoped_refusal`), and a delegated token's ceiling refusal (`_check_delegated`).
-    A scoped token whose write claim leaves the repository out is asked for a live grant
-    there, not one that allows the role (`_write_claim_refusal`)."""
+    A scoped token whose write claim leaves the repository out, where its subject's grant
+    row there is not live, is asked for a live grant there, not one that allows the role
+    (`_write_claim_refusal`)."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
