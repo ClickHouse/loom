@@ -110,8 +110,7 @@ Owner, repository revision and publication watermark reads request
 current. Feed writers require SharedMergeTree storage or a single self-hosted server,
 following the [read-your-writes guarantees](clickhouse.md#read-your-writes).
 The setting alone does not cover acknowledged writes on self-hosted replicated tables.
-Initialization can create and reopen `ReplicatedReplacingMergeTree` feed tables.
-For subsequent commands, writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTree`
+Writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTree`
 for every feed table in the connected record database. Replicated, distributed
 and unrecognized table engines are refused before the job can publish.
 

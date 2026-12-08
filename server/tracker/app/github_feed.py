@@ -136,7 +136,7 @@ def _owner_row(org: str, owner_uuid: str) -> dict[str, Any]:
     return identity(org) | dict(owner_uuid=uuid.UUID(owner_uuid), schema_version=SCHEMA_VERSION)
 
 
-async def initialize(ch: _CHClient, org: str, owner_uuid: str, *, replicated: bool = False) -> None:
+async def initialize(ch: _CHClient, org: str, owner_uuid: str) -> None:
     target = await store.database_uuid(ch)
     if target == owner_uuid:
         raise domain.FeedInputError("record database must differ from the deployment database")
@@ -149,14 +149,14 @@ async def initialize(ch: _CHClient, org: str, owner_uuid: str, *, replicated: bo
         # an interrupted first insert remains resumable by that owner alone.
         tag = store.owner_tag(org, owner_uuid)
         uncertain(True)
-        await store.claim_owner(ch, org, owner_uuid, replicated=replicated)
+        await store.claim_owner(ch, org, owner_uuid)
         if await store.owner_marker(ch) != tag:
             raise domain.FeedInputError("record belongs to another deployment or organization")
         if await store.owner(ch) is None:
             await ch.insert("feed_owner", [_owner_row(org, owner_uuid)])
         version = await require_owner(ch, org, owner_uuid)
         uncertain(False)
-        for statement in store.statements(replicated=replicated)[1:]:
+        for statement in store.statements()[1:]:
             uncertain(True)
             await ch.execute(statement)
             uncertain(False)
