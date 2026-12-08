@@ -45,6 +45,9 @@ vi.mock("../../api", async (importOriginal) => {
     listDocumentDuplicates: vi.fn(async () => ({ doc_clusters: [] })),
     listMemoryAgents: vi.fn(async () => []),
     listMine: vi.fn(async () => []),
+    // The Stewardship tab's reminder line reads the namespace's row: none is found, so it
+    // draws nothing.
+    getNamespace: vi.fn(async () => null),
     // The Skills tab's read, which no other tab makes.
     listSkillDrafts: vi.fn(async () => ({ skills: [], total: 0, next_cursor: "" })),
   };

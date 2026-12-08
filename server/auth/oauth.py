@@ -1667,7 +1667,9 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
             own = await agents.ensure_namespace(m, agent)
     except machines.Refused as e:
         raise _refused(e) from None
-    except (GrantBusyError, BackendUnavailableError):  # its first exchange, made elsewhere now
+    except (GrantBusyError, BackendUnavailableError):
+        # Its first exchange running elsewhere now, or its trust moved to another org since
+        # it was read: the retry is judged by the trust as it is then.
         raise _unavailable() from None
     # The token never outlives the proof, nor its lifetime from `since`: its
     # issue time, which revocation is judged by.

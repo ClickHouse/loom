@@ -4172,15 +4172,17 @@ export interface Correction {
 
 export interface CorrectionPlanItemServed {
   item: string;
-  action: "revise" | "add";
+  action: "revise" | "add" | "procedure";
   target: CorrectionPlanTargetServed;
   /** The item's value; null once a redaction of the version it published removed it. */
   proposed?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   /** True when the version this item published was redacted: the plan no longer holds its value. */
   redacted?: boolean;
-  /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
+  /** procedure: the steps a revision to the proposed graph serves, in order. */
+  proposed_steps?: string[];
+  /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
-  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. null when you cannot tell. */
+  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. procedure: whether it serves another graph than the i */
   target_changed?: boolean | null;
   citations?: CorrectionPlanCitation[];
   /** The item's citations by verdict: always the three. */
@@ -4206,13 +4208,22 @@ export interface CorrectionPlanTargetServed {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  graph_digest?: string;
 }
 
 export interface CorrectionPlanExisting {
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
-  version: number;
+  version?: number;
   version_text?: string;
-  content_sha256: string;
+  content_sha256?: string;
+  /** procedure: the graph the procedure serves now. */
+  graph?: Record<string, unknown> | null;
+  /** procedure: the revision it serves now. */
+  revision?: number;
+  /** procedure: the digest of the serving graph. */
+  digest?: string;
+  /** procedure: the serving graph's live steps, in order. */
+  steps?: string[];
 }
 
 export interface CorrectionPlanCitation {
@@ -4238,12 +4249,15 @@ export interface CorrectionPlanReference {
 }
 
 export interface CorrectionPlanAffected {
-  kind?: "memory";
+  /** memory: the row the item writes. shared_definition: the definition the namespace's shared layer serves once the item is promoted. procedure: the procedure whose */
+  kind?: "memory" | "shared_definition" | "procedure";
   /** The row the item revises; empty for an add. */
   memory_id?: string;
   memory_key: string;
   /** The version the item revises, as text; empty for an add. */
   version_text?: string;
+  /** procedure: the revision the procedure serves now; 0 when you cannot read it. */
+  revision?: number;
 }
 
 export interface CorrectionOutcome {
@@ -4259,8 +4273,20 @@ export interface CorrectionOutcome {
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
-  /** refused: the write's reason code when it has one. stale: target_changed, key_holds_row, or the quote check's reason. */
+  /** refused: the write's reason code when it has one. stale: target_changed, target_not_found, key_holds_row, or the quote check's reason. */
   reason?: string;
+  /** applied, a definition: true, the shared layer serves the published text to every reader of the namespace. */
+  promoted?: boolean;
+  /** applied, a definition: the promotion's event id; empty when an earlier accept made the promotion and stopped before it stored this outcome. */
+  promotion_event?: string;
+  /** applied, a procedure: its key. */
+  memory_key?: string;
+  /** applied, a procedure: the revision that serves the graph. */
+  revision?: number;
+  /** applied, a procedure: the graph's digest. */
+  digest?: string;
+  /** applied, a procedure: whether the revision was under test when this outcome was stored: true for a revision the accept opened, false when the item withdrew the  */
+  under_test?: boolean;
 }
 
 export interface CorrectionLimits {
@@ -4392,10 +4418,10 @@ export interface KnowledgeCorrectionsCheckpointOutput {
 export interface CorrectionPlanItem {
   /** The item's name, unique in the plan: letters, digits, '_', '.' and '-', starting with a letter or a digit. */
   item: string;
-  /** revise: a new version of a memory row. add: a row under a key that holds none. */
-  action: "revise" | "add";
+  /** revise: a new version of a memory row. add: a row under a key that holds none. procedure: a revision of a procedure's graph. */
+  action: "revise" | "add" | "procedure";
   target: CorrectionPlanTarget;
-  /** The proposed content, as memory.set takes `value`. */
+  /** The proposed content, as memory.set takes `value`; for a procedure the proposed graph, as procedure.revise takes `graph`. */
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   /** The quotes the change rests on, each with `quote`, checked as knowledge.citations.check checks them. A reference to each cited revision is kept, never the quote */
   citations?: Citation[];
@@ -4403,7 +4429,7 @@ export interface CorrectionPlanItem {
   conflicting?: string[];
   /** References to what supports the change; only a report you can read supports an item that has no quote found in its cited revision. References only, never copied */
   supports?: string[];
-  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises. */
+  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises or the procedure a */
   resolves?: string[];
 }
 
@@ -4414,12 +4440,14 @@ export interface CorrectionPlanTarget {
   version?: number | string;
   /** revise: the content_sha256 the row was read at. */
   content_sha256?: string;
-  /** add: the key to write. */
+  /** add: the key to write. procedure: its key. */
   memory_key?: string;
   memory_type?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;
+  /** procedure: the digest of the graph the procedure serves: `digest` of procedure.revise, or `current_digest` of this op's 409 target_changed. */
+  graph_digest?: string;
 }
 
 export interface KnowledgeCorrectionsCloseInput {
@@ -10319,6 +10347,21 @@ export interface NamespaceGuideSetOutput {
   current?: NamespaceGuideGetOutput | null;
 }
 
+export interface NamespaceHistoryCoverageInput {
+  org: string;
+  namespace: string;
+  known_as_of?: string | null;
+  as_of?: string | null;
+  since?: string | null;
+  until?: string | null;
+}
+
+export interface NamespaceHistoryCoverageOutput {
+  coverage: Coverage;
+  coverage_start?: Coverage | null;
+  changes?: Record<string, number> | null;
+}
+
 export interface NamespaceInventoryInput {
   org: string;
   namespace: string;
@@ -13797,6 +13840,7 @@ export type OpName =
   | "namespace.guide_get"
   | "namespace.guide_history"
   | "namespace.guide_set"
+  | "namespace.history_coverage"
   | "namespace.inventory"
   | "namespace.join"
   | "namespace.leave"
@@ -14247,6 +14291,7 @@ export interface OpMap {
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
   "namespace.guide_history": { input: NamespaceGuideHistoryInput; output: NamespaceGuideHistoryOutput };
   "namespace.guide_set": { input: NamespaceGuideSetInput; output: NamespaceGuideSetOutput };
+  "namespace.history_coverage": { input: NamespaceHistoryCoverageInput; output: NamespaceHistoryCoverageOutput };
   "namespace.inventory": { input: NamespaceInventoryInput; output: NamespaceInventoryOutput };
   "namespace.join": { input: NamespaceJoinInput; output: NamespaceJoinOutput };
   "namespace.leave": { input: NamespaceLeaveInput; output: NamespaceLeaveOutput };
@@ -14697,6 +14742,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "namespace.guide_history", group: "namespace", method: "guideHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.guide_set", group: "namespace", method: "guideSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
+  { name: "namespace.history_coverage", group: "namespace", method: "historyCoverage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "namespace.inventory", group: "namespace", method: "inventory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "namespace.join", group: "namespace", method: "join", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.leave", group: "namespace", method: "leave", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -14830,4 +14876,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 447;
+export const GENERATED_OP_COUNT = 448;
