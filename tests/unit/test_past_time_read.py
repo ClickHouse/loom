@@ -330,6 +330,26 @@ def _as_read(listed: HistoryVersion) -> MemoryRow:
     return _row(listed.version, created_at=listed.created_at, expires_at=listed.expires_at)
 
 
+def test_a_delete_records_no_retirement_whatever_its_stamp() -> None:
+    """A tombstone records a delete, dated by `tombstoned_at`. A writer that sets the
+    tombstone's `invalid_at` to the delete's time draws the stamp after a read, in that
+    second or in the next one: `retired_at` decided from the two times answers either
+    way for the same kind of row."""
+    from server.core.past_time import record_bound_ns
+    from server.memory.app.curation import _history_row
+
+    deleted = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+    guard = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
+    in_the_second = record_bound_ns(deleted) + 400_000_000
+    in_the_next = record_bound_ns(deleted + timedelta(seconds=1)) + 5
+    stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "invalid_at": deleted}
+    for stamp in (in_the_second, in_the_next):
+        delete = _listed(stamp, tombstoned_at=deleted, **stored)
+        assert _history_row(delete, guard).retired_at is None
+    retired = _history_row(_listed(in_the_second, **stored), guard)
+    assert retired.retired_at == deleted.replace(tzinfo=UTC)
+
+
 def _exact(version: int) -> Instants:
     return Instants(clock="record", record_ns=version, version=version)
 
@@ -880,7 +900,8 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     created = NOW - timedelta(days=1)
     lagging = ("a", "-", "-", "lagging")
     key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0}
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+             "anonymized_at": None}  # fmt: skip
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
          "newest_state": ("abc", "active"), "head_tombstoned_at": None,
@@ -957,7 +978,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     version = INSTANTS.record_ns - 1
     created = NOW - timedelta(days=1)
     key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0, "anonymized_at": None,
              "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},

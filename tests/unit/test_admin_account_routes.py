@@ -337,18 +337,20 @@ _REBINDS = [
 
 
 @pytest.mark.parametrize(
-    ("subject", "service_account", "session", "status"),
+    ("subject", "service_account", "session", "status", "admin"),
     [
-        ("sa:cp", True, {}, 403),  # a platform-admin bot's own token
-        ("ops", False, {"session_id": "s-1", "first_party": False}, 403),  # a third-party client's
-        ("ops", False, {"session_id": "s-1", "first_party": True}, 200),  # a person's `loom login`
+        ("sa:cp", True, {}, 403, True),  # a platform-admin bot's own token
+        # A third-party client's session counts the role as writer: no admin route admits it.
+        ("ops", False, {"session_id": "s-1", "first_party": False}, 403, False),
+        ("ops", False, {"session_id": "s-1", "first_party": True}, 200, True),  # `loom login`
     ],
 )
 def test_only_a_person_rebinds_how_an_account_signs_in(
-    calls, monkeypatch, subject: str, service_account: bool, session: Any, status: int
+    calls, monkeypatch, subject: str, service_account: bool, session: Any, status: int, admin: bool
 ) -> None:
     """A token refused a lasting platform-admin bot must not link an admin's account
-    to an address it holds either: signed in there as the admin, it would register one."""
+    to an address it holds either: signed in there as the admin, it would register one.
+    `admin`: whether the admin gate passes the token at all."""
     from server.insights.app import admin_routes
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
@@ -365,6 +367,7 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     # Refused, nothing is linked, so the provider's address signs in as no one.
     expected = ["link", "unlink", "plan", "adopt", "create"] if status == 200 else []
     assert [name for name, _ in calls] == expected
-    # The gate passes the token: a dry-run adoption, which writes nothing, still answers.
+    # Where the gate passes the token, a dry-run adoption, which writes nothing, answers.
     dry = c.post("/v1/admin/sso.adopt", json={"domain": "acme.io"}, headers=auth)
-    assert dry.status_code == 200 and dry.json()["applied"] is False
+    assert dry.status_code == (200 if admin else 403), dry.text
+    assert dry.json().get("applied") is (False if admin else None)
