@@ -488,9 +488,9 @@ async def _publish(group: list[_Entry]) -> None:
         )
     rows_in = not isinstance(rows_error, BaseException)
     documents_in = not isinstance(docs_error, BaseException)
-    held = set() if rows_in else stubbed
+    waiting_for_rows = set() if rows_in else stubbed
     for e in group:
-        if id(e) in held:
+        if id(e) in waiting_for_rows:
             served[id(e)] = {}
     if documents_in:
         for e in group:
@@ -515,7 +515,7 @@ async def _publish(group: list[_Entry]) -> None:
     )
     for e in group:
         e.rows_sent = e.rows_sent or rows_in
-        e.documents_sent = e.documents_sent or (documents_in and id(e) not in held)
+        e.documents_sent = e.documents_sent or (documents_in and id(e) not in waiting_for_rows)
     failed = [x for x in (rows_error, docs_error) if isinstance(x, BaseException)]
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])

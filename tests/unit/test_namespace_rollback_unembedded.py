@@ -624,8 +624,9 @@ async def test_under_postgres_a_version_redacted_since_comes_back_as_the_authori
 async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced_and_left_owed(
     calls: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The follow-ups never start: the batch is announced all the same, and its document
-    stays owed for the delivery worker."""
+    """The follow-ups never start, so the reinstated delete's tombstone stub is not
+    inserted: the batch is announced all the same, and its document stays owed for the
+    delivery worker."""
     from server.memory.store import pg_memory, pg_publish
 
     settled: list[Any] = []
@@ -647,11 +648,16 @@ async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced_and_left_
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _published)
     monkeypatch.setattr(pg_memory, "complete", _complete)
-    plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
+    calls["historical"].append(_row("deleted", 13, tombstoned_at=_NOW - timedelta(days=2)))
+    plan = RollbackPlan(
+        reinstate=[_action("plain", "reinstate", 10), _action("deleted", "reinstate", 13)],
+        remove=[],
+    )
     await rb.apply_rollback(
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
-    assert announced == ["memory.revised"] and calls["stubs"] == [] and settled == []
+    assert announced == ["memory.revised", "memory.tombstoned"]
+    assert calls["stubs"] == [] and settled == []
 
 
 async def test_under_postgres_a_reinstated_revision_is_rechecked_as_unredacted(

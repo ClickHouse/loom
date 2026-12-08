@@ -574,9 +574,9 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
 async def test_a_rollback_off_a_later_version_is_embedded_again(ch: Any, later: str) -> None:
     """set plain, set a later version ('high', with its fence, or another plain text),
     roll back to the first: the reinstated stub carries that version's hash and sits
-    above the fence, and the embed worker drains it, so the key is searchable by the text
-    it was rolled back to alone (the stub queue tests IS NULL inside argMax, which skips
-    NULLs)."""
+    above the later version (and the 'high' write's fence), and the embed worker drains
+    it, so the key is searchable by the text it was rolled back to alone (the stub queue
+    tests IS NULL inside argMax, which skips NULLs)."""
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app.namespace_rollback import handle_namespace_rollback
     from server.memory.api.models_crud import MemorySetInput

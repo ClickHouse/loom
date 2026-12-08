@@ -247,13 +247,17 @@ async def _write(
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
+    # Each key's live stub, or None: a reinstated live row owes its document until it lands.
+    live = [
+        p.stub if p.stub is not None and p.stub["tombstoned_at"] is None else None for p in batch
+    ]
     stubs = [p.stub for p in batch if p.stub is not None]
     documents: list[dict[str, Any]] = []
     if pg.enabled():
         # A live key's stub goes after its row, in the flush that settles the document the
         # row owes: inserted before, the embedding worker would judge it by ClickHouse's
         # old head. A tombstone's owes none, and goes in with the follow-ups.
-        documents = [s for s in stubs if s["tombstoned_at"] is None]
+        documents = [s for s in live if s is not None]
         stubs = [s for s in stubs if s["tombstoned_at"] is not None]
     fence = [
         (store.identity_key(r), int(r["version"])) for r in unembedded if r["sensitivity"] == "high"
@@ -281,8 +285,7 @@ async def _write(
             ch=ch,
             then=_follow_ups,
             landed=_announce,
-            # A reinstated live row's document is owed until its stub lands.
-            documented=[p.stub is not None and p.row["tombstoned_at"] is None for p in batch],
+            documented=[s is not None for s in live],
             documents=documents,
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
