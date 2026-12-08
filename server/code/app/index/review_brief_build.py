@@ -770,8 +770,7 @@ async def _decorate_callers(
     if wanted:
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
-        # without the stats no row is a hub; the note keeps the brief unstored
-        except Exception as e:  # noqa: BLE001 — the rows stay without fan-in
+        except Exception as e:  # noqa: BLE001 — no row is a hub; the note keeps it unstored
             degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
