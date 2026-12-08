@@ -726,9 +726,7 @@ async def admin_fleet_cost(
     group_by = input.group_by
     # An org's agents and namespaces, with their cost, are its data as much as its own
     # row, so a refused org's events are left out before any grouping.
-    orgs = await _orgs_to_read(
-        auth, None, "read the fleet cost of", lambda: admin_repo.event_orgs(since_seconds)
-    )
+    orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
     rows = await admin_repo.fleet_cost(
         since_seconds, top_n, group_by, orgs=orgs, operator=_raw_event_diagnostics(auth)
     )

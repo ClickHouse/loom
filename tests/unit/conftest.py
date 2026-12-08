@@ -828,9 +828,11 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     before = scim.deactivated
     scim.deactivated = not_deactivated  # type: ignore[assignment]
     authz._ENDED.clear()  # the acted-for check's memo of the same read
+    authz._READING.clear()  # and its reads in flight, which a closed loop may leave
     yield
     scim.deactivated = before
     authz._ENDED.clear()
+    authz._READING.clear()
 
 
 @pytest.fixture(autouse=True)

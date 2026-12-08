@@ -815,6 +815,41 @@ def test_a_read_that_started_before_a_forget_is_not_remembered(
     assert ("bot", "ci") not in authz._ENDED
 
 
+def test_a_check_joins_a_read_in_flight_but_not_one_from_before_a_forget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks of one key side by side send one read, and a check cancelled meanwhile does
+    not end it for the others; a check that starts after a disable written here reads
+    afresh rather than join the read that may predate the disable."""
+    from server.auth import authz
+
+    reads: list[str] = []
+    out = asyncio.Event()
+
+    async def read(name: str) -> bool:
+        reads.append(name)
+        disabled = len(reads) > 1  # only the second read starts after the disable
+        out.set()
+        await asyncio.sleep(0.01)
+        return disabled
+
+    async def checks() -> tuple[bool, bool, bool]:
+        first = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        await out.wait()
+        joined = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        await asyncio.sleep(0)
+        first.cancel()
+        authz.forget_ended("bot", "ci")
+        after = await authz._remembered(("bot", "ci"), read)
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        return await joined, after, ("bot", "ci") in authz._ENDED
+
+    monkeypatch.setattr(authz, "_ENDED", {})
+    assert asyncio.run(checks()) == (False, True, True)
+    assert reads == ["ci", "ci"]
+
+
 def test_a_bot_save_that_raised_still_refuses_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """An insert whose reply was lost may have landed, so the next check reads afresh."""
     from server.auth import authz, machines

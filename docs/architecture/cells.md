@@ -452,9 +452,11 @@ or ancestry cache supplies a security answer. `LOOM_GRANT_CACHE_TTL_SECONDS` is 
 from the complete read's start, not its finish or a cache hit. Identity, account,
 link, machine and lineage writes invalidate through the existing forget hook before
 the attempt and in `finally`, so an overtaken read cannot install its stale result.
-Across processes, an already-running decision can observe a change within at most
-`max(grant_cache_ttl_seconds, decision_s)`, where `decision_s` is the finite complete
-decision budget. This is not a globally atomic identity snapshot; ordinary revocation
+A check whose key is being read waits for that read, unless a forget came after it
+began, so checks side by side (the per-org checks of a platform-admin read that names
+no org) send one read (`authz._remembered`). Across processes, an already-running
+decision can observe a change within at most `max(grant_cache_ttl_seconds, decision_s)`,
+where `decision_s` is the finite complete decision budget. This is not a globally atomic identity snapshot; ordinary revocation
 checks retain their separate rules. Standalone deployments and cells without the
 required policy retain deactivation checking without installing a positive-provisioning
 permit. The global cell gate still refuses unknown or unread identity.
