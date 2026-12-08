@@ -63,4 +63,4 @@ def plan(bits: Sequence[int], *, top_k: int, window: int) -> Plan:
 def nearest[K](group: Sequence[tuple[float, K]], places: int) -> list[K]:
     """The `places` keys of a tie group that are on the page: the nearest by
     `(distance, key)`, so a full tie fills its places in key order."""
-    return [key for _distance, key in sorted(group)[: max(places, 0)]]
+    return [key for _distance, key in sorted(group)[:places]]

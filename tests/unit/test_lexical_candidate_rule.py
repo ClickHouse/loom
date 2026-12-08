@@ -7,14 +7,13 @@ score's `splitByNonAlpha` split differently."""
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.store import lexical, source_candidates
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -75,32 +74,22 @@ def _insert() -> str:
     )
 
 
-class _Kept:
-    """clickhouse-local over one database kept on disk, written by the first statement."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        run(
-            [
-                "SET enable_quantized_codec = 1",
-                ddl("chunks"),
-                ddl("chunk_supersessions"),
-                _insert(),
-            ],
-            "SELECT 1",
-            path=path,
-        )
-
-    async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        # `run` names the output format itself.
-        return run([], sql.replace("FORMAT JSONEachRow", ""), params, path=self.path)
+class _Kept(KeptCH):
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        # The client names the output format itself.
+        return await super().query_all(sql.replace("FORMAT JSONEachRow", ""), params)
 
 
 @pytest.fixture(scope="module")
 def chunks(tmp_path_factory: pytest.TempPathFactory) -> _Kept:
-    return _Kept(tmp_path_factory.mktemp("lexical-candidates"))
+    kept = _Kept(
+        tmp_path_factory.mktemp("lexical-candidates"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+    )
+    asyncio.run(kept.execute(_insert()))
+    return kept
 
 
 def _scope(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:

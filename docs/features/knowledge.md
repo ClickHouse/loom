@@ -1895,7 +1895,10 @@ lists it under `failed`) instead of being replaced by the older text.
 chunk's words: its context and text, lower-cased and split at ASCII whitespace and
 punctuation. Digits and non-ASCII bytes stay inside a word, and so do `~` and control
 bytes: `head~1` is one word, which the query `head~1` finds and the query `head` does
-not. A query word is at least three bytes, and a chunk with no text is no candidate
+not. A search ordered by date (`order: "recent"`) matches through the text indexes
+instead, whose tokenizer also splits at `~` and at control bytes: there the query
+`head` finds that chunk and the query `head~1` does not. A query word is at least
+three bytes, and a chunk with no text is no candidate
 whatever its context. The candidates are ordered by BM25, then by distance to the
 query's vector, then by namespace, source, chunk index and version, so chunks of one
 score and one distance return in the same order on every search. Chunks whose counts
@@ -1903,7 +1906,8 @@ of the query's words and whose length are equal score the same. When more of the
 share the score at the end of the page than twice the page holds, the leg returns the
 nearest of them as the vector leg's read finds them: the nearest by full vectors when
 that read's short list holds every chunk of that score, and the short list's nearest
-otherwise ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+otherwise; among chunks at one distance there, which ones take the last places is not
+fixed ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom

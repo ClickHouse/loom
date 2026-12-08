@@ -6,7 +6,6 @@ Skips without LOOM_CH_HOST; the one case through the wire also needs LOOM_BASE_U
 
 from __future__ import annotations
 
-import asyncio
 import math
 import os
 import secrets
@@ -20,15 +19,15 @@ import httpx
 import pytest
 
 from tests.integration import lexical_reference
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 NS = "docs"
 DIM = 3072
 # Chunks of the namespace `test_the_ranking_reads_no_vector_column` measures.
-MEASURED_CHUNKS = 4096  # not a setting: the size of a test's own namespace
+MEASURED_CHUNKS = 4096
 # Pages of `docs/` the real-text case chunks, and the chunks it keeps of them.
-REAL_PAGES, REAL_CHUNKS = 40, 1500  # not a setting: the size of a test's own namespace
+REAL_PAGES, REAL_CHUNKS = 40, 1500
 
 
 @pytest.fixture
@@ -422,13 +421,8 @@ async def test_the_ranking_reads_no_vector_column(
 
 
 async def _send(c: httpx.AsyncClient, op: str, **body: Any) -> dict[str, Any]:
-    """The op's answer; a call the namespace's rate limit refuses waits as long as the
-    refusal says and is sent again, at most 30 times."""
-    for _ in range(30):
-        got = await c.post(f"/v1/{op}", json=body)
-        if got.status_code != 429:
-            break
-        await asyncio.sleep(float(got.json()["detail"].get("retry_after_s") or 1))
+    """The op's answer, past the namespace's rate limit."""
+    got = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body))
     assert got.status_code == 200, got.text
     return dict(got.json())
 
