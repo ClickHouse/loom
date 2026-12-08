@@ -11,8 +11,7 @@ import binascii
 import json
 from typing import Any
 
-from server.auth import machines, tenancy
-from server.auth.authz import unwielded_note
+from server.auth import authz, machines, tenancy
 from server.auth.context import current_auth
 from server.core import ch, leases
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -67,9 +66,7 @@ def _admin() -> str:
         refused = (
             "instance transfers need a token that wields platform_admin, on a server with auth on"
         )
-        from server.auth import authz
-
-        raise AuthInsufficientError(unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
     return writer_actor()
 
 

@@ -2057,7 +2057,7 @@ builds on:
 - `server/cli/_ch.py` (`run_connected`, `connect_checked`, `connect_declared`): the
   CLI's org declarations, which `tests/unit/test_cell_cli_orgs.py` requires of every
   connect;
-- `server/auth/authz.py` (`check_acted_for`) and
+- `server/auth/authz.py` (`check_acted_for`, `_check_creator`) and
   `server/auth/oauth.py` (`_refresh_session`): the SCIM checks on acting and refreshing;
 - `server/identity/app/scim_groups.py` (`_caller`): the second SCIM route.
 

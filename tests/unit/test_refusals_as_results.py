@@ -267,7 +267,7 @@ async def test_a_role_refusal_names_the_role_the_catalogue_names() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["memory.clear"]
-    out = await mcp_call._forbidden_result(op, PermissionError("no"), None, "o", "n")
+    out = await mcp_call.forbidden_result(op, PermissionError("no"), None, "o", "n")
     assert out["isError"] is True
     assert out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert out["structuredContent"]["required_role"] == op.required_role.name == "ADMIN"

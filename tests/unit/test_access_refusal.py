@@ -45,7 +45,7 @@ def test_a_person_is_told_to_request_the_grant() -> None:
 async def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
     auth = _person()
     by_op = (
-        await mcp_call._forbidden_result(
+        await mcp_call.forbidden_result(
             OPERATIONS_BY_NAME["tracker.item"],
             PermissionError("cannot access"),
             auth,
@@ -66,7 +66,7 @@ async def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() ->
 
 async def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
     auth = principal(Role.WRITER, org="clickhouse", subject="sa:agent-x")
-    out = await mcp_call._forbidden_result(
+    out = await mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.search"],
         PermissionError("cannot access"),
         auth,
@@ -75,7 +75,7 @@ async def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
     )
     sc = out["structuredContent"]
     assert out["isError"] and (sc["code"], sc["reason"]) == ("AUTH_INSUFFICIENT", "NO_REPO_ACCESS")
-    mem = await mcp_call._forbidden_result(
+    mem = await mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["memory.get"], PermissionError("nope"), auth, "clickhouse", "jdoe"
     )
     assert mem["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
@@ -300,7 +300,7 @@ async def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() 
     ):
         for auth, noted in ((session, True), (writer, False)):
             by_op = (
-                await mcp_call._forbidden_result(
+                await mcp_call.forbidden_result(
                     OPERATIONS_BY_NAME[op], PermissionError("refused"), auth, "clickhouse", ns
                 )
             )["structuredContent"]["error"]
@@ -340,7 +340,7 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     session = _third_party_session()
     refused = ActedForRefused("the subject this request acts for is revoked or deprovisioned")
     by_op = (
-        await mcp_call._forbidden_result(
+        await mcp_call.forbidden_result(
             OPERATIONS_BY_NAME["code.search"], refused, session, "clickhouse", "code-loom"
         )
     )["structuredContent"]
@@ -360,7 +360,7 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
         screened = await mcp_auth._screen_tool_call(call, session)
         assert screened is not None
         # The op gate's answer, in one shape on MCP.
-        gate = await mcp_call._forbidden_result(
+        gate = await mcp_call.forbidden_result(
             TOOLS_BY_NAME[tool], refused, session, "clickhouse", ns
         )
         assert screened["result"] == gate
@@ -370,6 +370,12 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     call = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
     assert await mcp_auth._screen_tool_call(call, replace(session, org="*")) is not None
     assert ledgered == ["clickhouse", "clickhouse", "acme"]
+    # A tool that is no op has no op to name: the gate's words alone.
+    call = {"id": 1, "params": {"name": "loom_activate", "arguments": {"namespace": "team-x"}}}
+    screened = await mcp_auth._screen_tool_call(call, session)
+    assert screened is not None
+    said = {"error": str(refused), "code": "AUTH_INSUFFICIENT"}
+    assert screened["result"]["structuredContent"] == said
 
     reserved = "acl-" + "0" * 24
     screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved, org="clickhouse")

@@ -90,8 +90,9 @@ def unwielded_note(message: str, noted: bool) -> str:
 
 
 class UnwieldedRefusal(PermissionError):
-    """A gate refusal that ends with `UNWIELDED_NOTE` (`wielding_admits`), so a handler or
-    transport answering it in its own words says so too."""
+    """A gate refusal that carries `UNWIELDED_NOTE` (`wielding_admits`), followed by a
+    repository's join hint where `_refused` adds one, so a handler or transport answering
+    it in its own words says so too."""
 
 
 def _refusal(message: str, noted: bool) -> PermissionError:
@@ -218,11 +219,6 @@ class ActedForRefused(PermissionError):
     """The subject a trusted caller acts for is refused (revoked, deprovisioned, or an
     `sa:` subject naming no active bot): a refusal of the subject, not of the caller's
     access to an index, so a transport adds no index reason to it."""
-
-    @property
-    def message(self) -> str:
-        """The refusal as the caller reads it: Loom's words, as a Loom error's are."""
-        return str(self)
 
 
 async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None) -> None:
@@ -704,12 +700,11 @@ async def _check_creator(
 ) -> None:
     """A delegated token stops when its creator's account is disabled. An op
     with no namespace has no grant to recheck, so a write there needs the
-    creator to hold that role on some namespace of the org. The gate's
-    `check_acted_for` has checked the org and SCIM for the token, its creator and
-    its parents."""
+    creator to hold that role on some namespace of the org."""
     from server.auth.delegation import creator_account_active, creator_best_grant
 
     account_org = org or auth.org
+    await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
         raise PermissionError(f"the account that created this token is not active in {account_org}")
     if namespace is None and required_role.value >= Role.WRITER.value:
@@ -737,8 +732,8 @@ async def _check_delegated(
     The subject's own grants do not widen it. A restricted namespace also
     needs its two-factor check; an org-readable code namespace is read by
     anyone in the org; on any other code namespace the creator's grant alone
-    admits a read (the join is the read). The gate's `check_acted_for` has checked
-    the org. `known_grant` is the creator's grant and `grants` the subject's map, when
+    admits a read (the join is the read). `_check_creator` has checked the
+    org. `known_grant` is the creator's grant and `grants` the subject's map, when
     the caller already read them. `member_write` as for `check_authorized`."""
     from server.auth.delegation import ceiling_role
 

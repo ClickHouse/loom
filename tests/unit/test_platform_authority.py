@@ -9,13 +9,16 @@ reads `wielded_roles` too."""
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import inspect
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -29,19 +32,36 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.identity.app import instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.insights.app import admin_routes
 from server.knowledge.app import sources
+from server.memory.api.models_copy_rules import (
+    MemoryCopyRuleDeleteInput,
+    MemoryCopyRuleRunInput,
+    MemoryCopyRuleSetInput,
+)
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_exposure import MemoryOwnerReportInput
+from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import blacklist, exposure, procedure_evolve, verify
+from server.memory.app import (
+    blacklist,
+    copy_ops,
+    copy_rules,
+    exposure,
+    procedure_evolve,
+    verify,
+)
 from server.memory.app.search.request import _apply_top_k_ceiling
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.tasks.app import common as tasks_common
-from server.tasks.app import trust, watch_routes
+from server.tasks.app import inboxes, trust, watch_routes
+from server.tasks.store import repo as tasks_repo
 from server.tracker.app import registry_sources
 from server.tracker.app import sources as tracker_sources
 from server.transport import mcp_auth, mcp_call
@@ -366,7 +386,7 @@ async def test_a_write_on_a_repository_it_reads_gets_no_note_on_either_transport
         with pytest.raises(PermissionError) as refused:  # the gate's answer, as HTTP gives it
             await authz.check_authorized(session, op.required_role, HOME, namespace)
         assert (authz.UNWIELDED_NOTE in str(refused.value)) is noted, str(refused.value)
-        result = await mcp_call._forbidden_result(op, refused.value, session, HOME, namespace)
+        result = await mcp_call.forbidden_result(op, refused.value, session, HOME, namespace)
         assert (authz.UNWIELDED_NOTE in result["structuredContent"]["error"]) is noted
 
 
@@ -381,9 +401,35 @@ async def test_an_index_it_cannot_read_is_refused_as_a_missing_one_over_mcp(
         for namespace in (RESTRICTED, "code-missing"):
             with pytest.raises(PermissionError) as refused:
                 await authz.check_authorized(session, op.required_role, HOME, namespace)
-            result = await mcp_call._forbidden_result(op, refused.value, session, HOME, namespace)
+            result = await mcp_call.forbidden_result(op, refused.value, session, HOME, namespace)
             answers.append(json.dumps(result).replace(namespace, "<namespace>"))
         assert answers[0] == answers[1], answers
+        noted = op.required_role == Role.VIEWER
+        assert (authz.UNWIELDED_NOTE in answers[0]) is noted, answers[0]
+
+
+async def test_the_screen_refuses_an_index_it_cannot_read_as_a_missing_one(
+    repository: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call naming an index the caller cannot read, screened before the op's gate, gets
+    one answer whatever the index is and whether or not it exists: the read's note from the
+    token alone, and none above a read."""
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)  # a missing name is refused as given
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
+    session = HOLDS_ONLY["third-party session"]
+    for op in (OPERATIONS_BY_NAME["code.search"], OPERATIONS_BY_NAME["code.refresh"]):
+        answers = []
+        for namespace in (CLOSED, RESTRICTED, "code-missing"):
+            arguments = {"org": HOME, "namespace": namespace}
+            call = {"id": 1, "params": {"name": op.mcp_tool_name, "arguments": arguments}}
+            answer = await mcp_auth._screen_tool_call(call, session)
+            assert answer is not None, namespace
+            answers.append(json.dumps(answer).replace(namespace, "<namespace>"))
+        assert answers[0] == answers[1] == answers[2], answers
+        assert json.loads(answers[0])["result"]["structuredContent"]["code"] == (
+            "AUTH_INSUFFICIENT"
+        )
         noted = op.required_role == Role.VIEWER
         assert (authz.UNWIELDED_NOTE in answers[0]) is noted, answers[0]
 
@@ -393,7 +439,7 @@ async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
 ) -> None:
     """Write on the owner namespace admits a poster the inbox's list leaves out: the role
     wielded gives it on a standard namespace, never on a repository."""
-    monkeypatch.setattr(authz, "check_authorized", _gate_admitting(reads=True))
+    monkeypatch.setattr(authz, "check_authorized", _gate_admitting())
     writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
     for namespace, noted in (("team", True), (CLOSED, False)):
         inbox: Any = {"org": HOME, "owner_namespace": namespace, "inbox": "i", "posters": []}
@@ -499,6 +545,43 @@ def _export(scope_type: str, scope_value: str) -> Awaitable[Any]:
     return erasure.handle_erasure_export(asked)
 
 
+async def _auth_on(call: Callable[[], Any]) -> Any:
+    """`call` on a server with auth on, where a bearer header verifies as the current
+    principal."""
+    with (
+        patch.object(type(settings), "auth_actually_required", lambda self: True),
+        patch("server.auth.bearer.verify_bearer_header", AsyncMock(side_effect=_bearer)),
+    ):
+        made = call()
+        return await made if inspect.isawaitable(made) else made
+
+
+async def _bearer(header: str | None) -> AuthInfo | None:
+    return context.current_auth()
+
+
+def _cross_promote(from_namespace: str) -> Awaitable[Any]:
+    asked = MemoryCrossPromoteInput(
+        from_org=HOME, from_namespace=from_namespace, from_memory_id="m-1", to_namespace="personal"
+    )
+    return copy_ops.handle_memory_cross_promote(asked)
+
+
+def _copy(from_namespace: str, to_namespace: str) -> Awaitable[Any]:
+    asked = MemoryCopyToInput(
+        from_org=HOME, from_namespace=from_namespace, memory_key="k", to_namespace=to_namespace
+    )
+    return copy_ops.handle_memory_copy_to(asked)
+
+
+# The copy rule every read of `copy_rules.repo` finds, someone else's, reading "team".
+_RULE = {
+    "owner": "someone-else@example.com",
+    "tombstoned_at": None,
+    "from_namespace": "team",
+    "conditions": CopyRuleConditions(pinned=True).model_dump_json(exclude_none=True),
+}
+
 # Each refusal outside the gate that turns on the role, made as the current principal.
 NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "global blacklist pattern": lambda a: blacklist._require_scope_authority("global", "add"),
@@ -523,6 +606,25 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "owner report": lambda a: exposure.handle_memory_owner_report(
         MemoryOwnerReportInput(org=HOME, namespace="team", user_id="u-1")
     ),
+    "admin endpoint": lambda a: _auth_on(
+        lambda: admin_routes._verified_admin(
+            SimpleNamespace(headers={"Authorization": "Bearer t"}), Role.PLATFORM_ADMIN
+        )
+    ),
+    "instance transfer": lambda a: _auth_on(instance_transfers._admin),
+    "memory copy, the source": lambda a: _copy("team", "personal"),
+    "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
+        MemoryCopyRuleSetInput(
+            org=HOME,
+            namespace="personal",
+            rule_id="r",
+            from_namespace="team",
+            conditions=CopyRuleConditions(pinned=True),
+        )
+    ),
+    "copy rule run": lambda a: copy_rules.handle_copy_rule_run(
+        MemoryCopyRuleRunInput(org=HOME, namespace="personal", rule_id="r")
+    ),
 }
 
 
@@ -546,14 +648,26 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     "memory verify": lambda a, ns: verify.handle_memory_verify(
         MemoryVerifyInput(org=HOME, namespace=ns, memory_key="k")
     ),
+    "cross-promotion": lambda a, ns: _cross_promote(ns),
+    "memory copy, the target": lambda a, ns: _copy("personal", ns),
+    "copy rule deletion": lambda a, ns: copy_rules.handle_copy_rule_delete(
+        MemoryCopyRuleDeleteInput(org=HOME, namespace=ns, rule_id="r")
+    ),
+    # An inbox is named for its owner namespace here (`off_gate`).
+    "coverage watch, the owner": lambda a, ns: coverage_watch._authorize(HOME, "personal", ns),
+    "inbox watch": lambda a, ns: watch_routes._resolve_key(HOME, ns, False, "", a),
 }
+# A caller that cannot read an inbox's owner namespace is told no inbox is there.
+_INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
 
 
-def _gate_admitting(*, reads: bool) -> Callable[..., Awaitable[None]]:
-    """A gate that refuses every call above viewer, and a read unless `reads`."""
+def _gate_admitting(*, unread: str = "") -> Callable[..., Awaitable[None]]:
+    """A gate that refuses every call above viewer, and a read of `unread`."""
 
-    async def check(auth: Any, required_role: Role, *_a: Any, **_k: Any) -> None:
-        if required_role.value > Role.VIEWER.value or not reads:
+    async def check(
+        auth: Any, required_role: Role, org: Any = None, namespace: Any = None, **_k: Any
+    ) -> None:
+        if required_role.value > Role.VIEWER.value or namespace == unread:
             raise PermissionError("refused")
 
     return check
@@ -572,6 +686,19 @@ def off_gate(monkeypatch: pytest.MonkeyPatch) -> None:
         registry_sources, "find", lambda org, name: SimpleNamespace(namespaces={name: {}})
     )
     monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
+    # Every replica serves copy rules, a claim is always free and every rule read finds
+    # `_RULE`; an inbox's owner namespace is its name.
+    monkeypatch.setattr(copy_rules, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(copy_rules.repo, "find", AsyncMock(return_value=_RULE))
+    monkeypatch.setattr(
+        copy_rules.leases, "holding", lambda *_a, **_k: contextlib.nullcontext(True)
+    )
+
+    async def inbox(org: str, name: str, **_k: Any) -> dict[str, Any]:
+        return {"org": org, "inbox": name, "owner_namespace": name}
+
+    monkeypatch.setattr(inboxes, "fetch_inbox", inbox)
+    monkeypatch.setattr(tasks_repo, "fetch_inbox_row", inbox)
 
 
 async def _refusal(auth: AuthInfo, check: Callable[[AuthInfo], Any]) -> str:
@@ -615,9 +742,10 @@ async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
         (CLOSED, True, False),
         ("team", False, False),
     ):
-        if not reads and site == "inbox poster":
-            continue  # a poster that cannot read the namespace is told no inbox is there
-        monkeypatch.setattr(authz, "check_authorized", _gate_admitting(reads=reads))
+        if not reads and site in _INBOX_UNSEEN:
+            continue
+        unread = "" if reads else namespace
+        monkeypatch.setattr(authz, "check_authorized", _gate_admitting(unread=unread))
 
         def refuse(a: AuthInfo, ns: str = namespace) -> Any:
             return NOTED_WHERE_READ[site](a, ns)
@@ -629,10 +757,10 @@ async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
 
 
 # Every refusal that can say why a held platform_admin does not count, each made where the
-# token is refused.
+# token is refused: those above a read on "shared", which a handler's check reads.
 NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     **NOTED,
-    **{site: (lambda a, s=site: NOTED_WHERE_READ[s](a, "team")) for site in NOTED_WHERE_READ},
+    **{site: (lambda a, s=site: NOTED_WHERE_READ[s](a, "shared")) for site in NOTED_WHERE_READ},
     "gate, another org": lambda a: authz.check_authorized(a, Role.VIEWER, OTHER, "team"),
     "gate, a role no namespace binds": lambda a: authz.check_authorized(
         a, Role.PLATFORM_ADMIN, HOME, None
@@ -643,10 +771,10 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
-    "index refusal over MCP, a read": lambda a: mcp_call._forbidden_result(
+    "index refusal over MCP, a read": lambda a: mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.search"], PermissionError("refused"), a, HOME, CLOSED
     ),
-    "index refusal over MCP, a write": lambda a: mcp_call._forbidden_result(
+    "index refusal over MCP, a write": lambda a: mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.refresh"], PermissionError("refused"), a, HOME, CLOSED
     ),
     "index screen over MCP": lambda a: mcp_auth._not_accessible_result(
@@ -669,7 +797,123 @@ async def test_every_refusal_asks_the_one_rule(
     """Each refusal has the note exactly when `authz.wielding_admits` says so: no site
     decides it another way."""
     monkeypatch.setattr(authz, "wielding_admits", lambda *_a, **_k: answer)
-    monkeypatch.setattr(trust, "_in_scope", lambda *_a, write, **_k: _ok(not write))
+
+    async def reach(org: str, namespace: str, required_role: Role = Role.VIEWER) -> bool:
+        return required_role == Role.VIEWER and namespace != "team"
+
+    monkeypatch.setattr(authz, "row_reach", reach)
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
     said = await _refusal(HOLDS_ONLY["third-party session"], NOTE_SITES[site])
     assert said.count(authz.UNWIELDED_NOTE) == int(answer), said
+
+
+# Each function that decides whether a refusal says why a held platform_admin does not
+# count, or calls a helper that does, and the NOTE_SITES entries that reach it.
+NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
+    "server/auth/authz.py:_check_authorized_claims": ("gate, a role no namespace binds",),
+    "server/auth/authz.py:_check_provisioning": ("gate, another org",),
+    "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
+    "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
+    "server/auth/authz.py:_refused": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
+    "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
+    "server/auth/sharing.py:check": ("collection gate",),
+    "server/auth/tenancy.py:refused_because": ("watch of another org",),
+    "server/code/app/coverage_watch.py:_authorize": (
+        "coverage watch",
+        "coverage watch, the owner",
+    ),
+    "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
+    "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
+    "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
+    "server/erasure/app/handlers.py:handle_erasure_export": (
+        "export of a user",
+        "export of a namespace list",
+    ),
+    "server/erasure/app/handlers.py:handle_erasure_request": (
+        "erasure of a mirror",
+        "erasure of a namespace list",
+    ),
+    "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
+    "server/identity/app/namespace.py:require_admin_of_existing": (
+        "namespace update",
+        "restricted namespace update",
+    ),
+    "server/identity/app/registration.py:not_admin_error": ("namespace update",),
+    "server/insights/app/admin_routes.py:_noted": ("admin endpoint",),
+    "server/insights/app/admin_routes.py:_verified_admin": ("admin endpoint",),
+    "server/insights/app/admin_routes.py:refuse_foreign_org": (
+        "admin route in another org",
+        "admin route acting in another org",
+    ),
+    "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
+    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
+    "server/memory/app/copy_ops.py:handle_memory_copy_to": (
+        "memory copy, the source",
+        "memory copy, the target",
+    ),
+    "server/memory/app/copy_ops.py:handle_memory_cross_promote": ("cross-promotion",),
+    "server/memory/app/copy_rules.py:handle_copy_rule_delete": ("copy rule deletion",),
+    "server/memory/app/copy_rules.py:handle_copy_rule_run": ("copy rule run",),
+    "server/memory/app/copy_rules.py:handle_copy_rule_set": ("copy rule save",),
+    "server/memory/app/exposure.py:handle_memory_owner_report": ("owner report",),
+    "server/memory/app/procedure_evolve.py:_assert_can_read_namespace": ("procedure fork",),
+    "server/memory/app/verify.py:handle_memory_verify": ("memory verify",),
+    "server/tasks/app/common.py:_require_admin_side": ("inbox admin side",),
+    "server/tasks/app/common.py:_require_owner_side": ("inbox owner side",),
+    "server/tasks/app/common.py:_role_refused": ("inbox owner side", "inbox poster"),
+    "server/tasks/app/trust.py:_require_poster": ("inbox poster",),
+    "server/tasks/app/watch_routes.py:_resolve_key": ("watch of another org", "inbox watch"),
+    "server/tracker/app/sources.py:_authority": ("tracker source rotation",),
+    "server/transport/access_refusal.py:refusal": ("index refusal over MCP, a read",),
+    "server/transport/mcp_auth.py:_not_accessible_result": ("index screen over MCP",),
+    "server/transport/mcp_auth.py:_refusal_body": ("namespace screen over MCP",),
+    "server/transport/mcp_auth.py:_screen_tool_call": ("another org over MCP",),
+    "server/transport/mcp_call.py:forbidden_result": (
+        "index refusal over MCP, a read",
+        "index refusal over MCP, a write",
+    ),
+}
+# The rule and the helpers that answer it for a site.
+_NOTE_CALLS = frozenset(
+    {
+        "unwielded_note",
+        "wielding_admits",
+        "wielding_admits_read",
+        "scope_refusal",
+        "restricted_refusal",
+        "_role_refused",
+        "_noted",
+    }
+)
+
+
+def _note_deciders() -> set[str]:
+    root = Path(__file__).resolve().parents[2]
+    found: set[str] = set()
+
+    def walk(path: str, node: ast.AST, scope: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                walk(path, child, (*scope, child.name))
+                continue
+            if isinstance(child, ast.Call):
+                called = child.func
+                name = called.attr if isinstance(called, ast.Attribute) else None
+                name = name or (called.id if isinstance(called, ast.Name) else None)
+                if name in _NOTE_CALLS:
+                    found.add(f"{path}:{'.'.join(scope)}")
+            walk(path, child, scope)
+
+    for source in sorted((root / "server").rglob("*.py")):
+        walk(source.relative_to(root).as_posix(), ast.parse(source.read_text()), ())
+    return found
+
+
+def test_every_function_deciding_the_note_has_its_sites_tested() -> None:
+    """A refusal that asks the rule, directly or through a helper, is listed with the
+    NOTE_SITES entries that reach it, so a new one cannot go untested."""
+    assert _note_deciders() == set(NOTE_DECIDERS)
+    assert {s for sites in NOTE_DECIDERS.values() for s in sites} <= set(NOTE_SITES)

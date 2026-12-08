@@ -395,8 +395,8 @@ async def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_chec
     op = OPERATIONS_BY_NAME["code.search"]
     tool = "loom_code_grep"
     for auth in (machine, session):
-        assert await mcp_call._forbidden_result(op, failed, auth, "acme", "code-x") == (
-            await mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
+        assert await mcp_call.forbidden_result(op, failed, auth, "acme", "code-x") == (
+            await mcp_call.forbidden_result(op, checked, auth, "acme", "code-x")
         )
         unverified = mcp_auth._not_accessible_result(
             tool, auth, "code-x", org="acme", unverified=True
@@ -661,7 +661,7 @@ async def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() 
     auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     failed = PermissionError("grants could not be read")
     failed.unverified = True  # type: ignore[attr-defined]
-    role = await mcp_call._forbidden_result(
+    role = await mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["memory.set"], failed, auth, "dev", "a"
     )
     collection = mcp_auth._not_accessible_result(
