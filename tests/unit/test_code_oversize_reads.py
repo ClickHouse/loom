@@ -203,6 +203,18 @@ async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkey
     assert gone == ["node_modules/x/big.json"] and repo.inserts == []
 
 
+@pytest.mark.asyncio
+async def test_an_unread_refused_file_propagates_cleanup_failure(monkeypatch) -> None:
+    async def tombstone(repo, org, ns, *, path, embedding_model):
+        return ingest.FileIngestStats(path=path, error="edges: ConnectionError")
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone)
+    repo = _StubRepo()
+    stats = await _record(repo, "node_modules/x/big.json", denylist=dl.Denylist(builtin=True))
+    assert stats.skipped and stats.error == "edges: ConnectionError"
+    assert repo.inserts == []
+
+
 def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypatch) -> None:
     git_dir, sha = _commit(tmp_path, {"big.json": _BIG, "a.py": b"x = 1\n"})
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

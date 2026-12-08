@@ -1,8 +1,8 @@
 """A file deleted at HEAD leaves no live row behind: tombstone_file retires
 its chunks, parser symbols, parser edges, caller guards, declined call sites
 and file row, each as a newer version of the same key, and forgets the
-file's cached header text. The two disclosure tables are best effort: their
-failure never keeps the file's own rows alive."""
+file's cached header text. Failed disclosure cleanup retains the file row
+so a later pass can retry the path."""
 
 from __future__ import annotations
 
@@ -93,14 +93,50 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
 
 
 @pytest.mark.parametrize("fail", ["guards", "misses"])
-def test_a_failing_disclosure_table_still_retires_the_file(fail: str) -> None:
+def test_failed_disclosure_cleanup_keeps_the_file_discoverable_for_retry(fail: str) -> None:
     repo = _Repo(fail=fail)
     stats = _tombstone(repo)
     table = "code_caller_guards" if fail == "guards" else "code_call_sites_unresolved"
     assert table not in repo.inserted
-    assert len(repo.inserted["code_files"]) == 1
+    assert "code_files" not in repo.inserted
     assert len(repo.inserted["code_chunks"]) == 2
     assert (stats.guards_tombstoned if fail == "guards" else stats.misses_tombstoned) == 0
+    assert stats.error
+    repo.fail = ""
+    retried = _tombstone(repo)
+    assert not retried.error
+    assert len(repo.inserted["code_files"]) == 1
+    assert repo.inserted[table][0]["tombstoned_at"] is not None
+
+
+@pytest.mark.parametrize("fail", ["code_caller_guards", "code_call_sites_unresolved"])
+def test_a_failed_buffer_flush_cannot_retire_the_retry_anchor(fail: str) -> None:
+    from server.code.app.index.round_reads import RoundReads
+
+    repo = _Repo()
+    original = repo.insert_rows
+
+    async def fail_write(table, rows):
+        if table == fail:
+            raise ConnectionError("temporary disclosure write failure")
+        await original(table, rows)
+
+    repo.insert_rows = fail_write  # type: ignore[method-assign]
+
+    async def run():
+        buffered = RoundReads(repo, "o", "n")  # type: ignore[arg-type]
+        try:
+            await ingest.tombstone_file(buffered, "o", "n", path=PATH, embedding_model="m")
+        except ConnectionError:
+            pass
+        await buffered.flush()
+        assert buffered.unwritten
+
+    asyncio.run(run())
+    assert "code_files" not in repo.inserted
+    repo.insert_rows = original  # type: ignore[method-assign]
+    assert not _tombstone(repo).error
+    assert len(repo.inserted["code_files"]) == 1
 
 
 def test_the_cached_header_text_of_a_deleted_file_is_forgotten(
@@ -109,3 +145,68 @@ def test_the_cached_header_text_of_a_deleted_file_is_forgotten(
     monkeypatch.setattr(ingest_headers, "_header_cache", {("o", "n", PATH): "struct Gone {};"})
     _tombstone(_Repo())
     assert ("o", "n", PATH) not in ingest_headers._header_cache
+
+
+@pytest.mark.parametrize("table", ["code_caller_guards", "code_call_sites_unresolved"])
+@pytest.mark.parametrize("peer_loss", [False, True], ids=["late-flush", "swallowed-flush"])
+def test_cached_cleanup_is_durable_before_the_file_tombstone(table, peer_loss):
+    from server.code.app.index.round_reads import RoundReads
+
+    repo = _Repo()
+    first, second = "src/first.cpp", PATH
+    original = repo.insert_rows
+    failed = False
+
+    async def insert(name, rows):
+        nonlocal failed
+        if name == table and not failed:
+            failed = True
+            raise ConnectionError("temporary disclosure write failure")
+        await original(name, rows)
+
+    repo.insert_rows = insert
+
+    async def run():
+        buffered = RoundReads(repo, "o", "n")
+        buffered._files = {p: [_live(path=p)] for p in [first, second]}
+        buffered._symbols = {first: [], second: []}
+        buffered._edges = {first: [], second: []}
+        for path in [first, second]:
+            buffered.cache_chunk_index(path, "m", [])
+        buffered._guards = {
+            first: [],
+            second: [_live(from_symbol_id="s1")] if table == "code_caller_guards" else [],
+        }
+        buffered._misses = {
+            first: [],
+            second: [_live(callee_name="helper", line=7)]
+            if table == "code_call_sites_unresolved"
+            else [],
+        }
+
+        async def chunks(*_args, **_kwargs):
+            return []
+
+        repo.live_chunks_for_path = chunks
+        if peer_loss:
+            await buffered.insert_rows(table, [_live()])
+            with pytest.raises(ConnectionError):
+                await buffered.flush()
+        for path in [first, second]:
+            try:
+                await ingest.tombstone_file(buffered, "o", "n", path=path, embedding_model="m")
+            except (ConnectionError, RuntimeError):
+                pass
+        try:
+            await buffered.flush()
+        except ConnectionError:
+            pass
+        assert failed
+        assert not any(r["path"] == second for r in repo.inserted.get("code_files", []))
+        repo.insert_rows = original
+        assert not (
+            await ingest.tombstone_file(repo, "o", "n", path=second, embedding_model="m")
+        ).error
+        assert any(r["path"] == second for r in repo.inserted["code_files"])
+
+    asyncio.run(run())

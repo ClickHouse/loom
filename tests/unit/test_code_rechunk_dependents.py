@@ -343,9 +343,56 @@ async def test_coverage_readers_do_not_accept_a_legacy_stamp_with_pending_depend
     walk.repo.state[repair.KEY] = {"detail": '{"target": "new", "phase": "edges"}'}
     assert not await path_guards._guard_stage_converged(walk.repo, "o", "n")
     assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, False)
-    await repair.write(walk.repo, _cfg(), {"target": "new", "phase": "edges", "completed": True})
+    await repair.write(
+        walk.repo,
+        _cfg(),
+        {
+            "target": "new",
+            "phase": "edges",
+            "completed": True,
+            "name_revision": repair.name_revision(walk.repo.state),
+        },
+    )
     assert await path_guards._guard_stage_converged(walk.repo, "o", "n")
     assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, True)
+    await walk.repo.set_state("o", "n", "name_table", "head", detail='{"revision": 99}')
+    assert not await path_guards._guard_stage_converged(walk.repo, "o", "n")
+    assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval", ["frontier", "publication", "completion"])
+async def test_a_late_definition_repair_reopens_a_completed_dependency_walk(
+    walk, monkeypatch, interval
+):
+    for _ in range(4):
+        await walk.step()
+    original = walk.repo.set_state
+    changed = False
+
+    async def change_after_check(org, ns, key, value, detail=""):
+        nonlocal changed
+        data = json.loads(detail or "{}")
+        trigger = (
+            (interval == "frontier" and key == repair.KEY and data.get("through") == "c.py")
+            or (interval == "publication" and key == "extractor_stamp" and data.get("completed"))
+            or (interval == "completion" and key == repair.KEY and data.get("completed"))
+        )
+        if trigger and not changed:
+            changed = True
+            await original(org, ns, "name_table", "head", detail='{"revision": 99}')
+        await original(org, ns, key, value, detail)
+
+    monkeypatch.setattr(walk.repo, "set_state", change_after_check)
+    await walk.step()
+    assert changed
+    assert repair.pending(walk.repo.state)
+    for _ in range(3):
+        await walk.step()
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"]] * 2
+    assert len(walk.definitions) == 3
+    assert not repair.pending(walk.repo.state)
+    assert repair.read(walk.repo.state)["name_revision"] == repair.name_revision(walk.repo.state)
 
 
 def test_returned_heal_errors_are_not_terminal_parser_skips():

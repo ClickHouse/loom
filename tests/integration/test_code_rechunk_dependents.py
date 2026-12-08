@@ -192,6 +192,229 @@ def _commit_id(work: Any) -> str:
     return _git(work, "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize("interval", ["frontier", "publication", "completion"])
+async def test_a_definition_added_after_the_last_revision_check_rebinds_the_caller(
+    env: Any, monkeypatch: pytest.MonkeyPatch, interval: str
+) -> None:
+    from server.code.app.index import ingest_pass, rechunk_dependents, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a/caller.cpp", "src/b/lib.cpp"
+    head = _commit(
+        work, {caller: b"namespace DB { int run() { return helper(); } }\n", definer: _LIB_HELPER}
+    )
+    await _index(repo, cfg, embedder, head, [caller])
+    assert await _declined(repo, cfg, caller)
+    current = extractor_stamp.extractor_stamp()
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        current,
+        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    original = repo.set_state
+    changed = False
+
+    async def repair_definer(org, ns, key, value, detail=""):
+        nonlocal changed
+        data = json.loads(detail or "{}")
+        trigger = (
+            (
+                interval == "frontier"
+                and key == rechunk_dependents.KEY
+                and data.get("through") == caller
+            )
+            or (interval == "publication" and key == "extractor_stamp" and data.get("completed"))
+            or (
+                interval == "completion" and key == rechunk_dependents.KEY and data.get("completed")
+            )
+        )
+        if trigger and not changed:
+            changed = True
+            await _index(repo, cfg, embedder, head, [definer])
+            await reconcile.record_name_table(repo, org, ns, head, by="heal", files=1, errors=0)
+        await original(org, ns, key, value, detail)
+
+    monkeypatch.setattr(repo, "set_state", repair_definer)
+    result = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    assert changed
+    helper = await _helper_id(repo, cfg)
+    assert await _edges_to(repo, cfg, caller, helper) == []
+    assert await _declined(repo, cfg, caller)
+    assert rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
+    for _ in range(3):
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    assert result.errors == []
+    assert len(await _edges_to(repo, cfg, caller, helper)) == 1
+    assert await _declined(repo, cfg, caller) == []
+    assert not rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
+
+
+@pytest.mark.parametrize("oversize", [False, True], ids=["ordinary", "oversize"])
+@pytest.mark.parametrize("failure", ["guards", "misses", "buffered-misses"])
+async def test_a_refused_path_remains_discoverable_until_failed_cleanup_is_replayed(
+    env: Any, monkeypatch: pytest.MonkeyPatch, oversize: bool, failure: str
+) -> None:
+    from server.code.app.index import ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller = "src/a/caller.cpp"
+    head = _commit(work, {caller: b"namespace DB { int run() { return helper(); } }\n"})
+    await _index(repo, cfg, embedder, head, [caller])
+    assert await _declined(repo, cfg, caller)
+    _commit(work, {".loomignore": f"{caller}\n".encode()})
+    head = _commit_id(work)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    if oversize:
+        monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 10)
+    stages = extractor_stamp.stage_stamps()
+    await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", "old-extractor")
+    for stage, stamp in stages.items():
+        await repo.set_state(
+            cfg.org,
+            cfg.namespace,
+            f"extractor_stamp_{stage}",
+            "old-symbol" if stage == "symbol" else stamp,
+        )
+    result = CodeIngestResult()
+    attempts = 0
+    method = "live_call_guards_for_path" if failure == "guards" else "live_call_misses_for_path"
+    original_read, original_insert = getattr(repo, method), repo.insert_rows
+
+    async def read(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionError("temporary disclosure read failure")
+        return await original_read(*args, **kwargs)
+
+    failed_write = False
+
+    async def insert(table, rows):
+        nonlocal failed_write
+        if table == "code_call_sites_unresolved" and rows and not failed_write:
+            failed_write = True
+            raise ConnectionError("temporary disclosure write failure")
+        await original_insert(table, rows)
+
+    with monkeypatch.context() as fault:
+        if failure == "buffered-misses":
+            fault.setattr(repo, "insert_rows", insert)
+        else:
+            fault.setattr(repo, method, read)
+
+            async def uncached(*_args, **_kwargs):
+                return {}
+
+            fault.setattr(repo, method.replace("_for_path", "_for_paths"), uncached)
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert len(result.errors) == 1
+        assert caller in await repo.live_file_hashes(cfg.org, cfg.namespace)
+        assert not rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace)).get(
+            "completed"
+        )
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    assert len(result.errors) == 1
+    assert caller not in await repo.live_file_hashes(cfg.org, cfg.namespace)
+    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, caller) == []
+    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, caller) == []
+    assert not rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
+    if failure != "buffered-misses":
+        assert attempts >= 2
+
+
+@pytest.mark.parametrize("table", ["code_caller_guards", "code_call_sites_unresolved"])
+async def test_cached_refusal_cleanup_flushes_before_removing_the_file_anchor(
+    env: Any, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    from server.code.app.index import ingest
+    from server.code.app.index.denylist import Denylist
+    from server.code.app.index.round_reads import RoundReads
+
+    repo, cfg, work, embedder = env
+    first, second, definer = "src/a.cpp", "src/b.cpp", "src/lib.cpp"
+    sources = {
+        first: b"// empty\n",
+        second: (
+            b"namespace DB { int run(bool ready) { if (ready) return helper(); "
+            b"return missing(); } }\n"
+        ),
+    }
+    head = _commit(work, {**sources, definer: _LIB_HELPER})
+    await _index(repo, cfg, embedder, head, [definer, first, second])
+    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, second)
+    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, second)
+    # A previous cleanup retired content before disclosure cleanup failed.
+    for path in sources:
+        groups = {
+            "code_chunks": await repo.live_chunks_for_path(
+                cfg.org, cfg.namespace, path, embedder.model_name, with_embedding=True
+            ),
+            "code_symbols": await repo.live_symbols_for_path(
+                cfg.org, cfg.namespace, path, "treesitter"
+            ),
+            "code_edges": await repo.live_edges_for_path(
+                cfg.org, cfg.namespace, path, "treesitter"
+            ),
+        }
+        for name, rows in groups.items():
+            await repo.insert_rows(name, [repo.tombstone_of(name, r) for r in rows])
+    reads = RoundReads(repo, cfg.org, cfg.namespace)
+    await reads.prefetch(
+        sources, Denylist(patterns=tuple(sources)), embedding_model=embedder.model_name
+    )
+    assert set(reads._files) == set(sources)
+    original = repo.insert_rows
+    failed = False
+
+    async def insert(name, rows):
+        nonlocal failed
+        if name == table and rows and not failed:
+            failed = True
+            raise ConnectionError("temporary cached disclosure write failure")
+        await original(name, rows)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(repo, "insert_rows", insert)
+        await ingest.tombstone_file(
+            reads, cfg.org, cfg.namespace, path=first, embedding_model=embedder.model_name
+        )
+        try:
+            await ingest.tombstone_file(
+                reads, cfg.org, cfg.namespace, path=second, embedding_model=embedder.model_name
+            )
+            await reads.flush()
+        except ConnectionError:
+            pass
+    assert failed
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, second)
+    assert reads.unwritten
+    retried = await ingest.tombstone_file(
+        repo, cfg.org, cfg.namespace, path=second, embedding_model=embedder.model_name
+    )
+    assert not retried.error
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, second) == []
+    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, second) == []
+    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, second) == []
+
+
 async def test_same_symbol_keys_with_a_changed_return_type_rebind_the_receiver(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

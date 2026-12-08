@@ -139,6 +139,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    row and path frontier. N-1 can finish the legacy extractor stamps without
    erasing this row; N resumes the owed dependency walk even when those stamps
    agree. N's edge and guard coverage readers consider the pending obligation.
+   A later name-table revision invalidates its completed receipt and reopens the
+   dependency walk.
    N-1 retains its existing coverage behavior until it stops. N also repairs a
    completed legacy walk with no dependency receipt, without re-embedding it.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring

@@ -400,7 +400,8 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        removed = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        stats.error = removed.error
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
@@ -864,7 +865,7 @@ async def tombstone_file(
                 [CodeRepo.tombstone_of("code_caller_guards", r) for r in guards],
             )
             stats.guards_tombstoned = len(guards)
-    except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+    except Exception as guard_exc:  # noqa: BLE001 — retain the file row to retry failed cleanup
         stats.error = error_text("edges", guard_exc)
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
@@ -874,9 +875,18 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_call_sites_unresolved", r) for r in misses],
         )
         stats.misses_tombstoned = len(misses)
-    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+    except Exception as miss_exc:  # noqa: BLE001 — retain the file row to retry failed cleanup
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
+    if stats.error:
+        return stats
+    # Cached reads do not flush a round: cleanup must be durable before its retry
+    # anchor is removed, even if another task caught an earlier flush failure.
+    flush = getattr(repo, "flush", None)
+    if flush is not None:
+        await flush()
+        if getattr(repo, "unwritten", None):
+            raise RuntimeError("file cleanup lost buffered writes")
     files = await repo.live_files_for_path(org, ns, path)
     await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
     return stats

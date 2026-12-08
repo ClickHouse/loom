@@ -27,6 +27,7 @@ def pending(state: Any) -> bool:
         detail.get("target")
         and detail.get("completed") is True
         and (state[KEY].get("value") or "") == detail["target"]
+        and detail.get("name_revision") == name_revision(state)
     )
 
 
@@ -64,6 +65,9 @@ async def prepare(
     if detail.get("target") == current and not (
         foreign_definitions or (detail.get("completed") and action == "heal" and "symbol" in stages)
     ):
+        if detail.get("completed") and pending(state):
+            detail.update(phase="edges", through="", completed=False)
+            await write(repo, cfg, detail)
         return detail
     # Completed symbol walks from builds without this row still owe an edge walk.
     historical = action == "converged" and legacy.get("completed") and not detail

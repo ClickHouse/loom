@@ -569,7 +569,8 @@ An empty recorded stamp is recorded, never acted on. So:
 A symbol-stage walk finishes with a paced dependency walk over every live indexed
 path, including other language families. It uses the ordinary edges-only ingest
 against the completed name table, preserving accepted paths' chunks, vectors,
-symbols and file rows. A policy refusal still removes its indexed rows. A failed
+symbols and file rows. A policy refusal still removes its indexed rows. Failed
+cleanup keeps the file metadata discoverable until its cleanup writes are durable. A failed
 page is replayed before its frontier advances. A changed commit or
 a fixed-commit name-table repair restarts that dependency frontier.
 
@@ -578,6 +579,8 @@ definition walk's `extractor_stamp.detail.through`. The writer completes the
 extractor stamps only after both walks finish. A completed legacy walk without
 a dependency receipt gets one dependency walk. Builds that understand the
 obligation treat pending dependencies as unconverged edge and guard coverage.
+A completed receipt is valid only for its recorded name-table revision; a later
+definition repair reopens the dependency walk even after stamp completion.
 
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection
