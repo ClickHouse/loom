@@ -19,6 +19,7 @@ from server.code.app.index.review_brief import (
     FAILED,
     GATE_ROWS,
     HISTORY_NAMED,
+    HISTORY_RANKED,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -192,7 +193,10 @@ async def build_brief(
         moved=moved,
     )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
+    hubs = _hubs(ranked)
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    # A hub's fixes are mostly its callers': read it last (past the cap it is in not_read).
+    defs.sort(key=lambda d: d in hubs)
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
@@ -200,6 +204,7 @@ async def build_brief(
     legs: list[Awaitable[dict[str, Any]]] = [tests_t, settings_t, history_t, blame_t, qa_t, risk_t]
     names_built = ["tests", "settings", "history", "blame", "tracker", "risk"]
     sections.update(zip(names_built, await asyncio.gather(*legs), strict=True))
+    _rank_history(sections["history"], sections["blame"], hubs)
     # What the fan-out caps left unchecked, so the verdict cannot settle without it
     claimed = min(len(names), MAX_COVERAGE_SYMBOLS) + min(
         len(facts.settings), MAX_COVERAGE_SETTINGS
@@ -744,28 +749,33 @@ async def _decorate_callers(
     """The tier ids per (path, qualified_name) of the definitions the index holds in the
     touched paths (the compiler tier's first; its row carries the parser's id too when the
     two differ, and parser-tier edges point at that one), then one grouped edge read for
-    the touched rows' hop-1 call sites in both tiers and the weekly fan-in stats when they
-    are on. Returns that id map, for every definition read: a touched row's counts were
+    the touched rows' hop-1 call sites in both tiers, and the weekly fan-in stats, when they
+    are on, for every id of the key, so a name's count reaches the row through any of its
+    overloads. Returns that id map, for every definition read: a touched row's counts were
     read for its key's ids."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], list[str]] = {}
+    # every definition's ids under the key: an overload set in one file shares it
+    key_ids: dict[tuple[str, str], list[str]] = {}
     for f in sorted(fn_rows, key=lambda f: 0 if str(f.get("tier")) == "scip" else 1):
         tids = [str(t) for t in f.get("tier_ids") or [f["symbol_id"]]]
         ids.setdefault((str(f["path"]), str(f["qualified_name"])), tids)
+        key_ids.setdefault((str(f["path"]), str(f["qualified_name"])), []).extend(tids)
     keys = [(r["path"], r["qualified_name"]) for r in rows]
     of = {tid: ids[k][0] for k in keys if k in ids for tid in ids[k]}
-    wanted = list(dict.fromkeys(of.values()))
+    wanted = list(dict.fromkeys(t for k in keys for t in key_ids.get(k, [])))
     counts = await repo.caller_counts(inp.org, inp.ns, of) if of else {}
     stats: dict[str, dict[str, Any]] = {}
     if wanted:
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
-        except Exception as e:  # noqa: BLE001 — fan-in is decoration on decoration
+        except Exception as e:  # noqa: BLE001 — no row is a hub; the note keeps it unstored
             degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
-        sid = (ids.get((r["path"], r["qualified_name"])) or [""])[0]
+        key = (r["path"], r["qualified_name"])
+        sid = (ids.get(key) or [""])[0]
         c = counts.get(sid) or {}
         r["callers_hop1"] = int(c.get("call_sites") or 0)
         # How many of those sites are registration functions; the key rides only when
@@ -777,6 +787,14 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
+        # The name's busiest definition, read off any id of the key (an uncalled overload
+        # has no stats row), only when larger than the row's own count.
+        by_name = max(
+            (int((stats.get(t) or {}).get("fan_in_name") or 0) for t in key_ids.get(key, [])),
+            default=0,
+        )
+        if by_name > r["fan_in_nontest"]:
+            r["fan_in_name"] = by_name
     return ids
 
 
@@ -1144,6 +1162,54 @@ async def _history_section(
     return out
 
 
+def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The touched definitions whose name is called from at least
+    `code_symbol_uses_hub_fan_in` sites outside tests (`fan_in_name` when the row has it),
+    as (qualified name, path). Unlike `symbol_uses.hub_fan_in`, a row without a name count
+    falls back to its own non-test count, not to one with tests: a function its tests call
+    from hundreds of sites is not a hub here."""
+    from server.settings import settings
+
+    threshold = settings.code_symbol_uses_hub_fan_in
+    return {
+        (str(r["qualified_name"]), str(r["path"]))
+        for r in rows
+        if threshold and int(r.get("fan_in_name") or r.get("fan_in_nontest") or 0) >= threshold
+    }
+
+
+def _rank_history(
+    history: dict[str, Any], blame: dict[str, Any], hubs: set[tuple[str, str]]
+) -> None:
+    """Order the history section by what the PR changed. A regression PR that last touched
+    lines this PR deletes or replaces in the row's file carries `lines_blamed` (the lines
+    the blame section blames on it in that file, summed over its ranges) and comes first in
+    its row, and a row with one comes first in the section. A hub (`_hubs`) is marked `hub`;
+    one whose record traces no issue and shares no blamed line comes last, as its fixes are
+    mostly its callers'."""
+    blamed: dict[tuple[str, int], int] = {}
+    for b in blame.get("rows") or []:
+        for c in b.get("candidates") or []:
+            key = (str(b["path"]), int(c["pr_number"]))
+            blamed[key] = blamed.get(key, 0) + int(c.get("lines_blamed") or 0)
+    rows = history.get("rows") or []
+    for row in rows:
+        prs = row.get("regression_prs") or []
+        for pr in prs:
+            if lines := blamed.get((row["path"], int(pr["pr_number"]))):
+                pr["lines_blamed"] = lines
+        prs.sort(key=lambda pr: -int(pr.get("lines_blamed") or 0))
+        if (row["qualified_name"], row["path"]) in hubs:
+            row["hub"] = True
+
+    def order(row: dict[str, Any]) -> tuple[bool, bool]:
+        overlap = any(pr.get("lines_blamed") for pr in row.get("regression_prs") or [])
+        quiet_hub = bool(row.get("hub")) and not row["caused_issues"] and not overlap
+        return not overlap, quiet_hub
+
+    rows.sort(key=order)
+
+
 async def _blame_section(
     call: CallOp,
     inp: BriefInputs,
@@ -1432,6 +1498,7 @@ async def build_for_merge(
         payload = await build_brief(inp, call=call, repo=repo)
         payload[DRIFT_PLACED] = True
         payload[HISTORY_NAMED] = True
+        payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here
