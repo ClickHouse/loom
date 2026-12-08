@@ -54,6 +54,10 @@ HOLDS_ONLY = {
     "third-party session": _person(session_id="family-1"),
     "impersonated subject": _person(impersonated_by="sa:gateway"),
     "scoped token": _person(ns_roles=(("personal", "admin"),)),
+    # The gate admits a delegated token on its creator's live account and grants, which top
+    # at admin, whatever role the token holds (`_check_creator`, `_check_delegated`), so it is
+    # refused at the four gate rows on `main` too: those rows keep that so. Its other rows
+    # read the token's role and test the rule.
     "delegated token": _person(creator="ops@example.com", parents=("parent-token",)),
 }
 
@@ -240,7 +244,28 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None
     for auth in WIELDS.values():
         assert authz.with_unwielded_note("refused", auth) == "refused"
     session = HOLDS_ONLY["third-party session"]
-    for org in (HOME, OTHER):  # the role refusal, and the refusal of another org
+    gate = {  # the role refusal, the refusal of another org, a namespace it does not cover
+        "role": (Role.PLATFORM_ADMIN, HOME, None),
+        "org": (Role.PLATFORM_ADMIN, OTHER, None),
+        "namespace": (Role.VIEWER, HOME, "team"),
+    }
+    for role, org, namespace in gate.values():
         with pytest.raises(PermissionError) as refused:
-            await authz.check_authorized(session, Role.PLATFORM_ADMIN, org, None)
+            await authz.check_authorized(session, role, org, namespace)
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
+
+
+async def test_the_self_service_refusal_says_why_a_held_platform_admin_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
+    for auth in HOLDS_ONLY.values():
+        with acting_as(auth), pytest.raises(AuthInsufficientError) as refused:
+            repo_admin._require_platform_admin()
+        assert refused.value.message.endswith(f". {authz.UNWIELDED_NOTE}")
+    with acting_as(replace(WIELDS["password sign-in"], roles=(Role.WRITER,))):
+        with pytest.raises(AuthInsufficientError) as refused:
+            repo_admin._require_platform_admin()
+    assert authz.UNWIELDED_NOTE not in refused.value.message

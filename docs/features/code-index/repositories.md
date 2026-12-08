@@ -165,9 +165,10 @@ Rules:
   The role counts only on a token that wields it
   ([who wields platform_admin](../../architecture/security.md#who-wields-platform_admin)):
   a scoped or delegated token, a trusted caller acting for another subject
-  (`X-Loom-On-Behalf-Of`) and a third-party client's session are refused too. A call that carries no principal passes only
-  with auth off, when no transport asks for a token. With auth on it is refused like any
-  caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
+  (`X-Loom-On-Behalf-Of`) and a third-party client's session are refused too, and the
+  refusal says why. A call that carries no principal passes only with auth off, when no
+  transport asks for a token. With auth on it is refused like any caller that is not a
+  platform admin. The other `code.repo.*` ops keep their namespace
   admin gate, and the platform admin who added a repository is its first maintainer.
 - `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
   with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the

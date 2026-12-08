@@ -420,8 +420,11 @@ async def _check_authorized_claims(
         )
     if not covered:
         raise _refused(
-            f"principal {auth.subject!r} cannot access {org}/{namespace} "
-            f"(JWT namespaces + no grant)",
+            with_unwielded_note(
+                f"principal {auth.subject!r} cannot access {org}/{namespace} "
+                f"(JWT namespaces + no grant)",
+                auth,
+            ),
             org,
             namespace,
         )
@@ -503,10 +506,6 @@ async def _check_creator(
     from server.auth.delegation import creator_account_active, creator_best_grant
 
     account_org = org or auth.org
-    if not may_act_in_org(auth, account_org):
-        raise PermissionError(
-            f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {account_org!r}"
-        )
     await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
         raise PermissionError(f"the account that created this token is not active in {account_org}")

@@ -1471,7 +1471,7 @@ async def handle_knowledge_source_remove(
 
 def _require_registrant_or_operator(src: KnowledgeSource) -> None:
     """An assigned source is removed where it was turned on: by the subject that
-    assigned it. The deployment's operator, a platform admin on its own unscoped token,
+    assigned it. The deployment's operator, a token that wields `platform_admin`,
     removes it too, which is how a rollback takes the copies away. Anyone else, a
     namespace or org administrator included, is refused. With sign-in off no transport
     asks for a token, so there is no caller to refuse."""

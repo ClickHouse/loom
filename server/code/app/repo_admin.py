@@ -78,11 +78,15 @@ def _require_platform_admin() -> None:
     """With LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY, only a platform admin
     (`_is_platform_admin`) starts a remote job or adds an index."""
     if settings.code_self_service_platform_admin_only and not _is_platform_admin():
-        raise AuthInsufficientError(
+        from server.auth.authz import with_unwielded_note
+        from server.auth.context import current_auth
+
+        message = (
             "only platform admins add repositories or branches on this deployment "
-            "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY), with a token of their own that "
-            "is not scoped to namespaces; ask the operator"
+            "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
+        auth = current_auth()
+        raise AuthInsufficientError(message if auth is None else with_unwielded_note(message, auth))
 
 
 async def _require_sandbox() -> None:
