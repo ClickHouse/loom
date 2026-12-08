@@ -40,8 +40,8 @@ def repo_slug(value: str) -> str:
 async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     """Every configured repo entry in the org the caller can read. The
     transport only role-gated this call (skip_namespace_authz); each entry is
-    checked here against the caller's own claims/grants and silently omitted
-    on failure — a viewer with no code grant sees an empty list, not a 403.
+    checked here against the caller's own claims/grants, and one the caller may not read
+    is listed request-only or not at all (`_listing_gate`), never refused with a 403.
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
     code host (`_resolve_candidates`)."""
@@ -453,8 +453,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 key = (str(g["org"]), str(g["namespace"]))
                 status = str(g.get("status") or "active")
                 role = str(g.get("role") or "")
-                if status == "active" and (key not in ranks or grant_rank(role) > ranks[key]):
-                    ranks[key] = grant_rank(role)
+                rank = grant_rank(role)
+                if status == "active" and (key not in ranks or rank > ranks[key]):
+                    ranks[key] = rank
                     roles[key] = role.strip().lower()
                 if status == "pending":
                     standing.setdefault(key, "pending")
