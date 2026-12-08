@@ -263,6 +263,17 @@ def test_the_reports_tab_reads_reports_so_they_give_no_reason_to_be_off_the_dash
         assert name not in NOT_IN_DASHBOARD, name
 
 
+def test_an_opened_report_is_acted_on_so_its_writes_give_no_reason_to_be_off_the_dashboard():
+    """The report dialog holds a maintainer's acts and the reporter's evidence
+    (frontend/src/views/admin/ReportActions.tsx). Fails when either write still names a
+    reason for having no dashboard control, or when the dialog no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.reports.update", "knowledge.reports.evidence"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 # ------------------------------------------------------------------ the exposed verbs
 
 

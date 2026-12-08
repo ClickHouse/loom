@@ -320,6 +320,31 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it.
+    class CursorFiltersChanged < Error
+      CODE = "CURSOR_FILTERS_CHANGED"
+    end
+
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor.
+    class CursorInvalid < Error
+      CODE = "CURSOR_INVALID"
+    end
+
+    # `CURSOR_NEEDS_ORDER_RECENT`: HTTP 422. 422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a search ordered by date is paged.
+    class CursorNeedsOrderRecent < Error
+      CODE = "CURSOR_NEEDS_ORDER_RECENT"
+    end
+
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    class CursorOrderChanged < Error
+      CODE = "CURSOR_ORDER_CHANGED"
+    end
+
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor.
+    class CursorVersionUnknown < Error
+      CODE = "CURSOR_VERSION_UNKNOWN"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -688,6 +713,11 @@ module ClickHouse
     # `PASSWORD_LOGIN_SSO`: Server code
     class PasswordLoginSso < Error
       CODE = "PASSWORD_LOGIN_SSO"
+    end
+
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    class PastTimeUnsupported < Error
+      CODE = "PAST_TIME_UNSUPPORTED"
     end
 
     # `PERSONAL_NAMESPACE`: Server code
@@ -1065,7 +1095,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (212 codes); a code not
+    # The Error subclass for each server code (218 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1131,6 +1161,11 @@ module ClickHouse
       "CREDENTIAL_READONLY_MODE" => CredentialReadonlyMode,
       "CREDENTIAL_REFUSED" => CredentialRefused,
       "CROSS_SITE_REQUEST" => CrossSiteRequest,
+      "CURSOR_FILTERS_CHANGED" => CursorFiltersChanged,
+      "CURSOR_INVALID" => CursorInvalid,
+      "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
+      "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
+      "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
@@ -1205,6 +1240,7 @@ module ClickHouse
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
+      "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
       "POLICY_FORBIDDEN" => PolicyForbidden,

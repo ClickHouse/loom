@@ -864,6 +864,19 @@ async def test_read_scope_and_write_namespaces_are_inherited(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_flat_child_writes_only_inside_its_own_namespaces(world) -> None:
+    """A child inherits its parent's write claim whole; its own namespaces still bound
+    where it writes."""
+    parent = _login(namespaces=("a", "b"), write_namespaces=("a", "b"))
+    child = await _child(parent, {"a": None})
+    assert child.namespaces == ("a",) and child.write_namespaces == ("a", "b")
+    # A token it mints is held there too: a per-namespace writer on b is refused.
+    assert "b" in await _refused(child, {"b": "writer"}, scoped=True)
+    assert await _reaches(child, "a", Role.WRITER)
+    assert not await _reaches(child, "b", Role.WRITER)
+
+
+@pytest.mark.asyncio
 async def test_a_scoped_child_cannot_write_outside_the_parents_write_claim(world) -> None:
     """Reads a and b, writes only a: a scoped writer child for b is refused at
     mint, one naming no role on b is minted viewer there, and one that carries
@@ -877,6 +890,13 @@ async def test_a_scoped_child_cannot_write_outside_the_parents_write_claim(world
     assert child.ns_roles == (("a", "writer"), ("b", "viewer")), child.ns_roles
     assert child.write_namespaces == ("a",)
     assert await _reaches(child, "b") and not await _reaches(child, "b", Role.WRITER)
+    # From a primary token with a write claim (only `mint_token(write_namespaces=…)` makes
+    # one) the child takes the person's grant on b; the claim it inherits refuses its writes.
+    signed_in = await _child(
+        _login(namespaces=("a", "b"), write_namespaces=("a",)), {"b": "writer"}, scoped=True
+    )
+    assert signed_in.ns_roles == (("b", "writer"),) and signed_in.write_namespaces == ("a",)
+    assert await _reaches(signed_in, "b") and not await _reaches(signed_in, "b", Role.WRITER)
     minted = _login(
         roles=(),
         ns_roles=(("a", "writer"), ("b", "writer")),

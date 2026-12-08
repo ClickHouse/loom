@@ -237,7 +237,9 @@ class _FakeRepo:
             raise RuntimeError("edges table unavailable")
         return [e for e in self.edges if e["to_symbol_id"] in ids][:limit]
 
-    async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
+    async def live_call_misses_for_names(
+        self, org, ns, names, *, limit=2000, production_only=False
+    ):
         self.calls.append(("live_call_misses_for_names", (list(names), limit)))
         return [m for m in self.misses if m["callee_name"] in names][:limit]
 
@@ -868,7 +870,7 @@ def test_the_block_of_a_joined_row_reads_both_tiers_ids():
             self.asked["stats"] = list(ids)
             return {}
 
-        async def edges_for_symbols(self, org, ns, ids, *, direction, limit):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, limit, production_only=False):
             self.asked["callers"] = list(ids)
             return [
                 {
@@ -884,7 +886,7 @@ def test_the_block_of_a_joined_row_reads_both_tiers_ids():
                 }
             ]
 
-        async def live_call_misses_for_names(self, org, ns, names, *, limit):
+        async def live_call_misses_for_names(self, org, ns, names, *, limit, production_only=False):
             return []
 
     row = {

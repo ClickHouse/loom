@@ -171,7 +171,8 @@ A call on `(org, namespace)` is allowed when:
    [restricted namespaces](#restricted-namespaces-classificationrestricted));
 2. for a **scoped** token (`ns_roles`): its role for that namespace reaches the op's role,
    and a write also needs the namespace in `ns_write` when the token has one. Nothing else
-   widens it, except that a viewer grant lets it read a code namespace, and that an agent
+   widens it, except that a viewer grant lets it read a code namespace and make a
+   member's writes in a repository it names (below), and that an agent
    of a workload trust settles the conflicts of its own namespace
    ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
@@ -184,6 +185,11 @@ A call on `(org, namespace)` is allowed when:
    this authority: it keeps its claim and grants, and, holding the role, still passes
    every other check that admits the role, though it changes no person's sign-in and
    registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+
+A repository's members also write its team rows with a viewer grant: `memory.set`, and
+`memory.update` and `memory.delete` of their own rows. The token's own claim must reach
+the repository: a scoped token's `ns_roles` names it, a delegated token's `namespaces`
+covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
@@ -390,9 +396,12 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   own namespace list, at the lowest role the narrower token holds on it (a role per
   namespace needs a list). A namespace named beside `*` without a role does not lower that one
   role: the person's live grant caps every call there anyway;
-- the caller's `read_scope`, `read_user_id` and `ns_write`; a per-namespace child asking for
-  `writer` or `admin` on a namespace outside the caller's `ns_write` is refused, and the
-  inherited `ns_write` binds the child's writes whatever its `ns_roles` say;
+- the caller's `read_scope`, `read_user_id` and `ns_write`, which binds the child's writes
+  whatever its `ns_roles` say and never widens them: a child writes only inside its own
+  namespaces too. A per-namespace child asking for `writer` or `admin` outside the
+  caller's `ns_write` is refused from a delegated or per-namespace token, and minted on the
+  person's grant from a primary token (only one minted through
+  `mint_token(write_namespaces=…)` carries `ns_write`);
 - a service-account token under its own `sa:` subject, saved to the caller's token list
   (`loom.service_accounts`), where it is revoked on its own;
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past
@@ -449,13 +458,18 @@ A namespace's directory row (`namespace.register`) says who may join it:
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
 `approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides:
+be admitted at once on an open namespace) and decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
 | `open`     | active at once | pending                 |
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
+
+A namespace whose directory row is restricted admits nobody at once: unless its rule is
+`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
+and to a caller with no grant or request there it answers as for an absent name, except a
+repository whose rule resolves to `approval`, which takes their request.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.

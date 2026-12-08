@@ -42,8 +42,8 @@ LOOM_OIDC_CLIENT_SECRET=…
 ```
 
 Loom refuses to start when one of these is missing. The org authorization
-server is enough: Loom reads the ID token's standard claims, and `groups` when
-a platform-admin group is set.
+server is enough. Okta's ID tokens from a sign-in carry `email` but not
+`email_verified`, which Loom reads from the UserInfo endpoint (below).
 
 ### Scopes and claims
 
@@ -59,6 +59,23 @@ lists that and a [platform-admin group](#platform-admins) is set. It needs:
   signed out with **End all sessions**, therefore loses Loom at their next
   refresh. A provider that issues no refresh token gets no Loom refresh token
   either: its sessions end when the access token does.
+
+When the verified ID token has no `email_verified`, or no `groups` while a
+platform-admin group is set, Loom reads the provider's UserInfo endpoint with
+the access token issued beside it, and the sign-in waits on that read. With
+Okta, whose ID tokens carry no `email_verified`, every sign-in makes it, and so
+does every refresh of a session whose `platform_admin` came from the group. The
+reply fills only what the ID token lacks, taking `email` together with
+`email_verified`, and counts only for the ID token's subject (how the claims
+merge: the OIDC and OAuth paragraph of [identity
+modes](../architecture/security.md#identity-modes)). A provider with no UserInfo
+endpoint, one that refuses the read, or one that answers with a signed (JWT)
+reply, which Loom does not read, leaves the ID token's claims as they are, and
+Loom logs why. A UserInfo endpoint that cannot be reached, answers 5xx or
+throttles the read with 429 counts as away: a sign-in that needs
+`email_verified` from it offers to start again, one that needs only `groups`
+signs in without the platform-admin role, and a refresh answers 503 and is
+retried.
 
 One group claim can be read: the `groups` entry `LOOM_OIDC_PLATFORM_ADMIN_GROUP`
 names ([platform admins](#platform-admins)). Loom maps no group to a
@@ -155,8 +172,8 @@ For a person with no account:
 
 A person signs in as a platform admin when `LOOM_PLATFORM_ADMINS` lists their
 verified email or the login handle of the password account they linked, or when
-their verified ID token's `groups` claim holds the group
-`LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
+the `groups` claim of their verified ID token, or of its UserInfo when the ID
+token has none, holds the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 
 ```bash
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
@@ -184,14 +201,16 @@ the roles it minted, so the audit log names who signed in as a platform admin
 and when.
 
 With the group set, sign-in asks for the `groups` scope where the provider's
-discovery document lists it (Okta's org authorization server needs it). With a
-custom authorization server, define the groups claim on that server and
-include it in the ID token. Each refresh, at most one access-token lifetime
-apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the
-ID token the provider issues with it: the role lasts while those ID tokens
-list the group. A refresh that brings no ID token Loom can verify for the same
-email refreshes without the role; while discovery or the provider's keys
-cannot be fetched, the refresh answers 503 and is retried with the role kept.
+discovery document lists it (Okta's org authorization server needs it). With
+a custom authorization server that lists no `groups` scope, define the
+groups claim on that server for any scope, in the ID token or in UserInfo:
+Loom reads it from either. Each refresh, at most one access-token lifetime apart
+(`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default), reads the ID
+token the provider issues with it, completed from its UserInfo endpoint as at
+sign-in: the role lasts while those claims list the group. A refresh that
+brings no ID token Loom can verify for the same email refreshes without the
+role; while discovery or the provider's keys cannot be fetched, or UserInfo is
+away (above), the refresh answers 503 and is retried with the role kept.
 A refresh never adds the role: a person added to the group signs in again to
 get it. The group confers `platform_admin` alone and maps to no namespace
 grant. Taking someone out of the group leaves the `--platform-admin` bots
@@ -586,11 +605,11 @@ below. The cache TTL alone is not the cross-process observation bound; the linke
 architecture describes the complete read budget.
 
 Loom keys a SCIM user on an email: of the request's `emails` entries with an
-address, the one marked primary, else the first work one, else the first; or
-its `userName` when it sends none (Loom logs a warning when a user is created
-or renamed with a `userName` other than that address). That address must be
-the one the provider puts in the ID token's `email` claim, since that is what
-a sign-in carries.
+address, the one marked primary, else the first work one, else the first; or its
+`userName` when it sends none (Loom logs a warning when a user is created or
+renamed with a `userName` other than that address). That address must be the one
+a sign-in carries: the ID token's `email` claim, or UserInfo's `email` when the
+ID token has no `email_verified` (as with Okta).
 
 In Okta, on the app integration from [Okta setup](#okta-setup):
 
@@ -634,7 +653,7 @@ In **Microsoft Entra ID**, on the enterprise application you sign in with:
 3. **Mappings:** keep the user mapping. Entra maps `userPrincipalName` to
    `userName` and `mail` to `emails[type eq "work"].value`, and its ID token's
    `email` claim is `mail`, so Loom takes the email from `mail`. Where a user
-   has no `mail`, map `mail` from the address their ID token carries, not
+   has no `mail`, map `mail` from the address their sign-in carries, not
    from the UPN, which can be another address. Matching on `userName` (the
    default) or on `emails[type eq "work"].value` both work. Set **Provision
    Microsoft Entra ID Groups** to **No**: Loom keeps no groups, and refuses
@@ -880,18 +899,18 @@ addresses so that address is the user's own, not the proxy's for everyone.
 
 When Loom cannot reach the identity provider at the issuer's own host (its
 public name resolves to an address only browsers reach, for example), set
-`LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at, such
-as `http://idp.example:8080`: a scheme, a host and an optional port, nothing
-else. Loom's own calls to the issuer's host then go there, with the path kept and
-the issuer's host in the `Host` header: the discovery document
-(`<base>/<issuer path>/.well-known/openid-configuration`), the token and
-revocation endpoints, and the keys ID tokens are checked with. The browser still
-goes to the issuer's `authorization_endpoint`, an endpoint the document names on
-another host is called as it is, a bot trust's keys are always fetched from the
-https address it names, and the document and every ID token must still name
-`LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect. A
-plain `http` base sends the client secret unencrypted: use one only on a network
-you trust.
+`LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at,
+such as `http://idp.example:8080`: a scheme, a host and an optional port,
+nothing else. Loom's own calls to the issuer's host then go there, with the path
+kept and the issuer's host in the `Host` header: the discovery document
+(`<base>/<issuer path>/.well-known/openid-configuration`), the token, revocation
+and UserInfo endpoints, and the keys ID tokens are checked with. The browser
+still goes to the issuer's `authorization_endpoint`, an endpoint the document
+names on another host is called as it is, a bot trust's keys are always fetched
+from the https address it names, and the document and every ID token must still
+name `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect.
+A plain `http` base sends the client secret and every person's codes and tokens
+unencrypted: use one only on a network you trust.
 
 ## ClickHouse Keeper
 
@@ -1001,16 +1020,19 @@ The same settings work with any OIDC provider that serves discovery at
 `<issuer>/.well-known/openid-configuration`:
 
 - **Microsoft Entra ID:** `LOOM_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0`.
-  Its ID tokens often carry no `email_verified`, and Loom refuses those.
-  Use a provider configuration that asserts it. For a platform-admin group,
-  add a groups claim to the ID token (**Token configuration → Add groups
+  Its ID tokens often carry no `email_verified`; Loom then reads its UserInfo
+  endpoint and signs the person in only when the ID token or UserInfo asserts
+  it: use a provider configuration that does. For a platform-admin group, add a
+  groups claim to the ID token (**Token configuration → Add groups
   claim**) with **Groups assigned to the application**, since a member of more
   than 200 groups otherwise gets no `groups` claim. It lists group object
   IDs: set `LOOM_OIDC_PLATFORM_ADMIN_GROUP` to the group's object ID.
 - **Google:** `LOOM_OIDC_ISSUER=https://accounts.google.com`. Google issues no
   refresh token to Loom, so a session lasts one access token
-  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Its ID tokens
-  carry no `groups` claim, so no group confers `platform_admin`.
+  (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an hour by default). Neither its ID
+  tokens nor its UserInfo carry a `groups` claim, so no group confers
+  `platform_admin`: leave the group unset, or each sign-in reads UserInfo for a
+  group it never finds.
 - **Keycloak:** `LOOM_OIDC_ISSUER=https://<host>/realms/<realm>`. For a
   platform-admin group, add a **Group Membership** mapper to the client with
   claim name `groups` and **Add to ID token** on. Keep **Full group path** on

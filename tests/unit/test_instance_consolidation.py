@@ -2103,6 +2103,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "http://src/classify",
             "released_aliases": [f"{name}-old"],
             "budget_alert_inbox": "ops",
+            "reminder_inbox": "reviews",
         }
         d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
@@ -2114,6 +2115,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "",
             "released_aliases": [],
             "budget_alert_inbox": "",
+            "reminder_inbox": "",
             "org": "acme",
             "namespace": name,
             "owner_email": owner,
@@ -2957,6 +2959,44 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         "acme/team memory 'demoted'",
     ], p.problems
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
+
+
+async def test_a_merge_lands_a_cited_fact_without_its_grade_and_references() -> None:
+    """Fails when the dry run names an accepted fact that cites a document as one the
+    target refuses, or a merge writes its references into the target's namespace:
+    `memory.bulk_set` takes no `cited` grade, and the references name documents of the
+    source."""
+    from server.cli import instance_import as imp
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.knowledge.domain import citation_pointer
+    from server.memory.api.models_bulk import _BulkSetEntry
+    from server.memory.domain.grounding import CITED, VERBATIM
+
+    reference = {
+        "kind": "document",
+        "namespace": "team",
+        "key": "handbook",
+        "version": 1,
+        "sha256": "a" * 64,
+        "doc_sha256": "d" * 64,
+        "recheck": [f"21:32:{'b' * 64}"],
+        "missed": 0,
+    }
+    stored = citation_pointer.wrap([reference])
+    cited = _SnapshotMemoryRow.model_validate(
+        _head("team", "cited", grounding=CITED, evidence=stored)
+    )
+    assert citation_pointer.parse(cited.grounding, cited.evidence, "team") == [reference]
+    merge = NsDecision("acme", "team", "acme", "team", "merge")
+    assert await imp._landing_problem(merge, cited, datetime(2026, 1, 1)) is None
+    landed = _BulkSetEntry.model_validate(imp._bulk_entry(cited))
+    assert (landed.grounding, landed.evidence) == ("", "")
+    # Another grade's evidence lands as the source holds it.
+    quoted = _SnapshotMemoryRow.model_validate(
+        _head("team", "quoted", grounding=VERBATIM, evidence="we said so")
+    )
+    kept = _BulkSetEntry.model_validate(imp._bulk_entry(quoted))
+    assert (kept.grounding, kept.evidence) == (VERBATIM, "we said so")
 
 
 async def test_the_dry_run_names_a_document_address_postgres_cannot_store(

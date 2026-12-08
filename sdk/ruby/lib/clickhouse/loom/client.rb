@@ -123,11 +123,16 @@ module ClickHouse
       # Posts +input+ (a Hash) over the bound identity to /v1/<op> and returns the decoded
       # answer. An op the generated table does not know (a newer server) is sent as it is:
       # no Idempotency-Key unless one is given, and resent only when it provably never ran.
+      # A request that asks the op for another time and gets an answer with no coverage
+      # block raises PastTimeNotAnswered: that server served today's state.
       def call(op, input = nil, idempotency_key: nil, retry_policy: nil)
         spec = Generated::OPS[op]
-        body = JSON.generate(@identity.merge((input || {}).transform_keys(&:to_s)))
+        sent = @identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
-        send_with_retries(op, spec, body, request_headers(spec, idempotency_key), policy)
+        headers = request_headers(spec, idempotency_key)
+        answer = send_with_retries(op, spec, JSON.generate(sent), headers, policy)
+        require_coverage(op, sent, answer, headers["X-Request-Id"])
+        answer
       end
 
       # Walks a cursor-paginated op page by page and returns a lazy Enumerator of its rows;
@@ -290,6 +295,18 @@ module ClickHouse
         state[:refusal] = error
         @log.info("#{state[:op]} 401; retrying once with a fresh token (rid=#{state[:request_id]})")
         true
+      end
+
+      # Raises when +sent+ asked +op+ for another time and +answer+ has no coverage block.
+      # An op whose answer never carries the block is not checked.
+      def require_coverage(op, sent, answer, request_id)
+        fields, block = Generated::PAST_TIME_OPS[op]
+        return if fields.nil? || !answer.is_a?(Hash) || !answer[block].nil?
+
+        asked = fields.reject { |field| sent[field].nil? }
+        return if asked.empty?
+
+        raise PastTimeNotAnswered.new(op, asked, block, status: 200, request_id: request_id)
       end
 
       # The decoded answer of a 2xx, and its summary line.

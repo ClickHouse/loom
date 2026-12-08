@@ -188,7 +188,10 @@ def test_a_key_lookups_answer_is_every_noted_revision() -> None:
 
 
 def _table_columns() -> set[str]:
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
+    """The table's columns as schema.sql has them: the creating migration and every
+    migration that adds one."""
+    schema = (ROOT / "schemas" / "schema.sql").read_text()
+    ddl = schema.split(f"CREATE TABLE IF NOT EXISTS {store.TABLE}\n", 1)[1].split(";", 1)[0]
     return set(re.findall(r"^\s+`(\w+)` ", ddl, flags=re.M))
 
 
@@ -234,6 +237,7 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "agent": "codex",
         "user_id": "-",
         "session_id": "-",
+        "consumer": "",
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
@@ -462,6 +466,107 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
+
+
+def _read_bound_as(raw_args: dict[str, Any], auth: Any) -> None:
+    """One receipted read of a request whose consumer the transport bound from its
+    arguments and its token, inside the request's own context."""
+    from server.observability import consumer
+
+    async def _go() -> None:
+        consumer.bind_current_consumer(raw_args, auth)
+        await _op(_note_k)(_INPUT)
+        await after_write.drain()
+
+    asyncio.run(_go())
+
+
+@pytest.mark.parametrize(
+    ("raw_args", "auth", "stored"),
+    [
+        # the token's claim, whatever the request names itself
+        (
+            {"consumer": "loom-ui"},
+            SimpleNamespace(subject="sa:qa", consumer="qa-agent"),
+            "qa-agent",
+        ),
+        # the request's own word, stripped
+        ({"consumer": " loom-ui "}, SimpleNamespace(subject="alice", consumer=""), "loom-ui"),
+        ({"consumer": "billing-bot"}, None, "billing-bot"),
+    ],
+)
+def test_a_row_carries_the_requests_named_consumer(
+    written: list[list[dict[str, Any]]], raw_args: dict[str, Any], auth: Any, stored: str
+) -> None:
+    _read_bound_as(raw_args, auth)
+    [[row]] = written
+    assert row["consumer"] == stored
+    # the agent the request names stays: the client's name is a label beside it
+    assert row["agent"] == "codex"
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,  # anonymous
+        SimpleNamespace(subject="alice", consumer=""),  # user
+        SimpleNamespace(subject="sa:ci", consumer=""),  # service-account
+    ],
+)
+def test_a_request_with_no_named_consumer_stores_an_empty_consumer(
+    written: list[list[dict[str, Any]]], auth: Any
+) -> None:
+    """The ledgers' class fallback names a kind of subject, not a client: a receipt
+    stores none of the three, so "named none" is one value."""
+    from server.observability import consumer
+
+    assert consumer.resolve_consumer_and_source({}, auth)[1] == consumer.SOURCE_CLASS
+    _read_bound_as({}, auth)
+    [[row]] = written
+    assert row["consumer"] == ""
+
+
+async def test_a_receipt_written_before_the_consumer_column_exists_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A build ahead of the service's schema (an isolated server, the deployment before
+    # its boot migration) loses the consumer, not the receipt: the row then reads as
+    # naming none and is counted as served.
+    from server.core import ch as ch_mod
+
+    live = {"org": "String", "item_key": "String"}
+    sent: list[dict[str, Any]] = []
+
+    class Driver:
+        async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            assert sql.startswith("DESCRIBE TABLE ")
+            return SimpleNamespace(column_names=["name", "type"], result_rows=list(live.items()))
+
+        async def insert(self, table: str, data: Any, *, column_names: Any, **_: Any) -> None:
+            assert table == store.TABLE and not set(column_names) - live.keys()
+            sent.extend(dict(zip(column_names, row, strict=True)) for row in data)
+
+    async def table_present(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(ch_mod, "_COLUMN_TYPES", {})
+    monkeypatch.setattr(ch_mod, "_PROJECTION_WARNED", set())
+    monkeypatch.setattr(ch_mod, "_INSERT_OBSERVERS", [])
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", table_present)
+    monkeypatch.setattr(ch_mod.CHClient, "client", property(lambda self: Driver()))
+
+    await store.insert([{"org": "o", "item_key": "k", "consumer": "loom-ui"}], ch=ch_mod.CHClient())
+    assert sent == [{"org": "o", "item_key": "k"}]
+
+
+def test_the_served_fragment_names_every_inspecting_consumer() -> None:
+    from server.memory.store import receipt_reads
+    from server.observability import consumer
+
+    assert receipt_reads.served_params() == {"inspectors": list(consumer.INSPECTOR_CONSUMERS)}
+    assert {"loom-ui", "loom-assistant"} <= set(receipt_reads.served_params()["inspectors"])
+    # the list is bound, never written into the statement
+    assert receipt_reads.SERVED == "consumer NOT IN {inspectors:Array(String)}"
 
 
 def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_names() -> None:
