@@ -1,4 +1,5 @@
-"""`to_its_end`: a write its caller waits for to the end, however often it is cancelled."""
+"""`shielded`, a write that runs to its end however often its caller is cancelled, and
+`to_its_end`, one its caller also waits for to the end."""
 
 from __future__ import annotations
 
@@ -8,7 +9,39 @@ import anyio
 import pytest
 
 from server.core import shielded as shielded_module
-from server.core.shielded import to_its_end
+from server.core.shielded import shielded, to_its_end
+
+
+async def test_a_shielded_write_ends_after_its_caller_is_cancelled_again_and_again() -> None:
+    # An anyio scope cancels the caller at every await; the write runs on, and the drain
+    # at shutdown waits for it.
+    started, gate = asyncio.Event(), asyncio.Event()
+    done: list[int] = []
+
+    async def write() -> int:
+        started.set()
+        await gate.wait()
+        done.append(1)
+        return 1
+
+    async def caller() -> None:
+        await shielded(write(), name="t")
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(caller)
+        await started.wait()
+        tg.cancel_scope.cancel()
+    assert done == []
+    gate.set()
+    assert await shielded_module.drain(timeout_s=1) == []
+    assert done == [1]
+
+
+async def test_a_shielded_write_answers_what_it_returns() -> None:
+    async def write() -> int:
+        return 7
+
+    assert await shielded(write(), name="t") == 7
 
 
 async def test_it_answers_what_the_write_returns() -> None:
