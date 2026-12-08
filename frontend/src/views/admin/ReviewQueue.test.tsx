@@ -519,9 +519,9 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // After Definitions, before Reports and Curator.
+    // After Definitions, before Reports, Curator and Corrections.
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs.slice(-4)).toEqual(["Definitions", "Stewardship", "Reports", "Curator"]);
+    expect(tabs.slice(-5)).toEqual(["Definitions", "Stewardship", "Reports", "Curator", "Corrections"]);
     expect(listStewardship).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
@@ -561,7 +561,7 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
       const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-      expect(tabs.slice(-3)).toEqual(["Stewardship", "Reports", "Curator"]);
+      expect(tabs.slice(-4)).toEqual(["Stewardship", "Reports", "Curator", "Corrections"]);
       expect(listReports).not.toHaveBeenCalled();
       await user.click(screen.getByRole("tab", { name: /Reports/ }));
       if (role) {
@@ -674,8 +674,13 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     selected(/Curator/);
-    // The last tab of the row, after the tabs that hold decisions.
-    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Curator");
+    // After the tabs that hold decisions; Corrections, the record of investigations, is last.
+    expect(
+      screen
+        .getAllByRole("tab")
+        .slice(-2)
+        .map((t) => t.textContent),
+    ).toEqual(["Curator", "Corrections"]);
     // Read when the tab opens, for the namespace on screen.
     expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
     expect(curatorStatus).toHaveBeenCalledTimes(1);

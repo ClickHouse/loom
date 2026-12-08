@@ -902,7 +902,9 @@ accept a plan that holds such an item through the build that stored it.
 
 ## Without the dashboard
 
-No dashboard page shows corrections. The generated SDKs carry the seven ops
+The Review queue's Corrections tab lists corrections, opens one and cancels an open one
+([the Review queue](../features/dashboard.md#the-review-queue)); a host's own steps and
+the accept of a plan have no dashboard control. The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
 `.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
 `.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`

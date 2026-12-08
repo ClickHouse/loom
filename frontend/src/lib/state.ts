@@ -124,8 +124,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
-  // Proposals, the item whose reports the Reports tab lists) and the report open on Reports.
-  "admin:review_queue": ["tab", "key", "report"],
+  // Proposals, the item whose reports the Reports tab lists), the report open on Reports
+  // and the correction open on Corrections.
+  "admin:review_queue": ["tab", "key", "report", "correction"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
@@ -300,6 +301,7 @@ export const SWITCH_CLEARS = [
   "task",
   "key",
   "report",
+  "correction",
   "run",
   "suite",
   "agent",

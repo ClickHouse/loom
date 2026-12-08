@@ -66,6 +66,17 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of an open correction lands on the list, the link another view
+  // makes to a correction drops it, or the correction rides into another page's address.
+  it("keeps the correction key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=corrections&correction=cor-1&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=corrections&correction=cor-1");
+    expect(navigationHref("admin:review_queue", { tab: "corrections", correction: "cor-2" })).toBe(
+      "/admin/review_queue?tab=corrections&correction=cor-2",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {

@@ -1,0 +1,263 @@
+import { useEffect, useRef, useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
+import { Link } from "@clickhouse/click-ui/Link";
+import { Table } from "@clickhouse/click-ui/Table";
+import { listCorrections, type CorrectionAsk, type CorrectionRow } from "../../api/corrections";
+import { NameBadge } from "../../components/AgentBadge";
+import { TableSkeleton } from "../../components/Skeleton";
+import { BusyButton } from "../../components/ui/BusyButton";
+import { ListState } from "../../components/ui/ListState";
+import { ListTime } from "../../components/ui/ListTime";
+import { ListToolbar } from "../../components/ui/ListToolbar";
+import { errorLine } from "../../lib/errorWords";
+import { useAbortableEffect, useMounted } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { focusViewHeading } from "../../lib/place";
+import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
+import { useOpReason } from "../../lib/useOpReason";
+import { useRowNav } from "../../lib/useRowNav";
+import { CorrectionDetail, planWords, resultWords, stateWords, usd } from "./CorrectionDetail";
+
+/** The rows of one read. */
+const PAGE = 50;
+
+const HEADERS = [
+  { label: "Correction" },
+  { label: "Changed", width: "120px" },
+  { label: "State" },
+  { label: "Result" },
+  { label: "Plan" },
+  { label: "Opened by" },
+  { label: "Cost" },
+];
+
+/** The two questions a person has, beside the whole list: what waits for a decision, and
+ *  what stopped. Each is the filter the server takes for it. */
+type Filter = "all" | "awaiting" | "interrupted";
+const FILTERS: { value: Filter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "awaiting", label: "Awaiting review" },
+  { value: "interrupted", label: "Interrupted" },
+];
+const ASK: Record<Filter, CorrectionAsk> = {
+  all: {},
+  awaiting: { plan_states: ["awaiting_review", "partly_applied"] },
+  interrupted: { states: ["open"], interrupted: true },
+};
+
+const NONE = <span className="text-text-muted">—</span>;
+
+/**
+ * Corrections: the namespace's corrections as the server lists them, the latest change
+ * first, and one correction in place of the list when a row is opened. An administrator
+ * reads the namespace's corrections and anyone else their own: the server decides, and the
+ * panel names no opener and never adds, removes or orders a row.
+ *
+ * It reads when the tab opens, for a role that reaches the list, when the filter changes,
+ * on Retry and after a cancel, and a page at a time past the first. A later page that
+ * fails keeps the rows on hand. The open correction is the address's (`correction`), so a
+ * link, a reload and Back reopen it.
+ */
+export function CorrectionsPanel() {
+  const identity = useIdentity();
+  const navSeq = useStore((s) => s.navSeq);
+  const reason = useOpReason("knowledge.corrections.list", identity.namespace);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [opened, setOpened] = useState(() => urlParam("correction"));
+  const [rows, setRows] = useState<CorrectionRow[] | null>(null);
+  const [cursor, setCursor] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  // The failure of a page past the first: the rows on hand stay.
+  const [moreError, setMoreError] = useState<unknown>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [reload, setReload] = useState(0);
+  // Counts the first-page reads: a later page that answers a list since replaced is dropped.
+  const reads = useRef(0);
+  // The correction that was open: its row takes the focus when the list comes back.
+  const left = useRef<string | null>(null);
+  const mounted = useMounted();
+  const listBox = useRef<HTMLDivElement | null>(null);
+  const nav = useRowNav({ enabled: opened === null && (rows?.length ?? 0) > 0 });
+  const openers = () => [...(listBox.current?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])];
+  const markShown = useLastPageFocus({
+    loading: loadingMore,
+    more: cursor !== "",
+    rows: () => openers().map((el) => [el.dataset.key ?? "", el]),
+    fallback: () => null,
+  });
+  const scope = { org: identity.org, namespace: identity.namespace };
+
+  // A link, Back and Forward change the address without remounting the panel.
+  useEffect(() => {
+    const sync = () => setOpened(urlParam("correction"));
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, [navSeq]);
+
+  useAbortableEffect(
+    (signal, live) => {
+      reads.current += 1;
+      // What is held may be another role's answer, another filter's, or a failed read's.
+      setRows(null);
+      setCursor("");
+      setError(null);
+      setMoreError(null);
+      if (reason) return;
+      listCorrections(scope, { ask: ASK[filter], limit: PAGE, signal })
+        .then((page) => {
+          if (!live()) return;
+          setRows(page.items ?? []);
+          setCursor(page.next_cursor ?? "");
+        })
+        .catch((e: unknown) => live() && setError(e));
+    },
+    [identity.org, identity.namespace, filter, reload, reason],
+  );
+
+  // The list is back in place of a correction: the focus goes to that correction's row,
+  // else to the page's heading.
+  useEffect(() => {
+    if (opened !== null || left.current === null) return;
+    const row = openers().find((el) => el.dataset.key === left.current);
+    left.current = null;
+    if (row) row.focus();
+    else focusViewHeading();
+  }, [opened]);
+
+  const loadMore = async () => {
+    if (!cursor || loadingMore || !rows) return;
+    const read = reads.current;
+    markShown(rows.map((row) => row.correction_id));
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await listCorrections(scope, { ask: ASK[filter], limit: PAGE, cursor });
+      if (!mounted.current || read !== reads.current) return;
+      setRows((held) => [...(held ?? []), ...(page.items ?? [])]);
+      setCursor(page.next_cursor ?? "");
+    } catch (e) {
+      if (mounted.current && read === reads.current) setMoreError(e);
+    } finally {
+      if (mounted.current) setLoadingMore(false);
+    }
+  };
+
+  if (reason) return <p className="m-0 text-sm text-text-muted">{reason}</p>;
+
+  const open = (id: string | null) => {
+    left.current = opened;
+    setViewParam("correction", id);
+    setOpened(id);
+    // The row that was pressed leaves with the list.
+    if (id !== null) focusViewHeading();
+  };
+  if (opened !== null)
+    return (
+      <CorrectionDetail
+        // Another correction is a new view: the one before it is not drawn under its id.
+        key={opened}
+        org={identity.org}
+        namespace={identity.namespace}
+        correctionId={opened}
+        onBack={() => open(null)}
+        onChanged={() => setReload((n) => n + 1)}
+      />
+    );
+
+  return (
+    <div className="space-y-3">
+      <ListToolbar label="Correction filters" search={false}>
+        <ButtonGroup
+          aria-label="Show"
+          options={FILTERS}
+          selected={filter}
+          onClick={(value) => setFilter(FILTERS.find((f) => f.value === value)?.value ?? "all")}
+        />
+      </ListToolbar>
+      {error ? (
+        isOpAbsent(error) ? (
+          <p className="m-0 text-sm text-text-muted">Corrections are not available on this deployment yet.</p>
+        ) : (
+          <ListState kind="error" things="corrections" error={error} onRetry={() => setReload((n) => n + 1)} />
+        )
+      ) : rows === null ? (
+        <TableSkeleton label="Loading corrections" />
+      ) : rows.length === 0 && filter === "all" ? (
+        <ListState
+          kind="empty"
+          icon="pencil"
+          title="No corrections"
+          description="A host opens a correction when it investigates doubtful shared knowledge, and records each stage of its work on it."
+        />
+      ) : rows.length === 0 ? (
+        <ListState kind="filtered" things="corrections" onClear={() => setFilter("all")} />
+      ) : (
+        <>
+          <div
+            ref={(el) => {
+              listBox.current = el;
+              nav(el);
+            }}
+          >
+            <Table
+              aria-label="Corrections"
+              aria-busy={loadingMore || undefined}
+              size="sm"
+              headers={HEADERS}
+              rows={rows.map((r) => ({
+                id: r.correction_id,
+                items: [
+                  {
+                    label: (
+                      <Link
+                        component="button"
+                        type="button"
+                        data-row-open=""
+                        data-key={r.correction_id}
+                        size="sm"
+                        weight="mono"
+                        className="min-w-0 max-w-full break-all text-left"
+                        onClick={() => open(r.correction_id)}
+                      >
+                        {r.correction_id}
+                      </Link>
+                    ),
+                    overflowMode: "wrap" as const,
+                  },
+                  { label: <ListTime time={r.updated_at} quiet /> },
+                  {
+                    label: (
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {stateWords(r.state)}
+                        {r.interrupted && <Badge text="Interrupted" state="warning" size="sm" />}
+                      </span>
+                    ),
+                  },
+                  { label: r.result ? resultWords(r.result) : NONE },
+                  { label: r.plan_state ? planWords(r) : NONE },
+                  { label: r.opened_by ? <NameBadge name={r.opened_by} quiet /> : NONE },
+                  { label: <span className="tabular">{usd(r.cost_usd)}</span> },
+                ],
+              }))}
+            />
+          </div>
+          {/* Under the rows, which stay. The button asks for the page that failed again, and
+              is one element through both labels, so it keeps the focus. */}
+          {moreError !== null && (
+            <p role="alert" className="m-0 break-words text-sm">
+              Couldn't load more corrections: {errorLine(moreError, { read: true })}
+            </p>
+          )}
+          {cursor && (
+            <BusyButton type="secondary" htmlType="button" fillWidth busy={loadingMore} onClick={() => void loadMore()}>
+              {moreError === null ? "Load more" : "Retry"}
+            </BusyButton>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
