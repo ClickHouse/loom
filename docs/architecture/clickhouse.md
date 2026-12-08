@@ -888,9 +888,14 @@ process runs the next pass:
    graph returns some and the exact scan names others, so the check compares the
    distances as well: an exact neighbour nearer than the farthest of them is found by
    its key, and any other kept key that is no farther than the farthest counts for one
-   of the neighbours at that distance. A pass whose budget runs out between two sampled
-   vectors writes how many it searched and what they found, and the next pass goes on
-   from there. A `failed` build is left as it is until a newer `reset`.
+   of the neighbours at that distance. The exact scan names a key once, at its nearest
+   row: `chunks` can hold a key in two live rows, and the index holds it once. A check
+   scores one sample, drawn when it starts. A pass whose budget runs out between two
+   sampled vectors writes the keys still to search and what the others found into the
+   `build` row, and the next pass goes on with those keys while the index holds every
+   one of them; otherwise the check starts again with a new sample. `ready` is written
+   only once every key of one sample was searched. A `failed` build is left as it is
+   until a newer `reset`.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -919,7 +924,8 @@ ClickHouse evaluates before it reads the graph, so no stored vector passes throu
 server. On both releases, over 6,000 vectors in one part, the plan of the candidate
 statement and of the recall check's statement with that reference read the
 `embedding_hnsw` index (154 of 375 granules). A key that left the index since it was
-sampled fails the statement, and the namespace's turn with it.
+sampled fails the statement, and the namespace's turn with it. The next pass counts the
+keys the check kept that the index holds, and draws a new sample when one is gone.
 
 **The stamp.** A `ready` row is written again on every pass that verified the index,
 and a row written in the last ten minutes is what says the index is whole. A pass

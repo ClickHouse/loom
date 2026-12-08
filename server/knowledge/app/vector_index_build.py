@@ -73,8 +73,8 @@ PASS_INTERVAL_SECONDS = 60.0
 MAX_PASS_SECONDS = vi.STAMP_FRESH_SECONDS - PASS_INTERVAL_SECONDS - vi.FILL_TIME_LIMIT_SECONDS
 _CURSOR = "cursor"
 _INSERTED = "inserted"
-# The sums of the counts of the ranges a walk has passed, and where a recall check
-# that a pass's budget cut is: how many sampled vectors it searched and what it found.
+# The sums of the counts of the ranges a walk has passed, and what a recall check that
+# a pass's budget cut kept: the sampled keys still to search and what the others found.
 _COUNTED = "counted"
 _RECALL = "recall"
 # The times of a `build` row's `detail`, each written by ClickHouse from its own clock.
@@ -381,23 +381,37 @@ async def _settle(turn: _Turn) -> str:
     return await turn.write(vi.READY, vi.AUDITED_AT, vi.READY_AT)
 
 
+async def _sample(turn: _Turn) -> tuple[list[vi.Key], int, int]:
+    """The sampled keys a recall check has still to search, and what the ones it
+    searched found. A check that a pass's budget cut kept them in the detail, and goes
+    on with them while the index holds every one. Otherwise the check starts: a new
+    sample, with nothing found yet."""
+    env = turn.env
+    org, namespace = turn.scope
+    left, hits, wanted = vi.kept_sample(turn.detail.pop(_RECALL, None))
+    if left and await repo.held_keys(org, namespace, model=env.model, keys=left) == len(left):
+        return left, hits, wanted
+    sampled = await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS)
+    return sampled, 0, 0
+
+
 async def _recall(turn: _Turn) -> float | None:
     """Recall@10 of the index on the namespace's own vectors: each sampled vector's
     nearest keys among its candidates against the exact scan of `loom.chunks`, the
     vector's own chunk left out of both. A search takes spare keys beyond its page,
     which the rows whose chunk is gone use up, so an exact neighbour is found when it
     is among them. Chunks at one distance tie, so a kept key as near as the farthest
-    exact neighbour counts as one found (`vi.neighbours_found`). None when the pass's
-    budget ran out between two vectors: the detail holds how many were searched and
-    what they found, and the next pass goes on from there. The sample is the same
-    while the index holds the same keys."""
+    exact neighbour counts as one found (`vi.neighbours_found`). A check scores one
+    sample, drawn when it starts, and gives a value only once every key of it was
+    searched. None when the pass's budget ran out between two vectors: the detail
+    holds the keys still to search and what the others found, and the next pass goes
+    on with those keys."""
     env, d = turn.env, turn.detail
     org, namespace = turn.scope
-    at, hits, wanted = (int(n) for n in d.pop(_RECALL, None) or (0, 0, 0))
-    sampled = await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS)
-    for done, own in enumerate(sampled[at:], start=at):
-        if done > at and env.spent():
-            d[_RECALL] = [done, hits, wanted]
+    left, hits, wanted = await _sample(turn)
+    for done, own in enumerate(left):
+        if done and env.spent():
+            d[_RECALL] = {"left": left[done:], "hits": hits, "wanted": wanted}
             return None
         found = await repo.nearest_keys(
             org,

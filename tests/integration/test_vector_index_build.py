@@ -8,8 +8,10 @@ row, a key the index holds twice, a retired or deleted chunk's vector copied by 
 build, an audit that leaves a chunk a write skipped out of the index or does not count
 it, dead rows past their bound that start no build, a stale index that retired
 copies of one vector fail or build again, live copies of one vector that fail a sound
-index, a stamp written for an index that was not checked, a partition left after the
-method is turned off, and a statement ClickHouse refuses.
+index, a stamp written for an index that was not checked, a recall check that goes on
+with another sample than the one it began with or counts what an earlier one found, an
+exact scan that names a key twice, a partition left after the method is turned off,
+and a statement ClickHouse refuses.
 
 The method row is written straight into `loom.chunk_vector_state` and the chunks into
 `loom.chunks`: no op sets the method. Each test drives its own namespace's turns, so
@@ -419,6 +421,85 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
     assert len(found) == 20 and all(key[0].startswith("doc://copy/") for key in found)
     assert max(found.values()) <= max(exact.values())
     assert vi.neighbours_found(found, exact) == (10, 10)
+
+
+# A second live row of every chunk of one document, under the same keys, its vector
+# turned the other way: the farthest from where the first row's is.
+_INSERT_SECOND_ROWS = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+    "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
+    "SELECT org, namespace, source_uri, chunk_idx, content, embedding_model, embedding_dim, "
+    "arrayMap(x -> -toFloat32(x), embedding), doc_version, agent, user_id, session_id FROM loom.chunks "
+    f"WHERE {_SCOPE} AND source_uri = {{uri:String}}"
+)
+
+
+async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check that a pass's budget cuts keeps the keys it has still to search in the
+    `build` row, and the passes that follow search those: chunks written in between
+    change what a new draw would hold and not what the check scores. A kept key the
+    index does not hold starts the check over, with nothing counted from before. The
+    exact scan names a key that two live rows hold once."""
+    ns = _Namespace("idx-check-cut")
+    await ns.add_documents("a", 4)
+    await ns.set_method(vi.HNSW)
+    width = await repo.declared_width()
+    monkeypatch.setattr(vi, "RECALL_SAMPLE_VECTORS", 3)
+    searched: list[vi.Key] = []
+    in_turn: list[vi.Key] = []
+    read = repo.nearest_keys
+
+    async def nearest_keys(*args: Any, **kw: Any) -> dict[vi.Key, float]:
+        searched.append(kw["of"])
+        in_turn.append(kw["of"])
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(repo, "nearest_keys", nearest_keys)
+    # A turn's budget is spent once it searched one sampled vector.
+    monkeypatch.setattr(build.Pass, "spent", lambda self: bool(in_turn))
+
+    async def turn() -> vi.IndexState:
+        in_turn.clear()
+        await ns.turn()
+        return await ns.state()
+
+    state = await turn()
+    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
+    assert state.build == vi.BUILDING and searched == sampled[:1]
+    assert state.detail["recall"]["left"] == [list(key) for key in sampled[1:]]
+    # Two more documents, with their index rows: a new draw holds other keys.
+    await ns.add_documents("b", 2)
+    await repo.fill(ns.org, ns.ns, model=MODEL, dim=width, after="", upto="doc://~", rows=1000)
+    assert await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3) != sampled
+    assert (await turn()).build == vi.BUILDING
+    state = await turn()
+
+    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    assert searched == sampled and "recall" not in state.detail
+
+    # A check whose kept keys the index does not all hold: its sums are of no sample
+    # the index can still be scored on.
+    kept = {"left": [["doc://gone", 0, 1], list(sampled[0])], "hits": 0, "wanted": 10}
+    walk = {"phase": vi.PHASE_SETTLE, "recall": kept}
+    await repo.write_build(
+        ns.org, ns.ns, vi.BUILDING, detail=json.dumps({**state.detail, **walk}), actor="test"
+    )
+    del searched[:]
+    drawn = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
+    for _ in range(3):
+        state = await turn()
+    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    assert searched == drawn
+
+    await get_client().execute(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
+    own = sampled[0]
+    asked = {**ns.params, "dim": width, "of_uri": own[0], "of_idx": own[1], "of_v": own[2]}
+    rows = await get_client().query_all(repo.EXACT_NEIGHBOURS, {**asked, "k": 1000})
+    keys = [repo._key(row) for row in rows]
+    live = {key[:3] for key in await ns.rows(_LIVE_CHUNKS)}
+    assert len(keys) == len(set(keys)) and set(keys) == live - {own}
 
 
 async def test_turning_the_method_off_drops_the_partitions() -> None:

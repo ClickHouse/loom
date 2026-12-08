@@ -289,10 +289,15 @@ INDEX_CACHE = (
     "WHERE name = 'vector_similarity_index_cache_size'"
 )
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
-# The key of one stored vector, and of a spread of them: the same ones while the index
-# holds the same keys.
+# The key of one stored vector, and of a spread of them.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
 SAMPLE = f"{_SAMPLE} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
+# How many of the keys a recall check kept the index holds, as the replica that answers
+# reads it: a kept key names a stored vector only while its row is there.
+HELD_KEYS = (
+    f"SELECT uniqExact({_KEY}) AS n FROM loom.chunk_vectors WHERE {_OF_INDEX} "
+    f"AND ({_KEY}) IN {{keys:Array(Tuple(String, UInt32, UInt64))}}"
+)
 # The candidates of a vector search through the index. Its `WHERE` holds partition-key
 # columns only, so ClickHouse filters nothing after the graph and cannot return a
 # short page for a reason the caller cannot see. The distance is exact: the graph's
@@ -336,12 +341,13 @@ NEAREST_KEYS = (
 )
 # The nearest live chunks of that vector by the exact scan of `loom.chunks`, without
 # codes, each with its distance, the chunk the vector came from left out: what the
-# recall check compares with.
+# recall check compares with. One row per key, its nearest: `loom.chunks` can hold a
+# key in two live rows, and the index holds it once.
 EXACT_NEIGHBOURS = (
     f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
     "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
-    f"ORDER BY distance ASC, {_KEY} LIMIT {{k:UInt32}}"
+    f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
 # The namespaces that hold a row of the index table and no `method` row, read from the
 # table's partition metadata.
@@ -659,12 +665,28 @@ async def sample(
     return [_key(r) for r in rows]
 
 
+async def held_keys(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    keys: Sequence[tuple[str, int, int]],
+    ch: _CHClient | None = None,
+) -> int:
+    """How many of `keys` the index holds."""
+    row = await (ch or _default_client()).query_one(
+        HELD_KEYS, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
+    )
+    return int((row or {}).get("n") or 0)
+
+
 def _key(row: dict[str, Any]) -> tuple[str, int, int]:
     return str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"])
 
 
 def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
-    """Each row's key with its distance, in the rows' order."""
+    """Each row's key with its distance, in the rows' order. The statement returns a
+    key once."""
     return {_key(r): float(r["distance"]) for r in rows}
 
 

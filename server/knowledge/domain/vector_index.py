@@ -68,9 +68,9 @@ DROP_DONE: Final = "done"
 # period and a write's time limit have passed since its method row changed.
 # not a setting: the wait before an index is called whole is derived from it.
 STATE_CACHE_SECONDS: Final = 30.0
-# How long after a fill statement of the index build started no partition is dropped,
-# so no fill statement that read a chunk commits after a drop. The statement itself is
-# stopped sooner than this, by a margin the store names.
+# How long after its start a fill statement of the index build can still commit. A drop
+# that must not be followed by what such a statement read waits this long from the fill
+# start. The statement itself is stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
@@ -196,6 +196,24 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
             if row.get(f"{key}_age_ms") is not None
         },
     )
+
+
+# A chunk's key in a namespace's index: its address, its position and its ingestion.
+Key = tuple[str, int, int]
+
+
+def kept_sample(held: object) -> tuple[list[Key], int, int]:
+    """What a recall check that a pass cut kept in the `build` row's `detail`: the
+    sampled keys it has still to search, and how many exact neighbours the ones it
+    searched found and had. No key and no count when the row holds none, or a value
+    that is not one: the check then starts with a new sample."""
+    if not isinstance(held, dict):
+        return [], 0, 0
+    try:
+        left = [(str(uri), int(idx), int(version)) for uri, idx, version in held["left"]]
+        return left, int(held["hits"]), int(held["wanted"])
+    except (KeyError, TypeError, ValueError):
+        return [], 0, 0
 
 
 def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> tuple[int, int]:

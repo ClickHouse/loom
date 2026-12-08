@@ -13,7 +13,9 @@ a process below the migration was live, a stale stamp renewed without a catch-up
 sent through the build's checks again, a missing chunk the audit does not copy or
 count, dead rows left past their bound or past the last address that holds a chunk, a
 count that reads the whole partition in one statement, a recall check that starts at
-its first vector in every pass, a pass that may outlast a stamp's freshness, a stale
+its first vector in every pass, one that goes on with another sample than the one it
+began with or calls an index ready from a part of one, an exact scan that names a key
+twice, a pass that may outlast a stamp's freshness, a stale
 index that takes its turn before the fresh ones, a statement the client drops at its
 class deadline, a stamp or a drop by a pass that was stopped, a stored vector read
 into the process, a retired version or the vector's own chunk among the keys the
@@ -265,6 +267,8 @@ class _CH:
             return {"parts": 1, "n": held, "estimate": estimate, "graph_bytes": graphs}
         if sql == repo.INDEX_CACHE:
             return {"bytes": self.cache_bytes}
+        if sql == repo.HELD_KEYS:
+            return {"n": len(set(p["keys"]) & set(self.index.get(scope, [])))}
         raise AssertionError(f"a read the build should not issue: {sql}")
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
@@ -665,32 +669,105 @@ async def test_a_stale_index_is_not_sent_through_the_checks_again(ch: _CH) -> No
     assert state.detail["graph_bytes"] == 900
 
 
+def _cut_after_two_vectors(ch: _CH, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass's budget is spent once it searched two sampled vectors."""
+    clock = ManualClock()
+    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
+    ch.after_search = lambda: clock.advance(60)
+
+
+def _searched(ch: _CH) -> list[tuple[str, int]]:
+    return [(c[2]["of_uri"], c[2]["of_idx"]) for c in ch.calls if c[1] == repo.NEAREST_KEYS]
+
+
 async def test_a_recall_check_cut_by_the_budget_goes_on_in_the_next_pass(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The check searches thirty vectors, two statements each. A pass whose budget
-    runs out between two of them writes how far it came and what it found, and the
-    next pass goes on from there: no vector is searched twice."""
+    runs out between two of them writes the keys still to search and what the others
+    found, and the next pass goes on with those keys: no vector is searched twice."""
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
     ch.settling()
-    clock = ManualClock()
-    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
-    ch.after_search = lambda: clock.advance(60)  # the budget is spent after two vectors
+    _cut_after_two_vectors(ch, monkeypatch)
+    keys = [list(key) for key in sorted(ch.index[SCOPE])]
 
     await build.run_once()
     state = ch.state()
-    assert state.build == vi.BUILDING and state.detail["recall"] == [2, 10, 10]
+    assert state.build == vi.BUILDING
+    assert state.detail["recall"] == {"left": keys[2:], "hits": 10, "wanted": 10}
     await build.run_once()
-    assert ch.state().detail["recall"] == [4, 20, 20]
+    assert ch.state().detail["recall"] == {"left": keys[4:], "hits": 20, "wanted": 20}
     await build.run_once()
 
     state = ch.state()
     assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
     assert "recall" not in state.detail and "counted" not in state.detail
-    searched = [(c[2]["of_uri"], c[2]["of_idx"]) for c in ch.calls if c[1] == repo.NEAREST_KEYS]
-    assert searched == [key[:2] for key in sorted(ch.index[SCOPE])]
+    assert _searched(ch) == [(uri, idx) for uri, idx, _ in keys]
     assert len([c for c in ch.calls if c[1] == repo.EXACT_NEIGHBOURS]) == 6
+    # One sample, and before each pass that went on, one read of the keys it kept.
+    assert len([c for c in ch.calls if c[1] == repo.SAMPLE]) == 1
+    assert [c[2]["keys"] for c in ch.calls if c[1] == repo.HELD_KEYS] == [
+        [tuple(key) for key in keys[2:]],
+        [tuple(key) for key in keys[4:]],
+    ]
+
+
+def test_a_kept_sample_that_is_not_one_reads_as_none() -> None:
+    """A `detail` whose kept sample is not the keys and the two sums starts the check
+    with a new sample, as a `detail` that is not a JSON object starts the build."""
+    kept = {"left": [["doc://a", 0, 1], ["doc://b", 3, 2]], "hits": 7, "wanted": 10}
+    assert vi.kept_sample(kept) == ([("doc://a", 0, 1), ("doc://b", 3, 2)], 7, 10)
+    for other in (None, ["doc://a"], {}, {"left": [["doc://a", 0]], "hits": 1, "wanted": 1}):
+        assert vi.kept_sample(other) == ([], 0, 0)
+
+
+async def test_a_chunk_written_between_two_passes_of_a_check_changes_no_sampled_vector(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check scores one sample, drawn once. A chunk written while the check waits for
+    its next pass would stand among the keys of a second draw, so the passes that
+    follow search the keys the first one kept: each once, and none of another sample."""
+    ch.add(2, 3, 4)
+    ch.method(vi.HNSW)
+    ch.settling()
+    _cut_after_two_vectors(ch, monkeypatch)
+
+    await build.run_once()
+    sampled = sorted(ch.index[SCOPE])
+    assert ch.state().detail["recall"]["left"] == [list(key) for key in sampled[2:]]
+    ch.add(1)  # a document whose keys come before every sampled one
+    ch.index[SCOPE] += _doc(1)
+    await _until(ch, vi.READY)
+
+    assert ch.state().detail["checked_recall"] == 1.0
+    assert _searched(ch) == [key[:2] for key in sampled]
+    assert len([c for c in ch.calls if c[1] == repo.SAMPLE]) == 1
+
+
+async def test_a_kept_key_the_index_no_longer_holds_starts_the_check_over(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check whose kept keys are not all in the index it reads draws a new sample and
+    scores all of it: no `ready` row is written from the vectors a cut check had
+    scored, and no sum holds vectors of two samples."""
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.settling()
+    _cut_after_two_vectors(ch, monkeypatch)
+
+    await build.run_once()
+    assert ch.state().build == vi.BUILDING and len(_searched(ch)) == 2
+    # The index, as the next pass reads it, holds the first document's keys only.
+    ch.index[SCOPE] = _doc(1)
+    ch.chunks[SCOPE] = dict.fromkeys(_doc(1), True)
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    assert "recall" not in state.detail
+    assert _searched(ch)[2:] == [key[:2] for key in _doc(1)]
+    assert len([c for c in ch.calls if c[1] == repo.SAMPLE]) == 2
 
 
 def test_a_pass_and_the_wait_after_it_end_inside_a_stamps_freshness() -> None:
@@ -1252,6 +1329,11 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     # A key the index does not hold fails the statement: there is no vector to search.
     with pytest.raises(AssertionError, match="Scalar subquery returned empty result"):
         ch.run(repo.NEAREST_KEYS, **asked, of_uri="doc://gone", of_idx=0, of_v=1, c=160, k=20)
+    # So a check reads how many of the keys it kept the namespace's index holds: a key
+    # in two rows once, and not one of another namespace, model or version.
+    kept = [("doc://a", 0, 1), ("doc://c", 0, 1), ("doc://c", 0, 2), ("doc://other", 0, 1)]
+    held = ch.run(repo.HELD_KEYS, org="o", ns="docs", model="m", keys=kept + [("doc://gone", 0, 1)])
+    assert int(held[0]["n"]) == 2
 
 
 @needs_clickhouse
@@ -1287,7 +1369,8 @@ def test_chunks_of_one_vector_order_by_key_in_the_index_and_in_the_exact_scan(
         "LIMIT 1 BY source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
     )
     assert repo.EXACT_NEIGHBOURS.endswith(
-        "ORDER BY distance ASC, source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
+        "ORDER BY distance ASC, source_uri, chunk_idx, doc_version "
+        "LIMIT 1 BY source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
     )
 
 
@@ -1324,6 +1407,44 @@ def test_more_copies_of_one_vector_than_candidates_still_find_every_neighbour(
         # Twelve candidates, the vector's own chunk among them or not.
         assert len(kept) in (11, 12) and (own, 0, 1) not in kept
         assert vi.neighbours_found(kept, exact) == (10, 10)
+
+
+@needs_clickhouse
+def test_the_exact_scan_names_a_key_once_at_its_nearest_row(tmp_path: Path) -> None:
+    """`loom.chunks` can hold one key in two live rows. The exact scan names the key
+    once, at the distance of its nearer row, and the neighbour that follows takes the
+    place the second row would have had. So a key the index does not return is a
+    neighbour missed, whatever lies at the distance of its farther row."""
+    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors")
+    held = [
+        ("doc://own", 0.0),
+        ("doc://a", 0.1),
+        ("doc://k-twice", 0.2),
+        ("doc://b", 0.3),
+        ("doc://k-twice", 0.35),  # the key's second live row, farther
+        ("doc://x", 0.35),  # another chunk at that distance
+        ("doc://z", 0.5),
+    ]
+    ch.run(
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        "embedding_model, embedding_dim, embedding, doc_version) "
+        "SELECT 'o', 'docs', r.1, 0, 'text', 'm', 3072, "
+        "arrayMap(i -> toFloat32(multiIf(i = 0, 1, i = 1, r.2, 0)), range(3072)), 1 "
+        f"FROM (SELECT arrayJoin({held!r}) AS r)"
+    )
+    ch.run(_TURNED, ns="docs", model="m", uri="doc://own", v=1, turn=0.0)
+    asked = {"org": "o", "ns": "docs", "model": "m", "dim": 3072}
+    own = {"of_uri": "doc://own", "of_idx": 0, "of_v": 1}
+
+    rows = ch.run(repo.EXACT_NEIGHBOURS, **asked, **own, k=4)
+
+    assert [r["source_uri"] for r in rows] == ["doc://a", "doc://k-twice", "doc://b", "doc://x"]
+    exact = repo._distances(rows)
+    twice, b = exact[("doc://k-twice", 0, 1)], exact[("doc://b", 0, 1)]
+    assert exact[("doc://a", 0, 1)] < twice < b < exact[("doc://x", 0, 1)]
+    # An index that returns every neighbour but the key held twice missed one of four.
+    found = {key: distance for key, distance in exact.items() if key[0] != "doc://k-twice"}
+    assert vi.neighbours_found(found, exact) == (3, 4)
 
 
 def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() -> None:
