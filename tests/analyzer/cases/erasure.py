@@ -106,6 +106,10 @@ async def _by_namespace(module: str, ch: RecordingCH, c: dict[str, Any]) -> None
 
 async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_user", "alice")
+    # The index table's user scope is a read: the saga drops the namespaces it names.
+    names = getattr(importlib.import_module(module), "namespaces_of_user", None)
+    if names is not None:
+        await names(ORG, "alice", ch=ch)
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
