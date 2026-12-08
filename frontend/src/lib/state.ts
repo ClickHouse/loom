@@ -303,6 +303,7 @@ export const SWITCH_CLEARS = [
   "run",
   "suite",
   "agent",
+  "candidate",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
@@ -479,6 +480,9 @@ export interface AppState {
   // names them (the Assistant's inspected and cited rows); null reads the caller's own.
   inspectedOwner: InspectedOwner | null;
   inspectedScope: InspectedScope | null;
+  /** The two versions (decimal strings) a memory opens with ticked for a comparison in
+   *  its History, and the key they are versions of; null opens a memory with none. */
+  inspectedCompare: { key: string; versions: [string, string] } | null;
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -530,7 +534,14 @@ export interface AppState {
   reviewDecisions: number;
   inspect: (
     memoryKey: string | null,
-    opts?: { agent?: string; userId?: string; sessionId?: string; namespace?: string; exact?: boolean },
+    opts?: {
+      agent?: string;
+      userId?: string;
+      sessionId?: string;
+      namespace?: string;
+      exact?: boolean;
+      versions?: [string, string];
+    },
   ) => void;
   toggleSidebar: () => void;
   sidebarCollapsed: boolean;
@@ -594,6 +605,7 @@ export const useStore = create<AppState>((set, get) => ({
   inspectedAgent: "",
   inspectedOwner: null,
   inspectedScope: null,
+  inspectedCompare: null,
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
@@ -730,7 +742,14 @@ export const useStore = create<AppState>((set, get) => ({
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
     const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
-    set({ inspectedMemoryKey, inspectedAgent: agent, inspectedOwner: owner, inspectedScope: scope });
+    set({
+      inspectedMemoryKey,
+      inspectedAgent: agent,
+      inspectedOwner: owner,
+      inspectedScope: scope,
+      inspectedCompare:
+        inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
+    });
     // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
     // session it was read as and its namespace in the entry's state for a reload.
     if (get().view === "memories") {

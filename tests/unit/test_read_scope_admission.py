@@ -204,16 +204,20 @@ def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
 
 async def test_a_narrowed_token_is_refused_the_dispute_read() -> None:
     """Every claim is a namespace-wide row, which a token bounded to one user never
-    reads: the op is refused at admission, and its locate still binds the scope, so a
-    narrowed scope that reached it would match no row."""
-    from server.memory.store.definition_claims import definition_claims
+    reads: the op is refused at admission, and both statements of its locate still bind
+    the scope, so a narrowed scope that reached one would match no row."""
+    from server.memory.store.definition_claims import definition_claims, definition_heads
 
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(
             OPERATIONS_BY_NAME["memory.definitions.disputes"], PINNED, SimpleNamespace()
         )
     ch = _CH()
-    assert await definition_claims("o", "n", scope=U1, limit=501, names_max=16384, ch=ch) == []
+    assert await definition_heads("o", "n", scope=U1, limit=501, ch=ch) == []
+    _bound_to_u1(ch)
+    ch = _CH()
+    head = ("00000000-0000-0000-0000-000000000001", 1)
+    assert await definition_claims("o", "n", scope=U1, heads=[head], names_max=16384, ch=ch) == []
     _bound_to_u1(ch)
 
 
@@ -388,6 +392,7 @@ def _readers() -> list[Any]:
         conflicts.count_review,
         conflicts.conflicted_keys,
         definition_claims.definition_claims,
+        definition_claims.definition_heads,
         session_briefs.current,
         session_briefs.by_revision,
         session_briefs.listing,
@@ -848,7 +853,7 @@ async def _verdict(rows: list[dict[str, Any]], value: str, user_id: str = "u1") 
         resolved_threshold=0.85,
         resolved_duplicate_threshold=0.9,
         resolved_policy="flag",
-        allowlisted_keys=set(),
+        allowlisted_keys={},
     )
 
 

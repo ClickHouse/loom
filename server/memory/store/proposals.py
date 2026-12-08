@@ -90,11 +90,15 @@ async def locate_pending(
     oldest_first: bool = False,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
-    the oldest `cap`, oldest first. Each comes without its text: the key, the id (`mid`),
-    the version, the stored hash, agent, actor, type, sensitivity, tags, `created`,
-    `conflict_with`, the namespace in its lineage (`copied_from`) and `source_trace`."""
+    the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
+    nanosecond of a row's last write (entity extraction rewrites a batch at one version), orders
+    those of one second in the same direction, and the id, in one order for both, those
+    of one version. Each comes without its text: the key, the id (`mid`), the version, the
+    stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
+    namespace in its lineage (`copied_from`) and `source_trace`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
+    direction = "ASC" if oldest_first else "DESC"
     return await ch.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
@@ -102,7 +106,7 @@ async def locate_pending(
                cross_promoted_from_namespace AS copied_from, source_trace
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at {"ASC" if oldest_first else "DESC"}
+        ORDER BY created_at {direction}, version {direction}, memory_id
         LIMIT {{cap:UInt32}}
         """,
         params=params,

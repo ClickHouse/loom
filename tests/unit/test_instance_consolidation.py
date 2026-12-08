@@ -2843,7 +2843,8 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 @pytest.mark.deleted_value_check
 async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
-    no pin; an entry admission declines is counted, and one whose value the target's
+    no pin; an entry admission declines is counted, one a required regression suite of
+    the target holds is counted apart from it, and one whose value the target's
     writers deleted is left out, counted, so the fence does not refuse the call. A value
     is read as the server reads it: one stored as raw text, as `namespace.restore` keeps
     it, is written as that text."""
@@ -2863,8 +2864,13 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
         if body.agent == "c":
             raise PublicationPending()  # committed; its answer is lost
         calls.append((body, kw))
+        left_out = ("k-old", "k-held")
         return SimpleNamespace(
-            written=[SimpleNamespace(version=int(e.memory_key != "k-old")) for e in body.entries]
+            written=[
+                SimpleNamespace(version=int(e.memory_key not in left_out)) for e in body.entries
+            ],
+            # The target's required suite holds k-held; k-old is close to a pinned row.
+            skipped_checks_required=[e for e in body.entries if e.memory_key == "k-held"],
         )
 
     def count(d: Any, what: str, n: int = 1) -> None:
@@ -2891,6 +2897,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             # since the run began
             ("k-new", "2025-03-01T00:00:00Z", "2026-01-15T00:00:00", '{"a": 1}'),
             ("k-old", "2025-01-01T00:00:00", "2026-02-01T01:00:00", "Alice likes coffee"),
+            ("k-held", "2025-02-01T00:00:00", None, '"deploys go out on Friday"'),
         )
     ]
     rows.append(_SnapshotMemoryRow.model_validate(_head("n", "k-gone", value=f'"{DELETED}"')))
@@ -2903,17 +2910,26 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     )
     await imp._merge_memories(run, NsDecision("acme", "n", "acme", "team", "merge"), rows)
     assert imp._BATCH <= MAX_BULK_ENTRIES  # so a group of a batch is one call
-    assert asked == [["k-gone", "k-new", "k-old", "k-undated"], ["k-late"], ["k-pending"]]
+    assert asked == [
+        ["k-gone", "k-held", "k-new", "k-old", "k-undated"],
+        ["k-late"],
+        ["k-pending"],
+    ]
     # One ledger read per call with entries to write.
-    assert checked == [3, 1]
+    assert checked == [4, 1]
     [(body, kw)] = calls
-    assert [e.memory_key for e in body.entries] == ["k-old", "k-new"]
-    assert [e.value for e in body.entries] == ["Alice likes coffee", {"a": 1}]
-    assert kw == {"conflict_check_cap": 2, "reinforce": False}
+    assert [e.memory_key for e in body.entries] == ["k-old", "k-held", "k-new"]
+    assert [e.value for e in body.entries] == [
+        "Alice likes coffee",
+        "deploys go out on Friday",
+        {"a": 1},
+    ]
+    assert kw == {"conflict_check_cap": 3, "reinforce": False}
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
-    assert [e.ttl_seconds for e in body.entries] == [3600, 1]  # from the write
+    assert [e.ttl_seconds for e in body.entries] == [3600, None, 1]  # from the write
     assert counts == {
         "memories": 1,
+        "memories_checks_required": 1,
         "memories_not_admitted": 1,
         "memories_the_target_holds": 2,
         "memories_publication_pending": 1,

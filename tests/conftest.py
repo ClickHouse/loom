@@ -244,6 +244,8 @@ def mint_test_token():
         read_user_id: str | None = None,
         read_scope: str | None = None,
         is_service_account: bool = True,
+        session_id: str | None = None,
+        first_party: bool = False,
     ) -> str:
         return mint_token(
             subject=subject,
@@ -254,6 +256,8 @@ def mint_test_token():
             is_service_account=is_service_account,
             read_user_id=read_user_id,
             read_scope=read_scope,
+            session_id=session_id,
+            first_party=first_party,
         )
 
     return _mint

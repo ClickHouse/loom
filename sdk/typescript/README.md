@@ -88,7 +88,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.knowledge.upload`, `loom.knowledge.ingest` and `loom.knowledge.waitForIngest` are its steps on their own.
 
-`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
+`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget, audit, read-only, client timeout, and the time and coverage fields of an op that answers for another time). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
 
 ## Application-owned session protection
 
@@ -192,7 +192,7 @@ const loom = new LoomClient({
 await loom.memory.set(input, { idempotencyKey: "order-1234-confirmed", timeoutMs: 5_000 });
 ```
 
-A client-wide `timeoutMs` applies to every op. Left unset, each attempt waits 60 s, and 300 s for the ops the server declares a longer client timeout for: `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move` and `knowledge.restore`. Under the Postgres storage authority each of them can wait until no server process can still be copying what it removes into ClickHouse. With a client-wide value set, give them a longer per-call `timeoutMs`.
+A client-wide `timeoutMs` applies to every op. Left unset, each attempt waits 60 s, and 300 s for the ops the server declares a longer client timeout for: `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. Under the Postgres storage authority each of the first five can wait until no server process can still be copying what it removes into ClickHouse; the preview runs a selection proof inline, and an export runs its section reads one after another. With a client-wide value set, give them a longer per-call `timeoutMs`.
 
 The policy is one object, set on the client and overridable per call; every field is optional and validated by name:
 

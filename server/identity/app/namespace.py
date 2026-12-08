@@ -860,11 +860,12 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
-    listed (its existence is part of what is kept), except a restricted repository whose
-    rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it, so a client can render Join /
-    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace
+    (by its directory row or its repository config) is not listed (its existence is part of
+    what is kept), except a restricted repository (a `code` directory row) whose rule
+    resolves to approval, which a person may find and ask for. Each row carries the resolved
+    join policy and the caller's standing on it, so a client can render Join / Request /
+    Pending without a second call. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
@@ -874,8 +875,10 @@ async def handle_namespace_browse(
         # A restricted row stays out of the directory, as the join answers a stranger there,
         # except a restricted *repository* whose rule resolves to approval
         # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
-        # contents stay behind the grant.
-        "(toString(n.classification) != 'restricted' "
+        # contents stay behind the grant. Restricted by its directory row or, as the join
+        # reads it too, its repository config.
+        "((toString(n.classification) != 'restricted' "
+        "AND n.namespace NOT IN {config_restricted:Array(String)}) "
         f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
     ]
 
@@ -886,11 +889,13 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
+    from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
+        params["config_restricted"] = sorted(directory().restricted_code_namespaces(input.org))
         if input.query:
             match = [
                 "positionCaseInsensitive(n.namespace, {q:String}) > 0",

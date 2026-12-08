@@ -9,6 +9,7 @@ a later read.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import NamedTuple
 
 MEMORY = "memory"
@@ -128,3 +129,29 @@ def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
         for place, item in paired.items()
         if place[4] != NOT_RECORDED or place[:4] not in recorded
     ]
+
+
+class ServedPair(NamedTuple):
+    """One (version, content hash) pair an item's served receipts hold in a window, with
+    its reads and the newest of them. A zero version and an empty hash are not recorded."""
+
+    version: int
+    sha256: str
+    receipts: int
+    last_served: datetime
+
+
+class RevisionCounts(NamedTuple):
+    """The served reads of one group of an item's pairs. `rev` is the group's number as
+    the read was given it. `unlabelled` reads named no run; `runs` and `session_runs`
+    count distinct labels, an MCP session's own run apart; `readers` counts distinct
+    readers."""
+
+    rev: int
+    receipts: int
+    unlabelled: int
+    runs: int
+    session_runs: int
+    readers: int
+    first_served: datetime
+    last_served: datetime

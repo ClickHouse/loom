@@ -188,6 +188,9 @@ type ChainNodeRow = wire.ChainNodeRow
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// ChecksHeld is a model used by Loom operations.
+type ChecksHeld = wire.ChecksHeld
+
 // ChunkModelCount is a model used by Loom operations.
 type ChunkModelCount = wire.ChunkModelCount
 
@@ -914,6 +917,9 @@ type CorrectionPlanTarget = wire.CorrectionPlanTarget
 // CorrectionPlanTargetServed is a model used by Loom operations.
 type CorrectionPlanTargetServed = wire.CorrectionPlanTargetServed
 
+// CorrectionReportLine is a model used by Loom operations.
+type CorrectionReportLine = wire.CorrectionReportLine
+
 // CorrectionStage is a model used by Loom operations.
 type CorrectionStage = wire.CorrectionStage
 
@@ -961,6 +967,15 @@ type CuratorBudget = wire.CuratorBudget
 
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
+
+// CuratorDraft is a model used by Loom operations.
+type CuratorDraft = wire.CuratorDraft
+
+// CuratorDraftEvidence is a model used by Loom operations.
+type CuratorDraftEvidence = wire.CuratorDraftEvidence
+
+// CuratorDrafts is a model used by Loom operations.
+type CuratorDrafts = wire.CuratorDrafts
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
@@ -1060,6 +1075,9 @@ type DefinitionClaim = wire.DefinitionClaim
 
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute = wire.DefinitionDispute
+
+// DefinitionDisputeDetail is a model used by Loom operations.
+type DefinitionDisputeDetail = wire.DefinitionDisputeDetail
 
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry = wire.DefinitionEntry
@@ -1288,6 +1306,9 @@ type GuidanceLifecycle = wire.GuidanceLifecycle
 
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
+
+// HeldFor is a model used by Loom operations.
+type HeldFor = wire.HeldFor
 
 // HelpGetInput is the request to help.get.
 type HelpGetInput = wire.HelpGetInput
@@ -1718,6 +1739,12 @@ type KnowledgeRestoreInput = wire.KnowledgeRestoreInput
 // KnowledgeRestoreOutput is the response from knowledge.restore.
 type KnowledgeRestoreOutput = wire.KnowledgeRestoreOutput
 
+// KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
+type KnowledgeSchemaChecksSetInput = wire.KnowledgeSchemaChecksSetInput
+
+// KnowledgeSchemaChecksSetOutput is the response from knowledge.schema_checks.set.
+type KnowledgeSchemaChecksSetOutput = wire.KnowledgeSchemaChecksSetOutput
+
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput = wire.KnowledgeSearchInput
 
@@ -2110,6 +2137,15 @@ type MemoryBulkSetInput = wire.MemoryBulkSetInput
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput = wire.MemoryBulkSetOutput
+
+// MemoryChange is a model used by Loom operations.
+type MemoryChange = wire.MemoryChange
+
+// MemoryChangesInput is the request to memory.changes.
+type MemoryChangesInput = wire.MemoryChangesInput
+
+// MemoryChangesOutput is the response from memory.changes.
+type MemoryChangesOutput = wire.MemoryChangesOutput
 
 // MemoryClearInput is the request to memory.clear.
 type MemoryClearInput = wire.MemoryClearInput
@@ -2762,6 +2798,12 @@ type NamespaceGuideSetInput = wire.NamespaceGuideSetInput
 // NamespaceGuideSetOutput is the response from namespace.guide_set.
 type NamespaceGuideSetOutput = wire.NamespaceGuideSetOutput
 
+// NamespaceHistoryCoverageInput is the request to namespace.history_coverage.
+type NamespaceHistoryCoverageInput = wire.NamespaceHistoryCoverageInput
+
+// NamespaceHistoryCoverageOutput is the response from namespace.history_coverage.
+type NamespaceHistoryCoverageOutput = wire.NamespaceHistoryCoverageOutput
+
 // NamespaceInventoryInput is the request to namespace.inventory.
 type NamespaceInventoryInput = wire.NamespaceInventoryInput
 
@@ -2980,6 +3022,9 @@ type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OtherClaim is a model used by Loom operations.
+type OtherClaim = wire.OtherClaim
 
 // OutlineCommunity is a model used by Loom operations.
 type OutlineCommunity = wire.OutlineCommunity
@@ -3359,11 +3404,32 @@ type RunRetractCreditInput = wire.RunRetractCreditInput
 // RunRetractCreditOutput is the response from run.retract_credit.
 type RunRetractCreditOutput = wire.RunRetractCreditOutput
 
+// RunRevisionRunsInput is the request to run.revision_runs.
+type RunRevisionRunsInput = wire.RunRevisionRunsInput
+
+// RunRevisionRunsOutput is the response from run.revision_runs.
+type RunRevisionRunsOutput = wire.RunRevisionRunsOutput
+
+// RunRevisionRunsRevision is a model used by Loom operations.
+type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
+
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
 
 // SavedMessageHit is a model used by Loom operations.
 type SavedMessageHit = wire.SavedMessageHit
+
+// SchemaCheckItem is a model used by Loom operations.
+type SchemaCheckItem = wire.SchemaCheckItem
+
+// SchemaCheckObject is a model used by Loom operations.
+type SchemaCheckObject = wire.SchemaCheckObject
+
+// SchemaCheckSetInput is a model used by Loom operations.
+type SchemaCheckSetInput = wire.SchemaCheckSetInput
+
+// SchemaCheckSetOutput is a model used by Loom operations.
+type SchemaCheckSetOutput = wire.SchemaCheckSetOutput
 
 // SchemaFieldInput is a model used by Loom operations.
 type SchemaFieldInput = wire.SchemaFieldInput
@@ -6806,6 +6872,20 @@ func (s KnowledgeService) Restore(ctx context.Context, sourceURI string, opts ..
 	return callOperation[KnowledgeRestoreOutput](s.client, ctx, "knowledge.restore", in)
 }
 
+// SchemaChecksSet calls knowledge.schema_checks.set.
+func (s KnowledgeService) SchemaChecksSet(ctx context.Context, in KnowledgeSchemaChecksSetInput) (*KnowledgeSchemaChecksSetOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksSetOutput](s.client, ctx, "knowledge.schema_checks.set", in)
+}
+
 // Search calls knowledge.search.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Search(ctx context.Context, query string, opts ...Option[KnowledgeSearchInput]) (*KnowledgeSearchOutput, error) {
@@ -7460,6 +7540,23 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryBulkSetOutput](s.client, ctx, "memory.bulk_set", in)
+}
+
+// Changes calls memory.changes.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Changes(ctx context.Context, since string, opts ...Option[MemoryChangesInput]) (*MemoryChangesOutput, error) {
+	in := applyOptions(opts)
+	in.Since = since
+	if len(in.Agent) == 0 && s.client.identity.Agent != "" {
+		in.Agent = Some(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryChangesOutput](s.client, ctx, "memory.changes", in)
 }
 
 // Clear calls memory.clear.
@@ -8681,6 +8778,19 @@ func (s NamespaceService) GuideSet(ctx context.Context, in NamespaceGuideSetInpu
 	return callOperation[NamespaceGuideSetOutput](s.client, ctx, "namespace.guide_set", in)
 }
 
+// HistoryCoverage calls namespace.history_coverage.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) HistoryCoverage(ctx context.Context, opts ...Option[NamespaceHistoryCoverageInput]) (*NamespaceHistoryCoverageOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceHistoryCoverageOutput](s.client, ctx, "namespace.history_coverage", in)
+}
+
 // Inventory calls namespace.inventory.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Inventory(ctx context.Context, opts ...Option[NamespaceInventoryInput]) (*NamespaceInventoryOutput, error) {
@@ -9486,6 +9596,20 @@ func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetract
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[RunRetractCreditOutput](s.client, ctx, "run.retract_credit", in)
+}
+
+// RevisionRuns calls run.revision_runs.
+// Use WithInput to supply additional request fields.
+func (s RunService) RevisionRuns(ctx context.Context, key string, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
+	in := applyOptions(opts)
+	in.Key = key
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunRevisionRunsOutput](s.client, ctx, "run.revision_runs", in)
 }
 
 // Query calls search.query.
@@ -10624,6 +10748,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reports.submit":           {idempotent: true, readOnly: false},
 	"knowledge.reports.update":           {idempotent: false, readOnly: false},
 	"knowledge.restore":                  {idempotent: true, readOnly: false},
+	"knowledge.schema_checks.set":        {idempotent: true, readOnly: false},
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},
 	"knowledge.source.check":             {idempotent: true, readOnly: false},
@@ -10675,6 +10800,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.brief":                       {idempotent: true, readOnly: true},
 	"memory.bulk_get":                    {idempotent: true, readOnly: true},
 	"memory.bulk_set":                    {idempotent: true, readOnly: false},
+	"memory.changes":                     {idempotent: true, readOnly: true},
 	"memory.clear":                       {idempotent: true, readOnly: false},
 	"memory.consolidate":                 {idempotent: false, readOnly: false},
 	"memory.copy_rule.delete":            {idempotent: true, readOnly: false},
@@ -10763,6 +10889,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.guide_get":                {idempotent: true, readOnly: true},
 	"namespace.guide_history":            {idempotent: true, readOnly: true},
 	"namespace.guide_set":                {idempotent: true, readOnly: false},
+	"namespace.history_coverage":         {idempotent: true, readOnly: true},
 	"namespace.inventory":                {idempotent: true, readOnly: true},
 	"namespace.join":                     {idempotent: true, readOnly: false},
 	"namespace.leave":                    {idempotent: true, readOnly: false},
@@ -10822,6 +10949,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.list":                           {idempotent: true, readOnly: true},
 	"run.reliance":                       {idempotent: true, readOnly: true},
 	"run.retract_credit":                 {idempotent: true, readOnly: false},
+	"run.revision_runs":                  {idempotent: true, readOnly: true},
 	"search.query":                       {idempotent: true, readOnly: true},
 	"session.brief_delete":               {idempotent: true, readOnly: false},
 	"session.brief_get":                  {idempotent: true, readOnly: true},
@@ -10894,8 +11022,9 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
-	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
-	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
-	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
-	"memory.list":      {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
+	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

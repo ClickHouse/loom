@@ -127,16 +127,16 @@ value (a character outside printable ASCII) is not sent.
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move`, `knowledge.restore` and `knowledge.source.worker_preview`, the time
-Node's built-in `fetch` waits for response headers. Under the Postgres storage authority
-each of the first five can wait inside the call until no server process can still be
-copying what it removes into ClickHouse
+`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and
+`erasure.export`, the time Node's built-in `fetch` waits for response headers. Under the
+Postgres storage authority each of the first five can wait inside the call until no server
+process can still be copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its
 selection proof inline, up to 242 s ([source
-registration](../architecture/mcp-source-worker-boundary.md#source-registration)). A
-client-wide `timeoutMs` applies to every op, these included; a per-call `timeoutMs`
-changes one call alone. On Node, an attempt longer than 300 s needs a `fetch` whose
-dispatcher waits as long for headers.
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)); and an
+export runs its seven section reads one after another. A client-wide `timeoutMs` applies
+to every op, these included; a per-call `timeoutMs` changes one call alone. On Node, an
+attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 
@@ -144,7 +144,9 @@ dispatcher waits as long for headers.
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, audit, read-only, client timeout,
+and the time and coverage fields of an op that answers for another time);
+`GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.

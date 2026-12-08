@@ -7,7 +7,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.domain.past_time import ChangeKind, StartBasis
+from server.operations.base import MCP_HIDDEN
 
 # ============================================================
 # memory.history — list version history for a memory_key
@@ -160,6 +163,22 @@ class MemoryHistoryInput(_Identity):
     memory_key: str
     # At most this many versions, newest first.
     limit: int = Field(default=50, ge=1, le=500)
+    # Record time, exclusive: only versions recorded after it are listed.
+    since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Record time, inclusive: only versions recorded at or before it are listed.
+    until: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # `next_cursor` of the page before, sent with the same identity, key, `since` and
+    # `until`; the page continues below the last version that page covered.
+    cursor: str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
+
+class HeldFor(BaseModel):
+    """The record-time period one revision was the key's newest listed revision."""
+
+    # When the revision was recorded.
+    start: datetime
+    # When the next revision the history lists was recorded; null for the newest one.
+    end: datetime | None = None
 
 
 class _MemoryHistoryRow(BaseModel):
@@ -203,6 +222,20 @@ class _MemoryHistoryRow(BaseModel):
     lock_until: datetime | None = None
     # `refused` when the revision's text matches a deletion and is not returned.
     withheld: Literal["refused"] | None = None
+    # When the revision's content starts to hold in the world, and where that time
+    # came from: the stated start, else the time its text anchors to, else the key's
+    # first write.
+    valid_from: datetime | None = None
+    valid_basis: StartBasis | None = None
+    # When the content stops holding, when the revision states it.
+    valid_to: datetime | None = None
+    # When the retirement this revision records took effect; null for a revision that
+    # records none, a delete or a later write of a retired key among them.
+    retired_at: datetime | None = None
+    # The revision is a correction bounded to its own world span.
+    amend: bool = False
+    # The record-time period the revision stood for.
+    held_for: HeldFor | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> _MemoryHistoryRow:
@@ -218,6 +251,101 @@ class MemoryHistoryOutput(BaseModel):
     # version; a revision at or below one an expiry anonymized is a redaction marker;
     # a text that matches a deletion has `withheld: "refused"` and no value.
     rows: list[_MemoryHistoryRow]
+    # Present while older revisions remain: send it back as `cursor`, with the same
+    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
+    next_cursor: str | None = None
+
+
+# ============================================================
+# memory.changes — the keys that changed between two record times
+# ============================================================
+
+
+class MemoryChangesInput(BaseModel):
+    """List the keys of a namespace that changed between two record times, how each
+    changed and who wrote the change. No entry carries a value: read the two texts
+    with memory.get and `version`."""
+
+    org: str
+    namespace: str
+    # Record time, exclusive: the state the changes are measured from.
+    since: datetime
+    # Record time, inclusive, that the changes are measured to; unset reads at the time
+    # of the first page.
+    until: datetime | None = None
+    # Keep to one agent's keys; unset or `*` reads every agent the caller may read.
+    agent: str | None = None
+    # Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user
+    # the caller may read.
+    user_id: str | None = None
+    # Keep to one session's keys, `-` for keys of no session; unset or `*` reads every
+    # session the caller may read.
+    session_id: str | None = None
+    # Keep the page to these kinds. Default: every kind. `counts` is not narrowed.
+    kinds: list[ChangeKind] = Field(default_factory=list)
+    # At most this many changes a page, in key order.
+    limit: int = Field(default=500, ge=1, le=5000)
+    # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
+    # `user_id`, `session_id` and `kinds`; `limit` may differ.
+    cursor: str | None = None
+
+
+class MemoryChange(BaseModel):
+    """One key whose newest version differs between the two record times."""
+
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    # `deleted`: the newest version at `until` is a delete. `added`: no version at
+    # `since`, or one that was not in force. `restored`: in force again after a delete.
+    # `retired`: in force at `since` and not at `until`. `revised`: any other change.
+    kind: ChangeKind
+    # The key's newest version at `since`, as a number and as a decimal string, and
+    # when it was recorded; null when the key had none.
+    version_before: int | None = None
+    version_before_text: str | None = None
+    recorded_before: datetime | None = None
+    # The key's newest version at `until`, likewise.
+    version_after: int
+    version_after_text: str = ""
+    recorded_after: datetime
+    # When the change took effect: the time a judged retirement names, else
+    # `recorded_after`.
+    changed_at: datetime
+    # Who wrote the after version, and its source, as stored.
+    actor: str = ""
+    source_class: str = ""
+    source_trace: str = ""
+    # The texts of the two versions differ; false for a change of state alone.
+    text_changed: bool
+    # How many versions of the key were recorded inside the window.
+    versions_in_window: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _version_texts(self) -> MemoryChange:
+        self.version_after_text = str(self.version_after)
+        if self.version_before is not None:
+            self.version_before_text = str(self.version_before)
+        return self
+
+
+class MemoryChangesOutput(BaseModel):
+    # The two record times used; `until` is the first page's now when it was not sent.
+    since: datetime
+    until: datetime
+    # One entry a changed key, in key order.
+    changes: list[MemoryChange]
+    # How many keys changed, by kind, over the whole window, whatever `kinds` and
+    # `limit` say: the same on every page, except under a retention window, where each
+    # page counts again without the keys that have passed their deadline.
+    counts: dict[str, int]
+    # True when more changes of the asked kinds follow this page.
+    truncated: bool = False
+    # Present exactly when `truncated`: send it back as `cursor`.
+    next_cursor: str | None = None
+    # What the answer covers and every reason it may be incomplete.
+    coverage: Coverage
 
 
 # ============================================================

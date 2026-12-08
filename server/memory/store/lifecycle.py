@@ -379,6 +379,7 @@ async def insert_versions_over_heads(
     then: Callable[[], Awaitable[int | None]] | None = None,
     landed: Callable[[], Awaitable[None]] | None = None,
     documented: Sequence[bool] | None = None,
+    documents: Sequence[Mapping[str, Any]] = (),
     sources: Sequence[tuple[str, int]] = (),
     live_sources: bool = False,
     policy: Mapping[tuple[str, str], int] | None = None,
@@ -402,12 +403,14 @@ async def insert_versions_over_heads(
     of it is raised once the commit is published. `landed` runs once the rows are in,
     outside the lease: on ClickHouse right after the insert, before `then`; under Postgres
     after the publish, whatever `then` did. `documented`: the rows that owe a live search
-    document, which `then` writes; under Postgres only documents ClickHouse holds at
-    their row's version are settled, and the delivery worker builds one it did not.
-    `sources`: the revisions the rows copy (`Admission.sources`), with `live_sources`
-    each still its key's live head. `on_commit` is called once the rows are in, before
-    holder cleanup or publication can fail. A commit whose
-    publication is pending is done."""
+    document, which `then` writes unless `documents` holds them; under Postgres only
+    documents ClickHouse holds at their row's version are settled, and the delivery
+    worker builds one it did not. `documents`, under Postgres: every documented row's
+    search document, sent after the rows in the publish's flush, which settles it; no
+    settle read runs. `sources`: the revisions the rows copy (`Admission.sources`), with
+    `live_sources` each still its key's live head. `on_commit` is called once the rows
+    are in, before holder cleanup or publication can fail. A commit whose publication is
+    pending is done."""
     if not pg.enabled() or not rows:
         return await _insert_clickhouse_copies(
             rows,
@@ -449,14 +452,14 @@ async def insert_versions_over_heads(
         try:
             with pg_lease.leased(committed.deadline), sequential_reads():
                 answer = await then() or 0
-            if documented:
+            if documented and not documents:
                 await _settle_documents(committed, documented, ch=ch)
         except pg_lease.PublicationPending:
             _log.warning("a copy's follow-up was left: its commit's lease ended first")
         except Exception as e:  # noqa: BLE001 — raised once the commit is published
             failed = e
     try:
-        await pg_publish.publish(committed, ch=ch)
+        await pg_publish.publish(committed, documents=documents, ch=ch)
     except pg_lease.PublicationPending:
         _log.info("committed %d version row(s) left for the delivery worker", len(rows))
     if landed is not None:

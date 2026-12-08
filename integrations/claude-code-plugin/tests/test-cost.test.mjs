@@ -1820,6 +1820,8 @@ test("a session that read the row revises it, under the agent that wrote it", { 
   assert.equal(body.agent, "team-bot");
   assert.equal(body.if_match_sha256, "abc");
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 9000, seconds: 200, filtered: 2 }));
+  // A revision names the file too: a row stored with no entity has a model asked for them.
+  assert.deepEqual(body.entities, [FILE]);
 });
 
 test("a session lowers the row of a file that got faster, and replaces the row of a file that is gone", {
@@ -1848,6 +1850,7 @@ test("a session lowers the row of a file that got faster, and replaces the row o
   await arrived(renamed, moved, "memory.set");
   const { body } = renamed.sent("memory.set")[0];
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 100 }));
+  assert.deepEqual(body.entities, [FILE]);
   assert.equal(body.if_match_sha256, "abc");
 });
 

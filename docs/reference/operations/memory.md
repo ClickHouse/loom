@@ -74,6 +74,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -397,6 +398,7 @@ Insert many memory entries in one batched CH insert.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -406,6 +408,35 @@ Insert many memory entries in one batched CH insert.
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+
+## `memory.changes`
+
+List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
+
+`POST /v1/memory.changes` · MCP `loom_memory_changes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `since` | `datetime` | required | Record time, exclusive: the state the changes are measured from. |
+| `until` | `datetime \| None` | `None` | Record time, inclusive, that the changes are measured to; unset reads at the time of the first page. |
+| `agent` | `str \| None` | `None` | Keep to one agent's keys; unset or `*` reads every agent the caller may read. |
+| `user_id` | `str \| None` | `None` | Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user the caller may read. |
+| `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
+| `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
+| `limit` | `int` | `500` | At most this many changes a page, in key order. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
+| `until` | `datetime` |  |
+| `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
+| `counts` | `dict[str, int]` | How many keys changed, by kind, over the whole window, whatever `kinds` and `limit` say: the same on every page, except under a retention window, where each page counts again without the keys that have passed their deadline. |
+| `truncated` | `bool` | True when more changes of the asked kinds follow this page. |
+| `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
+| `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
 
 ## `memory.clear`
 
@@ -454,6 +485,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier, name or negation one source carried; the sources stay as they were. |
+| `clusters_checks_required` | `int` | Clusters left as they are because a required regression suite covers one of their keys: left out before the merge model is asked (recorded with status='skipped'), or refused when the model named such a key for the summary (also counted in… |
 | `skipped_in_flight` | `int` | Always 0: rows newer than `min_age_seconds` are left out of the read, not counted. |
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
@@ -682,7 +714,7 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 | `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
 | `compared` | `int` | Live namespace-wide definitions whose names were compared. |
 | `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
-| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, names past the request's bound, or one whose names row was gone when read. |
 | `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
@@ -1181,10 +1213,14 @@ Enumerate the version history of one memory_key.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key whose versions are listed. |
 | `limit` | `int` | `50` | At most this many versions, newest first. |
+| `since` | `datetime \| None` | `None` | Record time, exclusive: only versions recorded after it are listed. |
+| `until` | `datetime \| None` | `None` | Record time, inclusive: only versions recorded at or before it are listed. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same identity, key, `since` and `until`; the page continues below the last version that page covered. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
+| `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
 
 ## `memory.import`
 
@@ -1229,7 +1265,7 @@ Split a curated markdown doc into sections, write each via handle_memory_set, re
 | `rows` | `list[MemoryImportCuratedRow]` | One entry per heading section: its key, verdict and bytes written. |
 | `written` | `int` | Sections written as memories. |
 | `merged` | `int` | Sections the write marked as duplicates of an existing memory. |
-| `rejected` | `int` | Sections refused because their key holds a pinned memory. |
+| `rejected` | `int` | Sections refused: their key holds a pinned memory, or a required regression suite holds their text. |
 | `skipped` | `int` | Sections not written: an empty body or another write error. |
 
 ## `memory.import_evidence`
@@ -1714,7 +1750,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
-| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by last write in the same direction, then by id in one order for both. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
@@ -2366,7 +2402,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
-| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, or a value its writer deleted), with the verdict; not in `written` or the counts. |
+| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, or a key a required regression suite covers), with the verdict; not in `written` or the… |
 | `tokens_in` | `int` | Prompt tokens of the extraction LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the extraction LLM calls. |
 | `llm_provider` | `str` | The LLM provider that ran the extraction; '' when deferred. |

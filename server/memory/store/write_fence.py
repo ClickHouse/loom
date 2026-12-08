@@ -58,7 +58,7 @@ async def checked_write(
         )
     )
     # Before the fences: no fence is held across the read of the suites.
-    required = await suite_gate.read(rows)
+    required = await suite_gate.read(rows, ch)
     async with lease_writes.fenced_many(
         names, ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:

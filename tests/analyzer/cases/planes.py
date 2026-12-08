@@ -747,6 +747,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
     await C.allowlist_list(ORG, NS, ch=ch)
+    await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
+    await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
+    await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
@@ -823,7 +826,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.curation import fetch_timeline
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
-    from server.memory.store.definition_claims import definition_claims
+    from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
     f = c["filters"]
@@ -925,7 +928,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.resolve_conflict_floor(ORG, NS, "preference")
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
-    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
+    await definition_heads(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, ch=ch)
+    located = [("00000000-0000-0000-0000-000000000001", 1)]
+    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, heads=located, names_max=16384, ch=ch)
     await definition_exceptions(ORG, NS, ["definition/arr", "definition/revenue"], ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
@@ -1029,6 +1034,17 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
 
 
+async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """run.revision_runs's two reads of one item's served receipts. Its handler stops at
+    an item with no pair, so the count of each revision is driven here."""
+    from server.memory.store import receipt_reads
+
+    item = (ORG, NS, "memory", "k1")
+    await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
+    groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
+    await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
     run's spend over its window, the items its receipts name, and the time a re-sent
@@ -1045,9 +1061,15 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
     # run.reliance's handler stops at a missing run row, so its read is driven here: by
-    # the run's own label, and with the label of the session the run was opened in.
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], session=("mcp-" + "0" * 40, _DT, _DT))
+    # the run's own label, with the label of the session the run was opened in, and
+    # over other namespaces the call names.
+    window, session = (_DT, _DT), "mcp-" + "0" * 40
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, session=session)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, others=["team"])
+    await runs.receipted_items(
+        ch, ORG, NS, "r1", ["k1"], window=window, session=session, others=["team"]
+    )
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
@@ -1084,6 +1106,15 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await stewardship.namespace_state(ORG, NS, 1001, ch=ch)
     await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
+
+
+async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads a schema-check write derives from: one target's newest `define` or
+    `remove` row, and the namespace's attached checks."""
+    from server.knowledge.store import schema_checks
+
+    await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
+    await schema_checks.attached(ORG, NS, 501, ch=ch)
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1192,13 +1223,21 @@ async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The grants `collection.create` reads to find another holder of the name, and the
-    member count `namespace.inventory` takes over a collection's lineage; `grants.list`
-    reads through its handler."""
+    """The grants `collection.create` reads to find another holder of the name, the
+    member count `namespace.inventory` takes over a collection's lineage, and the requests
+    `grants.pending_for_me` reads, here an org admin's second window under a claim;
+    `grants.list` reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.pending_to_decide(
+        ORG,
+        ["alice", "alice@x.io"],
+        claim=[NS],
+        after=(1_700_000_000, NS, "bob"),
+        ch=ch,
+    )
 
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1461,6 +1500,11 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.gap_for_draft(ORG, NS, "gap")
     await gaps.draft_queries(ORG, NS, ["revenue"], 3)
+    # The drafts section of `curator.status`: the questions still kept, then the
+    # drafts that wait, all of them and those a call names.
+    await gaps.gap_heads(ORG, NS, ["gap"])
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10)
@@ -1727,6 +1771,14 @@ def cases() -> list[Case]:
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
+            "read_receipts.revision_reads",
+            "server.memory.store.receipt_reads",
+            _revision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "runs.without_passes",
             "server.tasks.store.runs",
             _runs_without_passes,
@@ -1922,6 +1974,12 @@ def cases() -> list[Case]:
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
+        Case(
+            "schema_check_reads",
+            "server.knowledge.store.schema_checks",
+            _schema_check_reads,
+            {},
+        ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),

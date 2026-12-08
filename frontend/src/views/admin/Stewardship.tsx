@@ -11,6 +11,7 @@ import {
   type StewardshipItem,
   type StewardshipList,
 } from "../../api/stewardship";
+import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -110,7 +111,8 @@ function countsLine(list: StewardshipList): string {
  * review needs a person. An admin changes or removes a steward and ends stewardship there, and
  * names the fallback steward; a first assignment is made from the memory's own menu or the
  * document's row in the Library. Every other role sees the rows, and each control says the
- * role it needs.
+ * role it needs. Under the fallback steward, the weekly reminder's inbox is named
+ * (`NamespaceReminderInbox`, which makes its own two reads).
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
  * changes (every filter runs on the server) or the memory drawer over it writes. A deployment
@@ -216,6 +218,7 @@ export function StewardshipPanel() {
           </Button>
         </Unavailable>
       </div>
+      <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
       <div className="flex flex-wrap items-center gap-2">
         <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
         <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />

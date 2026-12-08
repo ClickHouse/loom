@@ -545,7 +545,8 @@ the worker `server/erasure/workers/recovery.py`.
 - **Not a compliance guarantee.** The saga, census and audit hashes are engineering
   primitives; whether they meet an obligation is your call.
 - **An erasure is slow.** Each step waits for a mutation; budget minutes on a large scope.
-  The SDK waits up to 120 seconds for the first answer; poll `erasure.status` after that.
+  The TypeScript and Python SDKs wait up to 300 seconds for the first answer unless the
+  caller set a timeout; poll `erasure.status` after that.
 - **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a
   memory write to an erased namespace answers a retryable 503; during a user erasure, so
   does every memory write in the org ([memory consent](../../architecture/memory-consent.md)).

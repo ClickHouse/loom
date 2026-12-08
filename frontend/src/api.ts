@@ -251,6 +251,37 @@ export interface MemoryListEntry {
  *  edited. none: never attested. Derived server-side against the live hash. */
 export type VerificationState = "human" | "process" | "stale" | "none";
 
+export type MemoryChangeKind = "added" | "revised" | "retired" | "deleted" | "restored";
+
+/** One key that changed between two record times (`memory.changes`). It carries no text. */
+export interface MemoryChange {
+  memory_key: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  kind: MemoryChangeKind;
+  /** The version before the window as a decimal string; null for a key added in it. */
+  version_before_text: string | null;
+  version_after_text: string;
+  /** When the change took effect. */
+  changed_at: string;
+  actor: string;
+  source_class: string;
+  text_changed: boolean;
+  versions_in_window: number;
+}
+
+export interface MemoryChangesResponse {
+  since: string;
+  until: string;
+  changes: MemoryChange[];
+  /** Changed keys by kind over the whole window, whatever the page holds. */
+  counts: Record<MemoryChangeKind, number>;
+  truncated: boolean;
+  next_cursor?: string | null;
+  coverage: Coverage;
+}
+
 export interface MemoryListResponse {
   entries: MemoryListEntry[];
   truncated: boolean;
@@ -568,6 +599,17 @@ export interface CoverageGap {
   count?: number | null;
 }
 
+/** How well one kind of content is answered for at another time. */
+export interface CoverageKind {
+  kind: string;
+  /** `exact`, `identified`, `today_only` or `none`. */
+  level: string;
+  /** The earliest record time history of the kind is held from, when the server states it. */
+  retained_from?: string | null;
+  /** Why the level is not exact. */
+  reason?: string | null;
+}
+
 /** What an answer about the past covers (`coverage` of a read with a time field). */
 export interface Coverage {
   clock: string;
@@ -576,9 +618,21 @@ export interface Coverage {
   namespace: string;
   /** True exactly when `gaps` is empty. */
   complete: boolean;
+  /** The kinds the answer speaks for: memory alone on a read of content. */
+  kinds?: CoverageKind[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;
+}
+
+/** What a read of a namespace at another time can answer for (`namespace.history_coverage`). */
+export interface HistoryCoverage {
+  /** The block for the instant asked, or for the end of the period. */
+  coverage: Coverage;
+  /** The block for the start of the period; null for an instant. */
+  coverage_start?: Coverage | null;
+  /** For a period, the keys that changed in it, by kind; null for an instant. */
+  changes?: Record<string, number> | null;
 }
 
 export interface CodeLink {
@@ -691,8 +745,9 @@ export async function listGrants(
   );
 }
 
-/** Every pending request in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. */
+/** The newest pending requests in the namespaces the caller administers, org-wide, in one call
+ *  — instead of a `grants.list` per administered namespace. An org admin also gets the
+ *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -700,6 +755,7 @@ export interface PendingApproval {
   current_role: GrantRole;
   requested_role: GrantRole;
   pending_since: string | null;
+  has_admin?: boolean;
 }
 export async function listPendingApprovals(
   org: string,

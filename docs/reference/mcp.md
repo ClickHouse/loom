@@ -268,19 +268,30 @@ What a client gets with and without a plugin is in
   `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
   `claude-desktop`). The cache is in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
-  server fills `org` from the token and `namespace` and `agent` from the caller's
-  default workspace; explicit arguments win. The default workspace is a namespace of the
+  server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
+  `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
+  workspace; explicit arguments win. The pre-dispatch namespace check reads a call's
+  `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP. `code.*` calls resolve to the code plane
-  instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
+  HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
+  namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
+  code plane instead. A `tracker.*` call whose `org` is optional and that names none
+  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`.
+  With neither setting, a token's call gets the caller's org, as other ops do. A
+  `tracker.*` op whose `org` is required (`tracker.source.*`, `tracker.contract`) gets
+  the caller's org (over HTTP the call must name it); with no token, the tracker org
+  where one is set, where its sources live. A tracker tool lists its `namespace` as
+  required and takes no default one, as over HTTP: it names a tracker index. On
+  the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
-  own org, an org-wide (`*`) token or a platform admin in any org, the same rule as
-  over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
+  own org, an org-wide (`*`) token or a token that wields `platform_admin`
+  ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
+  in any org, the same rule as over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
@@ -314,9 +325,12 @@ What a client gets with and without a plugin is in
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
   told of (`did_you_mean`). A token whose claim covers every namespace is not
   refused on the name it gives, so its call runs on that name and nothing is
-  resolved. Over HTTP a namespace is taken as given, but for a branch spelled
-  `<repository or namespace>@<branch>`, which a code call resolves on both transports
-  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
+  resolved. A call acting in no org, or in one the token may not act in (a plane's org,
+  when the call names none), resolves nothing and suggests nothing: every name it gives
+  is refused on the name as given. Over HTTP a namespace is taken as given,
+  but for a branch spelled `<repository or namespace>@<branch>`, which a code call
+  resolves on both transports (`UNKNOWN_BRANCH` for a branch the caller cannot read,
+  with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -530,8 +544,10 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. A token whose claim names none keeps the caller's
-  default workspace.
+  namespace is the one it may write. For a platform admin's own token, "may read" counts
+  what their claims and their grants and shares open, never platform reach, as for any
+  default namespace. A token whose claim names none, or none it may read, keeps the
+  caller's default workspace.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,

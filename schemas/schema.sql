@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 212 tables + 5 views + 19 materialized views.
+-- Counts: 213 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (212)
+-- Tables (213)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2457,6 +2457,36 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_schema_checks
+CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `target_kind` LowCardinality(String),
+    `target_key` String,
+    `at` DateTime64(3, 'UTC'),
+    `event` LowCardinality(String),
+    `event_id` UUID,
+    `definition_id` UUID,
+    `target_sha256` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `source_name` String DEFAULT '',
+    `source_id` UUID,
+    `objects` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `outcome` LowCardinality(String) DEFAULT '',
+    `reason` LowCardinality(String) DEFAULT '',
+    `ok_count` UInt16 DEFAULT 0,
+    `evidence` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `actor` String,
+    `source_class` LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, target_kind, target_key, agent, at)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_source_listings
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings
 (
@@ -3851,9 +3881,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
     `budget_alert_inbox` String DEFAULT '',
     `curator_mode` LowCardinality(String) DEFAULT '',
+    `reminder_inbox` String DEFAULT '',
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
-    `captured_conflict_confidence` Float64 DEFAULT 0.98,
-    `reminder_inbox` String DEFAULT ''
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4220,7 +4250,8 @@ CREATE TABLE IF NOT EXISTS loom.query_history_sources
     `source_class` LowCardinality(String),
     `created_at` DateTime,
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `query_log` UInt8 DEFAULT 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)

@@ -134,7 +134,7 @@ async def _register_first_row(cfg: Any, client: Any, *, restricted: bool, public
         restricted = str(access.get("classification")) == "restricted"
         join_policy = str(access.get("join_policy") or "approval")
         if restricted and join_policy == "open":
-            join_policy = "approval"  # a restricted index is never open
+            join_policy = "approval"  # registered restricted, never open
     await insert_first_row(cfg, client, restricted=restricted, join_policy=join_policy)
     if restricted:
         note_restricted(cfg.org, cfg.namespace)

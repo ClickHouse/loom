@@ -181,7 +181,6 @@ def test_the_journal_files() -> None:
         "122_read_receipts.sql",
         "123_namespace_curator_mode.sql",
         "124_knowledge_source_worker_subject.sql",
-        "125_captured_conflict_provenance.sql",
         "128_skills.sql",
         "130_knowledge_suites.sql",
         "132_stewardship_events.sql",
@@ -204,6 +203,9 @@ def test_the_journal_files() -> None:
         "154_chunk_vectors.sql",
         "155_chunk_vector_state.sql",
         "156_instance_transfers.sql",
+        "157_knowledge_schema_checks.sql",
+        "158_query_history_sources_query_log.sql",
+        "159_captured_conflict_provenance.sql",
     ]
 
 

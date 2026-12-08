@@ -61,6 +61,7 @@ import { AgentBadge } from "./AgentBadge";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
 import { DiffView } from "./DiffView";
+import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
@@ -231,6 +232,8 @@ export function MemoryInspector({
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
+  // The versions ticked in History, as decimal strings, oldest tick first: two are compared.
+  const [ticked, setTicked] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   // Who answers for the memory, read and assigned in a dialog over the drawer. It holds the
@@ -402,6 +405,11 @@ export function MemoryInspector({
     setRestoring(false);
     setDetail(null);
     setHistory(null);
+    // A change list opens its key with the change's two versions ticked, and History open.
+    const opened = useStore.getState().inspectedCompare;
+    const compare = opened?.key === memoryKey ? opened.versions : null;
+    setTicked(compare ?? []);
+    if (compare) setSections((cur) => (cur.history ? cur : { ...cur, history: true }));
     setRelated(null);
     setLineage(null);
     setProvenance(null);
@@ -439,6 +447,9 @@ export function MemoryInspector({
   }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  // Tick or untick a version for the comparison; a third tick drops the oldest one.
+  const tick = (version: string) =>
+    setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
   // The History section reads the key at the times its control holds in the address.
   const [pastTime, setPastTime] = usePastTime();
   const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
@@ -1570,8 +1581,23 @@ export function MemoryInspector({
                       time={pastTime}
                       onChange={setPastTime}
                       coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                      scope={{ org: identity.org, namespace: identity.namespace }}
                     />
                   </div>
+                  {!timeChosen(pastTime) && ticked.length === 2 && history !== null && (
+                    <div className="mb-3">
+                      <RevisionCompare
+                        identity={identity}
+                        memoryKey={memoryKey}
+                        versions={[ticked[0], ticked[1]]}
+                        rows={history}
+                        labelOf={(version) => {
+                          const at = history.findIndex((h) => h.version_text === version);
+                          return at < 0 ? null : `v${history.length - at}`;
+                        }}
+                      />
+                    </div>
+                  )}
                   {timeChosen(pastTime) ? (
                     <PastTimeAnswer read={pastRead} />
                   ) : !done.has("history") || history === null ? (
@@ -1592,6 +1618,15 @@ export function MemoryInspector({
                         const changed = historyChange(h, previousVersion(history, idx));
                         return (
                           <div key={h.version} className="rounded-md bg-surface-2 overflow-hidden">
+                            {h.version_text && (
+                              <div className="px-2 pt-1.5">
+                                <Checkbox
+                                  label={`Compare ${label}`}
+                                  checked={ticked.includes(h.version_text)}
+                                  onCheckedChange={() => tick(h.version_text ?? "")}
+                                />
+                              </div>
+                            )}
                             <button
                               type="button"
                               onClick={() => (isCurrent ? undefined : setDiffVersion(isOpen ? null : h.version))}

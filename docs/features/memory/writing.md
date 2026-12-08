@@ -95,6 +95,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`.
+- An entry whose text a
+  [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
+  is left out and the rest of the batch is written: its result has `version: 0` and
+  `conflict_verdict: checks_required`, and `skipped_checks_required` lists it with
+  `memory_key`, `suite`, `revision`, `state`, the counts `passed`, `failed` and
+  `unavailable`, and `content_sha256`. Once an administrator of the namespace records
+  passing results for that hash with `knowledge.suites.submit_results`, the same entry is
+  written. A pinned or locked key is reported as such first. `memory.append_batch`
+  leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
 
 ## The checks, in order
 
@@ -340,7 +349,15 @@ not plainly written, a `reason`:
 | `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), or `refines`: under `newest_wins` the item retired the live memories it updates.                                                                                                                                     |
 | `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                              |
 | `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise). |
-| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write) or `pinned_peer` (too close to a pinned memory).                                                                                                                                           |
+| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory) or `checks_required` (a required regression suite holds the text).                                                                           |
+
+An entry refused as `checks_required` carries `content_sha256`: its key is one a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
+and the suite holds no passing results for the item's text. Once an administrator of the
+namespace records them for that hash with `knowledge.suites.submit_results`, a re-run
+writes the item. The other entries of the request are written, and a `dry_run` reports
+the same entries. The import says `refused`, never `held`, for a suite's refusal: `held`
+means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
 keep only the newer: the later `valid_at` (an undated entry counts as said at the time of
@@ -403,10 +420,14 @@ hash comes with its value from `memory.get_by_id`.
 
 The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
-by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
-keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
-in either order. A server a release behind lists the newest first and names `order` in
-`ignored_args`.
+so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
+the newest. Both orders go by when each proposal was first written, to the second. Within
+one second they go by each row's last write, in the direction of the order, then by id, in
+one id order for both, so the same rows list in the same order every time. A later write
+moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
+a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+answer the same number in either order. A server a release behind lists the newest first,
+with no set order within one second, and names `order` in `ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -946,6 +967,17 @@ A pass makes at most 5 drafting calls, and none while 20 drafts wait for review 
 namespace. `curator.status` says how each question ended in the `questions` of its
 `last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
 ([the draft step](../../architecture/curator.md#the-draft-step)).
+
+The `drafts` section of `curator.status` lists the drafts that wait, each with the
+question it answers, the document and revision it cites, who wrote that document, and
+the quote check's verdict with the passage around the quotes
+([the section](../../architecture/curator.md#drafts)). The check runs on the call, under
+the caller's token, so it states the document as it is now: a draft whose document
+changed reads `unchecked` with the reason `superseded`, and one whose document is gone
+or whose quote left it has no passage. The section does not hold the drafted answer,
+which `learnings.list` serves with its hash. In the dashboard an admin reads all of it in
+the draft's review on the **Review queue**'s
+[Learnings tab](../../architecture/curator.md#the-review-in-the-dashboard).
 
 The check proves that each quote stands in the document, not that the answer follows
 from the quotes. Read a draft against the document it cites before you accept it.

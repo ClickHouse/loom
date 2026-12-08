@@ -42,7 +42,7 @@ SearchableMemoryType = str
 Scope = Literal["private", "shared"]
 SENTINEL = "-"
 
-from loom.errors import from_response  # noqa: E402
+from loom.errors import LoomError, from_response  # noqa: E402
 from loom.records import MemoryRecordClient, MemorySchemaClient  # noqa: E402
 from loom.run import credit_answer, current_run_id  # noqa: E402  (after the module constants)
 from loom.session_protection import (  # noqa: E402
@@ -273,6 +273,9 @@ class _SetCoalescer:
         rows_by_key: dict[str, list[dict[str, Any]]] = {}
         for written_row in res.get("written") or []:
             rows_by_key.setdefault(str(written_row.get("memory_key")), []).append(written_row)
+        held_by_key: dict[str, list[dict[str, Any]]] = {}
+        for listed in res.get("skipped_checks_required") or []:
+            held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -285,6 +288,8 @@ class _SetCoalescer:
             # unstamped row (unchecked, or a restatement skipped) is clear.
             row["conflict_verdict"] = row.get("conflict_verdict") or "clear"
             row["noop"] = int(row.get("version") or 0) == 0
+            # taken even for a caller gone: the key's next held entry keeps its own
+            held = _next_held(held_by_key, row)
             if row["conflict_verdict"] == "blacklist_unchecked":
                 unchecked.append((entry, fut))
                 continue
@@ -302,6 +307,9 @@ class _SetCoalescer:
             refusal = _COALESCED_REFUSALS.get(row["conflict_verdict"])
             if refusal is not None:
                 status, detail = _refusal_detail(row, *refusal)
+                if detail["code"] == "CHECKS_REQUIRED":
+                    # The suite and the hash to record results under, as the 409 lists them.
+                    detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
             fut.set_result(row)
@@ -332,14 +340,30 @@ class _SetCoalescer:
                 await asyncio.wait(list(self._inflight))
 
 
+def _next_held(
+    held_by_key: dict[str, list[dict[str, Any]]], row: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The entry of `skipped_checks_required` that belongs to `row`, as a list, or [] for
+    a row no required regression suite holds. The server lists a key's held entries in
+    the order of the key's `checks_required` rows, so each row takes the next one: two
+    held texts of one key each get their own content hash."""
+    if row["conflict_verdict"] != "checks_required":
+        return []
+    listed = held_by_key.get(str(row["memory_key"])) or []
+    return [listed.pop(0)] if listed else []
+
+
 def _value_bytes(entry: dict[str, Any]) -> int:
     """The bytes of an entry's value as the server checks it: its JSON, which is ASCII."""
     return len(json.dumps(entry.get("value")))
 
 
 # Verdicts of a row the server answered before the blacklist read its value: unchanged
-# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one.
-_NOT_CHECKED_VERDICTS = frozenset({"clear", "pinned", "locked", "blacklist_unchecked"})
+# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one, a
+# text a required regression suite holds.
+_NOT_CHECKED_VERDICTS = frozenset(
+    {"clear", "pinned", "locked", "blacklist_unchecked", "checks_required"}
+)
 
 
 def _entries_within(
@@ -363,6 +387,11 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
+    "checks_required": (
+        409,
+        "CHECKS_REQUIRED",
+        "the value is held by a required regression suite",
+    ),
 }
 
 
@@ -499,6 +528,14 @@ class MemorySearchHit:
     evidence_count: int | None = None
     acted_count: int | None = None
     pinned: bool | None = None
+
+
+class HistoryRows(list[dict[str, Any]]):
+    """One page of `MemoryClient.history`: the revisions, newest first (it IS a
+    ``list`` of rows), plus ``next_cursor``, which reads the page of older revisions
+    and is None when none remain."""
+
+    next_cursor: str | None = None
 
 
 class MemorySearchResult(list[MemorySearchHit]):
@@ -1877,18 +1914,99 @@ class MemoryClient:
         run_id: str | None = None,
         agent_id: str | None = None,
         limit: int = 50,
-    ) -> builtins.list[dict[str, Any]]:
+        since: datetime | None = None,
+        until: datetime | None = None,
+        cursor: str | None = None,
+    ) -> HistoryRows:
         """Enumerate the version history of `memory_key`. Includes
         tombstoned + redacted rows so the timeline is complete — the
         natural complement of memory.redact (find the version to redact)
         and a full audit trail surface for compliance flows.
+
+        `since` and `until` are record times: only the revisions recorded after
+        `since` and at or before `until` are returned. Each row says what the
+        revision asserted and for how long it stood: `valid_from`, `valid_to`
+        and `valid_basis`, `retired_at`, `amend`, and `held_for` (`start` when
+        it was recorded, `end` when the next listed revision was). The return
+        is the page's rows, a list whose `next_cursor` is set while older
+        revisions remain: call again with the same key, identity, `since` and
+        `until` and `cursor=rows.next_cursor`. Raises `LoomError` when the
+        server names `since`, `until` or `cursor` in `ignored_args`: it did not
+        read the bound and answered the newest revisions.
+
+        To compare two revisions, read each text with `get(key, version=...)`.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
         )
         payload.update({"memory_key": memory_key, "limit": limit})
+        if since is not None:
+            payload["since"] = since.isoformat()
+        if until is not None:
+            payload["until"] = until.isoformat()
+        if cursor is not None:
+            payload["cursor"] = cursor
         r = await self._agent.transport.post("/v1/memory.history", payload)
-        return list(r.get("rows", []))
+        ignored = [f for f in ("since", "until", "cursor") if f in (r.get("ignored_args") or ())]
+        if ignored:
+            raise LoomError(
+                f"memory.history: this server does not read {', '.join(ignored)}: it "
+                "answered the newest revisions, not the ones asked for"
+            )
+        rows = HistoryRows(r.get("rows", []))
+        rows.next_cursor = r.get("next_cursor")
+        return rows
+
+    async def changes(
+        self,
+        since: datetime,
+        *,
+        until: datetime | None = None,
+        agent: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        kinds: builtins.list[str] | None = None,
+        limit: int = 500,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List the keys of this namespace that changed between two record times.
+
+        `since` is exclusive and `until` inclusive (now when it is not sent). A
+        key is listed when its newest version differs between the two: `kind` is
+        `added`, `revised`, `retired`, `deleted` or `restored`, with
+        `version_before` and `version_after`, `changed_at`, and the `actor`,
+        `source_class` and `source_trace` of the after version. No entry carries
+        a value: read the two texts with `get(key, version=...)`.
+
+        `agent`, `user_id` and `session_id` keep the list to one agent, user or
+        session; left out, the list holds every one the token may read. `kinds`
+        keeps the page to those kinds. `counts` holds the number of changed keys
+        by kind for the whole window, on every page, whatever `kinds` and
+        `limit` say.
+
+        The answer carries a `coverage` block that names every reason it may be
+        incomplete. While `truncated` is true, call again with the same `since`,
+        `until`, `agent`, `user_id`, `session_id` and `kinds` and
+        `cursor=next_cursor`; a read that sent no `until` keeps the first
+        page's time on every page.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "since": since.isoformat(),
+            "limit": limit,
+        }
+        if until is not None:
+            payload["until"] = until.isoformat()
+        for name, value in (("agent", agent), ("user_id", user_id), ("session_id", session_id)):
+            if value is not None:
+                payload[name] = value
+        if kinds:
+            payload["kinds"] = list(kinds)
+        if cursor is not None:
+            payload["cursor"] = cursor
+        result: dict[str, Any] = await self._agent.transport.post("/v1/memory.changes", payload)
+        return result
 
     async def redact(
         self,
@@ -2114,11 +2232,14 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` / `skipped_locked` (the live
         row is pinned or locked), `skipped_blacklisted`, `merged`,
-        `rejected_pinned`. A row not written has version 0, and its
-        `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked`
-        (too long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked` or `rejected` (close to a pinned row), with
-        `pinned_blocker_id` naming the pinned row for the last two.
+        `rejected_pinned`, and `skipped_checks_required` (entries whose text a
+        required regression suite holds, each with its suite and the
+        `content_sha256` to record results under). A row not written has
+        version 0, and its `conflict_verdict` says why: `blacklisted`,
+        `blacklist_unchecked` (too long for this request's blacklist regexes:
+        send it in a smaller request), `pinned`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
+        `rejected`) or `checks_required`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

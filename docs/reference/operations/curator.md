@@ -18,9 +18,10 @@ Report what in a namespace needs a person and what its sessions start with.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`; empty (the default) computes all of them. |
+| `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
 | `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
 | `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion, whatever `limit` is. |
+| `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -38,5 +39,6 @@ Report what in a namespace needs a person and what its sessions start with.
 | `opinions` | `CuratorOpinions \| None` | What the deployment's model answered about each pending proposal, from the passes of a namespace in `assist` mode; empty in any other mode, without a guide and with no pending proposal. |
 | `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend of the last 24 hours, with the curator's share of each. |
 | `stewardship` | `CuratorStewardship \| None` | The items under stewardship by state, the inbox of the namespace's weekly reminder and the newest reminder posted there. |
+| `drafts` | `CuratorDrafts \| None` | The curator's drafted answers that wait for review, each with the question it answers and whether its quotes still stand in the document it cites, with the passage around them. |
 
 <!-- prettier-ignore-end -->

@@ -137,7 +137,7 @@ class AuthorizationClaims:
     subject: str  # effective subject (post-impersonation if any)
     org: str
     namespaces: tuple[str, ...]  # readable namespaces (the `namespaces` claim)
-    roles: tuple[Role, ...]
+    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `wielded_roles`
     is_service_account: bool
     # `ns_write` claim. Empty => writable wherever readable. Set => the only
     # scope new rows may be written to, so read-down inheritance is safe (a
@@ -225,7 +225,24 @@ class AuthorizationClaims:
     signing_authority: SigningAuthority | None = field(default=None, repr=False)
 
     def has_role(self, required: Role) -> bool:
-        return any(r.value >= required.value for r in self.roles)
+        return any(r.value >= required.value for r in self.wielded_roles)
+
+    @property
+    def wielded_roles(self) -> tuple[Role, ...]:
+        """`roles` as every check counts them. `platform_admin` spans every org, so it
+        counts only on a token whose principal wields it itself: an unscoped token (no
+        `ns_roles`) that acts for no other subject and was made from no other token (no
+        `creator` or `parents`), minted outside a sign-in session or in one of Loom's own
+        (`first_party`: the dashboard, `loom login`). On any other token, a third-party
+        client's session included, it counts as `writer`, the role a sign-in carries
+        without it (`login.platform_roles`): an admin reach over every org would let such
+        a token grant lasting access anywhere."""
+        if Role.PLATFORM_ADMIN not in self.roles or (
+            not (self.ns_roles or self.impersonated_by or self.creator or self.parents)
+            and (not self.session_id or self.first_party)
+        ):
+            return self.roles
+        return tuple(Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in self.roles)
 
     def has_ns_roles(self) -> bool:
         """True when this token carries an authoritative per-namespace role map

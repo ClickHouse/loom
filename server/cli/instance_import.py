@@ -1250,7 +1250,11 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             continue
         written = sum(1 for w in out.written if w.version)
         run.count(d, "memories", written)
-        if declined := len(entries) - written:  # a pinned peer, or a restatement it merged
+        # Held by a required regression suite of the target until it has passing results.
+        if refused := len(out.skipped_checks_required):
+            run.count(d, "memories_checks_required", refused)
+        # A pinned peer, or a restatement it merged.
+        if declined := len(entries) - written - refused:
             run.count(d, "memories_not_admitted", declined)
 
 

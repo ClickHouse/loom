@@ -182,6 +182,7 @@ _DATA_TABLES = frozenset(
         "loom.sql_access",
         "loom.sso_links",
         "loom.stewardship_events",
+        "loom.knowledge_schema_checks",
         "loom.task_events",
         "loom.task_inboxes",
         "loom.task_leases",

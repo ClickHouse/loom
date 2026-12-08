@@ -718,9 +718,7 @@ async def _tools_descriptor(
             )
         input_schema = _strip_blob_fields_from_knowledge(
             op.name,
-            _strip_org_from_input_schema(
-                _shape_schema(model_schema(op.input_model)),
-            ),
+            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:

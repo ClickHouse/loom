@@ -387,7 +387,7 @@ def ceiling_role(
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
         return token.effective_role(org, namespace)
-    flat = max(token.roles, default=None)
+    flat = max(token.wielded_roles, default=None)
     if flat is None:
         return None
     if token.creator:

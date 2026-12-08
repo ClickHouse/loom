@@ -65,8 +65,8 @@ def env(monkeypatch: pytest.MonkeyPatch) -> NS:
     async def dthr(*a: Any, **k: Any) -> float:
         return 0.97
 
-    async def allow(*a: Any, **k: Any) -> set[str]:
-        return set()
+    async def allow(*a: Any, **k: Any) -> dict[str, tuple[str, str]]:
+        return {}
 
     async def policy(*a: Any, **k: Any) -> str:
         return "auto_reinforce"
@@ -235,7 +235,7 @@ async def test_prefetch_reads_type_row_namespace_row_and_allowlist_once(monkeypa
     cfg = await cf.prefetch_write_config("o", "n", "semantic", "k1")
     assert cfg.threshold == settings.conflict_threshold
     assert cfg.duplicate_threshold == settings.duplicate_threshold
-    assert cfg.policy == "auto_reinforce" and cfg.allowlisted == set()
+    assert cfg.policy == "auto_reinforce" and cfg.allowlisted == {}
     assert cfg.memory_type == "semantic" and cfg.type_config is not None
     tables = [
         t
@@ -250,7 +250,7 @@ async def test_the_check_with_prefetched_config_issues_only_the_peer_statement(m
     ch = _RowsCH([_row(_P1, "old_key", "PR 1 has a bug in the hash join", dist=0.08)])
     monkeypatch.setattr(cf, "get_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    cfg = conflict_rules.WriteConfig(0.85, 0.97, "auto_reinforce", set(), None, "semantic")
+    cfg = conflict_rules.WriteConfig(0.85, 0.97, "auto_reinforce", {}, None, "semantic")
     res = await _check("PR 1 is about the merge join", **cfg.check_kwargs())
     assert res.verdict == "conflict"
     # The peer read is two statements — the vectors, then the candidates' rows.
