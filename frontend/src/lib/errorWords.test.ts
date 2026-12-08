@@ -40,6 +40,18 @@ describe("humanizeError", () => {
     expect(humanizeError("NOT_FOUND")).toBe("Not found; it may have been deleted, or be somewhere you can't read.");
   });
 
+  // Fails if a form that sends a memory write shows a required suite's refusal as a bare
+  // code, or drops the server's sentence, which names the hash results are recorded under.
+  it("a suite's refusal reads as held by a required suite", () => {
+    expect(
+      humanizeError(
+        "CHECKS_REQUIRED: 'billing/refunds' is held by required regression suite 'finance' (revision 3, missing)",
+      ),
+    ).toBe(
+      "Held by a required regression suite: 'billing/refunds' is held by required regression suite 'finance' (revision 3, missing).",
+    );
+  });
+
   it("passes an unknown code and the dashboard's own words through unchanged", () => {
     expect(humanizeError("SOMETHING_ELSE: detail")).toBe("SOMETHING_ELSE: detail");
     expect(humanizeError("plain message")).toBe("plain message");
