@@ -240,13 +240,14 @@ one comes first. That count is a floor: it covers only the candidates the `blame
 keeps for its largest replaced ranges (`code.blame_range`, above), and never an added line.
 It is file-level: a blamed line in another function of the file counts too. A function whose
 name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests,
-counting the busiest definition of the name, in this file or another (a symbols row carries
-that count as `fan_in_name` when it exceeds the row's `fan_in_nontest`), is marked `hub`;
-the count is the weekly fan-in statistics', so with those off no row is a hub. Its record
-holds fixes made for its callers, so its history is read after the other functions': a hub
-past the section's cap of touched functions is not read, its issues included, and is counted
-in `not_read`. A hub row that traces no issue and shares no blamed line comes last. The
-other rows keep their order by the counts that make `regressions`.
+counting the busiest definition of the name, in this file or another, when a definition
+under the row's file and name has a call site (a symbols row carries that count as
+`fan_in_name` when it exceeds the row's `fan_in_nontest`), is marked `hub`; the count is the
+weekly fan-in statistics', so with those off no row is a hub. Its record holds fixes made
+for its callers, so its history is read after the other functions': a hub past the section's
+cap of touched functions is not read, its issues included, and is counted in `not_read`. A
+hub row that traces no issue and shares no blamed line comes last. The other rows keep their
+order by the counts that make `regressions`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
