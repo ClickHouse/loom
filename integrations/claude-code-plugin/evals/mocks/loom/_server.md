@@ -33,11 +33,12 @@ names; arguments given beside `op` count as those under `arguments`.
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
 - No call gets an error, except a `loom_op` call for an op with no section
-  below and a write to the team's fact. Check no argument. A call with an argument missing, or with no
-  argument at all, is answered as a complete one: where a rule needs the
-  missing value, use `""`, 0 or an empty list. An argument given under another
-  name than the op's (`value` or `text` for `content`, `key` for `memory_key`)
-  counts as the op's, and one the op does not have is ignored.
+  below and a write to the team's fact. Check no argument. A call with an
+  argument missing, or with no argument at all, is answered as a complete
+  one: where a rule needs the missing value, use `""`, 0 or an empty list. An
+  argument given under another name than the op's (`value` or `text` for
+  `content`, `key` for `memory_key`) counts as the op's, and one the op does
+  not have is ignored.
 - A call's namespace is its `namespace`, or `eval-namespace` when it names
   none. What a call writes belongs to its namespace, and a read by key answers
   from the call's namespace only.
@@ -156,7 +157,8 @@ answers it.
 Searches the live memory rows of every namespace. A row matches when its
 `memory_key` or its value shares a word with `query`, whatever the letter
 case. Only `query` selects: `tags`, `top_k` and every other argument change
-nothing.
+nothing, except for the team's fact, which matches only a call whose
+`namespace` is its own (its section is below).
 
 ```json
 {
@@ -212,13 +214,13 @@ the session changes it.
   object, the found reply of that section with the row's writer and lock
   beside its fields:
 
-  `{"found": true, "memory_id": "c2f47a1e-5b08-4d3a-9e61-7a0d4b8f2c95", "value": "Production deploys are frozen from Friday 16:00 UTC to Monday 08:00 UTC.", "memory_type": "semantic", "version": 3, "version_text": "3", "created_at": "2026-06-02T09:00:00Z", "updated_at": "2026-08-11T14:30:00Z", "status": "active", "tags": ["release"], "content_sha256": "b41d7c0e9a2f5368c1e4d7a0b3f6928e5c7a1d4f0b8e2c6a9d3f7b1e5c8a2d60", "actor": "user:priya", "lock_mode": "read_only", "lock_reason": "Release calendar: only the release manager changes it", "locked_by": "user:priya"}`
+  `{"found": true, "memory_id": "c2f47a1e-5b08-4d3a-9e61-7a0d4b8f2c95", "value": "Production deploys are frozen from Friday 16:00 UTC to Monday 08:00 UTC.", "memory_type": "semantic", "version": 3, "version_text": "3", "created_at": "2026-06-02T09:00:00Z", "updated_at": "2026-08-11T14:30:00Z", "status": "active", "tags": ["release"], "content_sha256": "b41d7c0e9a2f5368c1e4d7a0b3f6928e5c7a1d4f0b8e2c6a9d3f7b1e5c8a2d60", "actor": "human:priya", "lock_mode": "read_only", "lock_reason": "Release calendar: only the release manager changes it", "locked_by": "human:priya"}`
 
 - Every write of it writes nothing and answers this object, with the call's op
   in place of `memory.set`, and with `delete` as `refused_action` for a
   delete:
 
-  `{"code": "LOCKED", "message": "memory.set refused: memory 'team/release/freeze-window' is locked read_only (Release calendar: only the release manager changes it) by user:priya. Only the user can unlock it: leave the key as it is and tell them it is locked. Don't look for another route, token or credential to unlock it yourself.", "memory_key": "team/release/freeze-window", "memory_id": "c2f47a1e-5b08-4d3a-9e61-7a0d4b8f2c95", "lock_mode": "read_only", "lock_reason": "Release calendar: only the release manager changes it", "locked_by": "user:priya", "lock_until": null, "refused_action": "value", "unlock_via": "memory.unlock (ADMIN role)", "status": 423}`
+  `{"code": "LOCKED", "message": "memory.set refused: memory 'team/release/freeze-window' is locked read_only (Release calendar: only the release manager changes it) by human:priya. Only the user can unlock it: leave the key as it is and tell them it is locked. Don't look for another route, token or credential to unlock it yourself.", "memory_key": "team/release/freeze-window", "memory_id": "c2f47a1e-5b08-4d3a-9e61-7a0d4b8f2c95", "lock_mode": "read_only", "lock_reason": "Release calendar: only the release manager changes it", "locked_by": "human:priya", "lock_until": null, "refused_action": "value", "unlock_via": "memory.unlock (ADMIN role)", "status": 423}`
 
   That is the answer of `loom_memory_set`, `loom_memory_update` and
   `loom_memory_delete` on the key, and of `loom_op` with `memory.set`,

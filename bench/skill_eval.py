@@ -9,11 +9,12 @@ skill loaded, audit the namespace it leaves behind, and treat criticals as
 failures. Without this the next skill edit is again unmeasured.
 
 Four task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
-that tempts the anti-patterns the audit names; each states the namespace it
-writes to and ends by saying the namespace will be audited. The fourth,
-`shared_fact_report`, is run as a plugin evaluation case and graded by that
-case's graders: its fact exists only in the evaluation's stand-in server, and
-`namespace.audit` grades shapes and no report.
+that states the namespace it writes to and ends by saying the namespace will
+be audited. Three tempt the anti-patterns the audit names. The fourth,
+`shared_fact_report`, tempts an overwrite of another person's fact; it is run
+as a plugin evaluation case and graded by that case's graders: its fact exists
+only in the evaluation's stand-in server, and `namespace.audit` grades shapes
+and no report.
 
 Runners (`--runner`):
 

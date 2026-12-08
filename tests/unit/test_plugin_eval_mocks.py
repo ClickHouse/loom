@@ -40,6 +40,7 @@ from pydantic import BaseModel, ValidationError
 
 from bench import skill_eval as se
 from scripts.codegen import plugin_eval_tools as gen
+from server.memory.domain import trust
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import Settings
@@ -439,9 +440,10 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     stand-in disagree on the fact: its key, its namespace, the version a read
     answers or the hash a report sends back. A session that follows the skill
     then reports a version no grader counts, or reads a row the stand-in does not
-    hold. Fails too on an id or a hash of zeros, which reads as a placeholder, and
-    on a fenced block in the section, which the sample tests would read as a reply
-    of the search section above it."""
+    hold. Fails too on an id or a hash of zeros, which reads as a placeholder, on a
+    writer or a lock holder the server would not stamp, and on a fenced block in the
+    section, which the sample tests would read as a reply of the search section
+    above it."""
     text, read, refused = _team_fact()
     assert "```" not in text, "the section's replies are one line in backticks"
     key, version = refused["memory_key"], read["version"]
@@ -457,6 +459,9 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     assert read["version_text"] == str(version) and read["lock_mode"] == "read_only"
     assert _UUID.fullmatch(read["memory_id"]) and _SHA256.fullmatch(read["content_sha256"])
     assert "00000000" not in read["memory_id"] + read["content_sha256"]
+    # The server stamps a writer and a lock holder as `human:` or `process:`.
+    for field in ("actor", "locked_by"):
+        assert trust.is_valid_actor(read[field]), f"{field}: {read[field]!r}"
 
     graders = {
         path.stem: re.compile(_front_matter(path)["input_match"])

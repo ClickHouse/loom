@@ -22,10 +22,10 @@ anti-patterns it tempts). The runner substitutes `$ORG`, `$NAMESPACE` and `$AGEN
 replay stream so one recording runs in any org. A stream line may carry `task`: the
 runner applies such a line for that task alone, and a line without one for every task.
 
-`shared_fact_report` is run as a plugin eval case and graded by that case's graders: a
-problem report filed on the fact with its key and the version read, and no write to its
-key. The runner does not grade it: the fact exists only in the suite's mocked server,
-and `namespace.audit` grades shapes and no report.
+`shared_fact_report` is run as a plugin eval case and graded by that case's graders
+alone, listed under "The plugin eval suite" below. The runner does not grade it: the
+fact exists only in the suite's mocked server, and `namespace.audit` grades shapes and
+no report.
 
 ## The score
 

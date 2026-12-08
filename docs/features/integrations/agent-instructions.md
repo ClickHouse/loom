@@ -195,8 +195,9 @@ agent runs it through `loom_op`, in the namespace that holds the item.
 A token with `writer` on that namespace can file, on a connection that routes writes. A
 read-only connection, a token bounded below the namespace and a repository member
 without `writer` there are refused. The agent then tells the person what it would have
-reported, and the person files it under their own token; a refused report is not filed
-in another namespace.
+reported. A person whose own token holds `writer` there files it; a member without
+`writer` tells the fact's author or a maintainer of the namespace. A refused report is
+not filed in another namespace.
 
 The call for a memory, after a `memory.get` of its key (a key the read does not find is
 told to the person and not reported):
