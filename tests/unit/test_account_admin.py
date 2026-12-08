@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines, revocation
+from server.core.errors import GrantBusyError
 from server.identity.app import account_admin
 from server.identity.store import namespaces
 
@@ -201,6 +202,165 @@ def test_replacing_a_bot_ends_the_tokens_it_had(world) -> None:
     assert world["revoked"][-1] == ("sa:triage", "bot disabled")
 
 
+def test_a_bot_moved_to_another_org_after_its_disable_was_admitted_is_left(world) -> None:
+    # The bot's org is admitted before the bot's lock is taken; a replace that moves it to
+    # another org in between must not have it disabled there unchecked. The race is the
+    # caller's to retry, not an input error.
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+        world["bots"]["triage"] = {**world["bots"]["triage"], "org": "beta"}
+
+    with pytest.raises(GrantBusyError, match="moved to another org") as busy:
+        asyncio.run(account_admin.disable_bot("triage", by="ops", admit=admit))
+    assert busy.value.status_code == 503 and busy.value.extra["retry_after_s"] == 1
+    assert admitted == ["acme"]
+    assert world["bots"]["triage"]["active"] and world["revoked"] == []
+
+
+def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
+    # The org a create moves the bot out of is admitted before the bot's lock is taken; a
+    # replace that moves it to a third org in between must not have it taken from there
+    # unchecked. The race is the caller's to retry, not an input error.
+    asyncio.run(
+        account_admin.create_bot(
+            {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
+        )
+    )
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+        world["bots"]["triage"] = {**world["bots"]["triage"], "org": "gamma"}
+
+    async def create() -> None:
+        orgs = await account_admin.admit_bot_move("triage", "acme", admit)
+        await account_admin.create_bot(
+            _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
+        )
+
+    with pytest.raises(GrantBusyError, match="moved to another org"):
+        asyncio.run(create())
+    assert admitted == ["beta"]
+    assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
+
+
+def _agent_trust(**changed: Any) -> dict[str, Any]:
+    return {
+        "name": "fleet",
+        "org": "acme",
+        "agent_claim": "sub",
+        "active": True,
+        "max_agents": 5,
+        **changed,
+    }
+
+
+@pytest.fixture
+def agent_rows(monkeypatch) -> dict[str, Any]:
+    """What `agents.ensure_namespace` reads and writes: no row under the agent's name, the
+    `live` agent namespaces the trust has made, and the namespaces it `made`."""
+    from server.auth import agents, self_signup
+    from server.identity.app.directory import IdentityDirectory
+
+    state: dict[str, Any] = {"live": 0, "made": []}
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            return {"n": state["live"]} if "count()" in sql else None
+
+    async def provision(**kw: Any) -> None:
+        state["made"].append(kw["namespace"])
+
+    async def in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(agents, "get_client", lambda: _CH())
+    monkeypatch.setattr(IdentityDirectory, "in_use", in_use)
+    monkeypatch.setattr(self_signup, "provision_account", provision)
+    return state
+
+
+@pytest.mark.parametrize("when", ["admit", "claim"])
+@pytest.mark.parametrize(
+    ("change", "refusal", "says"),
+    [
+        ({}, None, ""),
+        ({"org": "beta"}, GrantBusyError, "moved to another org"),
+        ({"active": False}, ValueError, "no active bot"),
+        ({"agent_claim": ""}, ValueError, "no active bot"),
+        ({"max_agents": 1}, ValueError, "has made its agents"),
+    ],
+)
+def test_a_trust_changed_after_it_was_read_provisions_no_agent(
+    world,
+    agent_rows,
+    monkeypatch,
+    when: str,
+    change: dict[str, Any],
+    refusal: type[Exception] | None,
+    says: str,
+) -> None:
+    """`agents.ensure_namespace` reads the trust again under its claim before it writes,
+    so a replace or a disable saved at any point after `provision_agent` read the trust (at
+    the admit of its org, or as the namespace's own claim is taken) is the one that counts:
+    a move is retried (its new org is admitted then), a disable or a dropped agent claim
+    refuses, and a lowered `max_agents` is the limit counted. No namespace is made from the
+    row read first."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import agents
+
+    world["bots"]["fleet"] = _agent_trust()
+    agent_rows["live"] = 1
+
+    def save_the_change() -> None:
+        world["bots"]["fleet"] = {**world["bots"]["fleet"], **change}
+
+    async def admit(org: str) -> None:
+        if when == "admit":
+            save_the_change()
+
+    claim = agents.account_change
+
+    @asynccontextmanager
+    async def account_change(org: str, namespace: str) -> Any:
+        if when == "claim":
+            save_the_change()
+        async with claim(org, namespace):
+            yield
+
+    monkeypatch.setattr(agents, "account_change", account_change)
+    call = account_admin.provision_agent("fleet", "a1", by="ops", admit=admit)
+    if refusal is None:
+        assert asyncio.run(call) == ("acme", "fleet-a1")
+        assert agent_rows["made"] == ["fleet-a1"]
+    else:
+        with pytest.raises(refusal, match=says):
+            asyncio.run(call)
+        assert agent_rows["made"] == []
+
+
+def test_a_malformed_agent_name_is_refused_before_the_trust_is_read(world, monkeypatch) -> None:
+    """The name's format is public: a malformed one answers 422 at once, before the trust is
+    read or its org admitted, never 503 after waiting on another change to the trust."""
+    world["bots"]["fleet"] = _agent_trust()
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+
+    async def get(name: str, **kw: Any) -> Any:
+        raise AssertionError("the trust was read")
+
+    monkeypatch.setattr(machines, "get", get)
+    with pytest.raises(ValueError, match="lower-case"):
+        asyncio.run(account_admin.provision_agent("fleet", "A1", by="ops", admit=admit))
+    assert admitted == []
+
+
 def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monkeypatch) -> None:
     # A request reads the bot while its replacement is being saved: its token
     # is issued as of that read, and the replace's cutoff, taken after the
@@ -228,11 +388,27 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
     assert "triage" in world["bots"]
 
 
-def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world) -> None:
+def _cutoff_read_at(monkeypatch) -> float:
+    """Pins the clock `from_now_on` reads at 1000.999 and returns that instant: just before
+    a second, the cutoff is nearest the read plus the skew."""
+    read_at = datetime.fromtimestamp(1_000.999, UTC)
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return read_at
+
+    monkeypatch.setattr(revocation, "datetime", Pinned)
+    return read_at.timestamp()
+
+
+def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
-    ahead = time.time() + revocation.CLOCK_SKEW_S  # `since` on that replica
-    assert world["cutoff"].timestamp() > ahead
+    ahead = now + revocation.CLOCK_SKEW_S  # `since` on that replica
+    # Past it, and taken from the pinned read rather than another clock.
+    assert ahead < world["cutoff"].timestamp() <= ahead + 1
 
 
 def test_the_wait_covers_a_replica_whose_clock_runs_behind(monkeypatch) -> None:
@@ -261,6 +437,8 @@ def test_a_disable_waits_out_its_cutoff(world, monkeypatch) -> None:
 
 
 def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
+
     async def link(email: str, accounts: list[tuple[str, str]], by: str) -> list[tuple[str, str]]:
         return accounts
 
@@ -276,7 +454,8 @@ def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, m
     asyncio.run(account_admin.adopt(plan, by="ops", keep_tokens=False))
     # Past every token issued so far, a replica's clock ahead included, as a
     # bot's cutoff is; and waited out, so a sign-in once adopt returns is past it.
-    assert world["cutoff"].timestamp() >= time.time() + revocation.CLOCK_SKEW_S
+    ahead = now + revocation.CLOCK_SKEW_S
+    assert ahead < world["cutoff"].timestamp() <= ahead + 1
     assert waited == [world["cutoff"]]
 
 

@@ -874,6 +874,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemoryHistoryOutput>, crate::CallFailure> {
         self.call("memory.history", &request, options).await
     }
+    /// Call `memory.changes`.
+    pub async fn memory_changes(
+        &self,
+        request: crate::MemoryChangesInput,
+    ) -> Result<crate::MemoryChangesOutput, crate::Error> {
+        self.memory_changes_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.changes` with per-request options and metadata.
+    pub async fn memory_changes_with_options(
+        &self,
+        request: crate::MemoryChangesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryChangesOutput>, crate::CallFailure> {
+        self.call("memory.changes", &request, options).await
+    }
     /// Call `memory.recall`.
     pub async fn memory_recall(
         &self,
@@ -4178,6 +4196,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::NamespaceRollbackOutput>, crate::CallFailure> {
         self.call("namespace.rollback", &request, options).await
     }
+    /// Call `namespace.history_coverage`.
+    pub async fn namespace_history_coverage(
+        &self,
+        request: crate::NamespaceHistoryCoverageInput,
+    ) -> Result<crate::NamespaceHistoryCoverageOutput, crate::Error> {
+        self.namespace_history_coverage_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.history_coverage` with per-request options and metadata.
+    pub async fn namespace_history_coverage_with_options(
+        &self,
+        request: crate::NamespaceHistoryCoverageInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceHistoryCoverageOutput>, crate::CallFailure> {
+        self.call("namespace.history_coverage", &request, options)
+            .await
+    }
     /// Call `namespace.taxonomy`.
     pub async fn namespace_taxonomy(
         &self,
@@ -5846,6 +5883,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunRetractCreditOutput>, crate::CallFailure> {
         self.call("run.retract_credit", &request, options).await
+    }
+    /// Call `run.revision_runs`.
+    pub async fn run_revision_runs(
+        &self,
+        request: crate::RunRevisionRunsInput,
+    ) -> Result<crate::RunRevisionRunsOutput, crate::Error> {
+        self.run_revision_runs_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.revision_runs` with per-request options and metadata.
+    pub async fn run_revision_runs_with_options(
+        &self,
+        request: crate::RunRevisionRunsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunRevisionRunsOutput>, crate::CallFailure> {
+        self.call("run.revision_runs", &request, options).await
     }
     /// Call `calibration.get`.
     pub async fn calibration_get(

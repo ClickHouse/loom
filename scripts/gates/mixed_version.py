@@ -10,6 +10,10 @@ Then it writes from each build and reads from the other, and checks:
   other, and survive the other build's version writes;
 - a read at another time answers with a coverage block on N, and on a base build
   that has no such field serves today's row and names the field in `ignored_args`;
+- `memory.changes` on N lists, with a coverage block, the keys both builds wrote,
+  and a base build that has no such op answers 404; `memory.history` with `since`
+  and `until` lists the period's revisions on N, and a base build that does not
+  read the two fields names them in `ignored_args`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -425,6 +429,7 @@ class Scenario:
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
+        self.memory_changes_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -512,6 +517,44 @@ class Scenario:
                 field == "as_of" or field in (old.get("ignored_args") or []),
                 f"N-1 answers a list with {field} with no coverage, or names the field",
             )
+
+    def memory_changes_across(self) -> None:
+        """The change list and a period of one key's history on each build. N lists the
+        keys both builds wrote, with a `coverage` block and no text. A base build with
+        no `memory.changes` answers 404, which a caller reads as no answer; one that
+        does not read `since` and `until` on `memory.history` names them in
+        `ignored_args`, which is how a caller tells the period was not applied."""
+        since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        new = self.call("N", "memory.changes", {**scope, "since": since})
+        listed = {c.get("memory_key") for c in new.get("changes") or []}
+        self.check(
+            isinstance(new.get("coverage"), dict) and {"facts/N", "facts/N-1"} <= listed,
+            "N lists the keys both builds wrote as changes, with a coverage block",
+        )
+        self.check(
+            all("value" not in c for c in new.get("changes") or []),
+            "N's change list carries no text",
+        )
+        try:
+            old = self.call("N-1", "memory.changes", {**scope, "since": since})
+        except AssertionError as refusal:
+            self.check(" 404 " in str(refusal), "N-1 answers a change list it does not have as 404")
+        else:
+            self.check(isinstance(old.get("coverage"), dict), "N-1 answers a change list as N does")
+        period = {**self.ident, "memory_key": "facts/N-1", "since": since}
+        period["until"] = datetime.now(UTC).isoformat()
+        rows = self.call("N", "memory.history", period).get("rows") or []
+        self.check(
+            bool(rows) and all(isinstance(r.get("held_for"), dict) for r in rows),
+            "N lists a period of the history of a key N-1 wrote, each revision with its period",
+        )
+        old = self.call("N-1", "memory.history", period)
+        ignored = set(old.get("ignored_args") or [])
+        self.check(
+            bool(old.get("rows")) and ({"since", "until"} <= ignored or not ignored),
+            "N-1 lists the key's history, and names since and until when it does not read them",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

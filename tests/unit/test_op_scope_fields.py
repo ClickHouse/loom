@@ -71,6 +71,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
@@ -110,7 +111,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # registers the inbox in the gated namespace; a name owned elsewhere is a conflict
     # that names the owner only to its readers
     ("inbox.register", "inbox"): "server.tasks.app.inboxes.handle_inbox_register",
-    # A platform admin's own token reaches every org; no other reaches the op
+    # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",

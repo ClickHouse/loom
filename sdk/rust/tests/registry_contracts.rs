@@ -2442,6 +2442,32 @@ fn memory_history() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.history:next_cursor"
+    );
+}
+#[test]
+fn memory_changes() {
+    let value: clickhouse_loom::MemoryChangesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"since\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.changes:truncated"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.changes:next_cursor"
+    );
 }
 #[test]
 fn memory_recall() {
@@ -7198,6 +7224,26 @@ fn namespace_rollback() {
     );
 }
 #[test]
+fn namespace_history_coverage() {
+    let value: clickhouse_loom::NamespaceHistoryCoverageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceHistoryCoverageOutput = serde_json::from_str("{\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage_start"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:coverage_start"
+    );
+    assert_eq!(
+        encoded["changes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:changes"
+    );
+}
+#[test]
 fn namespace_taxonomy() {
     let value: clickhouse_loom::NamespaceTaxonomyInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -9477,6 +9523,32 @@ fn run_retract_credit() {
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.retract_credit:dry_run"
+    );
+}
+#[test]
+fn run_revision_runs() {
+    let value: clickhouse_loom::RunRevisionRunsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"key\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunRevisionRunsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["revisions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.revision_runs:revisions"
+    );
+    assert_eq!(
+        encoded["revisions_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.revision_runs:revisions_total"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.revision_runs:truncated"
     );
 }
 #[test]

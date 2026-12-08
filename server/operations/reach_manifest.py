@@ -724,6 +724,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "memory.changes": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "memory.clear": (
         "sdk_method",
         "dashboard",
@@ -1031,6 +1036,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.history_coverage": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.inventory": (
         "sdk_method",
         "dashboard",
@@ -1218,6 +1227,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),
+    "run.revision_runs": ("sdk_method",),
     "search.query": ("sdk_method",),
     "session.brief_delete": (
         "sdk_method",

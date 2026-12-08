@@ -151,7 +151,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     gated: list[tuple[Any, bool]] = []
     for cfg in entries:
         readable = await _listing_gate(
-            auth, cfg, policies=policies, roles=roles, grants_read=maintained is not None
+            auth,
+            cfg,
+            policies=policies,
+            roles=roles,
+            standing=standing,
+            grants_read=maintained is not None,
         )
         if readable is not None:
             gated.append((cfg, readable))
@@ -291,6 +296,7 @@ async def _listing_gate(
     *,
     policies: dict[tuple[str, str], str],
     roles: dict[tuple[str, str], str],
+    standing: dict[tuple[str, str], str],
     grants_read: bool,
 ) -> bool | None:
     """How `code.repos` lists one entry to this caller: True readable, False
@@ -299,6 +305,7 @@ async def _listing_gate(
     read per repository. A failed grants read leaves the gate to its own."""
     from server.auth.authz import check_authorized
     from server.identity.app.namespace_classification import is_restricted_cached
+    from server.identity.domain.join_policy import CODE_KIND, listed_when_restricted
     from server.operations.base import Role
 
     if auth is None:
@@ -325,13 +332,16 @@ async def _listing_gate(
         # Closed repositories, and every repository to a caller from
         # another org, stay hidden. Flat-ADMIN callers still see a
         # standard closed entry flagged unreadable (the adopt path).
-        # A restricted entry is listed only when its
-        # rule is approval — the request path the user asked for —
-        # and never to another org.
+        # A restricted entry (by its directory row or its config) is listed only when
+        # its rule is approval — the request path the user asked for — or to a caller
+        # holding a grant or request there, as `namespace.join` answers, and never to
+        # another org or when closed.
         policy = policies.get(key, "approval")
         if getattr(auth, "org", None) not in ("*", cfg.org):
             return None
         restricted = is_restricted_cached(cfg.org, cfg.namespace)
+        if restricted and key not in standing and not listed_when_restricted(CODE_KIND, policy):
+            return None
         if policy == "closed" and (restricted or not auth.has_role(Role.ADMIN)):
             return None
         return False

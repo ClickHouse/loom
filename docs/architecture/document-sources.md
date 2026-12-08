@@ -477,7 +477,8 @@ ops are drawn by the transport, as for any op that names a namespace.
 ### Removing an assigned source
 
 `knowledge.source.remove` of an assigned source is accepted from the subject that
-assigned it and from a platform administrator on its own token. Any other caller, the
+assigned it and from a token that wields `platform_admin`
+([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
 copies always go: `delete_documents` is implied.
 

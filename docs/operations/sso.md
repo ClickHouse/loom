@@ -182,11 +182,14 @@ LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 A platform admin's session reaches every namespace of every org but a
 restricted one, a mirror and a code store, and reads every repository without
 writing one, whatever its token names and with no grant there
-([the gate](../architecture/security.md#the-gate)). A third-party MCP client
-the person signs in to Loom gets none of the namespace reach: it keeps its
-claim and grants, still reads every repository, and, holding the role, still
-passes every other check that admits the role (the gate gives examples), though
-it changes no person's sign-in and registers no platform-admin bot.
+([the gate](../architecture/security.md#the-gate)). That reach belongs to
+Loom's own sign-in: the dashboard and `loom login`. A third-party MCP client
+the person signs in to Loom counts the role as `writer`: it keeps the person's
+own namespaces and grants, and passes no check that admits `platform_admin` or
+`org_admin`, so it reaches no other org and no `/v1/admin` route, and reads a
+repository only as any member of the org does: one it was granted, or one its
+org opens to every member
+([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a
@@ -428,7 +431,14 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`.
+  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
+  `bots.create` whose name is a bot's in another org, active or disabled, moves
+  it out of that org, so the admin must be allowed to act there too. On a
+  [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
+  calls answer 503 for an org the server has not seen held and 409 `WRONG_CELL` for
+  one it knows is placed in another cell, and every call answers 503 once the outage
+  lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
+  `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
   5 s, and both wait that out (about 6 s) before they return. Replica clocks
   must agree within 5 s (NTP does): a replica ahead could issue a token from
@@ -468,9 +478,9 @@ or the bot's maximum when shorter. `loom bot disable` ends it as it ends any
 bot's. Only a person signed in
 to Loom as a platform admin (`"platform_admin": true` on `/v1/admin/bots.create`)
 or an operator on the host sets the flag: the route refuses it to every service
-account's token, a platform-admin bot's included, and to a third-party MCP
-client's session, whose tokens end with it, so a leaked token never mints itself
-a lasting successor. The `auth.machine_created` audit row records it, and
+account's token, a platform-admin bot's included, so a leaked token never mints
+itself a lasting successor, and a third-party MCP client's session reaches no
+admin route at all. The `auth.machine_created` audit row records it, and
 `loom bot list` and `/v1/admin/bots.list` show it. A trust of the same issuer
 that tells agents apart must not be able to take the platform-admin trust's
 token: give each a claim the other's tokens cannot meet, such as distinct `sub`

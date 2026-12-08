@@ -33,7 +33,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import caller_org, home_namespace
+from server.identity.app.caller_home import caller_org, home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -204,18 +204,16 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
         return
     from server.auth.fanout import resolve_fanout
 
+    org = present(arguments.get("org")) or ""
     try:
-        fanout = await resolve_fanout(present(arguments.get("org")) or "")
-    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        fanout = await resolve_fanout(org)
+        # The home is chosen from every namespace of the caller, before the cap.
+        accessible = list(fanout.namespaces)
+        if accessible:
+            default = str(arguments.get("namespace") or "")
+            arguments["namespace"] = await search_home(auth, org, accessible, default)
+    except Exception as e:  # noqa: BLE001 — the search keeps the namespace filled in
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
-        return
-    # The home is chosen from every namespace of the caller, before the cap.
-    accessible = list(fanout.namespaces)
-    if accessible:
-        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        arguments["namespace"] = home_namespace(
-            accessible, subject, str(arguments.get("namespace") or "")
-        )
 
 
 async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
@@ -231,15 +229,13 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     error that is not Loom's a 503, and the caller's own (an org another cell holds, a
     name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
-        # check only the subject and the org's cell.
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # checks only the subject and the org's cell.
+        await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
         emit_token_refusal(
@@ -730,22 +726,20 @@ async def _another_cells_org(
     new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
     are read: they live in that org, so reading them would only find none and refuse the
     call as a validation failure. A call acting in another org is the op gate's to check.
-    As at the gate (`gates.authorize`), the subject the token acts for is checked first: a
-    refused one gets the gate's refusal, and learns nothing of where the org is placed,
-    nor places or records it."""
+    As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
+    first: a refused one gets the gate's refusal, and learns nothing of where the org is
+    placed, nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
 
     org = _acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
     try:
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))

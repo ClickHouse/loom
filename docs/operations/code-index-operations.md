@@ -252,8 +252,9 @@ Who can read an index is governed by the namespace's join policy and grants ([to
 grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
 authenticated org members read standard code namespaces without a grant; the default is
 off. Restricted namespaces still need a token naming the namespace and a live direct
-grant, except for a platform administrator's own unscoped authority; see [restricted
-namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+grant, except for a token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
+[restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -752,6 +753,28 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `scip_to_delta.py`; see its README).
+
+### Disk reserve
+
+The C/C++ full index needs more than `code_min_free_disk_gb` GiB (default 5) free on both
+the checkout's filesystem and the scratch filesystem (`code_scip_work_dir`, or the system
+temporary directory when it is empty). The worker checks both before it moves the
+checkout and again before the harness starts, every `code_disk_check_interval_s` seconds
+(default 0.5) while the harness runs, and once when it returns. The checkout move is not
+sampled, so a git step is never stopped midway. Free space at or below the reserve, or a
+check that cannot read it, stops the run: the harness and its children end through the
+repository job's cleanup, the temporary output is removed, and the last published index
+and `scip_commit` stay as they were. The tier's health record names the path it checked
+(the checkout or the scratch directory) and reads `disk`, or `unknown` when the free
+space could not be read; the full index is retried after `code_scip_full_retry_s`. The
+delta tiers and the mirrors do not check the reserve.
+
+The check samples free space; it does not reserve it. Leave room above the reserve for
+the index output, the checkout and anything else writing to the same filesystems: the
+per-file size limit of a repository job does not bound the total size of compiler shards.
+It reads the free space of the filesystem under each path, which does not show an
+`emptyDir` `sizeLimit` or a quota: on such a volume, size the limit for the index output
+as well.
 
 ### Repository-job sandbox
 

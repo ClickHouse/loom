@@ -507,7 +507,7 @@ seconds; the BM25 legs merge that lag themselves.
 An embedding row may land under the refresh watermark when its version is more than 5 s
 old once it is in (half the views' 10 s lag). A long embed or judge, or slow inserts, do
 that. Its own write folds such a row into the BM25 tables after the response
-(`after_write.index_late_rows`), so a slow write does not also wait on two more inserts.
+(`after_write.index_late_rows`), so a slow write does not also wait on the fold's inserts.
 
 ## The memory_versions mirror
 

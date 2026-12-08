@@ -625,7 +625,7 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
 
-    async def _none_covered(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+    async def _none_covered(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
 
     before = suite_gate._reader
@@ -828,9 +828,11 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     before = scim.deactivated
     scim.deactivated = not_deactivated  # type: ignore[assignment]
     authz._ENDED.clear()  # the acted-for check's memo of the same read
+    authz._READING.clear()  # and its reads in flight, which a closed loop may leave
     yield
     scim.deactivated = before
     authz._ENDED.clear()
+    authz._READING.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -1291,6 +1291,10 @@
               "body",
               "options"
             ],
+            "changes": [
+              "body",
+              "options"
+            ],
             "clear": [
               "body",
               "options"
@@ -1658,6 +1662,10 @@
               "body",
               "options"
             ],
+            "history_coverage": [
+              "body",
+              "options"
+            ],
             "inventory": [
               "body",
               "options"
@@ -1931,6 +1939,10 @@
               "options"
             ],
             "retract_credit": [
+              "body",
+              "options"
+            ],
+            "revision_runs": [
               "body",
               "options"
             ]
@@ -3223,6 +3235,16 @@
           "session_id",
           "idempotency_key"
         ],
+        "changes": [
+          "since",
+          "until",
+          "agent",
+          "user_id",
+          "session_id",
+          "kinds",
+          "limit",
+          "cursor"
+        ],
         "clear": [
           "confirm_subject",
           "user_id",
@@ -3293,7 +3315,10 @@
           "session_id",
           "run_id",
           "agent_id",
-          "limit"
+          "limit",
+          "since",
+          "until",
+          "cursor"
         ],
         "lineage": [
           "memory_key",
@@ -3939,13 +3964,21 @@
           "q"
         ],
         "reliance": [
-          "run_id"
+          "run_id",
+          "namespaces"
         ],
         "retract_credit": [
           "run_id",
           "since",
           "until",
           "dry_run"
+        ],
+        "revision_runs": [
+          "key",
+          "kind",
+          "since",
+          "until",
+          "limit"
         ],
         "scope": [
           "begin_kwargs"

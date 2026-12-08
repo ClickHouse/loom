@@ -284,6 +284,8 @@ SCOPED_OPS = frozenset(
         # Each retired entry is kept only when its user and session lie inside the scope.
         "memory.auto_retirements",
         "memory.bulk_get",
+        # Every statement carries the scope, the counts too.
+        "memory.changes",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",
@@ -303,6 +305,9 @@ SCOPED_OPS = frozenset(
         "memory.stack",
         "memory.statuses",
         "memory.timeline",
+        # The oldest version and the change counts carry the scope: a caller scoped to
+        # its own user reads where its own rows start.
+        "namespace.history_coverage",
         # Memory and run counts carry the scope; documents and members are counted as
         # `knowledge.*` and `grants.list` read them. Records (one per key, whoever wrote it)
         # and webhooks (`webhook.list` is refused) are not read under a narrowed scope.

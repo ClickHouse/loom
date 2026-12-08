@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache
@@ -27,10 +27,13 @@ from server.identity.api.models_grants import (
     _GrantEntry,
     _PendingForMeEntry,
 )
-from server.identity.domain.grants import GrantState
+from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
-from server.operations.base import grant_rank
+from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -338,34 +341,131 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
 
 
+# At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a
+# namespace with no admin behind a longer run the gate refuses is not listed until it shrinks.
+_WINDOW = 500  # not a setting: one poll's statement size; the request's limit raises it
+_MAX_WINDOWS = 4  # not a setting: one poll's statement count, a cost bound per request
+
+
 async def handle_grants_pending_for_me(
     input: GrantsPendingForMeInput,
 ) -> GrantsPendingForMeOutput:
-    """Every pending request in the namespaces the caller administers, in one statement. The
-    caller is the request's principal (all spellings); their own requests are not
-    approvals."""
+    """The pending requests the caller can decide, newest first.
+
+    Up to `limit` of them: those in the namespaces they administer and, for an org admin
+    on a token with no per-namespace roles, those on a namespace with no admin where the
+    gate admits them as its admin. `grants_repo.pending_to_decide` reads both, a window at
+    a time (`_decidable`). The caller is the request's principal (all spellings); their
+    own requests are not approvals."""
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
 
     auth = current_auth()
-    subject = str(getattr(auth, "subject", "") or "")
-    if not subject:
+    if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
-    subjects = await subject_aliases(input.org, subject)
-    rows = await grants_repo.pending_for_admins(input.org, subjects, limit=input.limit)
-    return GrantsPendingForMeOutput(
-        rows=[
-            _PendingForMeEntry(
-                namespace=r.namespace,
-                kind=r.kind,
-                subject=r.subject,
-                current_role=r.role,
-                requested_role=r.pending_role or r.role,
-                pending_since=r.pending_since or r.granted_at,
-            )
-            for r in rows
-        ]
+    subjects = await subject_aliases(input.org, auth.subject)
+    org_admin = auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles()
+    claim = _claim_names(auth, input.org) if org_admin else None
+    rows = await _decidable(
+        auth,
+        input.org,
+        subjects,
+        without_admin=claim is not None,
+        claim=claim or [],
+        limit=input.limit,
     )
+    return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
+
+
+def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
+    return _PendingForMeEntry(
+        namespace=r.namespace,
+        kind=r.kind,
+        subject=r.subject,
+        current_role=r.role,
+        requested_role=r.pending_role or r.role,
+        pending_since=r.pending_since or r.granted_at,
+        has_admin=r.has_admin,
+    )
+
+
+def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
+    """The namespaces of `org` a flat token's claim names at admin, as the gate's
+    `can_write` reads it (`write_namespaces`, else `namespaces`); empty for a claim of
+    `*`, and for a token whose platform authority the gate lets reach past its claim
+    (`_platform_reach`) unless it names `write_namespaces`, which hold even that
+    authority; None for a claim of no namespace, or a token of another org that no such
+    authority carries, which admit nothing. The statement then reads no namespace the
+    gate would refuse for the claim alone."""
+    platform = not auth.write_namespaces and _platform_reach(auth)
+    if auth.org not in ("*", org) and not platform:
+        return None
+    names = list(auth.write_namespaces or auth.namespaces)
+    if "*" in names or platform:
+        return []
+    return names or None
+
+
+def _platform_reach(auth: AuthInfo) -> bool:
+    """Whether the gate's platform authority (`authz._platform_covers`) can admit `auth`
+    past its claim: a platform admin role the token wields
+    (`AuthorizationClaims.wielded_roles`)."""
+    return auth.has_role(Role.PLATFORM_ADMIN)
+
+
+async def _decidable(
+    auth: AuthInfo,
+    org: str,
+    subjects: list[str],
+    *,
+    without_admin: bool,
+    claim: list[str],
+    limit: int,
+) -> list[PendingGrant]:
+    """The requests the caller decides. One on a namespace with no admin waits on the
+    org's admins, whom `namespace.adopt` also admits: it is kept only where the gate
+    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
+    restricted namespace, which no org authority reaches, is never named to them. The
+    gate runs after the read, so windows are read until `limit` rows pass, the rows run
+    out or `_MAX_WINDOWS` were read; then one more read takes the requests in the
+    caller's own namespaces, which need no gate. One `CachedGate` hands every check the
+    caller's grants from the cached grant map, and one registry read answers a window's
+    platform admin checks of whether a namespace is a repository."""
+    from server.auth import authz, fail_closed
+    from server.auth.directory import repositories_read_once
+
+    gate = authz.CachedGate(auth, org)
+    admitted: dict[str, bool] = {}
+    kept: list[PendingGrant] = []
+    after: grants_repo.PendingCursor | None = None
+    for _ in range(_MAX_WINDOWS):
+        rows, after = await grants_repo.pending_to_decide(
+            org,
+            subjects,
+            without_admin=without_admin,
+            claim=claim,
+            after=after,
+            limit=max(limit, _WINDOW),
+        )
+        unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
+        with repositories_read_once(sorted(unchecked)):
+            for r in rows:
+                if not r.has_admin and r.namespace not in admitted:
+                    # A refusal for want of a read marks the request the server's.
+                    fail_closed.reset()
+                    admitted[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
+                    if not admitted[r.namespace]:
+                        fail_closed.refused_unverified()
+                if r.has_admin or admitted[r.namespace]:
+                    kept.append(r)
+                    if len(kept) >= limit:
+                        return kept
+        if after is None:
+            return kept
+    own, _ = await grants_repo.pending_to_decide(
+        org, subjects, without_admin=False, claim=claim, after=after, limit=limit - len(kept)
+    )
+    return kept + own
 
 
 async def _live_grant_rows(
