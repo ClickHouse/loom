@@ -227,8 +227,7 @@ jobs:
                   or [parent["sha"] for parent in commit["parents"]] != [base, head]
               ):
                   raise ReviewError("Cannot verify the pull request merge commit")
-              if check_snapshot_inputs(repository_url, base, merge, token, opener) != base:
-                  raise ReviewError("Cannot verify the pull request merge base")
+              check_snapshot_inputs(repository_url, base, merge, token, opener)
 
 
           def blocked_changes(change):

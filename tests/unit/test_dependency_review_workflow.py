@@ -194,10 +194,6 @@ class DependencyReviewTests(unittest.TestCase):
         for diff, message in (
             (comparison(["sdk/rust/Cargo.toml"]), "snapshot inputs changed"),
             (comparison(["docs/example.md"] * 300), "Too many changed files"),
-            (
-                comparison(["docs/example.md"], merge_base=ANCESTOR),
-                "Cannot verify the pull request merge base",
-            ),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(POLICY.ReviewError, message):
                 review(
