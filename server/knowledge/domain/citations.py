@@ -156,3 +156,27 @@ def holds(canonical: str, token: str) -> bool:
 def token_length(token: str) -> int:
     """How many characters of canonical text the token names."""
     return int(token.split(":")[1])
+
+
+# The compared text a passage shows on each side of the quote.
+PASSAGE_AROUND = 240  # not a setting: a reviewer's context, a few lines either side
+
+
+def passage(canonical: str, token: str) -> tuple[str, list[list[int]]]:
+    """The passage of `canonical` around the quote `token` names, and the quote's
+    `[start, end]` in code points of the passage. The passage runs from up to
+    `PASSAGE_AROUND` characters before the quote to as many after it, cut back at each
+    end to a word boundary, so it starts and ends on whole words. `canonical` holds the
+    token (`holds`)."""
+    start = int(token.split(":")[0])
+    end = start + token_length(token)
+    low = max(0, start - PASSAGE_AROUND)
+    high = min(len(canonical), end + PASSAGE_AROUND)
+    while low < start and _INSIDE_A_WORD.match(canonical, low):
+        low += 1
+    while high > end and _INSIDE_A_WORD.match(canonical, high):
+        high -= 1
+    # A cut that fell beside a space leaves the space out.
+    low += low < start and canonical[low] == " "
+    high -= high > end and canonical[high - 1] == " "
+    return canonical[low:high], [[start - low, end - low]]

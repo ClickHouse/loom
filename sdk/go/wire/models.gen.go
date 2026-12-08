@@ -3725,28 +3725,33 @@ type CopyRuleRow struct {
 
 // Correction is a model used by Loom operations.
 type Correction struct {
-	CorrectionID  string             `json:"correction_id"`
-	Version       int64              `json:"version"`
-	Namespace     string             `json:"namespace"`
-	Agent         string             `json:"agent"`
-	UserID        string             `json:"user_id"`
-	SessionID     string             `json:"session_id"`
-	OpenedBy      string             `json:"opened_by"`
-	Attempt       int64              `json:"attempt"`
-	RunID         *string            `json:"run_id,omitempty"`
-	State         string             `json:"state"`
-	Result        *string            `json:"result,omitempty"`
-	Reason        *string            `json:"reason,omitempty"`
-	DecidedBy     *string            `json:"decided_by,omitempty"`
-	CostUsd       *float64           `json:"cost_usd,omitempty"`
-	Limits        CorrectionLimits   `json:"limits"`
-	Inputs        *[]CorrectionInput `json:"inputs,omitempty"`
-	Stages        *[]CorrectionStage `json:"stages,omitempty"`
-	Interrupted   *bool              `json:"interrupted,omitempty"`
-	Actions       *[]string          `json:"actions,omitempty"`
-	ActionReasons *map[string]string `json:"action_reasons,omitempty"`
-	OpenedAt      string             `json:"opened_at"`
-	UpdatedAt     string             `json:"updated_at"`
+	CorrectionID  string                      `json:"correction_id"`
+	Version       int64                       `json:"version"`
+	Namespace     string                      `json:"namespace"`
+	Agent         string                      `json:"agent"`
+	UserID        string                      `json:"user_id"`
+	SessionID     string                      `json:"session_id"`
+	OpenedBy      string                      `json:"opened_by"`
+	Attempt       int64                       `json:"attempt"`
+	RunID         *string                     `json:"run_id,omitempty"`
+	State         string                      `json:"state"`
+	Result        *string                     `json:"result,omitempty"`
+	Reason        *string                     `json:"reason,omitempty"`
+	DecidedBy     *string                     `json:"decided_by,omitempty"`
+	Plan          *[]CorrectionPlanItemServed `json:"plan,omitempty"`
+	PlanSHA256    *string                     `json:"plan_sha256,omitempty"`
+	PlanState     *string                     `json:"plan_state,omitempty"`
+	PlanItems     *int64                      `json:"plan_items,omitempty"`
+	AppliedItems  *int64                      `json:"applied_items,omitempty"`
+	CostUsd       *float64                    `json:"cost_usd,omitempty"`
+	Limits        CorrectionLimits            `json:"limits"`
+	Inputs        *[]CorrectionInput          `json:"inputs,omitempty"`
+	Stages        *[]CorrectionStage          `json:"stages,omitempty"`
+	Interrupted   *bool                       `json:"interrupted,omitempty"`
+	Actions       *[]string                   `json:"actions,omitempty"`
+	ActionReasons *map[string]string          `json:"action_reasons,omitempty"`
+	OpenedAt      string                      `json:"opened_at"`
+	UpdatedAt     string                      `json:"updated_at"`
 }
 
 // CorrectionExternal is a model used by Loom operations.
@@ -3809,6 +3814,96 @@ type CorrectionListItem struct {
 	Interrupted  *bool     `json:"interrupted,omitempty"`
 	OpenedAt     string    `json:"opened_at"`
 	UpdatedAt    string    `json:"updated_at"`
+}
+
+// CorrectionPlanAffected is a model used by Loom operations.
+type CorrectionPlanAffected struct {
+	Kind        *string `json:"kind,omitempty"`
+	MemoryID    *string `json:"memory_id,omitempty"`
+	MemoryKey   string  `json:"memory_key"`
+	VersionText *string `json:"version_text,omitempty"`
+}
+
+// CorrectionPlanCitation is a model used by Loom operations.
+type CorrectionPlanCitation struct {
+	Namespace  Optional[string] `json:"namespace,omitempty"`
+	Key        Optional[string] `json:"key,omitempty"`
+	Version    Optional[int64]  `json:"version,omitempty"`
+	Verdict    string           `json:"verdict"`
+	Reason     *string          `json:"reason,omitempty"`
+	Passage    *string          `json:"passage,omitempty"`
+	QuoteSpans *[][]int64       `json:"quote_spans,omitempty"`
+}
+
+// CorrectionPlanExisting is a model used by Loom operations.
+type CorrectionPlanExisting struct {
+	Value         json.RawMessage `json:"value,omitempty"`
+	Version       int64           `json:"version"`
+	VersionText   *string         `json:"version_text,omitempty"`
+	ContentSHA256 string          `json:"content_sha256"`
+}
+
+// CorrectionPlanItem is a model used by Loom operations.
+type CorrectionPlanItem struct {
+	Item        string               `json:"item"`
+	Action      string               `json:"action"`
+	Target      CorrectionPlanTarget `json:"target"`
+	Value       json.RawMessage      `json:"value"`
+	Citations   *[]Citation          `json:"citations,omitempty"`
+	Conflicting *[]string            `json:"conflicting,omitempty"`
+	Supports    *[]string            `json:"supports,omitempty"`
+	Resolves    *[]string            `json:"resolves,omitempty"`
+}
+
+// CorrectionPlanItemServed is a model used by Loom operations.
+type CorrectionPlanItemServed struct {
+	Item          string                           `json:"item"`
+	Action        string                           `json:"action"`
+	Target        CorrectionPlanTargetServed       `json:"target"`
+	Proposed      json.RawMessage                  `json:"proposed"`
+	Existing      Optional[CorrectionPlanExisting] `json:"existing,omitempty"`
+	TargetChanged Optional[bool]                   `json:"target_changed,omitempty"`
+	Citations     *[]CorrectionPlanCitation        `json:"citations,omitempty"`
+	VerdictCounts *map[string]int64                `json:"verdict_counts,omitempty"`
+	ReasonCounts  *map[string]int64                `json:"reason_counts,omitempty"`
+	Note          *string                          `json:"note,omitempty"`
+	Supports      *[]CorrectionPlanReference       `json:"supports,omitempty"`
+	Conflicting   *[]CorrectionPlanReference       `json:"conflicting,omitempty"`
+	Resolves      *[]string                        `json:"resolves,omitempty"`
+	Readers       string                           `json:"readers"`
+	Affects       *[]CorrectionPlanAffected        `json:"affects,omitempty"`
+}
+
+// CorrectionPlanReference is a model used by Loom operations.
+type CorrectionPlanReference struct {
+	Ref      Optional[string] `json:"ref,omitempty"`
+	Kind     string           `json:"kind"`
+	Readable bool             `json:"readable"`
+}
+
+// CorrectionPlanTarget is a model used by Loom operations.
+type CorrectionPlanTarget struct {
+	MemoryID      *string         `json:"memory_id,omitempty"`
+	Version       json.RawMessage `json:"version,omitempty"`
+	ContentSHA256 *string         `json:"content_sha256,omitempty"`
+	MemoryKey     *string         `json:"memory_key,omitempty"`
+	MemoryType    *string         `json:"memory_type,omitempty"`
+	Agent         *string         `json:"agent,omitempty"`
+	UserID        *string         `json:"user_id,omitempty"`
+	SessionID     *string         `json:"session_id,omitempty"`
+}
+
+// CorrectionPlanTargetServed is a model used by Loom operations.
+type CorrectionPlanTargetServed struct {
+	MemoryID      *string `json:"memory_id,omitempty"`
+	Version       *int64  `json:"version,omitempty"`
+	VersionText   *string `json:"version_text,omitempty"`
+	ContentSHA256 *string `json:"content_sha256,omitempty"`
+	MemoryKey     *string `json:"memory_key,omitempty"`
+	MemoryType    *string `json:"memory_type,omitempty"`
+	Agent         *string `json:"agent,omitempty"`
+	UserID        *string `json:"user_id,omitempty"`
+	SessionID     *string `json:"session_id,omitempty"`
 }
 
 // CorrectionStage is a model used by Loom operations.
@@ -5757,11 +5852,12 @@ type KnowledgeCorrectionsCheckpointOutput struct {
 
 // KnowledgeCorrectionsCloseInput is the request to knowledge.corrections.close.
 type KnowledgeCorrectionsCloseInput struct {
-	Org          string `json:"org"`
-	Namespace    string `json:"namespace"`
-	CorrectionID string `json:"correction_id"`
-	Result       string `json:"result"`
-	Reason       string `json:"reason"`
+	Org          string                         `json:"org"`
+	Namespace    string                         `json:"namespace"`
+	CorrectionID string                         `json:"correction_id"`
+	Result       string                         `json:"result"`
+	Reason       string                         `json:"reason"`
+	Plan         Optional[[]CorrectionPlanItem] `json:"plan,omitempty"`
 }
 
 // KnowledgeCorrectionsCloseOutput is the response from knowledge.corrections.close.

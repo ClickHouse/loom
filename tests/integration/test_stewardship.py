@@ -137,7 +137,7 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     assert team.call("stewardship.list", viewer) == {
         "items": [],
         "truncated": False,
-        "counts": {"total": 0, "by_state": {}, "by_problem": {}},
+        "counts": {"total": 0, "by_state": {}, "by_problem": {}, "nobody_to_act": 0},
         "fallback_steward": "",
         "fallback_problem": None,
     }
@@ -196,7 +196,12 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     )
 
     listed = team.call("stewardship.list", viewer)
-    assert listed["counts"] == {"total": 1, "by_state": {"never_reviewed": 1}, "by_problem": {}}
+    assert listed["counts"] == {
+        "total": 1,
+        "by_state": {"never_reviewed": 1},
+        "by_problem": {},
+        "nobody_to_act": 0,
+    }
     assert (listed["fallback_steward"], listed["fallback_problem"]) == ("ana@example.com", None)
     (row,) = listed["items"]
     assert datetime.fromisoformat(row.pop("assigned_at")) == assigned_at
@@ -466,6 +471,7 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
         "total": MAX_ITEMS,
         "by_state": {"never_reviewed": MAX_ITEMS},
         "by_problem": {},
+        "nobody_to_act": 0,
     }
     budget = OP_BUDGETS_P99_MS["stewardship.list"]
     assert sorted(timings)[len(timings) // 2] < budget, (timings, budget)
