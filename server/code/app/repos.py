@@ -376,10 +376,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
     caller's grants; for an `sa:` subject of a token with no creator claim, up to two more
-    in each org the token reaches: its account row (cached once found), and where that
-    account inherits, its creator's cached grant map. A failed policies or maintainers read
-    lists only what the caller reads; a failed grants or grant-map read leaves the gate its
-    own read; the listing fails on none of them."""
+    in each org the token reaches, read together across orgs: its account row (cached once
+    found), and where that account inherits, its creator's cached grant map. A failed
+    policies or maintainers read lists only what the caller reads; a failed grants or
+    grant-map read leaves the gate its own read; the listing fails on none of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -494,11 +494,13 @@ async def _read_inherited(
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
-    for entry_org in sorted({k[0] for k in keys if org in ("*", k[0])}):
-        creator = await inheriting_creator(entry_org, subject)
-        if creator is None:
-            continue
-        creator_grants = await grant_cache.grant_map(entry_org, creator)
+    # One account row per org, read together: in every org but the account's an org-wide
+    # token's read is an uncached miss.
+    orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
+    creators = await asyncio.gather(*(inheriting_creator(o, subject) for o in orgs))
+    found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
+    maps = await asyncio.gather(*(grant_cache.grant_map(o, c) for o, c in found))
+    for (entry_org, _), creator_grants in zip(found, maps, strict=True):
         for key in keys:
             if key[0] != entry_org or key in roles or _is_restricted(restricted_rows, *key):
                 continue

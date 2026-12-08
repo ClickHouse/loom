@@ -409,20 +409,12 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     }
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["inherits", "org-wide", "delegated", "map-fails"])
-async def test_directory_state_reads_an_inheriting_account_through_its_creator(
-    monkeypatch, case: str
-) -> None:
-    """A service account that inherits its creator's grants holds the creator's live role
-    on an entry of its org where it holds no grant of its own, a request of its own
-    included, as the gate's grant read (`authz._lookup_grant`) gives it, and its own where
-    it holds one; not on a repository its directory row or the classification snapshot
-    restricts, where the gate reads no inheritance. It reads the account row in the
-    entry's org, as the gate does, so an org-wide (`*`) token inherits there too. The gate,
-    handed that role, admits a token whose claim leaves the repository out. A delegated token reads as its creator,
-    whose gate reads no inheritance (`authz._check_delegated`), so it gains nothing more.
-    A failed read of the creator's grant map leaves each gate its own read."""
+def _wire_inheriting_account(monkeypatch, *, map_fails: bool = False) -> list[str]:
+    """Configured entries and a fake directory for an inheriting account `sa:bot` whose
+    row lives in ORG and whose creator `ann` holds viewer on every ORG entry. The account
+    holds a writer grant on BRANCH and a request on MASTER; PRIVATE's directory row and the
+    classification snapshot (on `snap`) restrict. Returns the orgs the account row is read
+    in."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     import server.core.grant_cache as grant_cache
@@ -454,12 +446,13 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     asked: list[str] = []
 
     async def _inherits(org: str, sub: str, **_k: Any) -> str | None:
-        asked.append(org)  # the account row lives in ORG
+        asked.append(org)
         return "ann" if sub == "sa:bot" and org == ORG else None
 
     async def _map(org: str, subject: str) -> grant_cache.GrantMap:
-        if case == "map-fails":
+        if map_fails:
             raise RuntimeError("grants table unreachable")
+        # "code-other" here is a namespace of ORG named like the other org's entry.
         ranks = dict.fromkeys([MASTER, BRANCH, PRIVATE, snap, "code-other"], 1)
         return grant_cache.GrantMap(ranks=ranks if (org, subject) == (ORG, "ann") else {})
 
@@ -467,20 +460,45 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
     monkeypatch.setattr(grant_cache, "grant_map", _map)
-    token = AuthInfo(
-        subject="sa:child" if case == "delegated" else "sa:bot",
-        org="*" if case == "org-wide" else ORG,
+    return asked
+
+
+def _sa_token(**kw: Any) -> AuthInfo:
+    """A service-account token whose claim names none of the configured entries."""
+    return AuthInfo(
         namespaces=("u-bot",),
         roles=(Role.VIEWER,),
         is_service_account=True,
-        creator="sa:bot" if case == "delegated" else "",
+        **{"subject": "sa:bot", "org": ORG, "creator": "", **kw},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_kw", "asked_orgs", "inherited"),
+    [
+        ({}, [ORG], True),
+        ({"org": "*"}, [ORG, "other"], True),
+        ({"subject": "sa:child", "creator": "sa:bot"}, [], False),
+    ],
+    ids=["inherits", "org-wide", "delegated"],
+)
+async def test_directory_state_reads_an_inheriting_account_through_its_creator(
+    monkeypatch, token_kw: dict[str, str], asked_orgs: list[str], inherited: bool
+) -> None:
+    """A service account that inherits its creator's grants holds the creator's live role
+    on an entry where it holds no grant of its own, a request of its own included, as the
+    gate's grant read (`authz._lookup_grant`) gives it, and its own where it holds one; not
+    on a repository its directory row or the classification snapshot restricts, where the
+    gate reads no inheritance, nor on another org's entry from a same-named namespace of
+    its own org. It reads the account row in each entry's org, as the gate does, so an
+    org-wide (`*`) token inherits too. The gate, handed that role, admits a token whose
+    claim leaves the repository out. A delegated token reads as its creator, whose gate
+    reads no inheritance (`authz._check_delegated`), so it gains nothing more."""
+    asked = _wire_inheriting_account(monkeypatch)
+    token = _sa_token(**token_kw)
     state = await repos_mod._repo_directory_state(token)
-    if case == "map-fails":
-        assert state.maintained is None
-        return
-    inherited = case in ("inherits", "org-wide")
-    assert asked == {"org-wide": [ORG, "other"], "delegated": []}.get(case, [ORG])
+    assert asked == asked_orgs
     assert state.roles == {
         (ORG, BRANCH): "writer",
         **({(ORG, MASTER): "viewer"} if inherited else {}),
@@ -509,6 +527,17 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
         )
     known = repos_mod._known_grant_kw(state.roles, (ORG, MASTER), grants_read=True)
     await authz.check_authorized(token, Role.VIEWER, org=ORG, namespace=MASTER, **known)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
+    monkeypatch,
+) -> None:
+    """A failed read of an inheriting account's creator's grant map leaves `maintained`
+    unset, so each entry's gate reads its grant itself, inheritance included."""
+    _wire_inheriting_account(monkeypatch, map_fails=True)
+    state = await repos_mod._repo_directory_state(_sa_token())
+    assert state.maintained is None
 
 
 @pytest.mark.asyncio
