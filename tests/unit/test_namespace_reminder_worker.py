@@ -239,6 +239,23 @@ async def test_a_reminder_of_this_week_is_not_rewritten(land: Field) -> None:
     assert land.tasks() == [before] and len(land.desk.repo.events) == 1
 
 
+async def test_a_reminder_a_killed_post_left_gets_its_created_event(land: Field) -> None:
+    """Fails when the week's reminder of a post that a killed process cut after its row
+    is left as it is: the week's key stops a second post, so no pass would ever write
+    the event the inbox's webhook and the task's history read."""
+    await land.add("team")
+    await land.run()
+    before = dict(land.tasks()[0])
+    land.desk.repo.events.clear()
+    assert (await land.run())[0] == _outcome(namespaces=1)
+    assert land.tasks() == [before]
+    (created,) = land.desk.repo.events
+    assert (created["event"], created["task_id"]) == ("created", before["task_id"])
+    # The next pass finds the event and writes no second one.
+    assert (await land.run())[0] == _outcome(namespaces=1)
+    assert len(land.desk.repo.events) == 1
+
+
 async def test_an_older_replica_holds_the_pass(land: Field) -> None:
     """Fails when a pass posts while a live replica predates the setting's migration:
     that build's user erasure has no step for the task."""

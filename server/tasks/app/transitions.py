@@ -118,12 +118,16 @@ async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOut
     return TaskCreateOutput(task=_payload(prior), created=False, seq=int(prior["version"]))
 
 
-async def _backfill_created_event(prior: TaskRow) -> None:
-    """Log the created event a cut-off create left out; a late first create's event
-    shares its dedup token, and readers keep only the first."""
+async def _backfill_created_event(
+    prior: TaskRow, *, patch: dict[str, Any] | None = None, source_class: str = ""
+) -> bool:
+    """Log the created event a cut-off create left out, and say whether one was logged;
+    a late first create's event shares its dedup token, and readers keep only the
+    first. `patch` and `source_class` are those of a task Loom itself posts; a caller's
+    task names the mode it landed in."""
     events = await repo.task_history(prior["org"], str(prior["task_id"]), consistent=True)
     if any(e["event"] == "created" for e in events):
-        return
+        return False
     if events:
         # The task was accepted or edited since: it landed in the status the first of
         # those events left, and its created event goes just before that one. A cursor
@@ -144,10 +148,12 @@ async def _backfill_created_event(prior: TaskRow) -> None:
         # The mode follows from where it landed; whether a policy decided is not kept.
         patch={
             "kind": prior["kind"],
-            "mode": "auto" if landed == "todo" else "triage",
+            **(patch or {"mode": "auto" if landed == "todo" else "triage"}),
             BACKFILLED: True,
         },
+        source_class=source_class,
     )
+    return True
 
 
 @asynccontextmanager

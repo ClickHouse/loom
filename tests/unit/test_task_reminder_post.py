@@ -5,6 +5,7 @@ in tests/integration/test_namespace_reminder.py."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -317,16 +318,85 @@ async def test_an_erasure_seen_after_the_insert_removes_the_row(desk: Desk) -> N
     assert desk.repo.tasks == {} and desk.repo.events == []
     assert desk.repo.leases.rows == {} and desk.repo.leases.deleted == desk.removed
 
-    # Asked again when the event write failed, too: the row that landed is removed.
-    async def failing(row: Any) -> None:
-        raise RuntimeError("the event insert failed")
 
-    desk.erasures, desk.asked, desk.removed = [False, True], [], []
-    original, desk.repo.insert_event = desk.repo.insert_event, failing  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError):
-        await _post(desk)
-    desk.repo.insert_event = original  # type: ignore[method-assign]
-    assert len(desk.asked) == 2 and len(desk.removed) == 1 and desk.repo.tasks == {}
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize("write", ["insert_event", "ensure_row"])
+async def test_a_post_cut_before_its_lease_row_is_taken_back(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, write: str, error: type[BaseException]
+) -> None:
+    """Fails when a post whose event or lease write failed, or was cancelled, leaves
+    its row: the week's key would stop the next pass, and the reminder would keep no
+    created event for the inbox's webhook and its history."""
+
+    async def cut(*args: Any, **fields: Any) -> None:
+        raise error("the write did not end")
+
+    holder = desk.repo if write == "insert_event" else desk.repo.leases
+    with monkeypatch.context() as patched:
+        patched.setattr(holder, write, cut)
+        with pytest.raises(error):
+            await _post(desk)
+    # No erasure is open: the row goes because the post is not whole, and the ledger
+    # is not asked a second time.
+    assert len(desk.asked) == 1 and len(desk.removed) == 1
+    assert desk.repo.tasks == {} and desk.repo.events == []
+    assert desk.repo.leases.rows == {} and desk.repo.leases.deleted == desk.removed
+    # The next post of the week is whole: its row, its created event and its lease row.
+    assert await _post(desk)
+    task = _only(desk)
+    assert [e["event"] for e in desk.repo.events] == ["created"]
+    assert list(desk.repo.leases.rows) == [str(task["task_id"])] != desk.removed
+
+
+async def test_a_reminder_left_without_its_created_event_gets_one(desk: Desk) -> None:
+    """Fails when the week's reminder of a post a killed process cut after its row
+    stays without a created event, or when the event is written twice, outside the
+    fence, or for a task an erasure removed."""
+    assert await _post(desk)
+    task = _only(desk)
+    whole = list(desk.repo.events)
+    # A whole reminder is read and left alone, with no fence taken.
+    fenced = list(desk.fenced)
+    assert not await reminders.backfill_created(task)
+    assert desk.repo.events == whole and desk.fenced == fenced
+
+    desk.repo.events.clear()
+    assert await reminders.backfill_created(task)
+    (created,) = desk.repo.events
+    expected = {
+        "org": ORG,
+        "inbox": INBOX,
+        "namespace": NS,
+        "task_id": task["task_id"],
+        "event": "created",
+        "from_status": "",
+        "to_status": "blocked",
+        "actor": REMINDER_SUBJECT,
+        "agent": REMINDER_AGENT,
+        "from_subject": REMINDER_SUBJECT,
+        "source_class": "derived",
+        "reason": "",
+    }
+    assert {k: created[k] for k in expected} == expected
+    assert json.loads(created["patch"]) == {
+        "kind": REMINDER_KIND,
+        "blocked_on": "human",
+        "backfilled": True,
+    }
+    # A fresh seq, past the task's version: a cursor reader past the row still gets it.
+    assert created["seq"] > task["version"]
+    assert desk.fenced[len(fenced) :] == [writer_lease_name(ORG)]
+    assert not await reminders.backfill_created(task)
+    assert len(desk.repo.events) == 1
+
+    # A fence that is not available, and a task an erasure removed, get no event.
+    desk.repo.events.clear()
+    desk.fence_free = False
+    assert not await reminders.backfill_created(task)
+    desk.fence_free = True
+    desk.repo.tasks.clear()
+    assert not await reminders.backfill_created(task)
+    assert desk.repo.events == []
 
 
 async def test_a_cancel_after_an_erasure_writes_no_row(desk: Desk) -> None:

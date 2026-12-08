@@ -271,7 +271,11 @@ counts are those of the moment it was posted. Before a week's post the pass canc
 namespace's earlier reminder when nobody took it up (reason `superseded`), so at most
 one is open. A pass that finds nothing waiting cancels an open one (reason
 `nothing waits`) and posts nothing. A reminder a person closed is not posted again in
-its week. Naming another inbox in the middle of a week can post once more that week, in
+its week. A post is the task's row, its `created` event and its lease row: a post that
+fails or is cancelled before the lease row takes its row back, and the next pass posts
+the reminder whole. A post whose process was killed after the row leaves a reminder
+with no `created` event, and the next pass that finds something waiting logs it, marked
+`backfilled` in its patch, so the inbox's webhook and `task.history` show it. Naming another inbox in the middle of a week can post once more that week, in
 the new inbox; the earlier task stays in the old inbox until someone closes it.
 
 **The task.** `blocked` with `blocked_on` `human`, priority 3, disclosure `internal`,

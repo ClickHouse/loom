@@ -130,6 +130,8 @@ async def _turn(org: str, namespace: str, inbox: str, now: datetime, done: dict[
                 done["cancelled"] += await tasks.cancel_reminder(task, "nothing waits")
             return
         if posted is not None:
+            # Whole but for the created event a killed post left out, which is logged.
+            await tasks.backfill_created(posted)
             return
         for task in open_:
             done["cancelled"] += await tasks.cancel_reminder(task, "superseded")

@@ -90,8 +90,6 @@ _NAMESPACE_ROW: _Target = ("namespace", "", "-")
 # build wrote: no item is derived from it.
 _ITEM_KINDS = ("memory", "document")
 _ALWAYS = frozenset({"target_kind", "target_key", "agent"})
-# The states of an item nobody is asked to act on: one not under stewardship has none.
-_SETTLED = (None, "current")
 
 # The memory row a memory target names, as its head is read: (agent, memory_key). Its
 # user and session are always '-'.
@@ -372,7 +370,7 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
         by_problem=dict(Counter(i.problem for i in items if i.problem)),
         nobody_to_act=sum(1 for i in items if i.state and not i.responsible),
         should_act=dict(
-            Counter(i.responsible for i in items if i.responsible and i.state not in _SETTLED)
+            Counter(i.responsible for i in items if i.responsible and i.state != "current")
         ),
     )
 

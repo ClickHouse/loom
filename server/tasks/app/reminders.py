@@ -21,7 +21,7 @@ from server.knowledge.app import gaps
 from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.app.common import _drop_lease, _log_transition, _naive, _next_row, _record
-from server.tasks.app.transitions import _one_create_per_key
+from server.tasks.app.transitions import _backfill_created_event, _one_create_per_key
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import reminders as store
 from server.tasks.store import repo as repo
@@ -88,14 +88,16 @@ async def post_weekly(
         task_id = str(task["task_id"])
         start = cast(TaskRow, {**task, "status": ""})
         row, seq = await _next_row(start, actor=REMINDER_SUBJECT, status="blocked")
-        posted = False
+        # `posted` once the row, its created event and its lease row are written; `lost`
+        # when the week's key holds another pass's row.
+        posted = lost = False
         try:
             mark_uncertain(True)
             stored = await repo.insert_created_task(row)
             mark_uncertain(False)
             # A stored row of another id: another pass won, and its events are its own.
-            posted = str(stored["task_id"]) == task_id
-            if posted:
+            lost = str(stored["task_id"]) != task_id
+            if not lost:
                 await _log_transition(
                     start,
                     row,
@@ -108,10 +110,14 @@ async def post_weekly(
                 )
                 backend = await repo.lease_backend()
                 await backend.ensure_row(task_id, org, inbox, 0)
+                posted = True
         finally:
-            # Asked again whatever the writes did: an erasure that began since the first
-            # answer may have run its step before the row landed.
-            if await gaps.erasure_since(org, namespace, read_at_s, accounts):
+            # A post cut before its lease row is taken back, so the next pass posts the
+            # reminder whole: the week's key would otherwise stop it. A whole post asks
+            # the ledger again: an erasure that began since the first answer may have run
+            # its step before the row landed.
+            cut = not (posted or lost)
+            if cut or await gaps.erasure_since(org, namespace, read_at_s, accounts):
                 await store.remove_posted(org, inbox, task_id)
                 await _drop_lease(row)
                 posted = False
@@ -157,6 +163,29 @@ def _new_reminder(
         "version": 0,
         "is_deleted": 0,
     }
+
+
+async def backfill_created(task: TaskRow) -> bool:
+    """Log the created event of a reminder whose post a killed process cut after its
+    row, as a retried `task.create` does for its task; False when the reminder has one,
+    or when nothing is written: the fence is not available, or the task, read again
+    inside it, is gone. The lease row is the lease reconcile's to write, once the task
+    is `todo`."""
+    org, task_id = str(task["org"]), str(task["task_id"])
+    events = await repo.task_history(org, task_id, consistent=True)
+    if any(e["event"] == "created" for e in events):
+        return False
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(lease_writes.fenced(writer_lease_name(org)))
+        except lease_writes.FenceUnavailableError:
+            return False
+        current = await repo.fetch_task(org, task_id)
+        if current is None:
+            return False
+        return await _backfill_created_event(
+            current, patch={"blocked_on": "human"}, source_class="derived"
+        )
 
 
 async def cancel_reminder(task: TaskRow, reason: str) -> bool:

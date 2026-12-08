@@ -13,8 +13,10 @@ it, on the store the server under test writes to, each with its own `now`: one p
 posts one task for a namespace whose review ran out and the next posts none; no token
 that may not read the namespace, and no narrowed one, reads the task; eight passes at
 once, one of them cut between its task row and its lease row, leave one reminder a
-namespace; a pass cut between its cancel and its post is made good by the next; and a
-user erasure that completes while posts wait leaves no row naming the account.
+namespace, each with its created event; a post killed after its row gets its created
+event from the next pass; a pass cut between its cancel and its post is made good by the
+next; and a user erasure that completes while posts wait leaves no row naming the
+account.
 
 The pass's selection names no org, and a shared store holds other tests' namespaces.
 `own_passes` reads the selection from the test's own org onward and drops every row
@@ -623,7 +625,9 @@ async def test_eight_concurrent_passes_post_one_task_a_namespace(
 ) -> None:
     """Eight passes at once over 20 namespaces, one of them cut between its task row and
     its lease row, then one more pass. Fails when the create is not idempotent across
-    passes: a namespace would hold a second reminder of the week."""
+    passes: a namespace would hold a second reminder of the week. Fails when the cut
+    post leaves its row: the week's key would stop the next post, and the reminder
+    would keep no created event."""
     org = api.org
     names = [f"crowd-{i:02d}" for i in range(20)]
     for at in range(0, len(names), 5):
@@ -632,7 +636,7 @@ async def test_eight_concurrent_passes_post_one_task_a_namespace(
     now = naive_utc_now()
 
     # The first pass to store a task row is cut before its created event, as a
-    # cancelled pass is: the row stays with no event and no lease row.
+    # cancelled pass is: the post takes its row back, and a later one posts it whole.
     log_transition = reminder_tasks._log_transition
     cut: list[str] = []
 
@@ -655,7 +659,7 @@ async def test_eight_concurrent_passes_post_one_task_a_namespace(
     found = _reminders(ch_client, org)
     assert sorted(found) == names
     assert [len(ids) for ids in found.values()] == [1] * 20, found
-    assert sum(d["posted"] for d in done) + last["posted"] == 19
+    assert sum(d["posted"] for d in done) + last["posted"] == 20
     week = reminder_rules.week_key(now)
     keys = ch_client.query(
         "SELECT namespace, idempotency_key, status FROM loom.tasks FINAL "
@@ -663,16 +667,64 @@ async def test_eight_concurrent_passes_post_one_task_a_namespace(
         parameters={"org": org},
     ).result_rows
     assert keys == [(n, reminder_rules.idempotency_key(n, week), "blocked") for n in names]
-    # Each task but the cut one has its one created event; a further pass posts none.
+    # Each of the 20 tasks has its one created event and the cut row is gone; a further
+    # pass posts none.
     events = ch_client.query(
         "SELECT toString(task_id), count() FROM loom.task_events "
         "WHERE org = {org:String} AND event = 'created' GROUP BY task_id",
         parameters={"org": org},
     ).result_rows
     posted = {task_id for ids in found.values() for task_id in ids}
-    assert dict(events) == dict.fromkeys(posted - set(cut), 1) and len(cut) == 1
+    assert dict(events) == dict.fromkeys(posted, 1) and len(posted) == 20
+    assert len(cut) == 1 and cut[0] not in posted
     assert (await own_passes(now))["posted"] == 0
     assert _reminders(ch_client, org) == found
+
+
+async def test_a_post_killed_after_its_row_gets_its_created_event_next_time(
+    api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the week's reminder of a post a killed process cut after its row
+    keeps no created event: the week's key stops a second post, so the inbox's webhook
+    and the task's history would never show the reminder."""
+    org, name = api.org, "reminder-killed"
+    await _reminded(api, name)
+    _put_under_stewardship(ch_client, org, [name])
+    now = naive_utc_now()
+
+    async def killed(*args: Any, **fields: Any) -> None:
+        raise asyncio.CancelledError
+
+    async def nothing(*args: Any, **fields: Any) -> None:
+        return None
+
+    # A killed process writes no event and takes no row back.
+    with monkeypatch.context() as dead:
+        dead.setattr(reminder_tasks, "_log_transition", killed)
+        dead.setattr(reminder_tasks.store, "remove_posted", nothing)
+        with pytest.raises(asyncio.CancelledError):
+            await own_passes(now)
+    ((task_id,),) = _reminders(ch_client, org).values()
+    assert (await api.post("task.history", namespace=name, task_id=task_id))["events"] == []
+
+    # The next pass logs the event and posts no second task; the one after writes nothing.
+    for _ in range(2):
+        assert (await own_passes(now))["posted"] == 0
+    history = await api.post("task.history", namespace=name, task_id=task_id)
+    (created,) = history["events"]
+    assert (created["event"], created["to_status"], created["actor"], created["agent"]) == (
+        "created",
+        "blocked",
+        REMINDER_SUBJECT,
+        REMINDER_AGENT,
+    )
+    assert created["patch"] == {"kind": REMINDER_KIND, "blocked_on": "human", "backfilled": True}
+    stored = ch_client.query(
+        "SELECT event, source_class FROM loom.task_events WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert stored == [("created", "derived")]
+    assert _reminders(ch_client, org) == {name: {task_id}}
 
 
 async def test_a_pass_killed_between_the_cancel_and_the_post_posts_one_next_time(
