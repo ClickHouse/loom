@@ -34,6 +34,9 @@ NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
 TOTALS = {"conflict": 12, "stale_verification": 0, "proposal": 3}
+# The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
+# test hands it.
+ROW_KINDS = tuple(k for k in KINDS if k.row)
 MEMORY_ID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -89,7 +92,7 @@ class _Server:
             return httpx.Response(self.refusal[0], json={"detail": self.refusal[1]})
         asked = NamespaceWorklistInput.model_validate(body)
         named = set(asked.kinds or [])
-        known = {k.kind for k in KINDS} | {e.kind for e in (*self.entries, *self.not_listed)}
+        known = {k.kind for k in ROW_KINDS} | {e.kind for e in (*self.entries, *self.not_listed)}
         answer = NamespaceWorklistOutput(
             org=asked.org,
             namespace=asked.namespace,
@@ -105,7 +108,7 @@ class _Server:
                     settle_role=k.settle_role,
                     capped=k.kind == self.capped,
                 )
-                for k in KINDS
+                for k in ROW_KINDS
             ]
             + [
                 WorklistKind(
@@ -151,7 +154,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert (code, err) == (0, "")
     # The call counts every kind and lists none, and sends no limit of its own.
     assert server.calls == [{"org": "acme", "namespace": "team", "kinds": []}]
-    by_name = {k.kind: k for k in KINDS}
+    by_name = {k.kind: k for k in ROW_KINDS}
     assert out.split("\n") == [
         "conflict: 12 waiting, settled by admin (conflicts.resolve)",
         f"  {by_name['conflict'].reason}",
@@ -278,7 +281,7 @@ def test_json_prints_the_operations_answer(
     assert (code, err) == (0, "")
     answer = NamespaceWorklistOutput.model_validate(json.loads(out))
     assert [i.memory_key for i in answer.items] == ["deploy/window"]
-    assert [k.kind for k in answer.kinds] == [k.kind for k in KINDS]
+    assert [k.kind for k in answer.kinds] == [k.kind for k in ROW_KINDS]
 
 
 def test_a_kind_the_server_does_not_know_exits_1(

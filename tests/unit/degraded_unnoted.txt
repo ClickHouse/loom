@@ -189,6 +189,7 @@ server/knowledge/app/sources.py::_WorkerViewer._role::1                         
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
+server/knowledge/app/vector_index_build.py::run_once::1                                logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/knowledge/app/vector_index_state.py::_state::1                                  write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers

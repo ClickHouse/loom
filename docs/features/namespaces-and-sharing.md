@@ -555,7 +555,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | What waits for a person's decision, by kind (conflicts, stale verifications, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                   |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | What waits for a person's decision, by kind (conflicts, stale verifications, reviews, then proposals), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                      |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -659,11 +659,14 @@ Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. The kinds are live memories: `conflict` (rows marked
+in sections called kinds. Three kinds are live memories: `conflict` (rows marked
 `conflicted`), `stale_verification` (active or conflicted rows someone verified, whose
 content changed after the verification or whose stored content hash cannot confirm it)
-and `proposal` (rows written with `proposed`). The order of kinds is fixed and every
-answer keeps it: what is served wrong comes first, then what waits unserved. The
+and `proposal` (rows written with `proposed`). The `review` kind is the items under
+[stewardship](../architecture/stewardship.md) whose review waits for a person
+([below](#reviews-in-the-worklist)). The order of kinds is fixed and every answer keeps
+it: conflicts, stale verifications, reviews, then proposals, so what is served wrong
+comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
@@ -694,7 +697,34 @@ named in `not_listed` with `cause: role`, whether or not the call named it. A ki
 read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
-whether anything of it waits. The three kinds above are listed to every viewer.
+whether anything of it waits. The four kinds above are listed to every viewer.
+
+#### Reviews in the worklist
+
+The `review` kind lists a memory or a document under stewardship while its
+[state](../architecture/stewardship.md#how-a-state-is-derived) is one that needs a
+person: `missing` (the item is unavailable), `never_reviewed`, `out_of_date`,
+`correction_requested`, `needs_evidence` or `overdue`. An item whose review is `due` or
+`current` is not listed: a review that is due is still coming up, and the namespace's
+[weekly reminder](../architecture/stewardship.md#reminders) counts it. Each one is an
+entry, not an item: `target_kind`, `target_key` and `agent` are the address
+`stewardship.review` takes, `state` is the state, `label` is the key, and `ref` is empty
+and `revision` null. `waiting_since` is the time the confirmed review ran out for an
+`overdue` item, the time the item was put under stewardship for a `missing` or a
+`never_reviewed` one, and the time of the newest review for the rest. The entries keep
+the order of `stewardship.list`: an item whose steward cannot act first, then by state in
+the order above, then the earliest next review, then the key. `total` is every waiting
+review of the namespace and is exact.
+
+A signed-in person who can write the namespace records the review
+(`settle_op: stewardship.review`, `settle_role: writer`); an agent's token cannot. A
+`missing` item leaves the kind when it is live again or an admin ends its stewardship.
+
+The kind is read as `stewardship.list` reads the namespace, once per call, and fails
+where that read fails: a namespace that holds more items under stewardship than one read
+derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
+(`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
+and the other kinds answer.
 
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
@@ -711,7 +741,8 @@ verification, settles it. A conflicted row with a stale verification is one item
 each of the two kinds. A proposal is never listed as a stale verification, and neither
 is a row whose verification was revoked.
 
-Inside a kind the order is `served_count`, most first, then the oldest write.
+Inside a kind of memory rows the order is `served_count`, most first, then the oldest
+write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
 key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
 90); the copies of a key share it. `served_agents` is the distinct agents among those
@@ -730,6 +761,7 @@ own all-time totals.
 loom worklist --namespace <ns>                             # each kind's total, reason and settling role
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
+loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

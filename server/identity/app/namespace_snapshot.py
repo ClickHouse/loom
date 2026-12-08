@@ -213,7 +213,7 @@ async def handle_namespace_restore(
         if target_existing is None:
             _registry.refuse_sso_name(input.target_namespace)
             if await registration.refused_as_in_use(input.org, input.target_namespace, ch=ch):
-                raise registration.not_admin_error(input.org, input.target_namespace, caller)
+                raise await registration.not_admin_error(input.org, input.target_namespace, caller)
         # A restore's audit row implies its namespace row (rewritten, never deleted), so a
         # replay below is answered only past this check.
         if target_existing is not None:

@@ -33,6 +33,8 @@ from server.transport import namespace_resolve as nr
 from tests.unit.code_fixtures import repo_config
 
 ORG = "acme"
+# The read check both transports make, which the probe replaces.
+GATE_MAY_READ = gates.may_read
 
 
 def _entry(ns: str, repo: str, branch: str, **kw: Any) -> repos.RepoConfig:
@@ -458,6 +460,36 @@ def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
     ]
 
 
+def _subject_refused(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The gate's read check refuses the subject the call acts for; the message."""
+    from server.auth import authz
+
+    message = "subject 'alice' is deprovisioned"
+
+    async def refused(*_a: Any, **_k: Any) -> None:
+        raise authz.ActedForRefused(message)
+
+    monkeypatch.setattr(gates, "may_read", GATE_MAY_READ)
+    monkeypatch.setattr(authz, "check_authorized", refused)
+    return message
+
+
+def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No index reason and no retry: the subject is refused, not the branch's index, and
+    the refusal is the caller's."""
+    message = _subject_refused(monkeypatch)
+    rows = _ledger_rows(probe, monkeypatch)
+    r = _http(probe, "alice", "kj@26.7")
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail == {"code": "AUTH_INSUFFICIENT", "message": message}
+    assert [(e.transport, e.error_code, e.status_class) for e in rows] == [
+        ("http", "AUTH_INSUFFICIENT", "client")
+    ]
+    assert probe["authz"] == [] and probe["ran"] == []
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)
@@ -488,6 +520,8 @@ def test_only_a_code_op_reads_the_form() -> None:
 class _Auth:
     org = ORG
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
 
     def can_access(self, org: str, ns: str) -> bool:
         return True
@@ -556,6 +590,34 @@ def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failur
     assert refused is not None
     assert refused["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert args["namespace"] == "kj@26.7" and faults == [True]
+
+
+def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_auth
+
+    message = _subject_refused(monkeypatch)
+    ledgered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mcp_auth,
+        "_ledger_refusal",
+        lambda *a, **k: ledgered.append((k["error_code"], k.get("server_fault", False))),
+    )
+    args = {"namespace": "kj@26.7", "query": "q"}
+    params = {"name": "loom_code_search", "arguments": args}
+    req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
+    refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
+    assert body == {
+        "error": f"role check failed for code.search: {message}",
+        "code": "AUTH_INSUFFICIENT",
+        "required_role": "VIEWER",
+    }
+    assert ledgered == [("AUTH_INSUFFICIENT", False)]
+    assert args["namespace"] == "kj@26.7"
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:

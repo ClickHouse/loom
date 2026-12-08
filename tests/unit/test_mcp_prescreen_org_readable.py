@@ -231,7 +231,9 @@ def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in
         req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         refused = asyncio.run(_screen_tool_call(req, eve))
         assert refused is not None, name
-        assert refused["result"]["structuredContent"] == ar.refusal("eve", plane_org, name), name
+        # Eve holds no platform_admin, so no refusal of hers carries the note.
+        expected = ar.refusal(eve, plane_org, name, noted=False)
+        assert refused["result"]["structuredContent"] == expected, name
         assert arguments["namespace"] == name  # nothing was resolved
 
 
