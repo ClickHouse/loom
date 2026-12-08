@@ -805,6 +805,46 @@ async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.Mon
     assert ch_mod.pool_reading()["share_in_use"] == 0
 
 
+async def test_a_reconnect_inside_a_best_effort_claim_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reconnect inside a best-effort statement runs the vector probe as shared work, so
+    the probe never waits on the claim's width slot its own caller holds."""
+
+    class _Drops(_FakeAsync):
+        async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
+            raise OperationalError(_NET)
+
+    c = _client(monkeypatch, _Drops(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
+    monkeypatch.setattr(c, "connect", ch_mod.CHClient.connect.__get__(c))
+
+    async def _driver(_configuration: Any, *, connector_limit: int) -> _FakeAsync:
+        nf = _FakeAsync(gen=len(c.fakes))
+        c.fakes.append(nf)
+        return nf
+
+    async def _nothing(_client: Any) -> None:
+        return None
+
+    async def _probe(client: Any) -> None:
+        assert claim.width.locked()  # the probe's caller holds the claim's only width slot
+        await client.query_all("SELECT probe")
+
+    monkeypatch.setattr(ch_mod, "_make_driver", _driver)
+    monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
+    monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
+    monkeypatch.setattr(ch_mod, "_probe_vector_state", _probe)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(1))
+    with ch_mod.best_effort(claim):
+        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=2.0)
+    assert c.generation == 1
+    assert [key for k, key, _s in c.fakes[1].calls if k == "query"] == [
+        "SELECT probe",
+        "SELECT lead",
+    ]
+    assert claim.slots.in_use == 0 and not claim.width.locked()
+
+
 async def test_a_share_wait_past_the_class_deadline_is_refused_and_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

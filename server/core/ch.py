@@ -582,6 +582,7 @@ class _Waiting:
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
+# Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
@@ -1440,8 +1441,8 @@ class CHClient:
                 op_name,
                 f"no share slot within {limit:g} s (share in use {_SHARE_IN_USE}, "
                 f"waiting {_SHARE_WAITING.count})",
-                "the ClickHouse connections this process keeps for wide fan-outs stayed busy "
-                "past the statement's deadline",
+                "the half of this process's ClickHouse connections that wide fan-outs may "
+                "hold stayed busy past the statement's deadline; retry shortly",
             )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)

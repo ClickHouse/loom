@@ -1117,7 +1117,10 @@ class _BusyCalls(_Calls):
         self.client = client
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        await asyncio.gather(*(self.client.query_all(f"SELECT {i}") for i in range(10)))
+        reads = (self.client.query_all(f"SELECT {i}") for i in range(10))
+        for out in await asyncio.gather(*reads, return_exceptions=True):
+            if isinstance(out, BaseException):  # raised once every read has ended
+                raise out
         return await super().__call__(op, body)
 
 

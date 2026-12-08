@@ -262,19 +262,20 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 
 ### ClickHouse client
 
-`server/core/ch.py` gives each process one pool and one admission semaphore of the same size.
+`server/core/ch.py` gives each process one pool and one admission semaphore of the same
+size, and a share of half the pool that the review brief's build waits for first.
 
-| Setting                                         | Default | Effect                                                                                                                 |
-| ----------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CH_POOL_MAXSIZE`                          | 64      | Connections and concurrent statements per process; a batched insert holds one for its wait and flush.                  |
-| `LOOM_CH_POOL_WAIT_MS`                          | 500     | Wait for a slot; past it 503 `OVERLOADED` with `Retry-After: 1`. 0 disables the gate.                                  |
-| `LOOM_CH_TIMEOUT_READ_S`                        | 30      | Read deadline.                                                                                                         |
-| `LOOM_CH_TIMEOUT_WRITE_S`                       | 60      | `INSERT` / `UPDATE` deadline.                                                                                          |
-| `LOOM_CH_TIMEOUT_DDL_S`                         | 300     | DDL, `OPTIMIZE`, `SYSTEM` deadline.                                                                                    |
-| `LOOM_CH_BATCHED_INSERTS`                       | true    | Batch the inserts written on every request, each holding a connection for its wait; false commits them, one part each. |
-| `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS`            | 10      | Shortest wait of a batched or waited async insert, what a lone insert waits; the connection is held for the wait.      |
-| `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS`            | 50      | Longest wait of a batched or waited async insert a request waits on; the connection is held for it.                    |
-| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | 200     | The same for the usage-event flusher's ticks and drain and the write-mark flush.                                       |
+| Setting                                         | Default | Effect                                                                                                                                                              |
+| ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CH_POOL_MAXSIZE`                          | 64      | Connections and concurrent statements per process; a batched insert holds one for its wait and flush.                                                               |
+| `LOOM_CH_POOL_WAIT_MS`                          | 500     | Wait for a slot; past it 503 `OVERLOADED` with `Retry-After: 1`, except that a statement in the share waits once more 1 s later. 0 disables the gate and the share. |
+| `LOOM_CH_TIMEOUT_READ_S`                        | 30      | Read deadline.                                                                                                                                                      |
+| `LOOM_CH_TIMEOUT_WRITE_S`                       | 60      | `INSERT` / `UPDATE` deadline.                                                                                                                                       |
+| `LOOM_CH_TIMEOUT_DDL_S`                         | 300     | DDL, `OPTIMIZE`, `SYSTEM` deadline.                                                                                                                                 |
+| `LOOM_CH_BATCHED_INSERTS`                       | true    | Batch the inserts written on every request, each holding a connection for its wait; false commits them, one part each.                                              |
+| `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS`            | 10      | Shortest wait of a batched or waited async insert, what a lone insert waits; the connection is held for the wait.                                                   |
+| `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS`            | 50      | Longest wait of a batched or waited async insert a request waits on; the connection is held for it.                                                                 |
+| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | 200     | The same for the usage-event flusher's ticks and drain and the write-mark flush.                                                                                    |
 
 **Why a bounded wait:** when ClickHouse slows, an unbounded queue turns every request into a
 client timeout after the work was queued anyway. A short wait fails fast with a 503 the
