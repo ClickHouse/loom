@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as store
+from server.core.hashing import sha256_value
 from server.memory.app import namespace_rollback as rb
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import MemoryRow
@@ -188,6 +189,34 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     [stub] = calls["stubs"]
     [mem] = calls["memory"]
     assert stub["version"] == mem["version"]
+
+
+async def test_a_reinstated_stub_carries_its_versions_hash_and_reinforcement(
+    calls: dict[str, list[Any]],
+) -> None:
+    """The stub takes the reinstated version's content hash, which publication matches
+    against the head, and its reinforcement and mention times, which the worker carries
+    onto the vector."""
+    reinforced, mentioned = _NOW - timedelta(days=400), _NOW - timedelta(days=30)
+    calls["historical"][0] = _row(
+        "plain",
+        10,
+        content_sha256=sha256_value("a value"),
+        reinforcement_count=5,
+        last_reinforced_at=reinforced,
+        mentioned_at=mentioned,
+    )
+    plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
+    await rb.apply_rollback(
+        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
+    )
+    [stub] = calls["stubs"]
+    assert stub["content_sha256"] == sha256_value("a value")
+    assert (stub["reinforcement_count"], stub["last_reinforced_at"], stub["mentioned_at"]) == (
+        5,
+        reinforced,
+        mentioned,
+    )
 
 
 @pytest.mark.parametrize("deleted", [False, True])

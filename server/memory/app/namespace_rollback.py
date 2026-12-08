@@ -132,20 +132,16 @@ async def apply_rollback(
             valid_at=row.valid_at,
             valid_to=row.valid_to,
             invalid_at=row.invalid_at,
-            reinforcement_count=int(getattr(row, "reinforcement_count", 1) or 1),
-            source_resource_id=getattr(row, "source_resource_id", "") or "",
-            source_class=getattr(row, "source_class", "") or "",
+            reinforcement_count=int(row.reinforcement_count or 1),
+            last_reinforced_at=row.last_reinforced_at,
+            mentioned_at=row.mentioned_at,
+            source_resource_id=row.source_resource_id,
+            source_class=row.source_class,
             expires_at=row.expires_at,
-            files=list(getattr(row, "files", None) or []),
-            concepts=list(getattr(row, "concepts", None) or []),
+            files=list(row.files),
+            concepts=list(row.concepts),
             # The reinstated version's attestation, if it still binds its content.
-            verified=int(
-                attests(
-                    getattr(row, "verified_by", ""),
-                    getattr(row, "verified_sha256", ""),
-                    getattr(row, "content_sha256", ""),
-                )
-            ),
+            verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
         )
 
     # --- reinstate: the historical row becomes the head again ---------------
