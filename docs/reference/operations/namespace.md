@@ -533,6 +533,8 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `truncated` | `bool` | More keys differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
 | `applied_at` | `datetime \| None` | When the rollback was written; None on a dry run or when no key differed. |
+| `held` | `list[ChecksHeld]` | Up to 50 reinstated keys a required regression suite holds, in plan order, each as the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`. |
+| `held_total` | `int` | How many reinstated keys are held, listed or not. |
 
 ## `namespace.search_categories`
 

@@ -635,8 +635,11 @@ is opened. It lists the previews and runs of the namespace's rules in the last 9
 from the namespace's [audit log](observability/audit.md), newest first, 50 at a time with
 **Load more**: when, the rule and its revision, who asked, whether it was a preview or a
 run, and how many memories were proposed, held back and failed. A preview's count reads as
-what it would have proposed. A record the dashboard cannot read shows when and by whom
-alone. The list covers every rule of the namespace, a deleted rule's included, and has no
+what it would have proposed. The counts of a rule's source namespace go only to a reader
+of that namespace: for anyone else the Held back cell reads "withheld", and so does the
+Proposed cell of a preview, while a run's Proposed and Failed cells keep their counts,
+which record what was written into this namespace. A record the dashboard cannot read
+shows when and by whom alone. The list covers every rule of the namespace, a deleted rule's included, and has no
 filter by rule. A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
@@ -1325,8 +1328,8 @@ it replaces stop counting, and sends the whole suite as one revision, made from 
 revision the page read. The switch **Require passing results for new text under these
 keys** is one of those changes: under it the page says **Every write of new text under
 these keys is refused until passing results are recorded for that text: a direct write,
-an update, a restore, a copy and an accepted proposal. A promotion to shared memory is
-not checked yet.**, the confirmation of a publish of a required suite adds that every
+an update, a restore, a copy, an accepted proposal and a promotion to shared memory.**,
+the confirmation of a publish of a required suite adds that every
 write of new text under these keys is refused until results are recorded for the
 revision being published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:

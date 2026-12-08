@@ -24,7 +24,8 @@ from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql
 TABLE = "loom.memory_copy_rules"
 _COLUMNS = (
     "org, namespace, rule_id, revision, owner, enabled, from_namespace, conditions, "
-    "created_at, updated_at, tombstoned_at, version"
+    "created_at, updated_at, tombstoned_at, version, "
+    "schedule_hours, schedule_revision, schedule_consented_at"
 )
 _AT = "org = {org:String} AND namespace = {ns:String}"
 
@@ -43,9 +44,13 @@ def rule_row(
     updated_at: datetime,
     tombstoned_at: datetime | None,
     version: int,
+    schedule_hours: int,
+    schedule_revision: int,
+    schedule_consented_at: datetime | None,
 ) -> dict[str, Any]:
     """A whole version row: under FINAL the newest row of a rule is served as it is, so
-    a row that left a column out would store that column's default."""
+    a row that left a column out would store that column's default. A rule with no
+    schedule stores 0 hours, revision 0 and no consent time."""
     return {
         "org": org,
         "namespace": namespace,
@@ -59,13 +64,27 @@ def rule_row(
         "updated_at": updated_at,
         "tombstoned_at": tombstoned_at,
         "version": version,
+        "schedule_hours": schedule_hours,
+        "schedule_revision": schedule_revision,
+        "schedule_consented_at": schedule_consented_at,
     }
 
 
 def tombstoned(row: dict[str, Any], *, at: datetime, version: int) -> dict[str, Any]:
-    """`row` as its tombstone: every column carried, so a later save over the id reads
-    the revision it must pass."""
-    return rule_row(**{**row, "updated_at": at, "tombstoned_at": at, "version": version})
+    """`row` as its tombstone: the rule's own columns carried, so a later save over the
+    id reads the revision it must pass, and the schedule cleared: a delete ends the
+    owner's consent."""
+    return rule_row(
+        **{
+            **row,
+            "updated_at": at,
+            "tombstoned_at": at,
+            "version": version,
+            "schedule_hours": 0,
+            "schedule_revision": 0,
+            "schedule_consented_at": None,
+        }
+    )
 
 
 async def find(

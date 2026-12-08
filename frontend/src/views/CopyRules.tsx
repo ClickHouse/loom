@@ -25,6 +25,7 @@ import { PageContainer } from "../layout/PageContainer";
 import {
   COPY_RULES_ABSENT,
   UNREADABLE,
+  WITHHELD,
   noPastRuns,
   pastKind,
   pastProposed,
@@ -463,7 +464,9 @@ function PastRunsList({ toggle }: { toggle: () => HTMLElement | null }) {
               },
               { label: past ? pastKind(past) : "" },
               { label: past ? <span className="tabular">{pastProposed(past)}</span> : "" },
-              { label: past ? <span className="tabular">{fmtInt(past.held)}</span> : "" },
+              {
+                label: past ? <span className="tabular">{past.held === null ? WITHHELD : fmtInt(past.held)}</span> : "",
+              },
               { label: past ? <span className="tabular">{fmtInt(past.failed)}</span> : "" },
             ],
           };
