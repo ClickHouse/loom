@@ -4,9 +4,10 @@ Every code row is private and the join is the read, so a principal holding no gr
 code namespace is one click from access — the refusal text must say so, and so must the
 refusal of a member's own write on a repository that a scoped token's write claim or a
 delegated token's claim reaches, which a join admits at any ceiling (a delegated token's
-where its creator's join would make its subject a member). A caller who holds a grant there
-is a member already, whose remedy is a raised grant; for a delegated token, the grant is its
-creator's. A join does not help a scoped token whose own role refuses any other op, or a
+where its creator's join would make its subject a member). A caller whose live grant there
+is below the role is a member already, whose remedy is a raised grant; for a delegated token,
+the grant is its creator's. A scoped token whose grant allows the role is refused by its own
+role, whose remedy is a token minted with it. A join does not help a scoped token whose own role refuses any other op, or a
 delegated token whose ceiling refuses any op but a member's write its claim reaches. Their
 refusals say nothing of it, nor does a refusal on an ordinary memory namespace or a
 restricted one. A role refusal on a repository or a memory namespace also says how the role
@@ -492,8 +493,9 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
 ) -> None:
     """A refusal that ends at the role leaves the caller to find the remedy by failing
     again. A grant never lifts a scoped token above its own role, so offering one there
-    would send the caller to ask for a change that admits nothing: where the subject
-    holds a grant, the scoped refusal names both limits, as either may be the lower. A
+    would send the caller to ask for a change that admits nothing: where the subject's
+    grant is below the role or not live, the scoped refusal names both limits, as either
+    may be the lower, and where it allows the role, only the token's own role. A
     token whose write claim leaves the namespace out is told that claim refuses it, and,
     as a token minted anew is capped at the grant there too, a grant below the role."""
 

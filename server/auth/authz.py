@@ -832,7 +832,7 @@ def _scoped_refusal(
             f"there and the token's own role must both allow {required_role.name}.",
             org,
             namespace,
-            offer_join=rank_role(cap) is None and own.value >= required_role.value,
+            offer_join=live is None and own.value >= required_role.value,
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
