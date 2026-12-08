@@ -477,6 +477,18 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     ]
 
 
+def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
+    """A detected tier the entry's named producer leaves out, and how to select it: a
+    repository added from the dashboard has no `scip_extra_producers` to set."""
+    note = f"{tool} is detected for this tree but not selected"
+    if cfg.source == "config":
+        return f"{note}; adding {producer} to scip_extra_producers selects it."
+    return (
+        f"{note}; the entry names {cfg.scip_producer} as its compiler producer, and "
+        "clearing it lets the tree select the tiers."
+    )
+
+
 async def _index_quality(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -508,10 +520,7 @@ async def _index_quality(
         if spec is None or value(spec.watermark_key):
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
-            warnings.append(
-                f"{spec.tool} is detected for this tree. "
-                f"Add {producer} to scip_extra_producers to index it."
-            )
+            warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")

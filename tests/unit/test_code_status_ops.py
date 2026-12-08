@@ -210,7 +210,8 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
         (
             "typescript",
             [],
-            "scip-go is detected for this tree. Add go to scip_extra_producers to index it.",
+            "scip-go is detected for this tree but not selected; adding go to "
+            "scip_extra_producers selects it.",
         ),
         (
             "typescript",
@@ -254,6 +255,17 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
     assert [warning for warning in out.quality_warnings if warning.startswith("scip-go")] == [
         go_warning
     ]
+
+
+def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
+    # A repository added from the dashboard has no scip_extra_producers to set.
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(scip_producer="typescript", source="registry")
+    assert index_status._unselected_tier_note("scip-go", "go", cfg) == (
+        "scip-go is detected for this tree but not selected; the entry names typescript "
+        "as its compiler producer, and clearing it lets the tree select the tiers."
+    )
 
 
 @pytest.mark.asyncio
