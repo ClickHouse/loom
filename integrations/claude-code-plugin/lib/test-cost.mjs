@@ -450,7 +450,7 @@ export function costPost(sessionId, cwd) {
     const row = held.row?.path ? { ...held.row, gone: !isFile(path.join(root, held.row.path)) } : held.row;
     const next = revised(runs, row);
     if (!next) return null;
-    return rowPost(held, claim(held.repo, next), "pytest-cost");
+    return rowPost(held, claim(held.repo, next), "pytest-cost", [next.path]);
   } catch {
     return null;
   }

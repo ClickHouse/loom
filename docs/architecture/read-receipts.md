@@ -935,7 +935,7 @@ reported key the session read then reads `not_recorded`. The dashboard's line un
 list comes from the run's row, not from the answer, so it shows on either. Nothing is
 stored, and no gate holds the rollout.
 
-An older build's `run.reliance` has no `namespaces` (rule 133). Through an older
+An older build's `run.reliance` has no `namespaces` (rule 134). Through an older
 replica a call that names other namespaces is answered for the run's namespace alone,
 with `namespaces` in `ignored_args` and no `namespace` on an item, and the dashboard
 then says that other namespaces were not read. An older build has no

@@ -462,7 +462,12 @@ def test_admin_consumers_joins_calls_and_outcome_feedback_per_window(
     seen: list[tuple[str, int]] = []
 
     async def _consumers(
-        since: int, limit: int, *, org: str | None = None, operator: bool = False, ch: Any = None
+        since: int,
+        limit: int,
+        *,
+        orgs: list[str] | None = None,
+        operator: bool = False,
+        ch: Any = None,
     ) -> list[dict[str, Any]]:
         seen.append(("c", since))
         return [
@@ -497,7 +502,7 @@ def test_admin_consumers_joins_calls_and_outcome_feedback_per_window(
         ]
 
     async def _outcomes(
-        since: int, limit: int, *, org: str | None = None, ch: Any = None
+        since: int, limit: int, *, orgs: list[str] | None = None, ch: Any = None
     ) -> list[dict[str, Any]]:
         seen.append(("o", since))
         return [
@@ -710,9 +715,9 @@ async def test_consumer_aggregate_falls_back_to_args_for_rows_without_the_column
             return []
 
     ch = _CH()
-    await admin_repo.consumers(3600, 10, org="dev", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumers(3600, 10, orgs=["dev"], ch=ch)  # type: ignore[arg-type]
     assert "if(consumer = '', args['consumer'], consumer)" in ch.calls[0][0]
-    assert ch.calls[0][1]["org"] == "dev"
+    assert ch.calls[0][1]["orgs"] == ["dev"]
 
 
 def test_scoped_token_reads_capabilities_over_http(monkeypatch: pytest.MonkeyPatch) -> None:
