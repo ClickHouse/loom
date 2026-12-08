@@ -320,27 +320,43 @@ def _hidden(monkeypatch: pytest.MonkeyPatch, names: set[str] | None) -> None:
     monkeypatch.setattr("server.identity.app.namespace._restricted_names", _names)
 
 
-def test_a_repository_its_entry_restricts_hides_its_guide_as_its_row_would(
+def test_browse_shows_no_guide_of_a_repository_its_entry_restricts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Browse hides the guide of every namespace its row restricts and of every repository
-    its entry restricts, and none while the directory cannot be read."""
+    """Browse shows no guide of a repository its entry restricts, to its members too, as
+    for a row the directory restricts, and shows none while the directory cannot be read."""
     import server.auth.directory as directory_mod
-    from server.identity.app.namespace import _restricted_names
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+
+    unread = False
 
     class _Directory:
-        async def restricted_set(self, org: str) -> frozenset[str]:
-            return frozenset({"row-restricted"})
+        def restricted_code_namespaces(self, org: str) -> set[str]:
+            return {"code-private"}
 
-    class _Unread:
         async def restricted_set(self, org: str) -> frozenset[str]:
-            raise directory_mod.ClassificationUnavailable(org)
+            if unread:
+                raise directory_mod.ClassificationUnavailable(org)
+            return frozenset()
 
+    async def _standing(org: str, subject: str) -> dict[str, tuple[str, str]]:
+        return {"code-private": ("member", "viewer")}
+
+    ch = _browse_ch().install(monkeypatch, "server.identity.app.namespace")
     monkeypatch.setattr(directory_mod, "directory", _Directory)
-    hidden = asyncio.run(_restricted_names("o", {"entry-restricted"}))
-    assert hidden == {"row-restricted", "entry-restricted"}
-    monkeypatch.setattr(directory_mod, "directory", _Unread)
-    assert asyncio.run(_restricted_names("o", {"entry-restricted"})) is None
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda _: "alice")
+    monkeypatch.setattr(ns_app, "_my_standing", _standing)
+
+    def guides() -> dict[str, tuple[int, str]]:
+        out = asyncio.run(ns_app.handle_namespace_browse(NamespaceBrowseInput(org="o")))
+        return {r.namespace: (r.guide_revision, r.guide_summary) for r in out.rows}
+
+    assert guides() == {"billing": (3, "per-account plans"), "code-private": (0, "")}
+    browse = ch.statements("FROM (SELECT * FROM loom.namespaces FINAL)")[0]
+    assert browse.params["restricted_entries"] == ["code-private"]
+    unread = True
+    assert guides() == {"billing": (0, ""), "code-private": (0, "")}
 
 
 def test_browse_shows_no_guide_on_a_restricted_row(monkeypatch: pytest.MonkeyPatch) -> None:
