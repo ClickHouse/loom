@@ -186,15 +186,25 @@ describe("Transport properties", () => {
           releaseToken = resolve;
         });
         const sent: Array<{ key: string; authorization: string }> = [];
-        const fetch: FetchLike = async (_url, init) => {
+        // Like a real fetch, a pending request rejects once its signal aborts; the
+        // scheduler decides when its response arrives.
+        const fetch: FetchLike = (_url, init) => {
           const headers = init.headers as Record<string, string>;
-          sent.push({ key: JSON.parse(String(init.body)).memory_key, authorization: headers.Authorization });
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          const key = JSON.parse(String(init.body)).memory_key;
+          sent.push({ key, authorization: headers.Authorization });
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            if (init.signal?.aborted) return abort();
+            init.signal?.addEventListener("abort", abort, { once: true });
+            void scheduler
+              .schedule(Promise.resolve(), `response ${key}`)
+              .then(() => resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+          });
         };
         const transport = new Transport({
           baseUrl: "https://loom.test",
           tokenProvider: { token: () => pending, origin: "https://loom.test" },
-          fetch: scheduler.scheduleFunction(fetch),
+          fetch,
           logLevel: "off",
         });
         const controllers = indices.map(() => new AbortController());
