@@ -1536,19 +1536,6 @@ def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
     return sql
 
 
-async def live_head_count(org: str, namespace: str) -> int:
-    """`reads.live_rows` from the authority: the namespace's untombstoned heads."""
-    if pg.unstorable([org, namespace]):
-        return 0
-    n = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        "AND row->>'tombstoned_at' IS NULL",
-        org,
-        namespace,
-    )
-    return int(n or 0)
-
-
 async def key_heads_across_sessions(
     org: str, namespace: str, agent: str, user_id: str, memory_keys: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:

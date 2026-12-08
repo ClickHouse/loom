@@ -712,9 +712,9 @@ The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call 
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400) and `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
 other replicas see a rule change within it), in [configuration: auth](../reference/configuration.md#auth).
 
-A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts from the storage
-authority's heads at most once per `LOOM_POLICY_CACHE_TTL_SECONDS`: a ratio needs no count current to the last commit,
-and a gated call then reads only its own exposures. A `value` leaf reads no count.
+A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts from ClickHouse's
+`loom.memory` at most once per `LOOM_POLICY_CACHE_TTL_SECONDS`: a ratio needs no count current to the last commit, and a
+gated call then reads only its own exposures. A `value` leaf reads no count.
 
 ## Limits
 

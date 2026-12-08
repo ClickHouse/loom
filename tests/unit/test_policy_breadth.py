@@ -4,10 +4,12 @@ how many distinct memory keys the pinned principal has been shown."""
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime
 
 import pytest
 
+from server.core.event_source import ALL_EVENTS
 from server.identity.app import history_policy as pol
 from server.identity.domain import policy_rules as rules
 
@@ -54,12 +56,12 @@ def clock(monkeypatch):
     from server.settings import settings
     from tests.unit.clock_fake import ManualClock
 
-    pol.invalidate()
+    pol._live_rows.clear()
     monkeypatch.setattr(settings, "policy_cache_ttl_seconds", 30)
     c = ManualClock(t=1000.0)
     monkeypatch.setattr(pol.time, "monotonic", c.monotonic)
     yield c
-    pol.invalidate()
+    pol._live_rows.clear()
 
 
 def test_rule_parses_and_counts_as_one_leaf():
@@ -181,10 +183,12 @@ def test_gate_context_carries_the_verified_actor():
 _FRACTION = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", fraction=0.05)
 
 
-def test_the_leaf_reads_no_memory_rows():
+def test_the_leaf_reads_only_the_exposures_and_the_events():
     c = rules.compile_breadth(_FRACTION, _ctx())
     assert c is not None
-    assert "loom.memory " not in c.sql and "FINAL" not in c.sql and "total" not in c.sql
+    tables = re.compile(r"\bFROM (loom\.\w+)")
+    assert set(tables.findall(c.sql)) == {*tables.findall(ALL_EVENTS), rules.EXPOSURES_TABLE}
+    assert "count()" not in c.sql and "FINAL" not in c.sql
 
 
 def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
@@ -238,20 +242,28 @@ def test_a_failed_count_is_the_leaf_error_and_is_not_kept(clock):
     assert len(up.counts) == 1
 
 
-def test_under_the_postgres_authority_the_count_reads_the_heads(clock, monkeypatch):
-    from server.core import pg
+def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
+    counting, released = asyncio.Event(), asyncio.Event()
 
-    seen: list = []
+    class _Blocked(_Counted):
+        async def query_one(self, sql, params=None):
+            self.counts.append((sql, params))
+            counting.set()
+            await released.wait()
+            return {"n": self.total}
 
-    async def fetchval(sql, *args):
-        seen.append((sql, args))
-        return 1500
+    ch = _Blocked([{"protected_history": 0, "n": 120}], total=1500)
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetchval", fetchval)
-    ch = _Counted([{"protected_history": 0, "n": 120}], total=0)
-    assert asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, [])) is True
-    assert ch.counts == []
-    ((sql, args),) = seen
-    assert "loom.memory_current" in sql and "tombstoned_at" in sql
-    assert args == ("acme", "shop")
+    async def two_calls():
+        first = asyncio.create_task(pol._eval_leaf(_FRACTION, _ctx(), ch, []))
+        second = asyncio.create_task(pol._eval_leaf(_FRACTION, _ctx(), ch, []))
+        await counting.wait()
+        assert len(ch.calls) == 2  # both wait on the one count
+        first.cancel()
+        await asyncio.sleep(0)
+        released.set()
+        assert await second is True
+        assert first.cancelled()
+
+    asyncio.run(two_calls())
+    assert len(ch.counts) == 1

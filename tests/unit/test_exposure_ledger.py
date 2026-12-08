@@ -147,6 +147,7 @@ def test_summary_sql_merges_the_breadth_states():
     assert "uniqExactMerge(calls_state)" in led.SUMMARY_SQL
     assert led.BREADTH_TABLE in led.SUMMARY_SQL
     assert "{org:String}" in led.SUMMARY_SQL and "{ns:String}" in led.SUMMARY_SQL
+    assert "tombstoned_at IS NULL" in led.NAMESPACE_ROWS_SQL
 
 
 def test_schema_has_the_ledger_the_writer_fills():

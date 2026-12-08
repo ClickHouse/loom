@@ -1806,19 +1806,6 @@ async def live_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
-async def live_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's untombstoned memories, every status and expiry included, from the
-    authority's heads."""
-    if pg.enabled():
-        return await pg_memory.live_head_count(org, namespace)
-    row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        params={"org": org, "ns": namespace},
-    )
-    return int(row["n"]) if row else 0
-
-
 # Identity column → the rows that name one. `user_id` '-' is the unset identity, never
 # a user; `actor` '' is a row written before it was stamped.
 _NAMED: dict[IdentityColumn, str] = {

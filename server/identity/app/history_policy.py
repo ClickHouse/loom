@@ -73,24 +73,27 @@ def _iso(v: Any) -> Any:
 
 # A breadth fraction's denominator per (org, namespace), counted at most once per TTL on a
 # replica and shared by the calls waiting on it: a ratio needs no count current to the last
-# commit.
-_rows: dict[tuple[str, str], tuple[float, asyncio.Future[int]]] = {}
+# commit. An entry stays for each namespace that evaluated a fraction rule here, as `_cache`
+# keeps one for each namespace whose rules it read.
+_live_rows: dict[tuple[str, str], tuple[float, asyncio.Task[int]]] = {}
 
 
 async def _namespace_rows(org: str, namespace: str, ch: Any) -> int:
     from server.memory.app.exposure_ledger import namespace_rows
     from server.settings import settings
 
+    key = (org, namespace)
     now = time.monotonic()
-    hit = _rows.get((org, namespace))
-    if hit is None or now - hit[0] >= float(settings.policy_cache_ttl_seconds):
-        hit = (now, asyncio.ensure_future(namespace_rows(org, namespace, ch=ch)))
-        _rows[(org, namespace)] = hit
+    counted_at, count = _live_rows.get(key) or (0.0, None)
+    if count is None or now - counted_at >= float(settings.policy_cache_ttl_seconds):
+        count = asyncio.create_task(namespace_rows(org, namespace, ch))
+        _live_rows[key] = (now, count)
     try:
-        return await asyncio.shield(hit[1])
+        # A cancelled caller leaves the shared count running for the others.
+        return await asyncio.shield(count)
     except Exception:
-        if _rows.get((org, namespace)) is hit:
-            del _rows[(org, namespace)]  # the next call reads again
+        if key in _live_rows and _live_rows[key][1] is count:
+            del _live_rows[key]  # the next call reads again
         raise
 
 
@@ -247,10 +250,8 @@ _cache: dict[tuple[str, str], tuple[float, list[PolicyRule]]] = {}
 def invalidate(org: str | None = None, namespace: str | None = None) -> None:
     if org is None:
         _cache.clear()
-        _rows.clear()
         return
     _cache.pop((org, namespace or ""), None)
-    _rows.pop((org, namespace or ""), None)
 
 
 async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[PolicyRule]:
