@@ -103,22 +103,27 @@ def _wire_queues(
     *,
     unowned: list[PendingGrant],
     admitted: set[str],
+    windows: list[int] | None = None,
 ) -> list[tuple[str, str, Role]]:
     """The caller's own admin queue holds one request on `team`; `unowned` are the
     requests on namespaces with no admin; the gate admits the caller as admin on
-    `admitted`. Returns the gate checks made."""
+    `admitted`. Returns the gate checks made; `windows` gets the offset of each read."""
     import server.auth.aliases as aliases
     import server.auth.authz as authz
     import server.auth.context as ctx
 
     checked: list[tuple[str, str, Role]] = []
+    windows = windows if windows is not None else []
 
     async def _pending(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
         return [_request("team", "carol", datetime(2026, 9, 18, 11))]
 
-    async def _unowned(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
+    async def _unowned(
+        org: str, subjects: list[str], *, limit: int = 500, offset: int = 0, ch: Any = None
+    ):
         assert subjects == [auth.subject]
-        return unowned[:limit]
+        windows.append(offset)
+        return unowned[offset : offset + limit]
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]
@@ -219,6 +224,81 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
     assert [(r.namespace, r.has_admin) for r in out.rows] == [
         ("orphan", False),
         ("team", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_refused_rows_filling_the_first_window_do_not_hide_older_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate runs after the read, so a first window of refused rows is followed by the
+    next one until `limit` rows pass, each namespace checked once."""
+    from server.identity.api.models_grants import GrantsPendingForMeInput
+
+    windows: list[int] = []
+    checked = _wire_queues(
+        monkeypatch,
+        _org_admin(),
+        unowned=[
+            _request("hidden", "dan", datetime(2026, 9, 18, 14)),
+            _request("hidden", "fay", datetime(2026, 9, 18, 13)),
+            _request("hidden", "gus", datetime(2026, 9, 18, 12, 30)),
+            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
+            _request("orphan", "eve", datetime(2026, 9, 18, 10)),
+        ],
+        admitted={"orphan"},
+        windows=windows,
+    )
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG, limit=2))
+    assert [(r.namespace, r.subject) for r in out.rows] == [("orphan", "bob"), ("team", "carol")]
+    # Three refused rows fill the first window and half the second.
+    assert windows == [0, 2, 4]
+    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A platform admin passes `org_admin` in any org, and the real gate admits them as an
+    admin of any namespace of it but a repository, which their authority does not
+    administer: a repository's request stays off their list."""
+    import server.auth.authz as authz
+    from server.auth.directory import directory
+    from server.identity.api.models_grants import GrantsPendingForMeInput
+
+    async def _no_grant(*_: Any) -> None:
+        return None
+
+    async def _not_code(*_: Any) -> bool:
+        return False
+
+    async def _is_repository(org: str, namespace: str) -> bool:
+        return namespace == "repo"
+
+    _wire_queues(
+        monkeypatch,
+        AuthInfo(
+            subject="ops",
+            org="home",
+            namespaces=("*",),
+            roles=(Role.PLATFORM_ADMIN,),
+            is_service_account=False,
+        ),
+        unowned=[
+            _request("repo", "dan", datetime(2026, 9, 18, 13)),
+            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
+        ],
+        admitted=set(),
+    )
+    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
+    monkeypatch.setattr(directory(), "is_repository", _is_repository)
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [
+        ("orphan", "bob", False),
+        ("team", "carol", True),
     ]
 
 

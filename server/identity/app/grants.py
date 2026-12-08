@@ -385,15 +385,23 @@ async def _decidable_without_admin(
     namespace admin, they wait on the org's admins, whom `namespace.adopt` also admits.
     Each namespace is kept only where the gate admits the caller as its admin, the check
     `grants.approve` makes, so a restricted namespace, which no org authority reaches,
-    is never named to them."""
+    is never named to them. The gate runs after the read, so windows of `limit` rows are
+    read until `limit` pass or the rows run out: refused rows never hide older ones."""
     from server.auth import authz
 
-    rows = await grants_repo.pending_without_admin(org, subjects, limit=limit)
-    admitted = {
-        ns: await authz.row_in_scope(org, ns, Role.ADMIN)
-        for ns in dict.fromkeys(r.namespace for r in rows)
-    }
-    return [r for r in rows if admitted[r.namespace]]
+    admitted: dict[str, bool] = {}
+    kept: list[PendingGrant] = []
+    offset = 0
+    while True:
+        rows = await grants_repo.pending_without_admin(org, subjects, limit=limit, offset=offset)
+        for r in rows:
+            if r.namespace not in admitted:
+                admitted[r.namespace] = await authz.row_in_scope(org, r.namespace, Role.ADMIN)
+            if admitted[r.namespace]:
+                kept.append(r)
+        if len(kept) >= limit or len(rows) < limit:
+            return kept[:limit]
+        offset += limit
 
 
 async def _live_grant_rows(

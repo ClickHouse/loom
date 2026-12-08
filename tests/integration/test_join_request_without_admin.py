@@ -6,6 +6,8 @@ namespace admin can decide a request there. The request waits on the org's admin
 `grants.pending_for_me` lists it to an org admin of the same org, marked
 `has_admin: false`, and their `grants.approve` takes it. A namespace with an admin keeps
 its requests with that admin, as before, and an org admin of another org sees nothing.
+A restricted namespace, which no org authority reaches, refuses a request while it has
+no admin.
 """
 
 from __future__ import annotations
@@ -127,6 +129,68 @@ def test_a_request_on_a_namespace_with_no_admin_waits_on_the_org_admin(base: str
     assert approved.json()["role"] == "writer", approved.text
     assert _writes(base, bob, ns) == 200
     assert _waiting(base, _org_admin(), ns) == []
+
+
+def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_client: Any) -> None:
+    """No org authority reaches a restricted namespace, so a request there with no admin
+    could never be decided: it is refused with 409 `no_admin`, over HTTP and over MCP, and
+    nothing is filed."""
+    ns = f"rn-{uuid.uuid4().hex[:8]}"
+    assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
+    # Bob is a viewer by the org admin's approval, then the namespace is restricted.
+    bob = _token("bob", [ns])
+    asked = _call(base, "namespace.join", bob, namespace=ns, role="viewer")
+    assert asked.json()["status"] == "pending", asked.text
+    approved = _call(
+        base, "grants.approve", _org_admin(), namespace=ns, subject="bob", decision="approve"
+    )
+    assert approved.status_code == 200, approved.text
+    # The operator's mark, a later version of the directory row.
+    ch_client.command(
+        "INSERT INTO loom.namespaces SELECT * REPLACE "
+        "('restricted' AS classification, updated_at + 1 AS updated_at) "
+        "FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": ns},
+    )
+
+    refused = _call(base, "namespace.join", bob, namespace=ns, role="writer")
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "no_admin"), detail
+
+    over_mcp = httpx.post(
+        f"{base}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "loom_op",
+                "arguments": {
+                    "op": "namespace.join",
+                    "arguments": {"org": ORG, "namespace": ns, "role": "writer"},
+                },
+            },
+        },
+        headers={"Authorization": f"Bearer {bob}", "Accept": "application/json"},
+        timeout=30.0,
+    )
+    assert over_mcp.status_code == 200, over_mcp.text
+    result = over_mcp.json()["result"]
+    refusal = result["structuredContent"]
+    assert result["isError"] is True, result
+    assert (refusal["code"], refusal["reason"], refusal["status"]) == (
+        "PRECONDITION_FAILED",
+        "no_admin",
+        409,
+    ), refusal
+
+    held = ch_client.query(
+        "SELECT role, toString(status), pending_role FROM loom.namespace_grants FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND subject = 'bob'",
+        parameters={"org": ORG, "ns": ns},
+    ).result_rows
+    assert held == [("viewer", "active", None)]
 
 
 def test_a_namespace_with_an_admin_keeps_its_requests_with_its_admin(base: str) -> None:

@@ -547,11 +547,11 @@ One text serves agents and people, so there is no second copy to drift.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
-- **The directory row's owner decides a request on a namespace with no admin.** The owner
-  of a row registered by a first write is whoever wrote first, often a harness or a bot,
-  and holds no admin grant, so it could not approve the request it was shown.
-- **Platform admins alone decide it.** An org run by `org_admin` tokens would have nobody,
-  and the deployment's operators would become the inbox of every org's requests.
+- **Letting the directory row's owner decide a request on a namespace with no admin.** The
+  owner of a row registered by a first write is whoever wrote first, often a harness or a
+  bot, and holds no admin grant, so it could not approve the request it was shown.
+- **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
+  nobody, and the deployment's operators would become the inbox of every org's requests.
 - **Filing a request on a restricted namespace with no admin.** Nobody could see or decide
   it while the namespace has no admin, and the requester would read it as waiting; the
   refusal says so at once, and they ask again once it has one.

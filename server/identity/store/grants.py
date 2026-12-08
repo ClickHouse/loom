@@ -128,11 +128,15 @@ async def pending_without_admin(
     subjects: list[str],
     *,
     limit: int = 500,
+    offset: int = 0,
     ch: _CHClient | None = None,
 ) -> list[PendingGrant]:
     """Every pending grant in the org's active namespaces where nobody holds an active
     admin grant, excluding the requests of `subjects` (one person's spellings), newest
-    first: the requests no namespace admin can decide, which wait on the org's admins."""
+    first: the requests no namespace admin can decide, which wait on the org's admins.
+    A namespace the directory marks restricted is left out, as no org authority reaches
+    it; the caller's gate check stays the authority. `offset` reads the next window, in
+    an order that has no ties."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
@@ -160,12 +164,12 @@ async def pending_without_admin(
         ) AS p
         INNER JOIN (
             SELECT namespace, kind FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND active
+            WHERE org = {org:String} AND active AND classification != 'restricted'
         ) AS n ON n.namespace = p.namespace
-        ORDER BY pending_since DESC, granted_at DESC
-        LIMIT {lim:UInt32}
+        ORDER BY pending_since DESC, granted_at DESC, namespace, subject
+        LIMIT {lim:UInt32} OFFSET {off:UInt32}
         """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": subjects, "lim": int(limit)},
+        params={"org": org, "subs": subjects, "lim": int(limit), "off": int(offset)},
     )
     return [PendingGrant.from_row(r) for r in rows]
 
