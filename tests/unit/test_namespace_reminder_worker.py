@@ -245,10 +245,30 @@ async def test_an_earlier_reminder_open_beside_the_weeks_is_cancelled(
     assert len(land.desk.repo.events) == events
 
 
+async def test_a_pass_of_an_earlier_week_leaves_the_newer_weeks_reminder(land: Field) -> None:
+    """Fails when a pass whose clock is still in the week before cancels the reminder
+    another copy of the worker posted for the new week: that week's key holds a
+    cancelled task, so no later pass would post, and the namespace would get none."""
+    await land.add("team")
+    await land.run()
+    # A second copy, started after Monday 00:00 UTC, takes the turn first.
+    assert (await land.run(NOW + timedelta(days=7)))[0] == _outcome(
+        namespaces=1, posted=1, cancelled=1
+    )
+    earlier, newer = "reminder:team:2026-W11", "reminder:team:2026-W12"
+    events = len(land.desk.repo.events)
+    assert (await land.run())[0] == _outcome(namespaces=1)
+    assert _by_key(land) == {earlier: ("cancelled", "superseded"), newer: ("blocked", "")}
+    assert len(land.desk.repo.events) == events
+    # The keys of one namespace order as their weeks do, across the ISO year's end too.
+    last, first = rules.week_key(datetime(2027, 1, 3)), rules.week_key(datetime(2027, 1, 4))
+    assert (last, first) == ("2026-W53", "2027-W01")
+    assert rules.idempotency_key("team", last) < rules.idempotency_key("team", first)
+
+
 async def test_a_cancel_that_finds_the_writer_busy_is_made_by_a_later_pass(land: Field) -> None:
-    """Fails when a `superseded` cancel that wrote nothing is given up: with the task
-    writer busy a pass leaves the earlier reminder and posts nothing, and the pass that
-    finds it free cancels and posts."""
+    """Fails when a pass that finds the task writer busy writes a row or counts a post
+    or a cancel, or when the pass that finds it free does not cancel and post."""
     await land.add("team")
     await land.run(NOW - timedelta(days=7))
     land.desk.fence_free = False

@@ -12,7 +12,7 @@ of the weekly pass run the worker's pass in this process, as the supervisor woul
 it, on the store the server under test writes to, each with its own `now`: one pass
 posts one task for a namespace whose review ran out and the next posts none; no token
 that may not read the namespace, and no narrowed one, reads the task; eight passes at
-once, one of them cut between its task row and its lease row, leave one reminder a
+once, one of them cut before its created event, leave one reminder a
 namespace, each with its created event; a post killed after its row gets its lease row
 and its created event from the next pass; an earlier reminder left open beside the
 week's is cancelled by the next pass; a pass cut between its cancel and its post is made
@@ -625,8 +625,8 @@ async def test_a_review_40_days_old_posts_one_task_and_the_next_pass_none(
 async def test_eight_concurrent_passes_post_one_task_a_namespace(
     api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Eight passes at once over 20 namespaces, one of them cut between its task row and
-    its lease row, then one more pass. Fails when the create is not idempotent across
+    """Eight passes at once over 20 namespaces, one of them cut before its created
+    event, then one more pass. Fails when the create is not idempotent across
     passes: a namespace would hold a second reminder of the week. Fails when the cut
     post leaves its row: the week's key would stop the next post, and the reminder
     would keep no created event."""
