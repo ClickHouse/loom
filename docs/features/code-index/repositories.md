@@ -151,9 +151,8 @@ Rules:
   so a copy there of the revoked grant stays when self-service is switched back on:
   revoke it on that branch.
 - `code.repo.add` and `code.repo.set_access` never make a restricted repository `open`
-  (`code.repo.add` sets `approval`); a repository registered `open` (the entry's `public`)
-  keeps `open` when its entry later restricts it. Widening a restricted index to standard
-  needs `confirm` equal to the namespace.
+  (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
+  `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
