@@ -43,7 +43,7 @@ Every module under `server/code/domain/extract/` is either in a stage of `STAGE_
 
 A grammar lane's grammar is **not** in `STAMPED_GRAMMARS`, so upgrading it moves no stamp. The lane owns re-deriving its rows.
 
-The shared chunker and edge walker are in the stamp and know only the stamped languages and the ones already in their tables. A new grammar lane keeps its tree but takes its chunks from `lane_units.span_chunks` and its call and inherits edges from `reference_sites` bound by `lane_units.bind_sites`, as a tree-less lane does. `lang_ruby.py` is the model: add the language to `LANE_UNIT_LANGS` and give the module `CHUNK_OPTIONS`, `SITE_RULES`, `reference_sites`, and `wanted_paths` and `resolve_imports` when it has imports.
+The shared chunker and edge walker are in the stamp and know only the stamped languages and the ones already in their tables. A new grammar lane keeps its tree but takes its chunks from `lane_units.span_chunks` and its call and inherits edges from `reference_sites` bound by `lane_units.bind_sites`, as a tree-less lane does. `lang_ruby.py` is the model: add the language to `LANE_UNIT_LANGS` and give the module `CHUNK_OPTIONS`, `SITE_RULES`, `reference_sites` (each site with the index of the symbol its tree reads it in), and `wanted_paths` and `resolve_imports` when it has imports.
 
 ## 2. Write the parser
 

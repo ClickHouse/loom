@@ -14,7 +14,7 @@ from collections import deque
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
-from server.code.domain.extract.lane_units import Site, SiteRule, ancestor_dirs
+from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_dirs
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_shell_islands import PLACEHOLDER
@@ -287,7 +287,7 @@ class _Reader:
         self.vanished: dict[int, set[str]] = {}
         self.frames: tuple[int, ...] = ()  # the hidden scopes around the node read, innermost last
         self.hidden: set[int] = set()  # nodes that open an unnamed singleton class
-        self.owned: set[int] = set()  # nodes that define a symbol
+        self.owned: dict[int, int] = {}  # a node that defines a symbol: its index in pf.symbols
 
     def read(self, root: Any) -> None:
         # (node, context, doc comment, the siblings before a class body, hidden scopes)
@@ -444,7 +444,7 @@ class _Reader:
         return self._lookup(parts, names, False) if len(parts) > 1 else (*names, *parts)
 
     def _add(self, qn: str, name: str, kind: str, sig: str, node: Any, doc: str) -> None:
-        self.owned.add(node.id)
+        self.owned[node.id] = len(self.pf.symbols)
         self.pf.symbols.append(
             Symbol(
                 qualified_name=qn,
@@ -542,11 +542,12 @@ class _Sites:
     is kept only when no scope around it holds a local variable of that name: its method
     or class body, and the blocks and lambdas it sits in."""
 
-    def __init__(self, pf: ParsedFile, hidden: set[int], owned: set[int]) -> None:
+    def __init__(self, pf: ParsedFile, hidden: set[int], owned: dict[int, int]) -> None:
         self.source = pf.source
         self.hidden, self.owned = hidden, owned  # see `_Reader`: the sites inside bind nowhere
-        # line, name, kind, scope node id, the local name that hides the site
-        self.found: list[tuple[int, str, str, int, str]] = []
+        # line, name, kind, scope node id, the local name that hides the site, its symbol
+        self.found: list[tuple[int, str, str, int, str, int]] = []
+        self.symbol = -1  # the index of the symbol the node read stands in, -1 for none
         self.locals: dict[int, set[str]] = {}
         self.parent: dict[int, int] = {}  # a block's or rescue clause's enclosing scope
         self.clauses: dict[int, int] = {}  # rescue scope: its line; only its variable is its own
@@ -554,23 +555,27 @@ class _Sites:
         self.skip: set[int] = set()  # nodes that are a definition, not a read
         self.outer: dict[int, int] = {}  # a class header's node: the scope the class stands in
 
-    def run(self, root: Any) -> list[Site]:
-        # (node, its parent's type, scope, owner, inside an unnamed singleton class)
-        stack: list[tuple[Any, str, int, str, bool]] = [(root, "", root.id, "", False)]
+    def run(self, root: Any) -> list[OwnedSite]:
+        # (node, its parent's type, scope, owner, inside an unnamed singleton class, symbol)
+        stack: list[tuple[Any, str, int, str, bool, int]] = [(root, "", root.id, "", False, -1)]
         while stack:
-            node, parent_type, scope, owner, inside = stack.pop()
+            node, parent_type, scope, owner, inside, around = stack.pop()
             muted = node.id in self.hidden or (inside and node.id not in self.owned)
+            self.symbol = self.owned.get(node.id, around)
             count = len(self.found)
             scope, owner = self._visit(node, parent_type, scope, owner)
             if muted:
                 del self.found[count:]
             for child in reversed(node.named_children):
-                # the object of `class << obj` is read where the class stands
-                kid_muted = inside if child.id in self.outer else muted
-                stack.append((child, node.type, self.outer.get(child.id, scope), owner, kid_muted))
+                # the object of `class << obj` and a class's header are read where it stands
+                if child.id in self.outer:
+                    kid = (self.outer[child.id], owner, inside, around)
+                else:
+                    kid = (scope, owner, muted, self.symbol)
+                stack.append((child, node.type, kid[0], kid[1], kid[2], kid[3]))
         return [
-            (line, name, kind)
-            for line, name, kind, scope, hide in self.found
+            (line, name, kind, symbol)
+            for line, name, kind, scope, hide, symbol in self.found
             if not hide or not self._local(scope, hide, line)
         ]
 
@@ -596,7 +601,8 @@ class _Sites:
         return self.locals.setdefault(self._home_scope(scope), set())
 
     def _add(self, line: int, name: str, kind: str, scope: int, hide: str = "") -> None:
-        self.found.append((line, name, kind, scope, hide or (name if kind == SITE_BARE else "")))
+        hide = hide or (name if kind == SITE_BARE else "")
+        self.found.append((line, name, kind, scope, hide, self.symbol))
 
     def _visit(self, node: Any, parent_type: str, scope: int, owner: str) -> tuple[int, str]:
         t = node.type
@@ -782,11 +788,13 @@ def _noisy(name: str) -> bool:
     return name in _NOISE or name.startswith(_NOISE_PREFIXES)
 
 
-def reference_sites(pf: ParsedFile) -> list[Site]:
-    """(line, name, kind) of every `heritage`, `new`, `call` and `bare` site, in source
-    order. A local names nothing; a runtime method (`puts`, `save`) is a site only on
-    `self` or nothing. Nothing inside an unnamed singleton class is a site: the index holds
-    no symbol for it to bind to, so it would bind to the symbol around."""
+def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
+    """(line, name, kind, symbol) of every `heritage`, `new`, `call` and `bare` site, in
+    source order, with the index in `pf.symbols` of the definition it is read in: a method
+    and a class header on one line are two owners. A local names nothing; a runtime method
+    (`puts`, `save`) is a site only on `self` or nothing. Nothing inside an unnamed singleton
+    class is a site: the index holds no symbol for it to bind to, so it would bind to the
+    symbol around."""
     if pf.tree is None:
         return []
     root = pf.tree.root_node

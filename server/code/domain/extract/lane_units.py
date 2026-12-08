@@ -11,7 +11,8 @@ grammar lanes get for free:
     chunker's `Chunk` shape and ordinal rule, so the chunk stage writes and
     key-diffs them like any other file's;
   * `bind_sites` — the reference binder: a lane lists (line, name, kind)
-    sites, names a rule per kind (edge kind, target symbol kinds, whether the
+    sites, with the symbol each is read in when its tree knows it, names a
+    rule per kind (edge kind, target symbol kinds, whether the
     repository-unique rung is allowed), and the reference ladder
     binds them — same-file unique at 1.0, repository-unique at 0.6, nothing
     when ambiguous or unknown.
@@ -27,6 +28,7 @@ import functools
 import heapq
 import io
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
@@ -38,6 +40,8 @@ _MIN_CHUNK_CHARS = 40  # the chunker's floor for a body / leftover chunk
 _HEADER_MIN_CHARS = 10  # and its lower floor for a header
 
 Site = tuple[int, str, str]  # (1-indexed line, bare name, site kind)
+# a site and the index in `pf.symbols` of the symbol its tree reads it in, -1 for none
+OwnedSite = tuple[int, str, str, int]
 
 
 @dataclass(frozen=True)
@@ -306,12 +310,12 @@ def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
 
 def bind_sites(
     pf: ParsedFile,
-    sites: list[Site],
+    sites: Sequence[Site | OwnedSite],
     name_table: dict[str, list[tuple[str, str, str]]],
     rules: dict[str, SiteRule],
 ) -> list[Edge]:
-    """Edges for the sites under `rules`: from the innermost enclosing
-    symbol to the same-file unique definition of a target kind at 1.0 (one
+    """Edges for the sites under `rules`: from an `OwnedSite`'s owner or a `Site`'s innermost
+    enclosing symbol, to the lane's same-file unique definition of a target kind at 1.0 (one
     qualified name, which a file may write twice, as Ruby reopens a class),
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
@@ -324,10 +328,14 @@ def bind_sites(
         local.setdefault(s.name, []).append(s)
     edges: list[Edge] = []
     seen: set[tuple[str, str, str, int]] = set()
-    callers = _enclosing_by_line(pf, {line for line, _name, _kind in sites})
-    for line, name, site_kind in sites:
+    callers = _enclosing_by_line(pf, {site[0] for site in sites if len(site) == 3})
+    for site in sites:
+        line, name, site_kind = site[0], site[1], site[2]
         rule = rules.get(site_kind)
-        src = callers.get(line)
+        if len(site) == 3:
+            src = callers.get(line)
+        else:
+            src = pf.symbols[site[3]] if site[3] >= 0 else None
         if rule is None or src is None:
             continue
         mine = [
@@ -395,6 +403,7 @@ def ancestor_dirs(from_path: str) -> tuple[str, ...]:
 
 __all__ = [
     "MAX_ANCESTOR_DIRS",
+    "OwnedSite",
     "Site",
     "SiteRule",
     "ancestor_candidates",

@@ -907,7 +907,7 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
         return []
     rules = lane.SITE_RULES
     # a site that binds only inside its file needs no repository-wide candidates
-    names = sorted({n for _l, n, k in sites if k in rules and rules[k].allow_repo_wide})
+    names = sorted({s[1] for s in sites if s[2] in rules and rules[s[2]].allow_repo_wide})
     table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
     return bind_sites(pf, sites, table, rules)
 

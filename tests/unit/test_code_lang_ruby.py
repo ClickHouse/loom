@@ -147,6 +147,11 @@ end
 """
 
 
+def _sites(pf: ParsedFile) -> list[tuple[int, str, str]]:
+    """The sites without the symbol each is read in."""
+    return [(line, name, kind) for line, name, kind, _symbol in reference_sites(pf)]
+
+
 def _table(*files: object) -> dict[str, list[tuple[str, str, str]]]:
     table: dict[str, list[tuple[str, str, str]]] = {}
     for pf in files:
@@ -416,7 +421,7 @@ def test_a_bare_word_read_by_an_unnamed_singleton_class_is_still_a_site() -> Non
   end
 end
 """
-    assert reference_sites(parse_ruby("admin.rb", src)) == [(4, "config", "bare")]
+    assert _sites(parse_ruby("admin.rb", src)) == [(4, "config", "bare")]
 
 
 def test_a_class_built_by_a_call_holds_the_methods_of_its_block() -> None:
@@ -632,7 +637,7 @@ def test_a_file_that_does_not_parse_cleanly_keeps_the_symbols_it_can_read() -> N
 
 
 def test_calls_are_sites_by_receiver_kind_and_skip_the_runtime() -> None:
-    sites = reference_sites(parse_ruby("shop/cart.rb", CART))
+    sites = _sites(parse_ruby("shop/cart.rb", CART))
     assert [(n, k) for _line, n, k in sites] == [
         ("items", "bare"),
         ("price", "call"),
@@ -675,7 +680,7 @@ end
 
 def test_a_parameter_or_an_assignment_shadows_a_method_of_the_same_name() -> None:
     src = b"def run(helper)\n  helper\n  value = helper\n  value\nend\ndef helper; end\n"
-    assert reference_sites(parse_ruby("a.rb", src)) == []
+    assert _sites(parse_ruby("a.rb", src)) == []
     # a parameter's default reads a name; a pattern binds the names it holds
     src = b"""def run(n = size, k: size)
   size
@@ -687,7 +692,7 @@ end
 def size; end
 def name; end
 """
-    sites = reference_sites(parse_ruby("b.rb", src))
+    sites = _sites(parse_ruby("b.rb", src))
     assert [(line, n, k) for line, n, k in sites] == [
         (1, "size", "bare"),
         (1, "size", "bare"),
@@ -710,7 +715,7 @@ def test_a_block_or_lambda_parameter_shadows_only_inside_its_block() -> None:
   scratch
 end
 """
-    assert reference_sites(parse_ruby("a.rb", src)) == [
+    assert _sites(parse_ruby("a.rb", src)) == [
         (3, "helper", "bare"),
         (8, "name", "bare"),
         (10, "token", "bare"),
@@ -729,7 +734,7 @@ def test_a_name_a_block_assigns_is_local_to_the_block_and_an_outer_one_shadows_i
   made = 2
 end
 """
-    assert reference_sites(parse_ruby("a.rb", src)) == [(7, "total", "bare")]
+    assert _sites(parse_ruby("a.rb", src)) == [(7, "total", "bare")]
 
 
 def test_a_singleton_class_body_is_a_scope_of_its_own() -> None:
@@ -745,7 +750,7 @@ def test_a_singleton_class_body_is_a_scope_of_its_own() -> None:
   end
 end
 """
-    assert reference_sites(parse_ruby("a.rb", src)) == [
+    assert _sites(parse_ruby("a.rb", src)) == [
         (4, "helper", "bare"),
         (7, "made", "bare"),
     ]
@@ -770,7 +775,7 @@ def other
 end
 """
     # a call before the clause is a method call, as in `other`
-    assert reference_sites(parse_ruby("a.rb", src)) == [
+    assert _sites(parse_ruby("a.rb", src)) == [
         (2, "recover", "bare"),
         (3, "work", "bare"),
         (7, "cleanup", "bare"),
@@ -789,7 +794,7 @@ def test_a_multiple_assignment_binds_its_names_and_reads_an_attribute_targets_re
 end
 """
     # `helper.value, … =` writes `value=`, so neither word is a local
-    assert reference_sites(parse_ruby("a.rb", src)) == [
+    assert _sites(parse_ruby("a.rb", src)) == [
         (2, "helper", "bare"),
         (3, "items", "bare"),
         (3, "list", "bare"),
@@ -814,7 +819,7 @@ end
 
 def test_new_without_a_receiver_constructs_the_enclosing_class() -> None:
     src = b"class Cart\n  def self.build\n    new\n    new(1)\n    self.new(2)\n  end\nend\n"
-    sites = reference_sites(parse_ruby("cart.rb", src))
+    sites = _sites(parse_ruby("cart.rb", src))
     assert [(n, k) for _l, n, k in sites] == [("Cart", "new")] * 3
 
 
@@ -864,7 +869,7 @@ def self.main_only
   new
 end
 """
-    sites = [(line, n) for line, n, k in reference_sites(parse_ruby("o.rb", src)) if k == "new"]
+    sites = [(line, n) for line, n, k in _sites(parse_ruby("o.rb", src)) if k == "new"]
     assert sites == [
         (3, "Outer"),
         (7, "Item"),
@@ -890,7 +895,7 @@ def test_a_local_named_new_is_read_not_constructed() -> None:
   end
 end
 """
-    sites = reference_sites(parse_ruby("cart.rb", src))
+    sites = _sites(parse_ruby("cart.rb", src))
     assert [(line, n, k) for line, n, k in sites] == [(9, "Cart", "new")]
 
 
@@ -936,7 +941,7 @@ end
 """
     pf = parse_ruby("zoo.rb", src)
     sites = reference_sites(pf)
-    assert [(n, k) for _l, n, k in sites] == [
+    assert [(n, k) for _l, n, k, _s in sites] == [
         ("Animal", "heritage"),
         ("Walk", "heritage"),
         ("Swim", "heritage"),
@@ -981,6 +986,19 @@ def test_a_site_on_the_line_of_a_one_line_class_binds_from_the_class() -> None:
     assert (edge.from_qualified_name, edge.to_qualified_name) == ("root.one::One", "root.one::Base")
 
 
+def test_each_site_binds_from_the_definition_its_tree_reads_it_in() -> None:
+    # a class header and a method body on one line bind from different symbols, and a
+    # call after a one-line class binds from nothing
+    src = b"def target; end\nclass Base; end\nclass One < Base; def run; target(); end; end\n"
+    src += b"class Two; end; target()\n"
+    pf = parse_ruby("one.rb", src)
+    edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
+    assert [(e.from_qualified_name, e.edge_kind, e.to_qualified_name, e.line) for e in edges] == [
+        ("root.one::One", "inherits", "root.one::Base", 3),
+        ("root.one::One#run", "calls", "root.one::target", 3),
+    ]
+
+
 def test_a_superclass_word_reads_the_locals_around_the_class_not_its_body() -> None:
     src = b"""base = make
 class Foo < base
@@ -990,7 +1008,7 @@ class Bar < helper
   helper = 1
 end
 """
-    assert reference_sites(parse_ruby("a.rb", src)) == [
+    assert _sites(parse_ruby("a.rb", src)) == [
         (1, "make", "bare"),
         (5, "helper", "bare"),
     ]
@@ -1014,10 +1032,10 @@ def test_bare_calls_in_loops_patterns_and_lists_are_sites() -> None:
   end
 end
 """
-    names = [n for _l, n, _k in reference_sites(parse_ruby("loop.rb", src))]
+    names = [n for _l, n, _k in _sites(parse_ruby("loop.rb", src))]
     # the body of an endless method reads its value; the method's own name is no site
     endless = b"class A\n  def full = name\n  def self.make = build\n  def name = @n\nend\n"
-    assert reference_sites(parse_ruby("e.rb", endless)) == [
+    assert _sites(parse_ruby("e.rb", endless)) == [
         (2, "name", "bare"),
         (3, "build", "bare"),
     ]
@@ -1056,7 +1074,7 @@ def test_a_bare_word_after_a_jump_in_a_guard_or_in_a_rescue_list_is_a_site() -> 
 end
 END { flush }
 """
-    assert reference_sites(parse_ruby("job.rb", src)) == [
+    assert _sites(parse_ruby("job.rb", src)) == [
         (1, "base_job", "bare"),
         (3, "jobs", "bare"),
         (4, "halted", "bare"),
