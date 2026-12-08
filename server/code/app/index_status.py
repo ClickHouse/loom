@@ -484,9 +484,9 @@ def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
     if cfg.source == "config":
         return f"{note}; adding {producer} to scip_extra_producers selects it."
     return (
-        f"{note}; the repository was added with {cfg.scip_producer} as its compiler "
-        "producer, and removing it and adding it again with none lets the tree select "
-        "the tiers."
+        f"{note}; a repository added from the dashboard keeps the compiler producer it was "
+        f"added with ({cfg.scip_producer}). Selecting the tree's tiers means removing the "
+        "repository, which purges its index, and adding it again with no producer."
     )
 
 
