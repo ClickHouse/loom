@@ -733,7 +733,8 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
     arguments = {
         "context.pack": {"query": "the task"},
         "working_memory.set": {"block_key": "plan", "content": "step one"},
-        "tracker.duplicate_check": {"title": "a crash"},
+        # A tracker call names its index, as the plugin's hook does: no default fills it.
+        "tracker.duplicate_check": {"title": "a crash", "namespace": "code-loom"},
     }
     for name in sorted(PLUGIN_HOOK_OPS):
         call(OPS[name].mcp_tool_name, arguments[name])
