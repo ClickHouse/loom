@@ -800,8 +800,11 @@ export function flagsPost(sessionId) {
     const held = readSessionState(ROW, sessionId);
     if (!state.programs || !held.read || (held.row && !held.row.pairs)) return null;
     const next = revised(sessionCounts(state), held.row?.pairs || []);
-    const value = next ? claim(held.repo, next) : "";
-    return value && redactSecrets(value) === value ? rowPost(held, value, "command-flags") : null;
+    if (!next) return null;
+    const value = claim(held.repo, next);
+    // The programs only: a flag the row names by its hash stays out of the row's names too.
+    const programs = [...new Set(next.map((pair) => pair.program))];
+    return redactSecrets(value) === value ? rowPost(held, value, "command-flags", programs) : null;
   } catch {
     return null;
   }

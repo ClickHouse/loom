@@ -5,7 +5,9 @@ Every `Operation` in `server.operations.registry.ALL_OPERATIONS` declares a Pyda
 input and output model. This script turns those into
 `sdk/typescript/src/generated/ops.ts`: one TypeScript interface per model
 (shared `$defs` hoisted once), an `OPS` table with each op's name, group,
-method, role, idempotency, maturity and latency budget, and an `OpMap` type
+method, role, idempotency, maturity, latency budget, audit and read-only flags,
+client timeout, and the time and coverage fields of an op that answers for
+another time, and an `OpMap` type
 that binds the two so `client.call("memory.search", input)` is typed end to
 end. The TypeScript client never hand-maintains a shape: what the server
 serves is what the SDK types.

@@ -274,6 +274,7 @@ OpName = Literal[
     "memory.brief",
     "memory.bulk_get",
     "memory.bulk_set",
+    "memory.changes",
     "memory.clear",
     "memory.consolidate",
     "memory.copy_rule.delete",
@@ -722,6 +723,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.brief",
     "memory.bulk_get",
     "memory.bulk_set",
+    "memory.changes",
     "memory.clear",
     "memory.consolidate",
     "memory.copy_rule.delete",
@@ -3716,6 +3718,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+    ),
+    "memory.changes": OpSpec(
+        "memory.changes",
+        "MemoryChangesInput",
+        "MemoryChangesBody",
+        "MemoryChangesOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
     ),
     "memory.clear": OpSpec(
         "memory.clear",
@@ -11784,7 +11798,7 @@ class GrantsPendingForMeBody(TypedDict, total=False):
 
 
 class GrantsPendingForMeOutput(TypedDict, total=False):
-    "The approvals a caller can act on, org-wide, in one"
+    "The approvals a caller can act on, org-wide, in one call."
 
     rows: Required[list["PendingForMeEntry"]]
 
@@ -11796,6 +11810,7 @@ class PendingForMeEntry(TypedDict, total=False):
     current_role: Required[Literal["viewer", "writer", "admin"]]
     requested_role: Required[Literal["viewer", "writer", "admin"]]
     pending_since: NotRequired[Optional[str]]
+    has_admin: NotRequired[bool]
 
 
 class GrantsRevokeInput(TypedDict, total=False):
@@ -16831,6 +16846,68 @@ class MemoryBulkSetBody(TypedDict, total=False):
     detect_updates: NotRequired[Optional[bool]]
 
 
+class MemoryChangesInput(TypedDict, total=False):
+    "List the keys of a namespace that changed between two record times, how each"
+
+    org: Required[str]
+    namespace: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    kinds: NotRequired[list[Literal["added", "revised", "retired", "deleted", "restored"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class MemoryChangesBody(TypedDict, total=False):
+    "List the keys of a namespace that changed between two record times, how each"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    kinds: NotRequired[list[Literal["added", "revised", "retired", "deleted", "restored"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class MemoryChangesOutput(TypedDict, total=False):
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    changes: Required[list["MemoryChange"]]
+    counts: Required[dict[str, int]]
+    truncated: NotRequired[bool]
+    next_cursor: NotRequired[Optional[str]]
+    coverage: Required["Coverage"]
+
+
+class MemoryChange(TypedDict, total=False):
+    "One key whose newest version differs between the two record times."
+
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    memory_key: Required[str]
+    kind: Required[Literal["added", "revised", "retired", "deleted", "restored"]]
+    version_before: NotRequired[Optional[int]]
+    version_before_text: NotRequired[Optional[str]]
+    recorded_before: NotRequired[Optional[str]]
+    version_after: Required[int]
+    version_after_text: NotRequired[str]
+    recorded_after: Required[str]  # date-time as ISO-8601 text
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    source_trace: NotRequired[str]
+    text_changed: Required[bool]
+    versions_in_window: Required[int]
+
+
 class MemoryClearInput(TypedDict, total=False):
     "Bulk-tombstone memories in one scope."
 
@@ -18014,6 +18091,9 @@ class MemoryHistoryInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryHistoryBody(TypedDict, total=False):
@@ -18027,10 +18107,14 @@ class MemoryHistoryBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryHistoryOutput(TypedDict, total=False):
     rows: Required[list["MemoryHistoryRow"]]
+    next_cursor: NotRequired[Optional[str]]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -18061,6 +18145,19 @@ class MemoryHistoryRow(TypedDict, total=False):
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
+    valid_from: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    valid_to: NotRequired[Optional[str]]
+    retired_at: NotRequired[Optional[str]]
+    amend: NotRequired[bool]
+    held_for: NotRequired[Optional["HeldFor"]]
+
+
+class HeldFor(TypedDict, total=False):
+    "The record-time period one revision was the key's newest listed revision."
+
+    start: Required[str]  # date-time as ISO-8601 text
+    end: NotRequired[Optional[str]]
 
 
 class MemoryImportInput(TypedDict, total=False):

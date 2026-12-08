@@ -162,11 +162,13 @@ Rules:
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,
   `code.repo.add` and `code.repo.add_branch` to platform admins, beyond the role each op
   asks for: any other caller is refused with `AUTH_INSUFFICIENT` before a remote is asked.
-  The role counts on a token of the caller's own that is not scoped to namespaces: a
-  scoped token (`ns_roles`) and a trusted caller acting for another subject
-  (`X-Loom-On-Behalf-Of`) are refused too. A call that carries no principal passes only
-  with auth off, when no transport asks for a token. With auth on it is refused like any
-  caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
+  The role counts only on a token that wields it
+  ([who wields platform_admin](../../architecture/security.md#who-wields-platform_admin)):
+  a scoped or delegated token, a trusted caller acting for another subject
+  (`X-Loom-On-Behalf-Of`) and a third-party client's session are refused too, and the
+  refusal says why. A call that carries no principal passes only with auth off, when no
+  transport asks for a token. With auth on it is refused like any caller that is not a
+  platform admin. The other `code.repo.*` ops keep their namespace
   admin gate, and the platform admin who added a repository is its first maintainer.
 - `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
   with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
@@ -192,8 +194,10 @@ profile identifies the ClickHouse-only SQL registration, error-code and stateles
 conventions; those assumptions are not inferred merely because a project contains C++
 or SQL.
 
-`compiler_candidates` is inferred from build manifests. A candidate without a watermark
-appears in `quality_warnings` with the workers to enable:
+`compiler_candidates` is inferred from build manifests. A selected candidate without a
+watermark appears in `quality_warnings` with the workers to enable; one the entry's named
+producer leaves out is noted with how to select it
+([compiler tier](../../operations/code-index-operations.md#compiler-tier)):
 
 | Candidate             | Preflight in the worker environment                                                                                                                              | Worker                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
@@ -223,10 +227,11 @@ until `loom code backfill` runs. Every setting is in the
 Code namespaces follow the usual grant rules
 ([identities and namespaces](../../concepts/identities-and-namespaces.md),
 [tokens and grants](../../guides/tokens-and-grants.md)): a token must name the code
-namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. An unscoped,
-undelegated, non-impersonating platform administrator may use its own platform role
-for viewer reads of registered repositories without namespace claims or grants,
-including restricted repositories. Writes retain their existing grant checks.
+namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. A token that wields
+`platform_admin`
+([who wields platform_admin](../../architecture/security.md#who-wields-platform_admin))
+may use that role for viewer reads of registered repositories without namespace claims
+or grants, including restricted repositories. Writes retain their existing grant checks.
 `LOOM_RESTRICTED_SERVE=false` refuses every restricted read, including administrator
 reads. Three switches change ordinary namespace access:
 

@@ -1195,13 +1195,22 @@ async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The grants `collection.create` reads to find another holder of the name, and the
-    member count `namespace.inventory` takes over a collection's lineage; `grants.list`
-    reads through its handler."""
+    """The grants `collection.create` reads to find another holder of the name, the
+    member count `namespace.inventory` takes over a collection's lineage, and the requests
+    `grants.pending_for_me` reads, here an org admin's second window under a claim;
+    `grants.list` reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.pending_to_decide(
+        ORG,
+        ["alice", "alice@x.io"],
+        without_admin=True,
+        claim=[NS],
+        after=(1_700_000_000, NS, "bob"),
+        ch=ch,
+    )
 
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:

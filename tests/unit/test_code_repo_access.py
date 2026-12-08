@@ -805,7 +805,7 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
         return [subject, "Mallory@corp.example"]
 
     monkeypatch.setattr("server.auth.aliases.subject_aliases", aliases)
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: object())  # auth on
+    monkeypatch.setattr(h, "current_auth", lambda: object())  # auth on
     monkeypatch.setattr(h, "_require_same_org", lambda org: None)
     ch = _Grants({"org": ORG, "namespace": "code-weave-rc", "classification": "restricted"})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

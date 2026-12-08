@@ -817,6 +817,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryHistoryOutput>, crate::CallFailure> {
         self.call("memory.history", &request, options)
     }
+    /// Call `memory.changes`.
+    pub fn memory_changes(
+        &self,
+        request: crate::MemoryChangesInput,
+    ) -> Result<crate::MemoryChangesOutput, crate::Error> {
+        self.memory_changes_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.changes` with per-request options and metadata.
+    pub fn memory_changes_with_options(
+        &self,
+        request: crate::MemoryChangesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryChangesOutput>, crate::CallFailure> {
+        self.call("memory.changes", &request, options)
+    }
     /// Call `memory.recall`.
     pub fn memory_recall(
         &self,

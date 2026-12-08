@@ -279,8 +279,9 @@ What a client gets with and without a plugin is in
   instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
-  own org, an org-wide (`*`) token or a platform admin in any org, the same rule as
-  over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
+  own org, an org-wide (`*`) token or a token that wields `platform_admin`
+  ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
+  in any org, the same rule as over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
@@ -530,8 +531,10 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. A token whose claim names none keeps the caller's
-  default workspace.
+  namespace is the one it may write. For a platform admin's own token, "may read" counts
+  what their claims and their grants and shares open, never platform reach, as for any
+  default namespace. A token whose claim names none, or none it may read, keeps the
+  caller's default workspace.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,

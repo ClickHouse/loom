@@ -874,6 +874,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemoryHistoryOutput>, crate::CallFailure> {
         self.call("memory.history", &request, options).await
     }
+    /// Call `memory.changes`.
+    pub async fn memory_changes(
+        &self,
+        request: crate::MemoryChangesInput,
+    ) -> Result<crate::MemoryChangesOutput, crate::Error> {
+        self.memory_changes_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.changes` with per-request options and metadata.
+    pub async fn memory_changes_with_options(
+        &self,
+        request: crate::MemoryChangesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryChangesOutput>, crate::CallFailure> {
+        self.call("memory.changes", &request, options).await
+    }
     /// Call `memory.recall`.
     pub async fn memory_recall(
         &self,

@@ -1274,6 +1274,9 @@ type GuidanceLifecycle = wire.GuidanceLifecycle
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
 
+// HeldFor is a model used by Loom operations.
+type HeldFor = wire.HeldFor
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput = wire.HelpGetInput
 
@@ -2095,6 +2098,15 @@ type MemoryBulkSetInput = wire.MemoryBulkSetInput
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput = wire.MemoryBulkSetOutput
+
+// MemoryChange is a model used by Loom operations.
+type MemoryChange = wire.MemoryChange
+
+// MemoryChangesInput is the request to memory.changes.
+type MemoryChangesInput = wire.MemoryChangesInput
+
+// MemoryChangesOutput is the response from memory.changes.
+type MemoryChangesOutput = wire.MemoryChangesOutput
 
 // MemoryClearInput is the request to memory.clear.
 type MemoryClearInput = wire.MemoryClearInput
@@ -7439,6 +7451,23 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 	return callOperation[MemoryBulkSetOutput](s.client, ctx, "memory.bulk_set", in)
 }
 
+// Changes calls memory.changes.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Changes(ctx context.Context, since string, opts ...Option[MemoryChangesInput]) (*MemoryChangesOutput, error) {
+	in := applyOptions(opts)
+	in.Since = since
+	if len(in.Agent) == 0 && s.client.identity.Agent != "" {
+		in.Agent = Some(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryChangesOutput](s.client, ctx, "memory.changes", in)
+}
+
 // Clear calls memory.clear.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Clear(ctx context.Context, confirmSubject string, opts ...Option[MemoryClearInput]) (*MemoryClearOutput, error) {
@@ -10651,6 +10680,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.brief":                       {idempotent: true, readOnly: true},
 	"memory.bulk_get":                    {idempotent: true, readOnly: true},
 	"memory.bulk_set":                    {idempotent: true, readOnly: false},
+	"memory.changes":                     {idempotent: true, readOnly: true},
 	"memory.clear":                       {idempotent: true, readOnly: false},
 	"memory.consolidate":                 {idempotent: false, readOnly: false},
 	"memory.copy_rule.delete":            {idempotent: true, readOnly: false},

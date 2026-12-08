@@ -1,5 +1,6 @@
-"""`loom history get` and `loom history list`: read what one memory key, or a whole
-namespace, held at another time.
+"""`loom history get`, `list`, `changes` and `versions`: read what one memory key, or a
+whole namespace, held at another time, what changed between two times, and the
+revisions of one key.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -8,6 +9,10 @@ namespace, held at another time.
   loom history get deploy_window --namespace team --as-of 2029-06-01 --json --fail-incomplete
   loom history list --namespace team --known-as-of 2030-01-01T09:00:00Z --prefix deploy/
   loom history list --namespace team --as-of 2029-06-01 --all --json --fail-incomplete
+  loom history changes --namespace team --since 2030-01-01 --kind deleted --all
+  loom history versions deploy_window --namespace team --since 2030-01-01
+  loom history versions deploy_window --namespace team --diff 1893456000000000000 \
+      1893542400000000000
 
 `--known-as-of` is a record time: the answer is what a read at that instant would have
 returned. `--as-of` is a world time: the answer is what memory says held on that date.
@@ -35,17 +40,35 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line.
 
+`loom history changes` lists the keys that changed after `--since` and by `--until`
+(now when it is not given), with `memory.changes`: the counts by kind for the whole
+window first, then one line a change (the kind, the key, when it took effect, who wrote
+it) and the coverage sentence last. No line carries a text. `--kind` keeps the lines to
+that kind and may be repeated; the counts are not narrowed. The default lists every
+agent's, user's and session's keys the token may read; `--agent`, `--user-id` and
+`--session-id` keep it to one. `--all` follows the cursor to the end.
+
+`loom history versions` lists the revisions of one key, newest first, with
+`memory.history`: one line a revision (its version, when it was recorded, who wrote it,
+its status, and the record-time period it stood for). `--since` and `--until` keep the
+revisions recorded in that period. `--diff A B` reads the two versions with
+`memory.get`, prints who wrote each and when, and a unified diff of the two texts, or
+says which side is redacted or withheld.
+
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
-the server refuses the call or its answer carries no coverage, which means it did not
-answer for the time asked. Exit 2 when no time is named: `loom call memory.get` and
-`loom call memory.list` read today's state. Exit 3 with `--fail-incomplete` when the
-coverage of the answer, or of any page of a list, is not complete, or it carries none.
+the server refuses the call, its answer carries no coverage, or it names a bound in
+`ignored_args`: it did not answer for the time asked. Exit 2 when no time is named:
+`loom call memory.get` and `loom call memory.list` read today's state, and a change
+list needs `--since`. Exit 3 with `--fail-incomplete` when the coverage of the answer,
+or of any page of a list, is not complete, or it carries none; for a change list, when
+the last page is not complete or any page names a gap other than `cut`.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
 import sys
 from collections.abc import Mapping
@@ -58,6 +81,9 @@ from loom.errors import PastTimeNotAnswered
 GET_OP = "memory.get"
 GET_BY_ID_OP = "memory.get_by_id"
 LIST_OP = "memory.list"
+CHANGES_OP = "memory.changes"
+VERSIONS_OP = "memory.history"
+CHANGE_KINDS = ("added", "revised", "retired", "deleted", "restored")
 # The characters of an entry's text one line of `loom history list` shows.
 _TEXT_CHARS = 80
 
@@ -121,6 +147,59 @@ def add_parser(sub: Any) -> None:
     listed.add_argument("--cursor", help="the next-page cursor a previous page printed")
     listed.add_argument("--all", action="store_true", help="follow the cursor to the last page")
     _shared_options(listed)
+    changes = actions.add_parser(
+        "changes",
+        help="the keys that changed between two record times, without their text",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    changes.add_argument("--namespace", required=True, help="the namespace to read")
+    changes.add_argument("--since", metavar="TIME", help="record time the window opens after")
+    changes.add_argument("--until", metavar="TIME", help="record time it closes at (default: now)")
+    changes.add_argument("--agent", help="only this agent's keys (default: every agent's)")
+    changes.add_argument("--user-id", help="only this user's keys (default: every user's)")
+    changes.add_argument("--session-id", help="only this session's keys (default: every one's)")
+    changes.add_argument(
+        "--kind",
+        action="append",
+        default=[],
+        choices=CHANGE_KINDS,
+        help="only changes of this kind (repeatable); the counts are not narrowed",
+    )
+    changes.add_argument("--limit", type=int, default=500, help="changes a page (default: 500)")
+    changes.add_argument("--cursor", help="the next-page cursor a previous page printed")
+    changes.add_argument("--all", action="store_true", help="follow the cursor to the last page")
+    changes.add_argument("--json", action="store_true", help="print each page's answer")
+    changes.add_argument(
+        "--fail-incomplete",
+        action="store_true",
+        help="exit 3 when the last page is not complete, or a page names a gap other than cut",
+    )
+    _session_options(changes)
+    versions = actions.add_parser(
+        "versions",
+        help="the revisions of one key, or a diff of two of them",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    versions.add_argument("key", metavar="MEMORY_KEY", help="the key whose revisions are listed")
+    versions.add_argument("--namespace", required=True, help="the key's namespace")
+    versions.add_argument("--agent", default="*", help="the agent the key is under (default: any)")
+    versions.add_argument("--user-id", help="the user the key is under (default: none)")
+    versions.add_argument("--session-id", help="the session the key is under (default: none)")
+    versions.add_argument("--since", metavar="TIME", help="only revisions recorded after it")
+    versions.add_argument("--until", metavar="TIME", help="only revisions recorded by it")
+    versions.add_argument("--limit", type=int, default=50, help="revisions a page (default: 50)")
+    versions.add_argument("--cursor", help="the next-page cursor a previous page printed")
+    versions.add_argument("--json", action="store_true", help="print the operation's answer")
+    versions.add_argument(
+        "--diff",
+        nargs=2,
+        type=int,
+        metavar=("A", "B"),
+        help="compare the texts of the revisions with these two version stamps",
+    )
+    _session_options(versions)
 
 
 def _shared_options(p: argparse.ArgumentParser) -> None:
@@ -308,11 +387,204 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
     return 3 if args.fail_incomplete and incomplete else 0
 
 
+class _NotRead(Exception):
+    """The server answered, but not for the bounds asked."""
+
+
+def _ignored(answer: Mapping[str, Any], sent: Mapping[str, Any]) -> None:
+    """Refuse an answer that names a bound or a filter the request sent in
+    `ignored_args`: the server read something wider than what was asked."""
+    names = ("since", "until", "cursor", "kinds", "agent", "user_id", "session_id")
+    ignored = [f for f in names if f in sent and f in (answer.get("ignored_args") or ())]
+    if ignored:
+        raise _NotRead(
+            f"the server did not read {', '.join(ignored)}, so this is not an answer "
+            "for what was asked"
+        )
+
+
+def changes_request(args: argparse.Namespace, cursor: str | None) -> dict[str, Any]:
+    """The arguments of one page of `loom history changes`. An axis that is not given
+    is left out: the list then holds every agent's, user's and session's keys."""
+    body: dict[str, Any] = {"since": args.since, "limit": args.limit}
+    for name in ("until", "agent", "user_id", "session_id"):
+        if getattr(args, name):
+            body[name] = getattr(args, name)
+    if args.kind:
+        body["kinds"] = list(args.kind)
+    if cursor:
+        body["cursor"] = cursor
+    return body
+
+
+def render_counts(counts: Mapping[str, Any]) -> str:
+    """The counts by kind on one line, a kind with none included."""
+    return "  ".join(f"{kind}: {int(counts.get(kind) or 0)}" for kind in CHANGE_KINDS)
+
+
+def render_change(change: Mapping[str, Any]) -> str:
+    """One change on one line: the kind, the key, when it took effect, who wrote it."""
+    parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
+    return "  ".join((*(_line(part or "") for part in parts), _line(change.get("actor") or "-")))
+
+
+async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str]:
+    """Prints the page asked for, or with `--all` every page to the last, each as it
+    arrives: the counts before the first page's lines, then one line a change. Returns
+    whether the read is incomplete (the last page is not complete, or a page named a
+    gap other than `cut`) and the last page's coverage sentence."""
+    incomplete, sentence = False, ""
+    cursor = args.cursor
+    async with _session(args, base_url) as agent:
+        scope = {"org": agent.org, "namespace": args.namespace}
+        first = True
+        while True:
+            body = {**scope, **changes_request(args, cursor)}
+            page: dict[str, Any] = await agent.transport.post(f"/v1/{CHANGES_OP}", body)
+            _ignored(page, body)
+            coverage = page.get("coverage")
+            if not isinstance(coverage, Mapping):
+                raise _NotRead("the server's answer carries no coverage")
+            cursor = page.get("next_cursor")
+            more = bool(args.all and cursor)
+            if args.json:
+                print(json.dumps(page, default=str), flush=True)
+            else:
+                if first:
+                    print(render_counts(page.get("counts") or {}))
+                for change in page.get("changes") or []:
+                    print(render_change(change))
+                # `cut` says more pages follow: with `--all` only the last page's counts.
+                gaps = [g for g in coverage.get("gaps") or [] if not more or g["reason"] != "cut"]
+                for line in _gap_lines({"gaps": gaps}):
+                    print(line, flush=True)
+                if cursor and not more:
+                    print(f"more: --cursor {cursor}")
+            first = False
+            if any(gap.get("reason") != "cut" for gap in coverage.get("gaps") or []):
+                incomplete = True
+            sentence = str(coverage.get("summary") or "")
+            if not more:
+                return incomplete or not coverage.get("complete"), sentence
+
+
+def run_changes(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history changes`."""
+    if not args.since:
+        print(
+            "loom history changes: name the time the window opens after with --since",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        incomplete, sentence = asyncio.run(_changes(args, base_url))
+    except _NotRead as e:
+        print(f"loom history changes: {e}", file=sys.stderr)
+        return 1
+    if not args.json:
+        print(_line(sentence))
+    return 3 if args.fail_incomplete and incomplete else 0
+
+
+def versions_request(args: argparse.Namespace) -> dict[str, Any]:
+    """The arguments of `loom history versions`."""
+    body: dict[str, Any] = {"memory_key": args.key, "agent": args.agent, "limit": args.limit}
+    for name in ("user_id", "session_id", "since", "until", "cursor"):
+        if getattr(args, name):
+            body[name] = getattr(args, name)
+    return body
+
+
+def render_version(row: Mapping[str, Any]) -> str:
+    """One revision on one line: its version, when it was recorded, who wrote it, its
+    status, and the record-time period it stood for."""
+    held = row.get("held_for") or {}
+    period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
+    status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
+    parts = (row.get("version_text") or row.get("version"), row.get("written_at") or "")
+    return "  ".join(
+        (*(_line(p) for p in parts), _line(row.get("actor") or "-"), _line(status), period)
+    )
+
+
+def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
+    """One side of a diff: the line that says who wrote the revision and when, and its
+    text, or None with the reason on the line when the read serves none."""
+    head = f"version {version}"
+    if not answer.get("found"):
+        return f"{head}: no such revision", None
+    recorded, actor = answer.get("recorded_at") or "", answer.get("actor") or "-"
+    head += f"  recorded {_line(recorded)}  by {_line(actor)}"
+    if answer.get("withheld"):
+        return f"{head}  (text withheld: {_line(answer['withheld'])})", None
+    if answer.get("verdict") == "redacted":
+        return f"{head}  (redacted)", None
+    value = answer.get("value")
+    return head, value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
+
+
+def render_diff(a: Mapping[str, Any], b: Mapping[str, Any], versions: tuple[int, int]) -> str:
+    """Who wrote each of two revisions and when, then a unified diff of their texts.
+    A side with no text to serve says why, and no diff is printed."""
+    (head_a, text_a), (head_b, text_b) = _side(a, versions[0]), _side(b, versions[1])
+    lines = [head_a, head_b]
+    if text_a is None or text_b is None:
+        return "\n".join(lines)
+    diff = difflib.unified_diff(
+        text_a.splitlines(),
+        text_b.splitlines(),
+        fromfile=f"version {versions[0]}",
+        tofile=f"version {versions[1]}",
+        lineterm="",
+    )
+    return "\n".join([*lines, *(_line(line) for line in diff)])
+
+
+async def _versions(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The answer of `memory.history`, or with `--diff` the two reads by version."""
+    async with _session(args, base_url) as agent:
+        if not args.diff:
+            sent = versions_request(args)
+            answer: dict[str, Any] = await agent.call(VERSIONS_OP, sent)
+            _ignored(answer, sent)
+            return answer
+        body: dict[str, Any] = {"memory_key": args.key, "agent": args.agent}
+        for name in ("user_id", "session_id"):
+            if getattr(args, name):
+                body[name] = getattr(args, name)
+        a = await agent.call(GET_OP, {**body, "version": args.diff[0]})
+        b = await agent.call(GET_OP, {**body, "version": args.diff[1]})
+        return {"a": a, "b": b}
+
+
+def run_versions(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history versions`."""
+    try:
+        answer = asyncio.run(_versions(args, base_url))
+    except _NotRead as e:
+        print(f"loom history versions: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    elif args.diff:
+        print(render_diff(answer["a"], answer["b"], (args.diff[0], args.diff[1])))
+    else:
+        for row in answer.get("rows") or []:
+            print(render_version(row))
+        if answer.get("next_cursor"):
+            print(f"more: --cursor {answer['next_cursor']}")
+    return 0
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom history get` or `loom history list`; a request the server refuses
-    raises, as every command's does, and the caller exits 1."""
+    """Run a `loom history` command; a request the server refuses raises, as every
+    command's does, and the caller exits 1."""
     if args.action == "list":
         return run_list(args, base_url)
+    if args.action == "changes":
+        return run_changes(args, base_url)
+    if args.action == "versions":
+        return run_versions(args, base_url)
     if args.version is None and not args.known_as_of and not args.as_of:
         print(
             "loom history get: name a time with --known-as-of, --as-of or --version "

@@ -25,13 +25,16 @@ log = logging.getLogger(__name__)
 _INSERT_BATCH = 500
 
 
-async def wait_published(org: str, namespace: str) -> None:
-    """Under Postgres, until ClickHouse holds every memory row the namespace committed
-    (503 PROJECTION_BEHIND past the wait): a write answers at its commit, and the plan
-    reads ClickHouse's history."""
+async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
+    """Under Postgres, until ClickHouse holds every memory row the namespace committed,
+    and with `documents` every search document too (503 PROJECTION_BEHIND past the
+    wait): a write answers at its commit, the plan reads ClickHouse's history, and a
+    reinstated stub takes its resolver mark from the vector row it replaces
+    (`store.conflict_marks`)."""
     from server.memory.app.search import pg_validation
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
+    await pg_validation.admit(org, [namespace], owed=owed)
 
 
 async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:
@@ -101,7 +104,11 @@ async def apply_rollback(
     stub_vector: list[float] = []
 
     def _stub(
-        row: store.MemoryRow, *, version: int, tombstoned_at: datetime | None
+        row: store.MemoryRow,
+        *,
+        version: int,
+        tombstoned_at: datetime | None,
+        conflict_checked_at: datetime | None = None,
     ) -> dict[str, Any]:
         serialized = row.value if isinstance(row.value, str) else json.dumps(row.value, default=str)
         return store.build_embedding_row(
@@ -110,11 +117,12 @@ async def apply_rollback(
             agent=row.agent,
             user_id=row.user_id,
             session_id=row.session_id,
-            run_id=row.run_id or "-",
+            run_id=row.run_id,
             memory_key=row.memory_key,
             memory_type=row.memory_type,
             scope="private",
             content_excerpt=build_excerpt(serialized, memory_key=row.memory_key),
+            content_sha256=row.content_sha256,
             embedding_model=embedder.model_name,
             embedding_dim=0,
             embedding=stub_vector,
@@ -122,37 +130,45 @@ async def apply_rollback(
             created_at=applied_at,
             # The new memory row's version, so a concurrent high write's fence outranks it.
             version=version,
-            tags=list(row.tags or []),
-            entities=list(row.entities or []),
-            status=str(row.status or "active"),
-            confidence=float(row.confidence),
+            tags=list(row.tags),
+            entities=list(row.entities),
+            status=row.status,
+            confidence=row.confidence,
             temporal_anchor=row.temporal_anchor,
-            temporal_confidence=float(row.temporal_confidence or 0.0),
+            temporal_confidence=row.temporal_confidence,
             valid_at=row.valid_at,
             valid_to=row.valid_to,
             invalid_at=row.invalid_at,
-            reinforcement_count=int(getattr(row, "reinforcement_count", 1) or 1),
-            source_resource_id=getattr(row, "source_resource_id", "") or "",
-            source_class=getattr(row, "source_class", "") or "",
+            reinforcement_count=row.reinforcement_count,
+            last_reinforced_at=row.last_reinforced_at,
+            mentioned_at=row.mentioned_at,
+            source_resource_id=row.source_resource_id,
+            source_class=row.source_class,
             expires_at=row.expires_at,
-            files=list(getattr(row, "files", None) or []),
-            concepts=list(getattr(row, "concepts", None) or []),
+            files=list(row.files),
+            concepts=list(row.concepts),
             # The reinstated version's attestation, if it still binds its content.
-            verified=int(
-                attests(
-                    getattr(row, "verified_by", ""),
-                    getattr(row, "verified_sha256", ""),
-                    getattr(row, "content_sha256", ""),
-                )
-            ),
+            verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
+            conflict_checked_at=conflict_checked_at,
         )
 
     # --- reinstate: the historical row becomes the head again ---------------
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
         batch: list[_Planned] = []
-        for h, head in await _reinstated(
-            org, namespace, plan.reinstate[i : i + _INSERT_BATCH], ch=ch
-        ):
+        reinstated = await _reinstated(org, namespace, plan.reinstate[i : i + _INSERT_BATCH], ch=ch)
+        # The stub replaces its key's live vector row, and the fill keeps the stub's
+        # resolver mark: a reinstated text that row holds keeps the row's mark, owed or
+        # judged. Another text's mark does not apply to it.
+        marks = await store.conflict_marks(
+            [
+                store.identity_key(h)
+                for h, head in reinstated
+                if head is not None and not h.tombstoned_at
+            ],
+            model=embedder.model_name,
+            ch=ch,
+        )
+        for h, head in reinstated:
             if head is None:
                 continue  # erased since the plan: a rollback never brings it back
             # Above the key's head now, a delete included: one whose writer's clock runs
@@ -172,8 +188,16 @@ async def apply_rollback(
             )
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
+            held, mark = marks.get(store.identity_key(h), ("", None))
             stub = (
-                _stub(h, version=new_version, tombstoned_at=h.tombstoned_at) if embedded else None
+                _stub(
+                    h,
+                    version=new_version,
+                    tombstoned_at=h.tombstoned_at,
+                    conflict_checked_at=mark if held == h.content_sha256 else None,
+                )
+                if embedded
+                else None
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
@@ -245,10 +269,23 @@ async def _write(
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
-    retires the vectors and `fenced_once_committed` fences the batch's 'high' rows."""
+    retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
+    fences the batch's 'high' rows."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
+    # Each key's live stub, or None: a reinstated live row owes its document until it lands.
+    live = [
+        p.stub if p.stub is not None and p.stub["tombstoned_at"] is None else None for p in batch
+    ]
+    stubs = [p.stub for p in batch if p.stub is not None]
+    documents: list[dict[str, Any]] = []
+    if pg.enabled():
+        # A live key's stub goes after its row, in the flush that settles the document the
+        # row owes: inserted before, the embedding worker would judge it by ClickHouse's
+        # old head. A tombstone's owes none, and goes in with the follow-ups.
+        documents = [s for s in live if s is not None]
+        stubs = [s for s in stubs if s["tombstoned_at"] is not None]
     fence = [
         (store.identity_key(r), int(r["version"])) for r in unembedded if r["sensitivity"] == "high"
     ]
@@ -265,7 +302,6 @@ async def _write(
                 await store.retire_vectors_for_keys(retire, ch=ch)
             finally:  # at the same version, the later insert wins the tie
                 await fence_high(fence, ch=ch)
-        stubs = [p.stub for p in batch if p.stub is not None]
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
@@ -276,8 +312,8 @@ async def _write(
             ch=ch,
             then=_follow_ups,
             landed=_announce,
-            # A reinstated live row's document is owed until its stub lands.
-            documented=[p.stub is not None and p.row["tombstoned_at"] is None for p in batch],
+            documented=[s is not None for s in live],
+            documents=documents,
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,

@@ -4,6 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { MemoryListEntry } from "../api";
+import { showChangedSince } from "../components/ChangeList";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { PastTimeControl, type PastTime } from "../components/PastTimeControl";
 import { ScopeBadge } from "../components/ScopeBadge";
@@ -82,6 +83,11 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
       <MemoryTabs active="memories" />
       <div className="mb-3" ref={timeBox}>
         <PastTimeControl time={time} onChange={onTime} coverage={answered?.coverage ?? null} />
+        {time.knownAsOf && (
+          <Button type="empty" htmlType="button" className="mt-2" onClick={() => showChangedSince(time.knownAsOf)}>
+            Changed since
+          </Button>
+        )}
       </div>
       <ListToolbar
         label="Search and filters"
