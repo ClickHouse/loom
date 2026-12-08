@@ -7,6 +7,7 @@ here per process, with a TTL and explicit invalidation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime
@@ -70,6 +71,44 @@ def _iso(v: Any) -> Any:
     return v.isoformat() if isinstance(v, datetime) else v
 
 
+# A breadth fraction's denominator per (org, namespace), counted at most once per TTL on a
+# replica and shared by the calls waiting on it: a ratio needs no count current to the last
+# commit.
+_rows: dict[tuple[str, str], tuple[float, asyncio.Future[int]]] = {}
+
+
+async def _namespace_rows(org: str, namespace: str, ch: Any) -> int:
+    from server.memory.app.exposure_ledger import namespace_rows
+    from server.settings import settings
+
+    now = time.monotonic()
+    hit = _rows.get((org, namespace))
+    if hit is None or now - hit[0] >= float(settings.policy_cache_ttl_seconds):
+        hit = (now, asyncio.ensure_future(namespace_rows(org, namespace, ch=ch)))
+        _rows[(org, namespace)] = hit
+    try:
+        return await asyncio.shield(hit[1])
+    except Exception:
+        if _rows.get((org, namespace)) is hit:
+            del _rows[(org, namespace)]  # the next call reads again
+        raise
+
+
+def _failed(leaf: Any, e: Exception, started: float, out: list[LeafResult]) -> _LeafError:
+    """A failed leaf, reported on the decision; the caller raises it."""
+    log.warning("history policy leaf %s failed: %s", leaf.op, e)
+    msg = f"{leaf.op}: {caller_text(e)}"[:400]  # the text stays in the log
+    out.append(
+        LeafResult(
+            op=leaf.op,
+            holds=False,
+            error=msg,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+    )
+    return _LeafError(msg)
+
+
 async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]) -> bool:
     started = time.perf_counter()
     if isinstance(leaf, BreadthWithin):
@@ -82,17 +121,7 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
     try:
         rows = await ch.query_all(compiled.sql, compiled.params)
     except Exception as e:  # a failed leaf is reported on the decision, then raised
-        log.warning("history policy leaf %s failed: %s", leaf.op, e)
-        msg = f"{leaf.op}: {caller_text(e)}"[:400]  # the text stays in the log
-        out.append(
-            LeafResult(
-                op=leaf.op,
-                holds=False,
-                error=msg,
-                latency_ms=int((time.perf_counter() - started) * 1000),
-            )
-        )
-        raise _LeafError(msg) from e
+        raise _failed(leaf, e, started, out) from e
     row = rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else {}
     marker = row.get("protected_history")
     if not isinstance(marker, (bool, int)) or marker != 0:
@@ -108,13 +137,16 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         value: Any = {"anchor_ts": _iso(anchor_ts), "left_ts": _iso(left_ts)}
     elif compiled.kind == "breadth_within":
         n = int(row.get("n", 0) or 0)
-        total = int(row.get("total", 0) or 0)
-        value = {"distinct_keys": n, "namespace_rows": total}
+        value = {"distinct_keys": n}
         if leaf.value is not None:
             holds = _compare(n, leaf.cmp, leaf.value)
         else:
+            try:
+                total = await _namespace_rows(ctx.org, ctx.namespace, ch)
+            except Exception as e:  # reported on the decision, then raised
+                raise _failed(leaf, e, started, out) from e
             frac = (n / total) if total else 0.0
-            value["fraction"] = round(frac, 4)
+            value.update(namespace_rows=total, fraction=round(frac, 4))
             holds = _compare_float(frac, leaf.cmp, float(leaf.fraction or 0.0))
     else:
         n = int(row.get("n", 0) or 0)
@@ -215,8 +247,10 @@ _cache: dict[tuple[str, str], tuple[float, list[PolicyRule]]] = {}
 def invalidate(org: str | None = None, namespace: str | None = None) -> None:
     if org is None:
         _cache.clear()
+        _rows.clear()
         return
     _cache.pop((org, namespace or ""), None)
+    _rows.pop((org, namespace or ""), None)
 
 
 async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[PolicyRule]:

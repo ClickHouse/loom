@@ -697,8 +697,8 @@ class AuthSettings(BaseModel):
     policy_mode: Literal["off", "shadow", "enforce"] = "off"
     # Cap on any rule's look-back window, in seconds.
     policy_max_window_seconds: int = 86_400
-    # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule
-    # change within it.
+    # Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change
+    # within it, and a breadth fraction's live-row count is at most this old.
     policy_cache_ttl_seconds: int = 30
 
     # ---- timeouts, budgets and caches ----

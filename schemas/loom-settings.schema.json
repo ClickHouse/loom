@@ -6592,7 +6592,7 @@
         "policy_cache_ttl_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it."
+          "description": "Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change within it, and a breadth fraction's live-row count is at most this old."
         },
         "policy_max_window_seconds": {
           "default": 86400,

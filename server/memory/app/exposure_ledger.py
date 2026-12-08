@@ -194,10 +194,12 @@ ORDER BY distinct_keys DESC
 LIMIT {{lim:UInt32}}
 """
 
-NAMESPACE_ROWS_SQL = """
-SELECT count() AS n FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-"""
+
+async def namespace_rows(org: str, namespace: str, *, ch: Any | None = None) -> int:
+    """The namespace's live (untombstoned) memories: the denominator of a breadth fraction."""
+    from server.memory.store import reads
+
+    return await reads.live_rows(org, namespace, ch=ch)
 
 
 async def summarize(
@@ -213,5 +215,4 @@ async def summarize(
         SUMMARY_SQL,
         params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
     )
-    total = await ch.query_one(NAMESPACE_ROWS_SQL, params={"org": org, "ns": namespace})
-    return rows, int((total or {}).get("n") or 0)
+    return rows, await namespace_rows(org, namespace, ch=ch)
