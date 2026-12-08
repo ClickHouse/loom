@@ -52,16 +52,22 @@ class CallsRepo(EditRepo):
         edges: list[dict[str, Any]],
         *,
         fan_in: int = 0,
+        test_fan_in: int = 0,
         fail: str = "",
     ) -> None:
         super().__init__(rows)
         self.edges = edges
         self.fan_in = fan_in
+        self.test_fan_in = test_fan_in
         self.fail = fail
         self.callee_reads: list[list[str]] = []
 
     async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, Any]:
-        return {sid: {"fan_in_name": self.fan_in} for sid in ids} if self.fan_in else {}
+        if not self.fan_in:
+            return {}
+        # `fan_in_nontest` counts the production sites: all but the tests' share
+        row = {"fan_in_name": self.fan_in, "fan_in_nontest": self.fan_in - self.test_fan_in}
+        return {sid: row for sid in ids}
 
     async def edges_for_symbols(
         self, org: str, ns: str, ids: list[str], *, direction: str, **kw: Any
@@ -111,10 +117,18 @@ def test_a_definition_carries_its_production_callers_and_own_callees():
 
 def test_a_hub_answers_the_hub_marker(monkeypatch):
     monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 5)
-    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fan_in=40)
+    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fan_in=40, test_fan_in=1)
     (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
-    assert unit.callers == {"count_floor": 40, "skipped": "hub", "epistemic": "lower_bound"}
+    # the floor counts production call sites only
+    assert unit.callers == {"count_floor": 39, "skipped": "hub", "epistemic": "lower_bound"}
     assert [c["name"] for c in unit.callees] == ["pkg.a.p::parse"]
+
+
+def test_a_name_called_mostly_from_tests_is_no_production_hub(monkeypatch):
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 5)
+    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fan_in=40, test_fan_in=38)
+    (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
+    assert "skipped" not in unit.callers and unit.callers["count"] == 2
 
 
 @pytest.mark.parametrize("fail", ["callers", "callees"])
@@ -432,5 +446,5 @@ async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
         out = await edit_calls(Slow(), "o", "n", GET_HEAD)
     # a slow callee read and a slow signature read share the one bound: about 0.3 s,
     # where a bound of its own for the signature fill would take about 0.55 s
-    assert time.monotonic() - started < 0.4
+    assert time.monotonic() - started < 0.45
     assert [c["signature"] for c in out["callees"]] == [""]

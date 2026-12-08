@@ -54,7 +54,7 @@ async def edit_calls(
     left out (the other kept), and a callee signature the parser read did not give in
     time is ''. {} for anything else."""
     # A type's callers are the lines that name it, a chunk grep of the whole namespace
-    # (about 90 MB read a type): a diff's batch would pay it per class it touches, so
+    # (about 90 MB read per type): a diff's batch would pay it per class it touches, so
     # `code.symbol`'s `uses_brief` lists them, one type at a time.
     if not symbol_uses.one_declaration(head) or symbol_uses.is_type(head):
         return {}

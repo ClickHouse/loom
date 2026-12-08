@@ -82,13 +82,19 @@ def single_declaration(rows: list[dict[str, Any]]) -> bool:
     return len(tiers) == len(set(tiers))
 
 
-def hub_fan_in(stats: dict[str, dict[str, Any]], symbol_ids: list[str]) -> int:
+def hub_fan_in(
+    stats: dict[str, dict[str, Any]], symbol_ids: list[str], *, production_only: bool = False
+) -> int:
     """The largest fan-in the stats table knows for these ids (0 when it has
-    none): `fan_in_name` covers the ids that share the qualified name."""
+    none): `fan_in_name` covers the ids that share the qualified name;
+    `production_only` counts `fan_in_nontest`, the call sites outside test,
+    example and vendor paths."""
     best = 0
     for sid in symbol_ids:
         row = stats.get(sid)
-        if row:
+        if row and production_only:
+            best = max(best, int(row.get("fan_in_nontest") or 0))
+        elif row:
             best = max(best, int(row.get("fan_in_name") or row.get("fan_in_calls") or 0))
     return best
 
@@ -292,8 +298,10 @@ async def uses_brief(
     grep, handed in by the handler). Returns (block, stats) — the stats are
     handed on so the definitions' `fan_in` field does not read the table
     twice. Never raises: a read that did not answer yields the noted block.
-    `production_only` leaves out the call sites in test paths, after the cap check: a
-    capped read is still a hub, and its floor counts the production sites it read."""
+    `production_only` leaves out the call sites in test paths: the fan-in gate counts
+    the production call sites the stats table knows, and the sites are filtered after
+    the cap check, so a capped read is still a hub whose floor counts the production
+    sites it read."""
     from server.code.app import fan_in as code_fan_in
     from server.code.app.symbol.resolve import walk_ids
 
@@ -306,7 +314,7 @@ async def uses_brief(
         degradations.partial("code_index", "fan_in_dropped", e)
         logger.debug("code.symbol uses fan-in gate skipped: %s", e)
     threshold = int(settings.code_symbol_uses_hub_fan_in)
-    fan_in = hub_fan_in(stats, ids)
+    fan_in = hub_fan_in(stats, ids, production_only=production_only)
     if threshold and fan_in >= threshold:
         return hub_block(fan_in), stats
     if mention_leg is not None and is_type(rows):
