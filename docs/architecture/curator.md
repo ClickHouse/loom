@@ -360,7 +360,7 @@ For each due namespace the tick:
 | `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step, or was no longer `assist` before a model call, a question of the walk or a call of the draft step. Later steps, calls and questions do not run. No finding counts are stored. |
 | `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count, and no finding counts are stored.                                                                                                                                              |
 | `error`        | `failed`    | A read failed. The row holds no count, no finding counts are stored, and the worker notes a failed leg.                                                                                                                                                  |
-| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it. It stored no finding counts.                                                                                                                                                                  |
+| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it with `findings_stored` false. A pass that died between its insert and the close of its row has stored its finding counts.                                                                      |
 
 A pass that ends `error` is the namespace's pass of that cadence: the next one runs a cadence later.
 
@@ -392,7 +392,7 @@ The row holds, for a key `<source>.<code>` whose source is `audit`, `validate` o
 
 The row holds no memory key, value, sample, evidence, user, agent or reason text: codes and kind names the server defines, numbers and severities.
 
-A pass that ends `ok` or `time_bound` stores one row. One that ran no report, because it was 30 s old after its sections or reached its time bound in them, stores every source as skipped: the day reads as incomplete, not as missing. A pass that ends `erasure`, `mode_changed` or `error` stores none, and neither does a pass that was stopped or lost its lease. An insert that fails is noted as a failed leg and leaves the pass as it ended; the next pass stores its own row.
+A pass that ends `ok` or `time_bound` stores one row. One that ran no report, because it was 30 s old after its sections or reached its time bound in them, stores every source as skipped: the day reads as incomplete, not as missing. A pass that ends `erasure`, `mode_changed` or `error` stores none, and neither does a pass that was stopped or lost its lease before its insert. A pass that dies between the insert and the close of its row leaves the stored row under a pass row that says `findings_stored` false, and the pass that follows stores its own. An insert that fails is noted as a failed leg and leaves the pass as it ended; the next pass stores its own row.
 
 The table is a `ReplacingMergeTree` on the pass's start, partitioned by month, with `ttl_only_drop_parts`: rows leave a whole part at a time, once every row of the part is 400 days past its day. It is not live memory and stays in ClickHouse under both storage authorities. It holds no memory content, so no erasure reads or removes it, and the rows of a deleted or erased namespace stay until their TTL. At one row a namespace and day, 5,000 namespaces hold 2 million rows.
 
@@ -542,7 +542,7 @@ A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
 `counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata of a pass in `findings` mode holds no key, no value, no memory id and no question, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves need the admin role.
 
-`findings_stored` is true on the closing row of a pass that stored [the finding counts](#the-finding-counts). The metadata holds none of those counts: they include worklist kinds only an admin lists.
+`findings_stored` is true on the row a pass closed after it stored [the finding counts](#the-finding-counts); a row a later tick closed as `abandoned` says false. The metadata holds none of those counts: they include worklist kinds only an admin lists.
 
 A pass in `assist` mode adds what [the model step](#the-model-step) did:
 
