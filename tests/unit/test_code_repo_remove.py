@@ -996,13 +996,20 @@ async def test_remove_all_reports_a_configured_branch_on_a_shared_namespace(
     assert _erased(widgets) == ["code-widgets-1-2", "code-widgets"]
 
 
-@pytest.mark.parametrize("namespaces", [[], ["x"] * 1001, ["x" * 129]])
+@pytest.mark.parametrize("namespaces", [[], ["x"] * 501, ["x" * 129]])
 def test_remove_all_bounds_the_namespaces_it_echoes(namespaces) -> None:
-    """Each listed name comes back in the answer and the audit row."""
+    """Each listed name comes back in the answer and the audit row, and one erasure saga
+    purges them all."""
     import pydantic
 
     with pytest.raises(pydantic.ValidationError):
         _remove_all(namespaces)
+
+
+def test_remove_all_lists_no_more_namespaces_than_one_erasure_takes() -> None:
+    from server.erasure.api.erasure import NAMESPACE_LIST_MAX
+
+    assert len(_remove_all(["x"] * NAMESPACE_LIST_MAX).namespaces) == NAMESPACE_LIST_MAX
 
 
 @pytest.mark.asyncio

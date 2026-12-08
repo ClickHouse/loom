@@ -170,7 +170,7 @@ Rules:
   that had no directory row of its own are not told apart. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
-- `code.repo.remove_all` retires the listed `namespaces` (up to 1000), branches of one
+- `code.repo.remove_all` retires the listed `namespaces` (up to 500), branches of one
   repository, in one call: `namespace` is any branch's index and `confirm` is the
   repository's name. No unlisted branch is retired. ADMIN is checked on each listed
   branch's namespace; one the caller does not administer is listed in `refused` as

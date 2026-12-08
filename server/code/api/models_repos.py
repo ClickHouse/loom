@@ -389,9 +389,10 @@ class CodeRepoRemoveAllInput(BaseModel):
     # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
     # The branch indexes to retire, as the confirmation named them; nothing else is retired.
-    # Each listed name is echoed in the answer and the audit row, so both are bounded.
+    # Each listed name is echoed in the answer and the audit row, so both are bounded; one
+    # erasure saga purges them all, and a `namespace_list` erasure names at most 500.
     namespaces: list[Annotated[str, Field(max_length=NAMESPACE_MAX_LEN)]] = Field(
-        min_length=1, max_length=1000
+        min_length=1, max_length=500
     )
 
 

@@ -186,7 +186,7 @@ export async function removeCodeRepoAll(
   repo: string,
   namespaces: readonly string[],
 ): Promise<CodeRepoRemoveAllResult> {
-  // One retirement per branch, each starting an erasure: past the 60 s default.
+  // One retirement per branch, then one erasure: past the 60 s default.
   return post<CodeRepoRemoveAllResult>(
     "/v1/code.repo.remove_all",
     { org, namespace, confirm: repo, namespaces },

@@ -533,6 +533,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
     from server.code.domain.index.repos import repo_for_namespace
+    from server.erasure.app.namespace_purge import erase_namespaces_detached
 
     _require_same_org(input.org)
     if input.confirm.strip() != input.namespace:
@@ -545,7 +546,12 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
-    return await _retire_branch(cfg, op="code.repo.remove")
+    requester = current_caller()[0] or "code.repo.remove"
+    out = await _retire_branch(cfg, requester=requester)
+    out.erasure_id = await erase_namespaces_detached(
+        cfg.org, [cfg.namespace], requester=requester, purge=True, external=False
+    )
+    return out
 
 
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
@@ -573,6 +579,7 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             f"type the repository ({cfg.repo}) in `confirm` to retire every branch of it",
             code="CONFIRM_REQUIRED",
         )
+    requester = current_caller()[0] or "code.repo.remove_all"
     listed = set(input.namespaces)
     mine: list[Any] = []
     for branch in repo_members(input.org, cfg.repo):
@@ -598,16 +605,16 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     for branch in mine:
         try:
             await _require_retirable(branch)
-            out.removed.append(await _retire_branch(branch, op="code.repo.remove_all", erase=False))
+            out.removed.append(await _retire_branch(branch, requester=requester))
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
             logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
             out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
     if out.removed:
-        await _erase_retired(out)
+        await _erase_retired(out, requester=requester)
     return out
 
 
-async def _erase_retired(out: CodeRepoRemoveAllOutput) -> None:
+async def _erase_retired(out: CodeRepoRemoveAllOutput, *, requester: str) -> None:
     """Start one erasure saga over every branch `out` retired and name it on each. When it
     cannot start, every one of them moves to `refused`: retired, and not erased."""
     from server.erasure.app.namespace_purge import erase_namespaces_detached
@@ -617,7 +624,7 @@ async def _erase_retired(out: CodeRepoRemoveAllOutput) -> None:
         erasure_id = await erase_namespaces_detached(
             out.org,
             namespaces,
-            requester=current_caller()[0] or "code.repo.remove_all",
+            requester=requester,
             purge=True,
             external=False,
         )
@@ -673,23 +680,21 @@ async def _require_retirable(cfg: Any) -> None:
         )
 
 
-async def _retire_branch(cfg: Any, *, op: str, erase: bool = True) -> CodeRepoRemoveOutput:
+async def _retire_branch(cfg: Any, *, requester: str) -> CodeRepoRemoveOutput:
     """Retire one entry. A page entry's registry row goes inactive; an operator entry gets
     a removed `page` row for its namespace, which every replica reads as an entry not to
     list. The rows leave through an erasure saga: a detached `namespace_list` purge over
     the one namespace, loom-only, checkpointed, resumed by erasure_recovery if the process
-    dies, and proven by the residue census. With `erase` false the caller starts that
-    saga, and `erasure_id` is empty."""
+    dies, and proven by the residue census. The caller starts that saga and sets
+    `erasure_id`; `requester` is the caller's principal, or the op with none."""
     from server.code.app.index import retire
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
-    from server.erasure.app.namespace_purge import erase_namespaces_detached
     from server.identity.api.models import NamespaceDeleteInput
     from server.identity.app.namespace import handle_namespace_delete
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
     org, namespace = cfg.org, cfg.namespace
-    requester = current_caller()[0] or op  # with no principal, the op that retired it
     ch = get_client()
     # set_access's account claim: it cannot write the row back to life; busy refuses.
     async with sources_lease(org, namespace), account_change(org, namespace):
@@ -711,11 +716,6 @@ async def _retire_branch(cfg: Any, *, op: str, erase: bool = True) -> CodeRepoRe
     await reg.refresh_db_repos(force=True)
     directory = await handle_namespace_delete(NamespaceDeleteInput(org=org, namespace=namespace))
     tables = await retire.code_tables_keyed_by_namespace(ch)
-    erasure_id = ""
-    if erase:
-        erasure_id = await erase_namespaces_detached(
-            org, [namespace], requester=requester, purge=True, external=False
-        )
     mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())
     return CodeRepoRemoveOutput(
         org=org,
@@ -725,7 +725,7 @@ async def _retire_branch(cfg: Any, *, op: str, erase: bool = True) -> CodeRepoRe
         registry_deactivated=registry_off,
         directory_deactivated=bool(directory.deleted),
         purged_tables=len(tables),
-        erasure_id=erasure_id,
+        erasure_id="",
         mirror_removed=mirror_removed,
         # The namespace delete retires a source added after the lease above was released.
         sources_deactivated=sorted({*sources_off, *directory.sources_retired}),
