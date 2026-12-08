@@ -91,6 +91,7 @@ async def seeded() -> AsyncIterator[tuple[Any, dict[tuple[str, str], int]]]:
     async with own_database() as dsn:
         conn = await asyncpg.connect(dsn)
         try:
+            await pg.init_connection(conn)  # jsonb as the server's pool decodes it
             generations = await _seed(conn)
             # asyncpg prepares each statement, and Postgres may serve it with the generic
             # plan; EXPLAIN (GENERIC_PLAN) shows that plan, run on the statement's text
@@ -190,15 +191,29 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
     conn, _ = seeded
-    # The claim a search's wait runs on its namespace; rolled back, so the leases it may
-    # take once the owed rows' 30 seconds run out stay off the other tests' rows.
+    # The claim a search's wait runs on its namespace, with every org's owed deliveries
+    # due and carrying a payload (one without is parked, not returned); rolled back, so
+    # the other tests see the seeded rows.
     transaction = conn.transaction()
     await transaction.start()
     try:
+        await conn.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
+            "WHERE NOT settled AND lease_until <> 'infinity'"
+        )
+        await conn.execute(
+            "UPDATE loom.memory_revisions r SET row = '{}'::jsonb FROM loom.memory_deliveries d "
+            "WHERE (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
+            "AND NOT d.settled AND d.lease_until <> 'infinity'"
+        )
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"))
     finally:
         await transaction.rollback()
-    assert all((c.org, c.namespace) == (ORG, "a") for c in claims), claims
+    settled, parked, owed = _DELIVERIES[ORG]["a"]
+    first = settled + parked + 1
+    assert [(c.org, c.namespace, c.seq) for c in claims] == [
+        (ORG, "a", seq) for seq in range(first, first + len(owed))
+    ], claims
     await _read_through_the_index(conn, sent)
 
 

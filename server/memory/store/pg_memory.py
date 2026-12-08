@@ -1073,7 +1073,7 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
     started = time.monotonic()
     # Any delivery still owing a target; one out of attempts is parked here or comes back
     # for its stub (`pg_delivery._last_attempt`).
-    where = "lease_until < now() AND NOT settled"
+    where = "d.lease_until < now() AND NOT d.settled"
     order = "lease_until"
     args: list[Any] = [
         limit,
@@ -1083,7 +1083,7 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
     if scope is not None:
         # `lease_until < now()` already leaves parked rows out, but only the spelled-out
         # predicate lets the planner read the namespace through memory_deliveries_owed.
-        where += f" AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
+        where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
     rows = await pg.fetch(
