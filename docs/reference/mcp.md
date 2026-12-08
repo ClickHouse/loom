@@ -275,13 +275,15 @@ What a client gets with and without a plugin is in
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP. `code.*` calls resolve to the code plane instead. A `tracker.*` call whose `org`
-  is optional and that names none acts in the tracker org, as over HTTP:
-  `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`. The pre-dispatch namespace check reads its
-  `namespace` there too, and it takes the default namespace only when that org is the
-  caller's. With neither setting, and on a `tracker.*` op whose `org` is required
-  (`tracker.source.*`, `tracker.contract`), the call gets the caller's org, as other ops
-  do. On the `assistant` toolset a read that names no `namespace` or no `agent`
+  HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
+  namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
+  code plane instead. A `tracker.*` call whose `org` is optional and that names none
+  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`. The
+  pre-dispatch namespace check reads its `namespace` there too, and it takes the
+  default namespace only when that org is the caller's. With neither setting, a token's
+  call, and on a `tracker.*` op whose `org` is required (`tracker.source.*`,
+  `tracker.contract`) any call, gets the caller's org, as other ops do. On the
+  `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
   own org, an org-wide (`*`) token or a token that wields `platform_admin`
@@ -322,7 +324,7 @@ What a client gets with and without a plugin is in
   refused on the name it gives, so its call runs on that name and nothing is
   resolved. A call acting in no org, or in one the token may not act in (a plane's org,
   when the call names none), resolves nothing and suggests nothing: every name it gives
-  is refused as given, as the gate refuses it. Over HTTP a namespace is taken as given,
+  is refused on the name as given. Over HTTP a namespace is taken as given,
   but for a branch spelled `<repository or namespace>@<branch>`, which a code call
   resolves on both transports (`UNKNOWN_BRANCH` for a branch the caller cannot read,
   with the branches it can).

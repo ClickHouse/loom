@@ -285,13 +285,14 @@ def _in_home_org(
     default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
     the defaults'. The default namespace is one of that org's, so a call acting in
     another org gets none.
-    A call with no token (a single-user server) is always home: no platform authority
-    reaches another org's namesake, and HTTP fills the install's namespace whatever org
-    the call names (`gates.with_single_user_identity`)."""
+    A call with no token (a single-user server) is home on every op but a code or
+    tracker one, as HTTP's `gates.with_single_user_identity` fills the install's
+    namespace: whatever org the call names, since no platform authority reaches another
+    org's namesake, and never on a plane op, whose namespace names an index."""
     if auth is None:
-        return True
+        return not ar.is_plane_op(op.name)
     org = present(arguments.get("org"))
-    if org is None and not fills_caller_org(op):
+    if org is None and not fills_caller_org(op, auth):
         org = gates.resolve_org(op, None, auth)
     return org in (None, (defaults or {}).get("org"))
 
@@ -789,7 +790,8 @@ async def _bind_caller_identity(
     # here would point every chat-surface code.search at personal-<user>: an
     # empty index, so the tool would always abstain. A tracker.* call whose org
     # is optional gets no org either where the deployment sets a tracker or code
-    # org: it acts in that org (`fills_caller_org`).
+    # org, or where the call has no token: it acts in the plane's (`fills_caller_org`).
+    # A code.* or tracker.* call with no token takes no default namespace (`_in_home_org`).
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -817,7 +819,7 @@ async def _bind_caller_identity(
         and not op.name.startswith("code.")
     )
     if defaults:
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -858,14 +860,18 @@ async def _bind_caller_identity(
 
 
 def _fill_identity_defaults(
-    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
+    op: Operation,
+    arguments: dict[str, Any],
+    defaults: dict[str, Any],
+    takes_default_ns: bool,
+    auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
     place): the org where `fills_caller_org`, the org the cell pre-check checks
     (`acting_org`); on every op but code.* the namespace, only where the call takes the
-    default one, and the rest."""
+    default one, and the rest (no tracker op takes an agent, user or session)."""
     # A blank or "-" org names none, as the gates read it.
-    if defaults["org"] and fills_caller_org(op) and not present(arguments.get("org")):
+    if defaults["org"] and fills_caller_org(op, auth) and not present(arguments.get("org")):
         arguments["org"] = defaults["org"]
     if op.name.startswith("code."):
         return

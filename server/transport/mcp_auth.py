@@ -187,7 +187,7 @@ async def _plane_namespace(
     refusal was made because a read it needed failed. `org`: the org the call
     acts in, where the name resolves; one the token may not act in, or none (the
     resolver reads an empty org as every org), resolves nothing, so every name is
-    refused as given, as the gate refuses it."""
+    refused on the name as given."""
     from server.auth.authz import may_act_in_org
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
@@ -465,7 +465,7 @@ async def _screen_tool_call(
     acting = acting_org(op, args, auth) if op is not None else req_org
     # Where no default fills the org (a code or tracker call naming none), the namespace
     # is read in the org the call acts in, its plane's, as the gate reads it.
-    unfilled = op is not None and not fills_caller_org(op)
+    unfilled = op is not None and not fills_caller_org(op, auth)
     read_org = (acting if unfilled else None) or target_org
     # No default fills an omitted namespace outside the caller's own org.
     away = acting not in (None, caller_org(auth))
@@ -549,9 +549,12 @@ async def _screen_namespace(
     its branch resolves and its namespace is read (a code or tracker call that omits
     `org` acts in its plane's, as on HTTP). `away`: the call acts in an org other than
     the caller's."""
-    branch = await _branch_namespace(
-        req, tool_name, args, auth, target_org, read_org, req_ns, consumer
-    )
+    # A call in no org has no branch to resolve, as `gates.with_branch_name` reads it.
+    branch: str | dict[str, Any] | None = None
+    if read_org:
+        branch = await _branch_namespace(
+            req, tool_name, args, auth, target_org, read_org, req_ns, consumer
+        )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH
     req_ns = branch or req_ns
