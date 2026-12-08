@@ -16,6 +16,19 @@ import pytest
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 
+def _no_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No ClickHouse in a unit test: every other section's read fails soft at once."""
+
+    class _DeadCH:
+        def __getattr__(self, _n: str) -> Any:
+            async def _boom(*a: Any, **k: Any) -> Any:
+                raise RuntimeError("no CH in unit test")
+
+            return _boom
+
+    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+
+
 def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
     return SimpleNamespace(
         agent="a",
@@ -55,15 +68,7 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    # No ClickHouse in a unit test — make the OTHER sections fail-soft fast.
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH in unit test")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
 
     async def _no_search(*a: Any, **k: Any) -> Any:  # must NOT be reached
         calls["search"] += 1
@@ -110,14 +115,7 @@ def test_startup_pack_without_query_serves_a_pinned_row_to_a_new_session(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH in unit test")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
 
     reached: list[str] = []
 
@@ -165,14 +163,17 @@ def _stored(
     status: str = "active",
     pinned: bool = False,
     lapsed: bool = False,
+    ended: bool = False,
 ) -> str:
-    """One `loom.memory` row written `age_s` seconds ago; a `lapsed` one expired a day ago."""
+    """One `loom.memory` row written `age_s` seconds ago; a `lapsed` one expired a day ago,
+    an `ended` one stopped being valid a day ago."""
     expires_at = "now() - INTERVAL 1 DAY" if lapsed else "NULL"
+    valid_to = "now() - INTERVAL 1 DAY" if ended else "NULL"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, version, status, pinned, created_at, expires_at) VALUES ('o', "
-        f"'ns', 'a', '-', '-', '{key}', 'semantic', '{value}', 1, '{status}', {int(pinned)}, "
-        f"now() - INTERVAL {age_s} SECOND, {expires_at})"
+        "memory_type, value, version, status, pinned, created_at, expires_at, valid_to) "
+        f"VALUES ('o', 'ns', 'a', '-', '-', '{key}', 'semantic', '{value}', 1, '{status}', "
+        f"{int(pinned)}, now() - INTERVAL {age_s} SECOND, {expires_at}, {valid_to})"
     )
 
 
@@ -194,14 +195,7 @@ def _startup_memories(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH in unit test")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
     out = asyncio.run(
         handle_context_pack(
             ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", top_k=5)
@@ -211,16 +205,19 @@ def _startup_memories(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_startup_listing_serves_no_expired_row(
+def test_startup_listing_serves_no_lapsed_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A row past its `expires_at` stays live until the expiry sweep reaches it. The listing
-    leaves it out, pinned or not, as a search does."""
+    """A row past its `expires_at` stays live until the expiry sweep reaches it, and one
+    past its `valid_to` stays live for good. The listing leaves both out, pinned or not, as
+    a search does."""
     memories, meta = _startup_memories(
         monkeypatch,
         tmp_path,
         _stored("pins/lapsed", "Lapsed pin.", 10, pinned=True, lapsed=True),
         _stored("notes/lapsed", "Lapsed note.", 20, lapsed=True),
+        _stored("pins/ended", "Lapsed validity pin.", 30, pinned=True, ended=True),
+        _stored("notes/ended", "Lapsed validity note.", 40, ended=True),
         _stored("pins/standing", "Run make format before committing.", 3600, pinned=True),
         _stored("notes/live", "The server listens on 7777.", 7200),
     )
@@ -262,6 +259,37 @@ def test_startup_listing_counts_only_rows_it_may_serve(
     assert meta["source_count"] == 2
 
 
+def test_another_namespaces_pins_are_listed_as_the_home_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another namespace's pins are listed under the home recall's flags, so a row a
+    search never serves takes none of their places either."""
+    from server.identity.app import namespace_guide
+    from server.memory import store as memory_repo
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _read_other_namespace
+
+    seen: list[dict[str, Any]] = []
+
+    async def _list(ident: Any, **kw: Any) -> list[Any]:
+        seen.append(kw)
+        return []
+
+    async def _guide(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
+    monkeypatch.setattr(namespace_guide, "current_guide", _guide)
+    input = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", top_k=5)
+    asyncio.run(_read_other_namespace(input, "other"))
+
+    [kw] = seen
+    assert kw["pinned_only"] is True
+    for flag in ("include_duplicates", "include_superseded", "include_proposed"):
+        assert kw[flag] is False
+    assert kw["include_lapsed"] is False
+
+
 @pytest.mark.parametrize(
     ("user_id", "session_id", "read_scope", "read"),
     [
@@ -293,14 +321,7 @@ def test_startup_recall_reads_the_identity_sentinel_as_unset(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
     asyncio.run(
         handle_context_pack(
             ContextPackInput(
@@ -338,14 +359,7 @@ def test_startup_recall_leaves_transcripts_out_before_its_limit(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
     across = list(excluded_from_unfiltered_search())
     for session_id, read_scope, excluded in (
         ("-", "namespace", across),
@@ -386,14 +400,7 @@ def test_task_mode_without_query_recalls_nothing(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
-    class _DeadCH:
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
+    _no_clickhouse(monkeypatch)
 
     out = asyncio.run(
         handle_context_pack(
