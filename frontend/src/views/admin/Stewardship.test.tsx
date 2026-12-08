@@ -33,6 +33,8 @@ vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listGrants: vi.fn(async () => ({ rows: [] })),
   listMine: vi.fn(async () => []),
+  // The reminder line's read (Stewardship.reminder.test.tsx): no row, so it draws nothing.
+  getNamespace: vi.fn(async () => null),
   getMemory: vi.fn(),
   memoryHistory: vi.fn(async () => ({ rows: [] })),
   memoryRelated: vi.fn(async () => ({ results: [] })),

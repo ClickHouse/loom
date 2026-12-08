@@ -305,6 +305,9 @@ SCOPED_OPS = frozenset(
         "memory.stack",
         "memory.statuses",
         "memory.timeline",
+        # The oldest version and the change counts carry the scope: a caller scoped to
+        # its own user reads where its own rows start.
+        "namespace.history_coverage",
         # Memory and run counts carry the scope; documents and members are counted as
         # `knowledge.*` and `grants.list` read them. Records (one per key, whoever wrote it)
         # and webhooks (`webhook.list` is refused) are not read under a narrowed scope.

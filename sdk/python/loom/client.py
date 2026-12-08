@@ -3010,6 +3010,15 @@ class NamespaceOps:
             await self._agent.call("namespace.guide_set", body, **options),
         )
 
+    async def history_coverage(
+        self, body: _ops.NamespaceHistoryCoverageBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceHistoryCoverageOutput:
+        """`namespace.history_coverage`."""
+        return cast(
+            "_ops.NamespaceHistoryCoverageOutput",
+            await self._agent.call("namespace.history_coverage", body, **options),
+        )
+
     async def inventory(
         self, body: _ops.NamespaceInventoryBody | None = None, /, **options: Any
     ) -> _ops.NamespaceInventoryOutput:
