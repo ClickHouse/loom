@@ -20,6 +20,9 @@ import asyncio
 
 import pytest
 
+# Held here: the loop keeps only weak references to tasks.
+_LEFT = []
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_waiting_one_second_moves_the_clock_one_second(pg_clock):
@@ -42,7 +45,7 @@ async def test_on_the_session_loop(pg_clock):
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_leaves_a_task(pg_clock):
-    asyncio.get_running_loop().create_task(asyncio.Event().wait())
+    _LEFT.append(asyncio.get_running_loop().create_task(asyncio.Event().wait()))
 """
 
 
