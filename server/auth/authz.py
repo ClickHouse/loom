@@ -576,16 +576,14 @@ async def _check_delegated(
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
             # A join lifts no ceiling, but the member rule admits a member's own write on a
-            # repository at any ceiling that reaches it (`member_writes`), so where the
-            # creator holds no grant there, the creator's join is the remedy, if the member
-            # rule reads the creator's grant (`_lookup_grant`): a token minted from another
-            # token reads its parent's.
+            # repository at any ceiling that reaches it (`member_writes`): where the creator
+            # holds no grant there and its join would admit the write, the join is the remedy.
             if (
                 member_write
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
                 and await _grant() is None
-                and await _member_rule_reads_creator(org, auth)
+                and await _creator_join_admits_member(org, namespace, auth)
             ):
                 raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
             raise PermissionError(denied)
@@ -605,12 +603,18 @@ async def _check_delegated(
     )
 
 
-async def _member_rule_reads_creator(org: str, auth: AuthorizationClaims) -> bool:
-    """Whether the member rule's grant read for this delegated token's subject reaches its
-    creator's grant: the subject is the creator, or inherits the creator's grants."""
+async def _creator_join_admits_member(org: str, namespace: str, auth: AuthorizationClaims) -> bool:
+    """Whether the member rule's grant read for this delegated token's subject
+    (`_lookup_grant`) passes once its creator joins `namespace`: the subject is the
+    creator, holds a grant there (its own or one it inherits), or inherits the creator's
+    grants. A service account
+    made with another service account's token inherits that account's grants, not the
+    token's creator's."""
     from server.auth.service_accounts import inheriting_creator
 
     if auth.subject == auth.creator:
+        return True
+    if await _lookup_grant(org, namespace, auth.subject) is not None:
         return True
     return await inheriting_creator(org, auth.subject) == auth.creator
 

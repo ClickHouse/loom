@@ -39,10 +39,10 @@ MEMBER_SET = SimpleNamespace(name="memory.set", required_role=Role.WRITER)
 
 
 def _scoped(
-    ns: str = "clickgap-public", role: str = "writer", write: tuple[str, ...] = ()
+    ns: str = "shared-notes", role: str = "writer", write: tuple[str, ...] = ()
 ) -> AuthInfo:
     return AuthInfo(
-        subject="sa:clickgap",
+        subject="sa:indexer",
         org=ORG,
         namespaces=(ns,),
         roles=(),
@@ -164,13 +164,13 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     [
         pytest.param(_scoped(), None, f"no access there. {SCOPED_HOW}", id="unnamed"),
         pytest.param(
-            _scoped(CODE_NS, "writer", write=("clickgap-public",)),
+            _scoped(CODE_NS, "writer", write=("shared-notes",)),
             None,
             f"no write there. {NO_WRITE_HOW}",
             id="no-write-claim",
         ),
         pytest.param(
-            _scoped(CODE_NS, "writer", write=("clickgap-public",)),
+            _scoped(CODE_NS, "writer", write=("shared-notes",)),
             0,
             "no access there: its subject's grant there is no longer live. To hold it: a "
             "token minted with {role} on that namespace and in its write claim, and a live "
@@ -203,41 +203,55 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ceiling", [Role.WRITER, Role.VIEWER], ids=["writer", "viewer"])
+@pytest.mark.parametrize(
+    ("ceiling", "subject", "own_grant"),
+    [
+        pytest.param(Role.WRITER, "sa:bot", False, id="writer"),
+        pytest.param(Role.VIEWER, "sa:bot", False, id="viewer"),
+        pytest.param(Role.VIEWER, "ann", False, id="the-creator-s-own-subject"),
+        pytest.param(Role.VIEWER, "sa:own", True, id="its-own-grant"),
+    ],
+)
 async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creator_s_join(
-    plane, monkeypatch: pytest.MonkeyPatch, ceiling: Role
+    plane, monkeypatch: pytest.MonkeyPatch, ceiling: Role, subject: str, own_grant: bool
 ) -> None:
     """Through the transports' gate, a delegated token's memory.set on a repository whose
     creator holds no grant there is told that its creator can join, as for any op, and is
     admitted once the creator has joined: the member rule admits a member's own write at
-    any ceiling that reaches the repository, a viewer's included."""
+    any ceiling that reaches the repository, a viewer's included. Its grant read for the
+    subject passes once the creator joins where the subject inherits the creator's grants,
+    is the creator (a token minted from the person's own session), or holds a grant there
+    of its own."""
     joined = False
 
     async def _grant(*_a: object, **_k: object) -> Role | None:
         return Role.VIEWER if joined else None
 
+    async def _subject_grant(*_a: object, **_k: object) -> Role | None:
+        return Role.VIEWER if joined or own_grant else None
+
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    async def _inherits(*_a: object, **_k: object) -> str:
-        return "ann"
+    async def _inherits(org: str, sub: str, **_k: object) -> str | None:
+        return "ann" if sub == "sa:bot" else None
 
     monkeypatch.setattr(authz, "_creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
-    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
     auth = AuthInfo(
-        subject="sa:bot",
+        subject=subject,
         org=ORG,
         namespaces=(CODE_NS,),
         roles=(ceiling,),
-        is_service_account=True,
+        is_service_account=subject.startswith("sa:"),
         creator="ann",
     )
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"principal {subject!r} cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
         "the account that created this token can join it from the dashboard's "
         "Repositories page."
     )
@@ -264,7 +278,9 @@ def _delegated(namespaces: tuple[str, ...] = (CODE_NS,), subject: str = "sa:bot"
     [
         pytest.param(_delegated(), False, id="any-other-op"),
         pytest.param(_delegated(("personal",)), True, id="claim-leaves-it-out"),
-        pytest.param(_delegated(subject="sa:child"), True, id="minted-from-a-token"),
+        pytest.param(
+            _delegated(subject="sa:child"), True, id="made-with-another-service-account-s-token"
+        ),
     ],
 )
 async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_not_lift(
@@ -273,8 +289,9 @@ async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_no
     """A viewer-ceiling delegated token whose creator holds no grant on the repository is
     refused with no join hint where the creator's join would admit nothing: an op other
     than a member's own write, which a join lifts no ceiling for; a member's write the
-    token's claim does not reach; and a member's write by a token minted from another
-    token, which the member rule reads through its parent's grants, not its creator's."""
+    token's claim does not reach; and a member's write by a service account made with
+    another service account's token, which holds no grant there and inherits that
+    account's grants, not its creator's."""
 
     async def _none(*_a: object, **_k: object) -> None:
         return None
