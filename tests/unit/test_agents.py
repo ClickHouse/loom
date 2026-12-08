@@ -176,18 +176,46 @@ def test_a_trust_makes_no_more_agents_than_its_limit(world) -> None:
         (None, machines.Refused, "no active bot"),  # disabled
         ({**_TRUST, "agent_claim": ""}, machines.Refused, "no active bot"),
         ({**_TRUST, "max_agents": 0}, machines.Refused, "has made its agents"),
+        # What the caller's token was taken by, or which claim names its agent.
+        ({**_TRUST, "issuer": "https://other.example"}, GrantBusyError, "changed since"),
+        ({**_TRUST, "audience": "elsewhere"}, GrantBusyError, "changed since"),
+        ({**_TRUST, "jwks_uri": "https://keys.example"}, GrantBusyError, "changed since"),
+        ({**_TRUST, "claims": {"tenant_id": "t2"}}, GrantBusyError, "changed since"),
+        ({**_TRUST, "max_token_s": 60}, GrantBusyError, "changed since"),
+        ({**_TRUST, "agent_claim": "sub"}, GrantBusyError, "changed since"),
     ],
 )
 def test_a_trust_changed_since_its_caller_read_it_makes_no_namespace(
     world, saved: machines.Machine | None, refusal: type[Exception], says: str
 ) -> None:
     """The caller read the trust before the namespace's claim (an exchange as it verified
-    the token): a move, a disable, a dropped agent claim or a lowered limit saved since is
-    read again under the trust's claim, and no namespace is made from the row read first."""
+    the token): a move, a disable, a dropped agent claim, a lowered limit, or a change to
+    what the trust takes tokens by saved since is read again under the trust's claim, and
+    no namespace is made from the row read first."""
     world["bots"]["fleet"] = saved
     with pytest.raises(refusal, match=says):
         _ensure()
     assert world["made"] == [] and world["granted"] == []
+
+
+def test_an_agent_whose_namespace_is_made_takes_no_claim_on_its_trust(world, monkeypatch) -> None:
+    """Once its namespace and owner grant are written, an agent's exchange neither reads its
+    trust nor takes the trust's claim, so it costs the same however many agents the trust
+    has. A trust disabled since ends that agent's token through its revocation, not here."""
+    from contextlib import asynccontextmanager
+
+    assert _ensure() == "fleet-a1"
+    world["bots"]["fleet"] = None  # read again, the trust would refuse
+    claimed: list[str] = []
+
+    @asynccontextmanager
+    async def bot_change(name: str) -> Any:
+        claimed.append(name)
+        yield
+
+    monkeypatch.setattr(agents, "bot_change", bot_change)
+    assert _ensure() == "fleet-a1"
+    assert claimed == []
 
 
 def test_a_trust_disabled_since_its_agents_row_was_made_finishes_no_grant(world) -> None:
