@@ -1829,16 +1829,19 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
                     "knowledge.corrections.close",
                     {**target, "result": "no_correction_needed", "reason": "tenant B"},
                 )
-                for r in (cancel, stage, close):
+                accept = probe(
+                    who, "knowledge.corrections.apply", {**target, "approved_sha256": "a" * 64}
+                )
+                for r in (cancel, stage, close, accept):
                     assert r.status_code in (403, 404), (who, r.text[:200])
-                for r in (got, cancel, stage, close):
+                for r in (got, cancel, stage, close, accept):
                     assert not seed.leaked(r.text) and correction_id not in r.text, (who, namespace)
                 answers.append(
                     (
                         got.status_code,
                         *(
                             (r.status_code, r.json()["detail"]["code"])
-                            for r in (cancel, stage, close)
+                            for r in (cancel, stage, close, accept)
                         ),
                     )
                 )

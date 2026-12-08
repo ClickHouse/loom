@@ -34,6 +34,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # The repository card's "opened by agents" counts — a dashboard view
         # over the event ledger, nothing an agent asks.
         "knowledge.reads",
+        # A person accepts a correction plan over HTTP or an SDK: a session that read a
+        # plan must not publish it.
+        "knowledge.corrections.apply",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

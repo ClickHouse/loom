@@ -532,6 +532,7 @@ async def served(
                 "action": item["action"],
                 "target": target,
                 "proposed": item["value"],
+                "redacted": bool(item.get("redacted")),
                 "existing": current,
                 "target_changed": changed,
                 "citations": _citations(references, own),

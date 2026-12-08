@@ -29,8 +29,8 @@ SDK_COMMANDS = {
     "by the hash of the text that was read (`loom proposals --help`).",
     "history": "Read what a memory key or a namespace held at another time, with what the "
     "answer covers (`loom history --help`).",
-    "corrections": "List a namespace's corrections, read one, and cancel an open one "
-    "(`loom corrections --help`).",
+    "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
+    "or reject a change plan (`loom corrections --help`).",
 }
 
 

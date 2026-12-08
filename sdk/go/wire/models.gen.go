@@ -3743,6 +3743,7 @@ type Correction struct {
 	PlanState     *string                     `json:"plan_state,omitempty"`
 	PlanItems     *int64                      `json:"plan_items,omitempty"`
 	AppliedItems  *int64                      `json:"applied_items,omitempty"`
+	Outcomes      *[]CorrectionOutcome        `json:"outcomes,omitempty"`
 	CostUsd       *float64                    `json:"cost_usd,omitempty"`
 	Limits        CorrectionLimits            `json:"limits"`
 	Inputs        *[]CorrectionInput          `json:"inputs,omitempty"`
@@ -3816,6 +3817,18 @@ type CorrectionListItem struct {
 	UpdatedAt    string    `json:"updated_at"`
 }
 
+// CorrectionOutcome is a model used by Loom operations.
+type CorrectionOutcome struct {
+	Item          string  `json:"item"`
+	State         string  `json:"state"`
+	MemoryID      *string `json:"memory_id,omitempty"`
+	Version       *int64  `json:"version,omitempty"`
+	VersionText   *string `json:"version_text,omitempty"`
+	ContentSHA256 *string `json:"content_sha256,omitempty"`
+	Code          *string `json:"code,omitempty"`
+	Reason        *string `json:"reason,omitempty"`
+}
+
 // CorrectionPlanAffected is a model used by Loom operations.
 type CorrectionPlanAffected struct {
 	Kind        *string `json:"kind,omitempty"`
@@ -3860,7 +3873,8 @@ type CorrectionPlanItemServed struct {
 	Item          string                           `json:"item"`
 	Action        string                           `json:"action"`
 	Target        CorrectionPlanTargetServed       `json:"target"`
-	Proposed      json.RawMessage                  `json:"proposed"`
+	Proposed      json.RawMessage                  `json:"proposed,omitempty"`
+	Redacted      *bool                            `json:"redacted,omitempty"`
 	Existing      Optional[CorrectionPlanExisting] `json:"existing,omitempty"`
 	TargetChanged Optional[bool]                   `json:"target_changed,omitempty"`
 	Citations     *[]CorrectionPlanCitation        `json:"citations,omitempty"`
@@ -5789,6 +5803,24 @@ type KnowledgeCitationsCheckOutput struct {
 	VerdictCounts map[string]int64   `json:"verdict_counts"`
 	ReasonCounts  *map[string]int64  `json:"reason_counts,omitempty"`
 	Note          string             `json:"note"`
+}
+
+// KnowledgeCorrectionsApplyInput is the request to knowledge.corrections.apply.
+type KnowledgeCorrectionsApplyInput struct {
+	Org            string `json:"org"`
+	Namespace      string `json:"namespace"`
+	CorrectionID   string `json:"correction_id"`
+	ApprovedSHA256 string `json:"approved_sha256"`
+}
+
+// KnowledgeCorrectionsApplyOutput is the response from knowledge.corrections.apply.
+type KnowledgeCorrectionsApplyOutput struct {
+	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                `json:"mirrored,omitempty"`
+	Degraded    *[]string            `json:"degraded,omitempty"`
+	Correction  Correction           `json:"correction"`
+	Outcomes    *[]CorrectionOutcome `json:"outcomes,omitempty"`
 }
 
 // KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.

@@ -28,6 +28,8 @@ from server.knowledge.api.models_corrections import (
     CorrectionInput,
     CorrectionLimits,
     CorrectionListItem,
+    KnowledgeCorrectionsApplyInput,
+    KnowledgeCorrectionsApplyOutput,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
     KnowledgeCorrectionsGetInput,
@@ -92,7 +94,10 @@ class _Server:
         correction: dict[str, Any] | None = None,
         next_cursor: str = "",
         refusal: tuple[int, dict[str, Any]] | None = None,
+        accepted: dict[str, Any] | None = None,
     ) -> None:
+        # What an accept changes of the correction it answers.
+        self.accepted = accepted or {}
         self.items = items or []
         self.correction = correction
         self.next_cursor = next_cursor
@@ -119,6 +124,13 @@ class _Server:
             answer = KnowledgeCorrectionsGetOutput(
                 found=self.correction is not None,
                 correction=Correction(**self.correction) if self.correction else None,
+            )
+        elif op == "knowledge.corrections.apply":
+            asked_plan = KnowledgeCorrectionsApplyInput.model_validate(body)
+            assert asked_plan.approved_sha256 == (self.correction or {})["plan_sha256"]
+            held = {**(self.correction or _correction()), **self.accepted}
+            answer = KnowledgeCorrectionsApplyOutput(
+                correction=Correction(**held), outcomes=held["outcomes"]
             )
         else:
             assert op == "knowledge.corrections.cancel", op
@@ -517,3 +529,84 @@ def test_cancel_prints_rejected_for_a_plan(
     code, out, err = _run(capsys, "cancel", CID, "--reason", "The handbook is old.", "--apply")
     assert (code, err, out) == (0, "", f"rejected: {CID}\n")
     assert server.calls[0][1]["reason"] == "The handbook is old."
+
+
+APPLIED = {"state": "applied", "memory_id": "m-1", "content_sha256": "d" * 64}
+OUTCOMES = [
+    {"item": "price", "version": 1765000000000000009, **APPLIED},
+    {"item": "refunds", "state": "refused", "code": "BLACKLISTED"},
+]
+
+
+def test_accept_is_a_dry_run_without_apply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `accept` without `--apply` calls the accept, hides a hash that is not
+    the plan's, or hides why the caller may not accept."""
+    held = _planned(actions=["cancel"], action_reasons={"apply": "actor"})
+    server = _wired(monkeypatch, tmp_path, _Server(correction=held))
+    code, out, err = _run(capsys, "accept", CID, "--sha256", "0" * 64)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"would accept {CID}",
+        "  price  revise  pricing/plan",
+        "  refunds  add  pricing/refunds",
+        f"--sha256 is not the plan's hash ({HASH}); read the plan again",
+        "you may not accept this plan: actor",
+        HINT,
+        "",
+    ]
+    assert [op for op, _ in server.calls] == ["knowledge.corrections.get"]
+    for argv in (("accept", CID), ("accept", CID, "--sha256", HASH, "--apply", "--dry-run")):
+        with pytest.raises(SystemExit) as refused:
+            _run(capsys, *argv)
+        assert refused.value.code == 2
+
+
+def test_accept_without_apply_prints_the_items_alone_for_a_plan_the_caller_may_accept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    offered = _planned(actions=["cancel", "apply"])
+    server = _wired(monkeypatch, tmp_path, _Server(correction=offered))
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH)
+    assert code == 0 and out.split("\n")[3:] == [HINT, ""]
+    assert [op for op, _ in server.calls] == ["knowledge.corrections.get"]
+
+
+def test_accept_sends_the_hash_named_by_sha256(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the accept carries another hash than `--sha256`, more than the id and
+    the hash, or exits non-zero for an applied plan."""
+    done = {"plan_state": "applied", "applied_items": 2}
+    done["outcomes"] = [OUTCOMES[0], {**OUTCOMES[0], "item": "refunds", "memory_id": "m-2"}]
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_planned(), accepted=done))
+    code, out, err = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "price  applied  pricing/plan at version 1765000000000000009",
+        "refunds  applied  pricing/refunds at version 1765000000000000009",
+        "plan state: applied 2/2",
+        "",
+    ]
+    assert server.calls == [
+        (
+            "knowledge.corrections.apply",
+            {"org": "acme", "namespace": "team", "correction_id": CID, "approved_sha256": HASH},
+        )
+    ]
+
+
+def test_accept_exits_nonzero_on_a_partly_applied_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a script cannot tell a plan with a refused item from an applied one."""
+    partly = {"plan_state": "partly_applied", "applied_items": 1, "outcomes": OUTCOMES}
+    _wired(monkeypatch, tmp_path, _Server(correction=_planned(), accepted=partly))
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 1
+    assert out.split("\n")[1:] == [
+        "refunds  refused  BLACKLISTED",
+        "plan state: partly_applied 1/2",
+        "",
+    ]

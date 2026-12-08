@@ -305,6 +305,7 @@ def test_every_op_that_answers_a_correction_prices_the_plan_it_serves() -> None:
     and that plan's quote check, declares no budget for the shape that check notes."""
     serving = [op for op in ALL_OPERATIONS if "correction" in op.output_model.model_fields]
     assert sorted(op.name.rsplit(".", 1)[1] for op in serving) == [
+        "apply",
         "cancel",
         "checkpoint",
         "close",
@@ -336,3 +337,67 @@ def test_a_passage_is_cut_at_word_boundaries_and_its_span_selects_the_quote() ->
     solid = compared_text("x" * 600 + " the quoted words here " + "y" * 600)
     [(mid, _)] = locate_each(solid, ["the quoted words here"])
     assert passage(solid, mid) == ("the quoted words here", [[0, 21]])
+
+
+def test_the_stale_rule_names_each_reason() -> None:
+    """Fails when a moved target, a taken key or a changed source does not make an item
+    stale with its own reason, or when a citation the reviewer cannot read does."""
+    revise = _stored(_item())
+    at = {"version": 7, "content_sha256": SHA}
+    assert rules.stale_reason(revise, at, [("found", "")]) == ""
+    for head in (None, {**at, "version": 8}, {**at, "content_sha256": "c" * 64}):
+        assert rules.stale_reason(revise, head, []) == "target_changed"
+    add = _stored(_add("refund", "pricing/refund"))
+    assert rules.stale_reason(add, None, []) == ""
+    assert rules.stale_reason(add, at, []) == "key_holds_row"
+    for reason in ("superseded", "missing", "too_large"):
+        assert rules.citation_blocks("unchecked", reason) == ("stale", reason)
+        assert rules.stale_reason(revise, at, [("found", ""), ("unchecked", reason)]) == reason
+    missed = "not_in_cited_revision"
+    assert rules.stale_reason(revise, at, [(missed, "")]) == missed
+    # The target is judged first; a check that read nothing is no changed source.
+    assert rules.stale_reason(revise, None, [("unchecked", "superseded")]) == "target_changed"
+    assert rules.citation_blocks("found", "") == ("", "")
+    assert rules.citation_blocks("unchecked", "over_budget") == ("over_budget", "")
+    for reason in ("unreadable", "revision_not_recorded", "kind_not_checked", ""):
+        assert rules.citation_blocks("unchecked", reason) == ("unreadable", "")
+        assert rules.stale_reason(revise, at, [("unchecked", reason)]) == ""
+    # A redacted item holds no text to publish.
+    assert rules.stale_reason({**revise, "value": None}, at, []) == "target_changed"
+
+
+def test_the_plan_state_follows_the_outcomes() -> None:
+    """Fails when all, some or no applied items do not read `applied`,
+    `partly_applied` and `awaiting_review`, or a stale item does not end the plan."""
+    order = ["a", "b", "c"]
+    done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
+    refused = rules.outcome("b", rules.ITEM_REFUSED, code="BLACKLISTED")
+    assert rules.plan_state_after(3, done) == ("applied", 3)
+    some = rules.with_outcome(done, refused, order)
+    assert [o["item"] for o in some] == order
+    assert rules.plan_state_after(3, some) == ("partly_applied", 2)
+    assert rules.plan_state_after(3, [refused]) == ("awaiting_review", 0)
+    assert rules.plan_state_after(3, []) == ("awaiting_review", 0)
+    stale = rules.outcome("c", rules.ITEM_STALE, reason="target_changed")
+    assert rules.plan_state_after(3, rules.with_outcome(some, stale, order)) == ("stale", 1)
+    # A repeat that publishes the refused item replaces its outcome in place.
+    again = rules.with_outcome(some, done[1], order)
+    assert again == done and rules.applied_names(again) == set(order)
+    assert refused == {
+        "item": "b",
+        "state": "refused",
+        "memory_id": "",
+        "version": 0,
+        "content_sha256": "",
+        "code": "BLACKLISTED",
+        "reason": "",
+    }
+
+
+def test_a_redacted_item_keeps_its_place_and_loses_its_value() -> None:
+    """Fails when blanking one item changes another, or leaves the value."""
+    plan = rules.canonical([_stored(_item()), _stored(_add("refund", "pricing/refund"))])
+    blank = rules.stored_items(rules.without_value(plan, "price"))
+    assert (blank[0]["value"], blank[0]["redacted"]) == (None, True)
+    assert blank[1] == rules.stored_items(plan)[1]
+    assert rules.item_named(plan, "refund") == blank[1] and rules.item_named(plan, "x") is None

@@ -24,6 +24,7 @@ from server.memory.app.sensitivity_level import decoded_text, detect_level
 from server.memory.domain import definition_review as plan
 from server.memory.domain.definition_check import sensitivity_lapse
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, definition_names, fold_name
+from server.memory.domain.delete_marks import correction_of
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -158,6 +159,12 @@ async def redact_candidates(org: str, target: Any, head: Any) -> None:
 
     if head is not None and head.content_sha256 == target.content_sha256:
         return
+    published = correction_of(target.source_trace)
+    if published is not None:
+        # The version an accepted plan published: the plan item holds the same text.
+        from server.knowledge.app import corrections
+
+        await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
     drafted = curator_draft_review.candidate_of(target.agent, target.source_trace)
     if drafted:
         set_query_tag("memory.redact.candidates")

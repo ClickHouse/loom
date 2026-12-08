@@ -3990,12 +3990,12 @@ export interface KnowledgeCitationsCheckOutput {
   note: string;
 }
 
-export interface KnowledgeCorrectionsCancelInput {
+export interface KnowledgeCorrectionsApplyInput {
   org: string;
   namespace: string;
   correction_id: string;
-  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
-  reason: string;
+  /** The plan_sha256 knowledge.corrections.get served with the plan you read. */
+  approved_sha256: string;
 }
 
 export interface Correction {
@@ -4012,7 +4012,7 @@ export interface Correction {
   /** How a closed correction ended: no_correction_needed, evidence_unavailable, budget_exhausted or awaiting_review, with a change plan; empty while it is open or ca */
   result?: string;
   reason?: string;
-  /** The person who cancelled the correction or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty while nobody */
+  /** The person who cancelled the correction, or accepted or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty */
   decided_by?: string;
   /** The change plan of a correction closed awaiting_review, one entry per change; empty with no plan. */
   plan?: CorrectionPlanItemServed[];
@@ -4024,6 +4024,8 @@ export interface Correction {
   plan_items?: number;
   /** Changes of the plan that are applied. */
   applied_items?: number;
+  /** What an accept did with each item it reached; empty while nobody accepted the plan. */
+  outcomes?: CorrectionOutcome[];
   /** The sum of the stages' cost.usd. */
   cost_usd?: number;
   limits: CorrectionLimits;
@@ -4044,7 +4046,10 @@ export interface CorrectionPlanItemServed {
   item: string;
   action: "revise" | "add";
   target: CorrectionPlanTargetServed;
-  proposed: Record<string, unknown> | unknown[] | string | number | boolean;
+  /** The item's value; null once a redaction of the version it published removed it. */
+  proposed?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  /** True when the version this item published was redacted: the plan no longer holds its value. */
+  redacted?: boolean;
   /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
   existing?: CorrectionPlanExisting | null;
   /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. null when you cannot tell. */
@@ -4111,6 +4116,23 @@ export interface CorrectionPlanAffected {
   memory_key: string;
   /** The version the item revises, as text; empty for an add. */
   version_text?: string;
+}
+
+export interface CorrectionOutcome {
+  item: string;
+  /** applied: the item is published as the row below. refused: the write was refused with `code`; a repeat of the accept tries it again. stale: the item's target or  */
+  state: "applied" | "refused" | "stale";
+  /** applied: the published row's id. */
+  memory_id?: string;
+  /** applied: the published version. */
+  version?: number;
+  version_text?: string;
+  /** applied: the published content's hash. */
+  content_sha256?: string;
+  /** refused: the error code of the write. */
+  code?: string;
+  /** refused: the write's reason code when it has one. stale: target_changed, key_holds_row, or the quote check's reason. */
+  reason?: string;
 }
 
 export interface CorrectionLimits {
@@ -4181,6 +4203,20 @@ export interface CorrectionStoredCost {
   model?: string;
   /** Who measured the cost: reported, by the host that recorded the stage, or metered, by a server job that made the model call itself. */
   source: "reported" | "metered";
+}
+
+export interface KnowledgeCorrectionsApplyOutput {
+  correction: Correction;
+  /** Each item's outcome, as the correction holds it. */
+  outcomes?: CorrectionOutcome[];
+}
+
+export interface KnowledgeCorrectionsCancelInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason: string;
 }
 
 export interface KnowledgeCorrectionsCancelOutput {
@@ -13330,6 +13366,7 @@ export type OpName =
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
   | "knowledge.citations.check"
+  | "knowledge.corrections.apply"
   | "knowledge.corrections.cancel"
   | "knowledge.corrections.checkpoint"
   | "knowledge.corrections.close"
@@ -13770,6 +13807,7 @@ export interface OpMap {
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
+  "knowledge.corrections.apply": { input: KnowledgeCorrectionsApplyInput; output: KnowledgeCorrectionsApplyOutput };
   "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
   "knowledge.corrections.checkpoint": { input: KnowledgeCorrectionsCheckpointInput; output: KnowledgeCorrectionsCheckpointOutput };
   "knowledge.corrections.close": { input: KnowledgeCorrectionsCloseInput; output: KnowledgeCorrectionsCloseOutput };
@@ -14210,6 +14248,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.corrections.checkpoint", group: "knowledge", method: "correctionsCheckpoint", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.corrections.close", group: "knowledge", method: "correctionsClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -14514,4 +14553,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 437;
+export const GENERATED_OP_COUNT = 438;
