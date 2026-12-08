@@ -1667,18 +1667,28 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
         noted = f"cd repo && ls\n# {note} …[900 chars elided] && pytest tests/test_z.py -q"
         steps = [_edit(), _run(_PASS), _run(_FAIL, noted)]
         assert fix_record.session_activity(steps) is None, note
+        # One that passes is a run with its verdict, so the pass before it keeps its
+        # record: a stash read in the comment would leave the run with none.
+        steps = [_edit(), _run(_PASS), _run(_PASS, noted)]
+        assert fix_record.session_activity(steps) == _ACTIVITY, note
     # Nor are the comment's words listed as the run.
     shown = "# run pytest on the change …[900 chars elided] | tail -3"
     assert fix_record.session_activity([_edit(), _run(_PASS, shown)]) is None
     # A stash kept in a command that holds the cut may be the words of a comment whose
     # start was cut, or be brought back in the part cut away: the run has no verdict, so
-    # one that fails after a pass leaves no record.
+    # one that fails after a pass leaves no record, and one that passes writes none, alone
+    # or after a pass.
     for kept in (
         "# compare the tree …[900 chars elided] baseline from git stash\npytest -q tests",
         "cd repo && ls sr…[900 chars elided]he baseline from git stash\npytest -q tests",
         "git stash -q; pytest -q tests/a.py…[900 chars elided] tests/z.py; git stash pop",
     ):
-        assert fix_record.session_activity([_edit(), _run(_PASS), _run(_FAIL, kept)]) is None, kept
+        for steps in (
+            [_run(_PASS), _run(_FAIL, kept)],
+            [_run(_PASS, kept)],
+            [_run(_PASS), _run(_PASS, kept)],
+        ):
+            assert fix_record.session_activity([_edit(), *steps]) is None, kept
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)

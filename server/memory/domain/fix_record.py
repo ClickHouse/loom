@@ -390,9 +390,8 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     A command is a test run when it names a runner, or when what it printed closes with
     a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
     tool input that is JSON and names no command ran none: a poll of a background
-    command's output. A command whose every run was made with the change stashed
-    (`_stashed`) is no test run either; one with a run on each side has no verdict, and
-    neither has one that names no runner and holds a stash that puts the change away."""
+    command's output. A command whose every run was made with the change stashed is no
+    test run either, and one whose runs `_stashed` cannot place has no verdict."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
