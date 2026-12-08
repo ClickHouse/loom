@@ -179,9 +179,11 @@ export function isDrawerView(v: View): boolean {
 // of these (you can't manage who has access without seeing the list).
 export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "Users", icon: "users", scope: "org" }];
 /** Platform-admin-only items: the deployment's own settings, which apply to every org and
- *  which `/v1/admin/settings.*` serves to a platform admin alone. */
+ *  which `/v1/admin/settings.*` serves to a platform admin alone, and its instance
+ *  transfers, which move whole orgs. */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
+  { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
 ];
 /** The drawer's Access group: the operator entries shown to platform / org admins. */
 const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };

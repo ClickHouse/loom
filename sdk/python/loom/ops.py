@@ -37,6 +37,9 @@ class OpSpec:
     budget_p99_ms: int
     audit: bool
     read_only: bool
+    # How long, in seconds, a client waits for the op's answer while the caller
+    # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.
+    client_timeout_s: int = 0
 
 
 OpName = Literal[
@@ -175,6 +178,13 @@ OpName = Literal[
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -616,6 +626,13 @@ OP_NAMES: tuple[str, ...] = (
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -1713,6 +1730,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "collection.list": OpSpec(
         "collection.list",
@@ -2169,6 +2187,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "erasure.list": OpSpec(
         "erasure.list",
@@ -2193,6 +2212,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "erasure.status": OpSpec(
         "erasure.status",
@@ -2542,6 +2562,90 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "instance.bundle.get_part": OpSpec(
+        "instance.bundle.get_part",
+        "InstanceBundleGetPartInput",
+        "InstanceBundleGetPartBody",
+        "InstanceBundleGetPartOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.bundle.put_part": OpSpec(
+        "instance.bundle.put_part",
+        "InstanceBundlePutPartInput",
+        "InstanceBundlePutPartBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.export": OpSpec(
+        "instance.export",
+        "InstanceExportInput",
+        "InstanceExportBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "instance.import": OpSpec(
+        "instance.import",
+        "InstanceImportInput",
+        "InstanceImportBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.transfer.delete": OpSpec(
+        "instance.transfer.delete",
+        "InstanceTransferDeleteInput",
+        "InstanceTransferDeleteBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "instance.transfer.get": OpSpec(
+        "instance.transfer.get",
+        "InstanceTransferGetInput",
+        "InstanceTransferGetBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "instance.transfer.list": OpSpec(
+        "instance.transfer.list",
+        "InstanceTransferListInput",
+        "InstanceTransferListBody",
+        "InstanceTransferListOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
     "knowledge.add": OpSpec(
         "knowledge.add",
         "KnowledgeAddInput",
@@ -2853,6 +2957,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.outline": OpSpec(
         "knowledge.outline",
@@ -2997,6 +3102,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.search": OpSpec(
         "knowledge.search",
@@ -3285,6 +3391,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         False,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.source.worker_profiles": OpSpec(
         "knowledge.source.worker_profiles",
@@ -4257,6 +4364,7 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+        client_timeout_s=300,
     ),
     "memory.reindex": OpSpec(
         "memory.reindex",
@@ -12032,6 +12140,143 @@ class InsightsQueryOutput(TypedDict, total=False):
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+
+
+class InstanceBundleGetPartInput(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
+    transfer_id: Required[str]
+    seq: Required[int]
+
+
+class InstanceBundleGetPartBody(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
+    transfer_id: Required[str]
+    seq: Required[int]
+
+
+class InstanceBundleGetPartOutput(TypedDict, total=False):
+    transfer_id: Required[str]
+    seq: Required[int]
+    parts: Required[int]
+    data_b64: Required[str]
+
+
+class InstanceBundlePutPartInput(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
+    transfer_id: NotRequired[str]
+    seq: Required[int]
+    data_b64: Required[str]
+    last: NotRequired[bool]
+    sha256: NotRequired[str]
+
+
+class InstanceBundlePutPartBody(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
+    transfer_id: NotRequired[str]
+    seq: Required[int]
+    data_b64: Required[str]
+    last: NotRequired[bool]
+    sha256: NotRequired[str]
+
+
+class Transfer(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["export", "upload", "import"]]
+    status: Required[
+        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
+    ]
+    requested_by: Required[str]
+    orgs: Required[list[str]]
+    namespaces: Required[list[str]]
+    bundle_id: Required[str]
+    map_yaml: Required[str]
+    apply: Required[bool]
+    expect_plan: Required[str]
+    parts: Required[int]
+    size: Required[int]
+    sha256: Required[str]
+    result: Required[dict[str, Any]]
+    error: Required[str]
+    attempts: Required[int]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class InstanceExportInput(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
+    orgs: Required[list[str]]
+    namespaces: NotRequired[Optional[list[str]]]
+
+
+class InstanceExportBody(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
+    orgs: Required[list[str]]
+    namespaces: NotRequired[Optional[list[str]]]
+
+
+class InstanceImportInput(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
+    bundle_id: Required[str]
+    map_yaml: NotRequired[str]
+    apply: NotRequired[bool]
+    expect_plan: NotRequired[str]
+
+
+class InstanceImportBody(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
+    bundle_id: Required[str]
+    map_yaml: NotRequired[str]
+    apply: NotRequired[bool]
+    expect_plan: NotRequired[str]
+
+
+class InstanceTransferDeleteInput(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferDeleteBody(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferGetInput(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferGetBody(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferListInput(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
+    limit: NotRequired[int]
+
+
+class InstanceTransferListBody(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
+    limit: NotRequired[int]
+
+
+class InstanceTransferListOutput(TypedDict, total=False):
+    transfers: Required[list["Transfer"]]
 
 
 class KnowledgeAddInput(TypedDict, total=False):

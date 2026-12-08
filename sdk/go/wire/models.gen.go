@@ -479,6 +479,33 @@ type BulkSetResult struct {
 	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
 }
 
+// BundleGetPartInput is a model used by Loom operations.
+type BundleGetPartInput struct {
+	TransferID string `json:"transfer_id"`
+	Seq        int64  `json:"seq"`
+}
+
+// BundlePart is a model used by Loom operations.
+type BundlePart struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	TransferID  string             `json:"transfer_id"`
+	Seq         int64              `json:"seq"`
+	Parts       int64              `json:"parts"`
+	DataB64     string             `json:"data_b64"`
+}
+
+// BundlePutPartInput is a model used by Loom operations.
+type BundlePutPartInput struct {
+	TransferID *string `json:"transfer_id,omitempty"`
+	Seq        int64   `json:"seq"`
+	DataB64    string  `json:"data_b64"`
+	Last       *bool   `json:"last,omitempty"`
+	SHA256     *string `json:"sha256,omitempty"`
+}
+
 // CalibrationGetInput is the request to calibration.get.
 type CalibrationGetInput struct {
 	Org       string `json:"org"`
@@ -5653,6 +5680,56 @@ type InspectView struct {
 	Newest         *[]InspectRow    `json:"newest,omitempty"`
 	Complete       *bool            `json:"complete,omitempty"`
 }
+
+// InstanceBundleGetPartInput is the request to instance.bundle.get_part.
+type InstanceBundleGetPartInput = BundleGetPartInput
+
+// InstanceBundleGetPartOutput is the response from instance.bundle.get_part.
+type InstanceBundleGetPartOutput = BundlePart
+
+// InstanceBundlePutPartInput is the request to instance.bundle.put_part.
+type InstanceBundlePutPartInput = BundlePutPartInput
+
+// InstanceBundlePutPartOutput is the response from instance.bundle.put_part.
+type InstanceBundlePutPartOutput = TransferHTTPResponse
+
+// InstanceExportInput is the request to instance.export.
+type InstanceExportInput struct {
+	Orgs       []string           `json:"orgs"`
+	Namespaces Optional[[]string] `json:"namespaces,omitempty"`
+}
+
+// InstanceExportOutput is the response from instance.export.
+type InstanceExportOutput = TransferHTTPResponse
+
+// InstanceImportInput is the request to instance.import.
+type InstanceImportInput struct {
+	BundleID   string  `json:"bundle_id"`
+	MapYAML    *string `json:"map_yaml,omitempty"`
+	Apply      *bool   `json:"apply,omitempty"`
+	ExpectPlan *string `json:"expect_plan,omitempty"`
+}
+
+// InstanceImportOutput is the response from instance.import.
+type InstanceImportOutput = TransferHTTPResponse
+
+// InstanceTransferDeleteInput is the request to instance.transfer.delete.
+type InstanceTransferDeleteInput = TransferDeleteInput
+
+// InstanceTransferDeleteOutput is the response from instance.transfer.delete.
+type InstanceTransferDeleteOutput = TransferHTTPResponse
+
+// InstanceTransferGetInput is the request to instance.transfer.get.
+type InstanceTransferGetInput = TransferGetInput
+
+// InstanceTransferGetOutput is the response from instance.transfer.get.
+type InstanceTransferGetOutput = TransferHTTPResponse
+
+// InstanceTransferListInput is the request to instance.transfer.list.
+type InstanceTransferListInput = TransferListInput
+
+// InstanceTransferListOutput is the response from instance.transfer.list.
+type InstanceTransferListOutput = TransferListOutput
 
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability struct {
@@ -15262,6 +15339,80 @@ type TrackerTestSignalOutput struct {
 	Candidates         *[]map[string]json.RawMessage `json:"candidates,omitempty"`
 	CandidateMatches   *int64                        `json:"candidate_matches,omitempty"`
 	ResolvedFrom       *string                       `json:"resolved_from,omitempty"`
+}
+
+// Transfer is a model used by Loom operations.
+type Transfer struct {
+	ID          string                     `json:"id"`
+	Kind        string                     `json:"kind"`
+	Status      string                     `json:"status"`
+	RequestedBy string                     `json:"requested_by"`
+	Orgs        []string                   `json:"orgs"`
+	Namespaces  []string                   `json:"namespaces"`
+	BundleID    string                     `json:"bundle_id"`
+	MapYAML     string                     `json:"map_yaml"`
+	Apply       bool                       `json:"apply"`
+	ExpectPlan  string                     `json:"expect_plan"`
+	Parts       int64                      `json:"parts"`
+	Size        int64                      `json:"size"`
+	SHA256      string                     `json:"sha256"`
+	Result      map[string]json.RawMessage `json:"result"`
+	Error       string                     `json:"error"`
+	Attempts    int64                      `json:"attempts"`
+	CreatedAt   string                     `json:"created_at"`
+	UpdatedAt   string                     `json:"updated_at"`
+	ExpiresAt   string                     `json:"expires_at"`
+}
+
+// TransferDeleteInput is a model used by Loom operations.
+type TransferDeleteInput struct {
+	TransferID string `json:"transfer_id"`
+}
+
+// TransferGetInput is a model used by Loom operations.
+type TransferGetInput struct {
+	TransferID string `json:"transfer_id"`
+}
+
+// TransferHTTPResponse is a model used by Loom operations.
+type TransferHTTPResponse struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	ID          string                     `json:"id"`
+	Kind        string                     `json:"kind"`
+	Status      string                     `json:"status"`
+	RequestedBy string                     `json:"requested_by"`
+	Orgs        []string                   `json:"orgs"`
+	Namespaces  []string                   `json:"namespaces"`
+	BundleID    string                     `json:"bundle_id"`
+	MapYAML     string                     `json:"map_yaml"`
+	Apply       bool                       `json:"apply"`
+	ExpectPlan  string                     `json:"expect_plan"`
+	Parts       int64                      `json:"parts"`
+	Size        int64                      `json:"size"`
+	SHA256      string                     `json:"sha256"`
+	Result      map[string]json.RawMessage `json:"result"`
+	Error       string                     `json:"error"`
+	Attempts    int64                      `json:"attempts"`
+	CreatedAt   string                     `json:"created_at"`
+	UpdatedAt   string                     `json:"updated_at"`
+	ExpiresAt   string                     `json:"expires_at"`
+}
+
+// TransferListInput is a model used by Loom operations.
+type TransferListInput struct {
+	Limit *int64 `json:"limit,omitempty"`
+}
+
+// TransferListOutput is a model used by Loom operations.
+type TransferListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Transfers   []Transfer         `json:"transfers"`
 }
 
 // TraversalNode is a model used by Loom operations.

@@ -43,6 +43,7 @@ from loom.erasure import ErasureClient
 from loom.errors import AuthInvalid
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
+from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
 from loom.machine import MachineLogin, machine_login
@@ -127,7 +128,7 @@ class Agent:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         pacing: bool = True,
         coalesce_sets: bool = True,
         ratelimit_max_wait_s: float | None = None,
@@ -225,6 +226,8 @@ class Agent:
         self.profile: ProfileClient = ProfileClient(self)
         self.grants: GrantsClient = GrantsClient(self)
         self.erasure: ErasureClient = ErasureClient(self)
+        # A platform admin's transfers of whole orgs: a.instance.upload / download / wait.
+        self.instance: InstanceClient = InstanceClient(self)
         self.cost: CostClient = CostClient(self)
         self.audit: AuditClient = AuditClient(self)
         self.facts: FactsClient = FactsClient(self)
