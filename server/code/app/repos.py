@@ -438,7 +438,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         if subject:
             grants = await ch.query_all(
                 """
-                SELECT org, namespace, ifNull(status, '') AS status, toString(role) AS role
+                SELECT org, namespace, status, toString(role) AS role
                 FROM loom.namespace_grants FINAL
                 WHERE lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
@@ -448,10 +448,11 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             # One person may hold rows under several spellings. As the gate's own read
             # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
             # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
+            # Only `active` grants and `pending` requests count (`LIVE_GRANT`).
             ranks: dict[tuple[str, str], int] = {}
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
-                status = str(g.get("status") or "active")
+                status = str(g.get("status") or "")
                 role = str(g.get("role") or "")
                 rank = grant_rank(role)
                 if status == "active" and (key not in ranks or rank > ranks[key]):
@@ -459,7 +460,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                     roles[key] = role.strip().lower()
                 if status == "pending":
                     standing.setdefault(key, "pending")
-                else:
+                elif status == "active":
                     standing[key] = "member"
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and

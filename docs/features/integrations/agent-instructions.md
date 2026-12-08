@@ -72,7 +72,8 @@ Code
 ```
 
 `code.repos` lists the repositories the token can read or ask to join or adopt, and
-those where the caller holds a grant or request, one row per indexed branch:
+those with an active directory row where the caller holds a grant or request, one row
+per indexed branch:
 
 ```bash
 curl -s -X POST https://loom.example.com/v1/code.repos \

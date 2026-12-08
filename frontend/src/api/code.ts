@@ -37,8 +37,8 @@ export interface CodeRepoSummary {
   indexed_at: string;
   last_refresh_at: string;
   counts: Record<string, number>;
-  /** false only for admin-shaped callers without a grant: the entry is shown
-   *  so it can be adopted, but nothing can be read until then. */
+  /** Whether the caller may read code; a false row carries permitted request-only or
+   *  adoption metadata without populated index counts or watermarks. */
   readable?: boolean;
   /** How the namespace is joined and where the caller stands. `open` joins at once
    *  (read-only); `approval` pends on a maintainer; `closed` is not joinable. `my_status`

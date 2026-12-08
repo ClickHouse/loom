@@ -355,15 +355,17 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     own grant read does. Of one person's rows on a namespace, the active one whose role
     ranks highest by its exact name counts, read in any case or padding, as the gate reads
     it; a grant outranks a request, and a pending row alone is a request, standing but no
-    role."""
+    role. A row of any other status counts for nothing, as the gate's `LIVE_GRANT` reads
+    only an active one."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
 
     other = "code-clickhouse-25-8"
+    blank = "code-clickhouse-25-3"
     monkeypatch.setattr(
         repos,
         "configured_repos",
-        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE), _cfg(other)],
+        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE), _cfg(other), _cfg(blank)],
     )
     seen: dict[str, Any] = {}
 
@@ -383,6 +385,7 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
                 # The gate's read orders by the exact name: `viewer` outranks `Admin`.
                 {"org": ORG, "namespace": other, "status": "active", "role": "Admin"},
                 {"org": ORG, "namespace": other, "status": "active", "role": "viewer"},
+                {"org": ORG, "namespace": blank, "status": "", "role": "admin"},
             ]
 
     from server.auth import aliases as _al
