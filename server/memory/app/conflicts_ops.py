@@ -32,6 +32,9 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import definition_allow, webhooks
+from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+from server.memory.domain.sensitivity import HIGH
+from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
@@ -452,16 +455,43 @@ async def _allow_pairs(
     reason: str,
 ) -> None:
     """Allowlist the target's key against each live peer's: the conflict check skips the
-    pair from now on. The keys are the ones on the heads the resolve read."""
+    pair while both rows hold the text the resolve read. The keys and the texts are the
+    ones on the heads the resolve read before its settle write, so an edit that lands
+    after that read is judged again at its next write.
+
+    A pair is recorded with the hash of each side's value, computed as the write check
+    computes it, unless it stays an exception by key, which applies to any text: two
+    `definition/` keys (a pair of those with hashes is the decision that two definitions
+    both apply, which only that allow writes), a side labelled `high` (no digest of a
+    sensitive value is kept), two peers under one key that hold different text, a live
+    pair that holds no hash, or a live pair bound to other texts that one writer's rows
+    still hold. One row serves every identity's rows under its two keys, so the second
+    pair of texts allowed under one key pair makes it an exception by key until an
+    administrator removes it."""
     from server.memory.store import conflicts as conflicts_repo
 
     target_key = str(getattr(target, "memory_key", "") or "")
-    rows = []
+    wanted: dict[tuple[str, str], tuple[str, str] | None] = {}
     for head in peers.values():
         peer_key = str(getattr(head, "memory_key", "") or "")
         if not target_key or not peer_key or peer_key == target_key:
             continue
-        a, b = (target_key, peer_key) if target_key < peer_key else (peer_key, target_key)
+        first, second = (target, head) if target_key < peer_key else (head, target)
+        pair = (str(first.memory_key), str(second.memory_key))
+        texts = (
+            None if _by_key_only(first, second) else (_value_sha256(first), _value_sha256(second))
+        )
+        wanted[pair] = texts if wanted.get(pair, texts) == texts else None
+    live = await conflicts_repo.allowlist_pairs(
+        input.org, input.namespace, [pair for pair, texts in wanted.items() if texts is not None]
+    )
+    rows = []
+    for (a, b), texts in wanted.items():
+        kept = live.get((a, b))
+        if texts is not None and kept is not None and kept != texts:
+            # Rebound to the new texts only when no writer still holds the recorded ones.
+            if not all(kept) or await _still_held(input, a, kept[0], b, kept[1]):
+                texts = None
         rows.append(
             {
                 "org": input.org,
@@ -472,9 +502,47 @@ async def _allow_pairs(
                 "allowed_by": by,
                 "reason": reason,
                 "tombstoned_at": None,
+                # Named on every row: the insert takes its columns from the first.
+                "content_sha256_a": texts[0] if texts else "",
+                "content_sha256_b": texts[1] if texts else "",
             }
         )
     await conflicts_repo.allowlist_insert(rows)
+
+
+def _by_key_only(first: Any, second: Any) -> bool:
+    """Whether an allow of these two heads records no hash whatever its pair holds."""
+    keys = (str(first.memory_key), str(second.memory_key))
+    if all(key.startswith(DEFINITION_KEY_PREFIX) for key in keys):
+        return True
+    return HIGH in (getattr(first, "sensitivity", ""), getattr(second, "sensitivity", ""))
+
+
+def _value_sha256(head: Any) -> str:
+    """The hash of a head's value as `check_on_commit` hashes a written or a candidate
+    value: computed from the value, never read from the row's stored hash column."""
+    return _sha256(stored_value_text(head))
+
+
+async def _still_held(
+    input: ConflictsResolveInput, key_a: str, sha256_a: str, key_b: str, sha256_b: str
+) -> bool:
+    """Whether one writer's live rows under the two keys still hold the two texts a pair
+    recorded. A probe that fails reads as held: the wider exception already granted
+    stays, never a rebinding the server could not prove. The read is sequential, since
+    a replica that has not applied an edit still holds the recorded text; a projection
+    of the memory authority that is behind the edit still reads as held."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    try:
+        with sequential_reads():
+            return await conflicts_repo.pair_still_held(
+                input.org, input.namespace, key_a, sha256_a, key_b, sha256_b
+            )
+    except Exception as e:  # noqa: BLE001 — a failed probe must not fail an applied resolve
+        degradations.partial("conflicts.resolve", "allowed_pair_unprobed", e)
+        log.warning("conflicts.resolve: allowed pair probe failed: %s", type(e).__name__)
+        return True
 
 
 async def handle_conflicts_allowlist_list(
@@ -495,6 +563,7 @@ async def handle_conflicts_allowlist_list(
                 allowed_at=r["allowed_at"],
                 allowed_by=r["allowed_by"],
                 reason=r["reason"],
+                bound=bool(r["bound"]),
             )
             for r in rows
         ]
