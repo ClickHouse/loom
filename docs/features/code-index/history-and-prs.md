@@ -238,16 +238,16 @@ deletes or replaces in the row's file carries `lines_blamed`, the lines the `bla
 blames on it in that file summed over its ranges, and comes first in its row, and a row with
 one comes first. That count is a floor: it covers only the candidates the `blame` section
 keeps for its largest replaced ranges (`code.blame_range`, above), and never an added line.
-It is file-level: a blamed line in another function of the file counts too. A function whose
-name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests,
-counting the busiest definition of the name, in this file or another, when a definition
-under the row's file and name has a call site (a symbols row carries that count as
-`fan_in_name` when it exceeds the row's `fan_in_nontest`), is marked `hub`; the count is the
-weekly fan-in statistics', so with those off no row is a hub. Its record holds fixes made
-for its callers, so its history is read after the other functions': a hub past the section's
-cap of touched functions is not read, its issues included, and is counted in `not_read`. A
-hub row that traces no issue and shares no blamed line comes last. The other rows keep their
-order by the counts that make `regressions`.
+It is file-level: a blamed line in another function of the file counts too. A function is a
+`hub` when its name's busiest definition is called from at least
+`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests. That count is the weekly fan-in
+statistics' `fan_in_name`, which a symbols row carries when it exceeds the row's
+`fan_in_nontest`; the definition may be in another file, but one under the row's file and
+name must have a call site, and with the statistics off no row is a hub. A hub's record
+holds fixes made for its callers, so its history is read after the other functions': a hub
+past the section's cap of touched functions is not read, its issues included, and is counted
+in `not_read`. A hub row that traces no issue and shares no blamed line comes last. The
+other rows keep their order by the counts that make `regressions`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -355,16 +355,17 @@ as below. A stored brief of the current version is served as it was built, unles
 merged PR's brief stored by a build before a rule it needs: with a drifted file by a build
 that does not place drifted lines (its payload has no `drift_placed`), or, by a build that
 does not rank its rows by the blamed lines and hubs (no `history_ranked`), with history
-verdict `regressions` or a history read its cap cut (`not_read`). Every merged build sets
-both, and `history_named` too, which a build before the ranking reads in place of
-`history_ranked`, so it serves these briefs as stored. Any other merged brief keeps the
-functions it read, and an open PR's brief is built again only at a new head or payload
-version. A read of that brief, or of a brief of an older version, builds it again, a merged
-PR's from its own merge commit and an open PR's at the same head, and stores the new brief
-in its place (`source` names the build); a read after that serves it as stored. The old
-brief is served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or
-`symbols:drifted:<n>` for a drifted brief of the current version, and `degraded` names
-`code.review_brief: stale_brief_served` with the reason. That happens when:
+verdict `regressions` or a `not_read` history cause, as when the section's cap left
+functions unread. Every merged build sets both, and `history_named` too, which a build
+before the ranking reads in place of `history_ranked`, so it serves these briefs as stored.
+Any other merged brief keeps the functions it read, and an open PR's brief is built again
+only at a new head or payload version. A read of that brief, or of a brief of an older
+version, builds it again, a merged PR's from its own merge commit and an open PR's at the
+same head, and stores the new brief in its place (`source` names the build); a read after
+that serves it as stored. The old brief is served instead, its verdict `gaps`, or
+`unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of the current
+version, and `degraded` names `code.review_brief: stale_brief_served` with the reason. That
+happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
