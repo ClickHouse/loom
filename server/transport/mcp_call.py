@@ -33,7 +33,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import home_namespace
+from server.identity.app.caller_home import caller_org, home_namespace
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -707,33 +707,56 @@ async def _resolve_tool(
     return op
 
 
+def _fills_caller_org(op: Operation) -> bool:
+    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
+    every op that takes an org but code.*, which acts in the code plane's."""
+    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
+
+
+def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the caller's where the defaults fill
+    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
+        return filled
+    return gates.resolve_org(op, named_org, auth)
+
+
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
-    """A call in the token's own org on a cell that does not hold it answers WRONG_CELL,
-    or the refusal of a new org's name past `cell.ORG_MAX_BYTES`, as a tool error before
-    the caller's defaults are read: they live in that org, so reading them would only
-    find none and refuse the call as a validation failure. A call naming another org is
-    the op gate's to check."""
+    """A call acting in the caller's own org (`caller_org`: an org-wide token's is the
+    sign-up org) on a cell that does not hold it answers WRONG_CELL, or the refusal of a
+    new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
+    are read: they live in that org, so reading them would only find none and refuse the
+    call as a validation failure. A call acting in another org is the op gate's to check.
+    As at the gate (`gates.authorize`), the subject the token acts for is checked first: a
+    refused one gets the gate's refusal, and learns nothing of where the org is placed,
+    nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
+    from server.auth.authz import check_acted_for
 
-    # The org the op gate would check (a plane's own org for code.* and tracker.*).
-    if gates.resolve_org(op, arguments.get("org"), auth) != auth.org:
+    org = _acting_org(op, arguments, auth)
+    if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.ensure_held(auth.org, auth)
+        await check_acted_for(auth, org)
+        await tenancy.ensure_held(org, auth)
+    except PermissionError as e:
+        emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
+        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
     except (WrongCellError, LoomValidationError) as e:
-        # The caller's to fix. The identity is not bound yet: the row names the token's
-        # org, which the ledger blanks with the rest of the tuple (`events.for_this_cell`).
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org)
+        # The caller's to fix. The identity is not bound yet: the row names the org, which
+        # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
         # The cell could not tell (a 503): counted against the server, then raised.
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org, server_fault=True)
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
         raise
     return None
 
@@ -849,6 +872,7 @@ def _fill_identity_defaults(
         if k == "namespace":
             missing = takes_default_ns
         elif k == "org":
+            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
             missing = not present(arguments.get(k))
         else:
             missing = not arguments.get(k)
