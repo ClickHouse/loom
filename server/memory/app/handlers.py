@@ -449,6 +449,22 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
 
 
 async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
+    """What `live_row_by_id` finds for `memory_id` in `namespace`, as a `ReadableRow`."""
+    row = await live_row_by_id(org, namespace, memory_id)
+    if row is None:
+        return None
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+    )
+
+
+async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
     """The live row `memory.get_by_id` would serve the caller for `memory_id` in
     `namespace`, or None: a tombstoned or absent row, one outside the request's read
     scope, or a `high` row past its retention. Nothing of the row is served, so no read
@@ -467,15 +483,7 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
         and expires_at.replace(tzinfo=None) <= naive_utc_now()
     ):
         return None
-    return ReadableRow(
-        int(row.version or 0),
-        served_content_sha256(row.value),
-        row.agent,
-        row.user_id,
-        row.session_id,
-        row.status,
-        row.requires_review,
-    )
+    return row
 
 
 async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict[str, int]:

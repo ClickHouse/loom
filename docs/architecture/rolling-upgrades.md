@@ -2252,7 +2252,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      to the kind's rules: it is not edited or moved, its poster reads it only with a
      role on the inbox's namespace, and a user erasure deletes it when its
      `brief.accounts` lists the user. `REMINDER_MIGRATION` names the migration for a
-     writer that posts the kind only once every live replica holds it. No gate holds a
+     writer that posts the kind only once every live replica holds it. The worker
+     `namespace_reminder` holds each pass, reading nothing, until every live replica
+     has the migration. No gate holds a
      write of the setting ([reminders](stewardship.md#reminders)).
      `tests/unit/test_namespace_register_reminder_inbox.py` and
      `tests/unit/test_task_reminder_kind.py` check N's side, and the mixed-version gate
@@ -2294,6 +2296,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that every page reads the first page's record time; `past_time_list_across` in the
      mixed-version gate checks what each build answers to a list with `known_as_of`
      and with `as_of`.
+
+130. **A correction's change plan** (`plan` on `knowledge.corrections.close` with the
+     result `awaiting_review`, the plan fields of `knowledge.corrections.get`, a
+     rejection through `knowledge.corrections.cancel`; no migration, the plan columns
+     are in `loom.corrections` since migration 150): N-1 does not know the result. Its
+     `knowledge.corrections.close` refuses `awaiting_review` with 422 and its
+     `knowledge.corrections.cancel` refuses a closed correction with 409, so a plan is
+     submitted and rejected only through N: send the call again through N. N-1 serves a
+     correction that holds a plan with its `result` and without the plan, its hash and
+     its state, lists it with `plan_state` and the two counts, and returns it to an
+     open of the same inputs while the plan awaits review, as N does. Every version N-1
+     writes is of an open correction, which holds no plan, so N-1 changes no plan
+     column, and its erasure steps delete a correction a plan rests on by the same
+     `people` column. N reads the stored references as untrusted text and answers every
+     verdict from a check under the reader's token. No gate holds the rollout, and a
+     rollback leaves the stored plans in place, unread.
+     `tests/integration/test_corrections.py` checks the plan; the mixed-version gate
+     does not check this rule.
 
 131. **Every memory write under a required regression suite** (the commit of a memory
      row under both storage authorities; no migration, no setting and no gate): N
@@ -2432,6 +2452,8 @@ history cannot establish the affected set, keep writes paused until the audit re
 Quarantine affected current rows with `memory.reject`, then write each complete value as
 a proposal with `memory.set(proposed=true)` for independent review. Do not clear the review
 bit or treat a passing grade as approval. Consolidation excludes pending sources.
+A proposal that a build stored as an active row is found with the statements of
+[proposals stored as active rows](../operations/upgrades.md#proposals-stored-as-active-rows).
 Legacy rejected native rows and snapshots without the review field conservatively require
 review; an explicit false field on an ordinary rejected fact preserves its correction path.
 

@@ -21,6 +21,19 @@ from server.memory.domain.past_time import StartBasis, Verdict
 # episodic = session-scoped) remain a runtime convention the handlers key off.
 MemoryType = str
 
+
+def version_number(v: int | str) -> int:
+    """A row version sent as an integer or its decimal text: a nanosecond version is
+    above 2^53, which a JavaScript number rounds."""
+    if isinstance(v, str):
+        if not (v.isascii() and v.isdigit()):
+            raise ValueError("`version` is a version number")
+        v = int(v)
+    if not 0 <= v < 2**64:
+        raise ValueError("`version` is a version number")
+    return v
+
+
 # The repo files a row is about, as memory.set and decision.record take them.
 FileRefs = Annotated[
     list[Annotated[str, Field(max_length=MAX_FILE_CHARS)]], Field(max_length=MAX_FILES)
