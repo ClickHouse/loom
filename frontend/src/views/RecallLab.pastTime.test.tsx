@@ -165,6 +165,25 @@ describe("Recall at another time", () => {
     ).toBeInTheDocument();
   });
 
+  it("says of a search cut short that more may exist, not that a key has too many versions", async () => {
+    // A search lists `cut` when candidates ran out or the query could not be embedded:
+    // no key's version count is involved.
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: HITS,
+      embedding_model: "m",
+      coverage: { ...COVERAGE, complete: false, gaps: [{ kind: "memory", reason: "cut" }] },
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<RecallLab />);
+    await score();
+    expect(within(screen.getByTestId("past-time-coverage")).getByText("incomplete")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "1 gap" }));
+    expect(
+      await screen.findByText("The answer stopped at a bound of one read, so more may exist."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
+  });
+
   it("shows an error, and no hit, when the answer carries no coverage", async () => {
     vi.mocked(searchMemory).mockResolvedValue({ results: [hit("todays/row")], embedding_model: "m" });
     at("?known_as_of=2030-01-01T09:00:00Z");

@@ -55,7 +55,9 @@ const GAP_WORDS: Record<string, string> = {
   before_retained_history: "The time asked is before the history this namespace keeps.",
   retention_window: "Keys past the retention window may have left.",
   pending: "Writes near the time asked may not have settled yet.",
-  cut: "A key has more versions than one read counts.",
+  // True of a read by key (a key with more versions than one read counts) and of a
+  // search (candidates ran out, or the query could not be embedded).
+  cut: "The answer stopped at a bound of one read, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
 };
 
