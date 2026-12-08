@@ -64,6 +64,16 @@ returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
 
+History is never evidence. Text that only the caller's history holds is never a verified
+citation and never counted as support: the checks read this answer's own receipts, and
+its reads run under the answer's token against what the namespace holds now. This holds
+when the text was erased since it was first answered. An answer that repeats a citation
+from an earlier turn without reading its source is refused completion. Loom does not
+compare an answer's text with erased content, so a model can repeat words its caller
+sent it, and such an answer carries no verified citation for them
+(`tests/unit/test_native_assistant.py::test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support`,
+`tests/integration/test_assistant_history.py::test_an_erased_fact_sent_back_as_history_is_in_no_answer_or_step`).
+
 Prior-value questions read `memory.history` after locating the key. A historical
 memory citation binds the requested key to the exact version and value returned in
 that receipt; redacted rows cannot verify it. Current-value questions use current
