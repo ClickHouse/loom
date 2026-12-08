@@ -146,8 +146,9 @@ async def _drop_own_chunks(
     this write inserted, embedded with `embedding_model`) serve no published version and
     go before the error answers: retired, by rows that also cover chunks of an insert
     still to land, and deleted when an erasure removed the document the write was built
-    from, so its text and author do not outlive the erasure. The namespace's vector
-    index, which took the write's rows first, is then asked to be built again."""
+    from, so its text and author do not outlive the erasure. The index rows the write
+    put in first are then removed: a namespace whose method is `hnsw` is asked to build
+    its index again, and one with no index loses its partitions of the index table."""
     from server.knowledge.store import chunks as knowledge_repo
 
     if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does

@@ -5,9 +5,10 @@ A defect these fail on: a chunk written with no index row to a namespace whose m
 is `hnsw`, a chunk written after its index insert failed, an index insert that builds
 its graph inside the write, an index row for a vector the index cannot hold, an index
 row that drops a chunk's identity columns, an index turned on by a state nobody could
-read, and the index rows of a write that an erasure overtook left in a namespace with
-no index. CH-free; the statements run on a real ClickHouse in
-tests/integration/test_vector_index_writes.py.
+read, the index rows of a write that an erasure overtook left in a namespace with no
+index, a drop that emptied an index turned on meanwhile with no reset after it, and a
+reset or an erased write's state read that misses a row another replica wrote. CH-free;
+the statements run on a real ClickHouse in tests/integration/test_vector_index_writes.py.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
 from server.knowledge.app import chunk_writes, vector_index_state
@@ -34,7 +36,9 @@ class _CH:
     """Records every statement in order, with its settings; answers the state read
     with `state`, the read of the declared index with one `width` wide and the read of
     a namespace's index partitions with `partitions`, and fails the statements whose
-    text or table holds `failing`."""
+    text or table holds `failing`. `state_reads` holds, for each state read, whether it
+    ran with sequential consistency. Once the partitions are read the state becomes
+    `state_after_partitions`, when that is set."""
 
     _client = object()  # connected, as the state cache checks
 
@@ -43,6 +47,8 @@ class _CH:
     ) -> None:
         self.state, self.failing, self.width = state, failing, width
         self.partitions: list[str] = []
+        self.state_after_partitions: list[dict[str, Any]] | Exception | None = None
+        self.state_reads: list[bool] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
         self.rows: dict[str, list[dict[str, Any]]] = {}
 
@@ -54,10 +60,13 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self._record("read", sql, params, None)
         if "FROM loom.chunk_vector_state" in sql:
+            self.state_reads.append(sequential_reads_active())
             if isinstance(self.state, Exception):
                 raise self.state
             return self.state
         if "_partition_id" in sql:
+            if self.state_after_partitions is not None:
+                self.state = self.state_after_partitions
             return [{"partition_id": p, "n": 3} for p in self.partitions]
         return []
 
@@ -350,10 +359,13 @@ async def test_a_reset_after_an_erasure_is_written_only_where_an_index_is(instal
     await chunk_writes.reset_after_erasure("o", "plain")
     assert ch.writes() == []
     await chunk_writes.reset_after_erasure("o", "docs")
-    kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
+    kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
     assert sql == vector_index_repo.WRITE_RESET
     assert params["org"] == "o" and params["ns"] == ["docs"]
     assert params["detail"] == '{"reason": "erasure"}'
+    # its read of the slot's newest row sees a row another replica wrote
+    assert settings == vector_index_repo.STATE_WRITE_SETTINGS
+    assert settings == {"select_sequential_consistency": 1}
 
     # an unreadable state fails closed: the reset is requested
     ch = install(_CH(RuntimeError("no state")))
@@ -406,3 +418,47 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     ch.partitions = ["0af3"]
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["ALTER"]
+
+    # a method turned on while the drop ran: the drop emptied an index, which is asked
+    # to be built again; a state that cannot be read after the drop is treated the same
+    for after in ([_method("docs")], RuntimeError("no state")):
+        ch = install(_CH([]))
+        ch.partitions, ch.state_after_partitions = ["0af3"], after
+        await chunk_writes.reset_after_erasure("o", "docs")
+        assert ch.writes() == ["ALTER", "loom.chunk_vector_state"]
+        kind, sql, params, _ = ch.calls[-1]
+        assert sql == vector_index_repo.WRITE_RESET
+        assert params["ns"] == ["docs"] and params["detail"] == '{"reason": "erasure"}'
+
+    # another namespace's method turned on meanwhile: no reset of this one
+    ch = install(_CH([]))
+    ch.partitions, ch.state_after_partitions = ["0af3"], [_method("other")]
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.writes() == ["ALTER"]
+
+
+async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_consistent(
+    install: Any,
+) -> None:
+    """A reset's version is one past the slot's newest row, and an erased write acts
+    on the state as it is now: both hold across replicas only while the read sees a
+    row another replica wrote. The cached read a chunk batch makes does not pay for
+    that."""
+    ch = install(_CH([_method("docs")]))
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert ch.state_reads == [False]
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.state_reads == [False, True]
+
+    # the two reads around the drop of a namespace with no index
+    ch = install(_CH([]))
+    ch.partitions = ["0af3"]
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.state_reads == [True, True]
+
+    ch = install(_CH([_method("docs")]))
+    await vector_index_state.request_reset_every_index(vector_index.RESET_REEMBED, actor="p")
+    kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
+    assert sql == vector_index_repo.WRITE_RESET_EVERY_INDEX
+    assert params == {"detail": '{"reason": "reembed"}', "actor": "p"}
+    assert settings == vector_index_repo.STATE_WRITE_SETTINGS

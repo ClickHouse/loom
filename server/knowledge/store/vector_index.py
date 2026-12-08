@@ -5,9 +5,11 @@ Every state row is written by an `INSERT ... SELECT` that names its version: the
 of `now64(3)`, the clock of the replica that runs the statement, and one millisecond
 after the slot's newest row, which the statement reads with sequential consistency. A
 slot's rows therefore order as they were written, whichever replica wrote each, and the
-statement's block differs from the last one's. A row left to the column's default is
-dropped as a duplicate when the same fact is written twice (the table deduplicates
-identical inserted blocks), and a second reset must land.
+statement's block differs from the last one's. The order holds where that read sees
+every acknowledged insert: on a self-hosted replicated cluster it can miss a row another
+replica wrote, and `loom doctor`'s `replica_consistency` line warns. A row left to the
+column's default is dropped as a duplicate when the same fact is written twice (the
+table deduplicates identical inserted blocks), and a second reset must land.
 
 Every insert into `loom.chunk_vectors` carries `materialize_skip_indexes_on_insert = 0`:
 the part is written without its graph, so the statement costs what the chunk insert

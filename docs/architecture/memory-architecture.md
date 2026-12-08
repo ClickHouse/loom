@@ -1728,7 +1728,9 @@ under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add
 move or a restore, withdraws its chunks and reads the state again, since index rows the
 write inserted first may remain: it writes a `reset` for the namespace when the
 namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
-when it has none, as after the erasure of the namespace itself.
+when it has none, as after the erasure of the namespace itself. After such a drop it
+reads the state once more, and writes the `reset` when the namespace has an index by
+then.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

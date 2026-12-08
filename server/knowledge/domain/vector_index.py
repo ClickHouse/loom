@@ -12,8 +12,9 @@ slot has one kind of writer, so no writer overwrites another's fact:
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
 later of the clock of the ClickHouse replica that runs its insert and one millisecond
 after the slot's newest row, so the resets of a namespace order as they were written
-whatever the replicas' clocks. Rows of two slots written on two replicas order by
-those replicas' clocks.
+whatever the replicas' clocks, where the statement's sequentially consistent read sees
+every acknowledged insert (ClickHouse Cloud and a single server). Rows of two slots
+written on two replicas order by those replicas' clocks.
 
 Pure: no I/O.
 """

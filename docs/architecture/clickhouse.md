@@ -757,12 +757,13 @@ Each slot has one kind of writer, so no writer overwrites another's fact, and
 row's version: the newest row of a slot wins. Every state row is written by an
 `INSERT … SELECT` that names its version, the later of `now64(3)`, which is the clock
 of the ClickHouse replica that runs the statement, and one millisecond after the slot's
-newest row, which the statement reads with `select_sequential_consistency`. The resets
-of a namespace therefore order as they were written whatever the replicas' clocks: an
-erasure's second `reset` replaces its first even when a replica whose clock is behind
-runs it. Rows of two slots written on two replicas order by those replicas' clocks. A
-row left to the column's default is dropped when the same fact is written a second
-time: the table deduplicates identical inserted blocks, and on 26.4 and 26.11, of three
+newest row, which the statement reads with `select_sequential_consistency`. Where that
+read sees every acknowledged insert ([read-your-writes](#read-your-writes): Cloud and a
+single server), the resets of a namespace therefore order as they were written whatever
+the replicas' clocks: an erasure's second `reset` replaces its first even when a replica
+whose clock is behind runs it. Rows of two slots written on two replicas order by those
+replicas' clocks. A row left to the column's default is dropped when the same fact is
+written a second time: the table deduplicates identical inserted blocks, and on 26.4 and 26.11, of three
 identical inserts that left `written_at` to its default one row landed, and of three
 that selected `now64(3)` all three did. The method
 is not a column of `namespaces`: many writers insert whole rows there, and a build one
@@ -803,7 +804,9 @@ overtook deletes or retires its chunks and then reads the state again, not from 
 cache, because its index rows went in first. Where the namespace's method is `hnsw` it
 writes a `reset`. Where the namespace has no index, because the erasure deleted its
 state rows or its method was turned off since the write began, it drops the namespace's
-partitions of `chunk_vectors`, which no search reads and no build would empty. A reset
+partitions of `chunk_vectors`, which no search reads and no build would empty. It then
+reads the state once more and writes a `reset` when the method was turned on while the
+drop ran, or when the state cannot be read: the drop removed rows of that index. A reset
 removes nothing `chunks` does not still hold. The
 publication of an embedding rebuild writes a `reset` for every namespace whose method is
 `hnsw`, after it empties the table.
@@ -1316,9 +1319,10 @@ retry finds the task the first call stored), the single `code.coverage.ready` ev
 document bucket's walk and user erasure, a skill save's compare-and-set and
 per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a skill
 fetch (an archive or a newer publish another replica acknowledged decides what
-`skill.get` serves; [skill packages](skills.md#reading-team-skills)), a knowledge
-delete's read after a restore and,
-under the Postgres authority, three more: the read that drops a knowledge head
+`skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
+namespace's vector index resets and the state read of a write an erasure overtook
+([the state table](#the-index-row-is-written-first)), a knowledge delete's read after a
+restore and, under the Postgres authority, three more: the read that drops a knowledge head
 ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)) and the originals
 sweep's ClickHouse read after its read of the unpublished commits
@@ -1326,8 +1330,8 @@ sweep's ClickHouse read after its read of the unpublished commits
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents` or `loom.skills` has more
-than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
+`loom.chunk_vector_state` has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

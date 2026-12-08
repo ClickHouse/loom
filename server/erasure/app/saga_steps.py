@@ -385,7 +385,8 @@ async def _step_drop_chunk_vectors_by_ns(
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
     rows in after the step above, or under a method that was turned off since. No
-    search reads them and no build fills them, so there is no reset and no wait."""
+    search reads them and no build fills them, so there is no wait, and no reset
+    unless the caller finds the method turned on once the drop is done."""
     return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
 
 

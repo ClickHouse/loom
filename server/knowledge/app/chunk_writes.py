@@ -145,6 +145,13 @@ async def _width_of_index(org: str, namespace: str) -> int:
     return await vector_index_state.index_width(org)
 
 
+async def _has_no_index(org: str, namespace: str) -> bool:
+    """Whether the state, read now, shows no `hnsw` method for the namespace. False
+    when it cannot be read: only a state that was read says a namespace has no index."""
+    rows = await vector_index_state.state_rows(org, fresh=True)
+    return rows is not None and namespace not in vector_index.indexed_namespaces(rows)
+
+
 async def reset_after_erasure(org: str, namespace: str) -> None:
     """Remove the vector a write that raced an erasure put in the index table, which
     the erasure's own step may have run too early to remove. The state is read now,
@@ -152,13 +159,15 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     build its index again, and so is one whose state cannot be read. A namespace with
     no index (the erasure deleted its state, or its method was turned off) loses its
     partitions of the index table: no search reads them, and no build would empty
-    them. Never raises: the write it follows has its own answer, and the erasure's
+    them. The state is read once more after that drop: a method turned on while it ran
+    makes what it removed the rows of an index, which is then asked to be built
+    again. Never raises: the write it follows has its own answer, and the erasure's
     step resets the index too."""
-    rows = await vector_index_state.state_rows(org, fresh=True)
     try:
-        if rows is not None and namespace not in vector_index.indexed_namespaces(rows):
+        if await _has_no_index(org, namespace):
             await saga_steps.drop_chunk_vectors_without_index(org, namespace)
-            return
+            if await _has_no_index(org, namespace):
+                return
         await vector_index_state.request_reset(
             org,
             [namespace],
