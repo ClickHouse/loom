@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
@@ -106,7 +107,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"this admin endpoint requires the {needed.name} role", _noted(info)
+                    f"this admin endpoint requires the {needed.name} role",
+                    authz.wielding_admits(info),
                 ),
             },
         )
@@ -1087,7 +1089,6 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
     read naming no org keeps to these, as if the others held no rows; the first check that
     cannot be read raises its 503 and ends the others, so the read never answers for part
     of its orgs."""
-    from server.auth import authz
     from server.core.naming import named
 
     spanned = sorted(set(orgs))
@@ -1128,13 +1129,6 @@ async def _orgs_to_read(
     return await admitted_orgs(info, await spanned())
 
 
-def _noted(info: AuthInfo) -> bool:
-    """Whether an admin route's refusal has the note: the role alone decides it."""
-    from server.auth import authz
-
-    return authz.wielding_admits(info)
-
-
 def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
     """An admin token acts inside its own org; only a platform admin crosses orgs."""
     if info is not None and org != info.org and not info.has_role(Role.PLATFORM_ADMIN):
@@ -1143,7 +1137,8 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"cannot {action} org {org!r} from org {info.org!r}", _noted(info)
+                    f"cannot {action} org {org!r} from org {info.org!r}",
+                    authz.wielding_admits(info),
                 ),
             },
         )

@@ -408,30 +408,44 @@ async def test_an_index_it_cannot_read_is_refused_as_a_missing_one_over_mcp(
         assert (authz.UNWIELDED_NOTE in answers[0]) is noted, answers[0]
 
 
-async def test_the_screen_refuses_an_index_it_cannot_read_as_a_missing_one(
+async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_name(
     repository: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A call naming an index the caller cannot read, screened before the op's gate, gets
-    one answer whatever the index is and whether or not it exists: the read's note from the
-    token alone, and none above a read."""
-    monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    monkeypatch.setattr(repos, "_registry_loaded", False)  # a missing name is refused as given
+    """The screen refuses a call naming an index the caller cannot read before the op's
+    gate. Its note adds nothing that tells that index from a name that does not exist: it
+    is the read's, from the token alone, and none above a read. While a self-service
+    registry is unread every name is refused as given, so the three answers are one; once
+    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, which
+    differs by its code already."""
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
     session = HOLDS_ONLY["third-party session"]
-    for op in (OPERATIONS_BY_NAME["code.search"], OPERATIONS_BY_NAME["code.refresh"]):
-        answers = []
-        for namespace in (CLOSED, RESTRICTED, "code-missing"):
-            arguments = {"org": HOME, "namespace": namespace}
-            call = {"id": 1, "params": {"name": op.mcp_tool_name, "arguments": arguments}}
-            answer = await mcp_auth._screen_tool_call(call, session)
-            assert answer is not None, namespace
-            answers.append(json.dumps(answer).replace(namespace, "<namespace>"))
-        assert answers[0] == answers[1] == answers[2], answers
-        assert json.loads(answers[0])["result"]["structuredContent"]["code"] == (
-            "AUTH_INSUFFICIENT"
-        )
-        noted = op.required_role == Role.VIEWER
-        assert (authz.UNWIELDED_NOTE in answers[0]) is noted, answers[0]
+
+    async def screened(tool: str, namespace: str) -> dict[str, Any]:
+        call = {
+            "id": 1,
+            "params": {"name": tool, "arguments": {"org": HOME, "namespace": namespace}},
+        }
+        answer = await mcp_auth._screen_tool_call(call, session)
+        assert answer is not None, namespace
+        return dict(json.loads(json.dumps(answer).replace(namespace, "<namespace>")))
+
+    for self_service, loaded in ((True, False), (True, True), (False, False)):
+        monkeypatch.setattr(settings, "code_self_service_enabled", self_service)
+        monkeypatch.setattr(repos, "_registry_loaded", loaded)
+        for op in (OPERATIONS_BY_NAME["code.search"], OPERATIONS_BY_NAME["code.refresh"]):
+            closed, restricted, missing = [
+                await screened(op.mcp_tool_name, ns) for ns in (CLOSED, RESTRICTED, "code-missing")
+            ]
+            assert closed == restricted, (closed, restricted)
+            said = restricted["result"]["structuredContent"]
+            assert said["code"] == "AUTH_INSUFFICIENT"
+            assert (authz.UNWIELDED_NOTE in said["error"]) is (op.required_role == Role.VIEWER)
+            if repos.registry_unread():
+                assert missing == restricted, (missing, restricted)
+                continue
+            unknown = missing["result"]["structuredContent"]
+            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in unknown["error"]
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -456,8 +470,9 @@ async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
 async def test_the_restricted_gate_says_why_a_held_platform_admin_does_not_count(
     role_readers: None,
 ) -> None:
-    """The restricted gate's one refusal names nothing about the namespace or why; the
-    note reads the token alone, so it adds nothing about the namespace either."""
+    """The restricted gate's one refusal names nothing about the namespace or why. On a
+    namespace the claim names, refused on the token's own role where its direct grant
+    passes, the note says why the held role counts as writer."""
     grants = GrantMap(ranks={"personal": grant_rank("admin")})  # the grant factor passes
     refused_on_its_own_role = ("third-party session", "impersonated subject", "delegated token")
     writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
@@ -841,7 +856,6 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "restricted namespace update",
     ),
     "server/identity/app/registration.py:not_admin_error": ("namespace update",),
-    "server/insights/app/admin_routes.py:_noted": ("admin endpoint",),
     "server/insights/app/admin_routes.py:_verified_admin": ("admin endpoint",),
     "server/insights/app/admin_routes.py:refuse_foreign_org": (
         "admin route in another org",
@@ -885,7 +899,6 @@ _NOTE_CALLS = frozenset(
         "scope_refusal",
         "restricted_refusal",
         "_role_refused",
-        "_noted",
     }
 )
 

@@ -316,9 +316,9 @@ any but a repository, at writer or above only inside the token's `ns_write` clai
 (`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer),
 and the repository read authority adds a repository's read.
 
-No refusal tells what a namespace is to a caller that cannot read it. The gate's
-refusals decide the note on the kind, which their join hint tells anyway (`_access_hint`,
-after the note where both apply). A handler that takes a yes or no from
+No refusal tells what a namespace is to a caller that cannot read it, except the
+restricted gate's note (below). The gate's other refusals decide the note on the kind,
+which their join hint tells anyway (`_access_hint`, after the note where both apply). A handler that takes a yes or no from
 `authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
 refusal of a code or tracker index, which replaces the gate's message, decide it on the
 kind only where the caller reads the namespace (`authz.wielding_admits_read`); over MCP
@@ -339,7 +339,10 @@ A restricted namespace's note is its gate's (`_check_restricted`): on a reposito
 which a token wielding the role reads on its own authority whether or not the claim
 names the repository, and on the own-role factor when the direct grant reaches the role;
 any other restricted namespace the claim does not name refuses without it, and an update
-of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). A
+of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). The
+gate's message is the same for every restricted refusal, so its note is the one thing
+that tells a token holding the role whether a restricted namespace it cannot read is a
+repository. A
 delegated token refused on its creator's grant gets none, and a namespace-scoped token
 (one with `ns_roles`) refused on its role for a namespace gets none: no scoped token
 wields the role, and the refusal names the token to mint. Neither transport adds it to a

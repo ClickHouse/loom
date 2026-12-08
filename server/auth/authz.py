@@ -1143,10 +1143,12 @@ async def _check_restricted(
     repository viewer reads after the kill switch and classification check, within held
     orgs.
     The refusal text is the generic "cannot access" line so a caller learns
-    nothing about whether the namespace exists or why it was refused. For a token
-    that holds `platform_admin` without wielding it, the refusals a wielding token
-    would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read, and the
-    own-role factor where the direct grant reaches the role (`_wielding_passes`).
+    nothing about whether the namespace exists or why it was refused, but for the note.
+    For a token that holds `platform_admin` without wielding it, the refusals a wielding
+    token would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read,
+    and the own-role factor where the direct grant reaches the role (`_wielding_passes`).
+    So the note tells such a token whether a restricted namespace its claim does not name
+    is a repository.
     `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
