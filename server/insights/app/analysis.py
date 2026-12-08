@@ -353,8 +353,8 @@ async def rewrite() -> None:
         if not await store.can_manage_access():
             raise SetupRefused(
                 "LOOM_CH_USER cannot manage access entities, so `loom ch-setup` cannot write "
-                "the analyst user: run `loom ch-setup --apply-analyst-sql` with existing "
-                "access-management credentials"
+                "the analyst user: run `loom ch-setup --apply-analyst-sql` with LOOM_CH_USER "
+                "and LOOM_CH_PASSWORD set to a user with access management"
             )
         if await store.sealed_secrets() is None and not await store.analyst_user_absent():
             raise SetupRefused(_LOST_ROW)

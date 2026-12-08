@@ -295,8 +295,8 @@ stored key. Elsewhere an admin uses one of two commands:
   only when there is none and no analyst user exists; over a lost row with the user
   still there, it refuses: until the rotation of [analysis key rotation](#analysis-key-rotation-limits), the recovery is
   to drop the analyst user and run it again.
-- `loom ch-setup --apply-analyst-sql`, run with explicitly configured existing
-  access-management credentials, applies only the analyst entities under the same
+- `loom ch-setup --apply-analyst-sql`, run with `LOOM_CH_USER` and `LOOM_CH_PASSWORD`
+  set to a user with access management, applies only the analyst entities under the same
   lease and lost-key rules. It reads the native policy definitions for Loom's
   database before writing the policies and grants. The setup creates the analyst
   login on first use and keeps its existing password on later writes.
@@ -393,10 +393,8 @@ keeps:
   their own: every full write of the entities writes them (a boot's, a probe's repair,
   `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
   access management also writes them alone when the stored ones differ from its
-  settings and the stored version is not newer than its own; nothing else does, so they
-  never touch the version. They are read at boot, not live; with
-  [analysis key rotation](#analysis-key-rotation-limits), `loom doctor` reports a caps
-  profile that differs from the server's settings.
+  settings and the stored version is not newer than its own; nothing else does. Their
+  own profile and digest keep them out of the version. They are read at boot, not live.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and

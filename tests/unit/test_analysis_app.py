@@ -1301,6 +1301,6 @@ def test_guarded_apply_cannot_draw_without_access_management(
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
     monkeypatch.setattr(app, "load_secrets", load)
-    with pytest.raises(app.SetupRefused, match="access-management credentials"):
+    with pytest.raises(app.SetupRefused, match="set to a user with access management"):
         asyncio.run(app.rewrite())
     assert drew == []

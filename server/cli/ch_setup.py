@@ -456,8 +456,8 @@ def _write_analyst() -> None:
             advice = (
                 f"; {fix}"
                 if fix
-                else "; run `loom ch-setup --apply-analyst-sql` with existing "
-                "access-management credentials"
+                else "; run `loom ch-setup --apply-analyst-sql` with LOOM_CH_USER and "
+                "LOOM_CH_PASSWORD set to a user with access management"
             )
         print(f"· loom_analyst (insights.query): not written ({line}){advice}")
         return
@@ -475,7 +475,8 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
     if args.print_analyst_sql:
         print(
             "✗ Analyst SQL requires live writer-policy observations; run "
-            "`loom ch-setup --apply-analyst-sql` with existing access-management credentials.",
+            "`loom ch-setup --apply-analyst-sql` with LOOM_CH_USER and LOOM_CH_PASSWORD set to "
+            "a user with access management.",
             file=sys.stderr,
         )
         return 2
@@ -546,8 +547,9 @@ def register_ch_setup_cli(sub: Any) -> None:
         "--apply-analyst-sql",
         action="store_true",
         help=(
-            "Apply only the analyst user with configured access-management credentials, "
-            "after live policy, writer and private-event checks. Does not prepare the reader."
+            "Apply only the analyst user, with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user "
+            "with access management, after live policy, writer and private-event checks. "
+            "Does not prepare the reader."
         ),
     )
     p.set_defaults(func=_cmd_ch_setup)
