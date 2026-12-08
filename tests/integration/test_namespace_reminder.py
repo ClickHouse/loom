@@ -969,6 +969,54 @@ async def test_a_draft_that_holds_no_text_is_not_counted(
     assert brief["objective"] == f"Waiting in {ns}: 1 draft to review."
 
 
+def _filed_earlier(ch_client: Any, org: str, namespace: str, key: str, hours: int) -> None:
+    """The row of `key` says it was created `hours` earlier than it says now."""
+    ch_client.command(
+        "INSERT INTO loom.memory SELECT * REPLACE "
+        "(created_at - toIntervalHour({hours:UInt32}) AS created_at, version + 1 AS version) "
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key = {key:String}",
+        parameters={"org": org, "ns": namespace, "key": key, "hours": hours},
+    )
+
+
+async def test_a_proposal_posts_once_it_has_waited_14_whole_days(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """Fails when the age of the oldest pending proposal counts the midnights between
+    its filing and the pass: 13 days and 23 hours are 13 days at any hour of the day,
+    and post nothing."""
+    org, ns = api.org, "waiting-age"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    key = "runbook/restore"
+    filed = await api.post(
+        "memory.set",
+        namespace=ns,
+        agent="-",
+        memory_key=key,
+        value=f"Restore from the snapshot, note {uuid.uuid4().hex}.",
+        proposed=True,
+    )
+    assert filed["status"] == "proposed"
+    _filed_earlier(ch_client, org, ns, key, hours=13 * 24 + 23)
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 0, 0), done
+    assert _reminders(ch_client, org) == {}
+
+    # Two hours more and the proposal has waited 14 days: it posts.
+    _filed_earlier(ch_client, org, ns, key, hours=2)
+    done = await own_passes(now)
+    assert (done["posted"], done["failed"]) == (1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {
+        **NOTHING_ELSE,
+        "proposals_pending": 1,
+        "proposals_oldest_days": 14,
+    }
+    assert brief["objective"] == f"Waiting in {ns}: 1 pending proposal (oldest 14 days)."
+
+
 async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     api: _Api, ch_client: Any, own_passes: Pass
 ) -> None:
@@ -1005,13 +1053,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     assert _reminders(ch_client, org).keys() == {main}
 
     # The proposal's row says it was created 15 days ago: the age is the store's clock.
-    ch_client.command(
-        "INSERT INTO loom.memory SELECT * REPLACE "
-        "(created_at - INTERVAL 15 DAY AS created_at, version + 1 AS version) "
-        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND memory_key = {key:String}",
-        parameters={"org": org, "ns": main, "key": proposal_key},
-    )
+    _filed_earlier(ch_client, org, main, proposal_key, hours=15 * 24)
     problem = f"The refund policy is missing, note {uuid.uuid4().hex}."
     for namespace in (main, other):
         report = await api.post(
