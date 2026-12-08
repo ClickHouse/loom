@@ -14,6 +14,7 @@ import { GuideDialog } from "../flows/GuideDialog";
 import {
   COLLECTION_PREFIX,
   NAMESPACE_NAME,
+  WILDCARD_NAMESPACE,
   isCollectionName,
   isPersonalCollection,
   withdrawWords,
@@ -1021,8 +1022,10 @@ function JoinDialog({
   onConfirm: (role: JoinRole) => void;
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
-  // No grant caps a platform admin's platform authority: a request leaves them their access.
+  // No grant caps a platform admin's platform authority, nor a `*` claim where the token
+  // does not name the namespace (one that does has a `jwt` row): a request leaves either.
   const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
+  const wildcard = useStore((s) => !!s.whoami?.namespaces?.includes(WILDCARD_NAMESPACE));
   const capped = currentRole === "jwt" && !platform;
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
@@ -1076,7 +1079,7 @@ function JoinDialog({
               approved.
               {/* A capped claim's holder reads what a request does to it in the notice below. */}
               {!capped &&
-                (holdsGrant || platform
+                (holdsGrant || platform || wildcard
                   ? " You keep your current access meanwhile."
                   : " The request itself gives no access until an admin approves it.")}
             </>

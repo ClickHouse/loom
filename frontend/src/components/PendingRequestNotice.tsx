@@ -7,7 +7,7 @@ import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
 import { relativeTime, sentenceCase } from "../lib/format";
-import { roleWord, withdrawWords } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, roleWord, withdrawWords } from "../lib/namespace";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/waitingRequests";
@@ -36,6 +36,9 @@ export function PendingRequestNotice({
   const admin = word("admin");
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
+  const claimed = !!named?.includes(entry.namespace);
+  // A grant caps only a claim that names the namespace: a `*` claim that does not keeps its access.
+  const keeps = platform || (!claimed && !!named?.includes(WILDCARD_NAMESPACE));
   const admins = entry.pending_admins || [];
   const since = entry.pending_since || entry.joined_at;
 
@@ -43,7 +46,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: withdrawWords({ held, claimed: !platform && !!named?.includes(entry.namespace), kind: entry.kind }),
+        message: withdrawWords({ held, claimed: !platform && claimed, kind: entry.kind }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -75,7 +78,7 @@ export function PendingRequestNotice({
               awaiting approval.{" "}
               {held
                 ? `You keep your ${word(entry.role)} access meanwhile.`
-                : platform
+                : keeps
                   ? "You keep your current access meanwhile."
                   : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
             </p>

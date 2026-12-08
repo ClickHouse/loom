@@ -108,6 +108,13 @@ describe("PendingRequestBanner", () => {
       ["alerts"],
       ["platform_admin"],
     ],
+    [
+      "a request beside a `*` claim says they keep their access: a grant caps only a claim naming the namespace",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "You keep your current access meanwhile.",
+      "The admins stop seeing it. You can ask again any time.",
+      ["*"],
+    ],
   ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = []) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles, namespaces: named } });
     vi.mocked(listMine).mockResolvedValue([entry]);

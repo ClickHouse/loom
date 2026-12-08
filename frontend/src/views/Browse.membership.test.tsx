@@ -303,9 +303,11 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     expect(dialog).not.toHaveTextContent("a grant here caps it");
   });
 
-  it("tells a platform admin with no row that a request keeps their access", async () => {
-    browse[0].requires_approval = true;
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"] } });
+  it.each([
+    ["a platform admin", { roles: ["platform_admin"] }],
+    ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
+  ])("tells %s with no row that a request keeps their access", async (_, claims) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
     render(<Browse />);
