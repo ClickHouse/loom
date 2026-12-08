@@ -244,10 +244,12 @@ class ReferenceClient:
         # an open run are labelled only through a transport that takes `extra_headers`.
         self._owns_transport = transport is None
         self._labels_calls = transport is None or _takes_extra_headers(transport)
+        # Unset: a call passes its own timeout, and an op that declares a longer one
+        # passes none, for the transport's long read and 60 s connect.
         self._transport: Any = transport or Transport(
             base_url or os.environ.get("LOOM_BASE_URL", "http://localhost:7777"),
             api_key or os.environ.get("LOOM_API_KEY"),
-            timeout_s,
+            None,
             ratelimit_max_wait_s=self.max_retry_wait_s,
             consumer=self.consumer,
         )
@@ -279,13 +281,13 @@ class ReferenceClient:
         header = run_header(self.run_id) if self._labels_calls else {}
         return {"extra_headers": header} if header else {}
 
-    def _timeout_for(self, op: str) -> float:
-        """The client's timeout, or the op's declared one where that is longer: one
-        per-call timeout, which httpx applies to the connect as well."""
+    def _timeout_for(self, op: str) -> float | None:
+        """The client's timeout, or None for an op that declares a longer one: the
+        transport then reads that long and connects within its default."""
         from loom.ops import spec  # generated; imported lazily to keep import time low
 
         s = spec(op)
-        return max(self.timeout_s, float(s.client_timeout_s) if s is not None else 0.0)
+        return None if s is not None and s.client_timeout_s > self.timeout_s else self.timeout_s
 
     def identity(self, op: str) -> dict[str, Any]:
         """The identity fields every request carries for this op."""
@@ -331,8 +333,9 @@ class ReferenceClient:
         with_identity: bool = True,
     ) -> CallResult:
         """POST /v1/<op> with the identity merged in (the transport adds the
-        consumer tag). Unset, `timeout_s` is the client's, or the op's declared
-        `client_timeout_s` where that is longer. The transport retries per its policy
+        consumer tag). Unset, `timeout_s` is the client's, or, for an op whose declared
+        `client_timeout_s` is longer, none: the transport then reads that long and
+        connects within its default (60 s). The transport retries per its policy
         and waits out a 429 for at most `max_retry_wait_s`; a failure is a
         `CallResult(ok=False)` unless `fail_soft=False`."""
         body: dict[str, Any] = dict(payload or {})

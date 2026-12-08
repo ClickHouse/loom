@@ -129,7 +129,8 @@ While `timeoutMs` is unset, an op the server declares a longer client timeout fo
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
 `knowledge.move`, `knowledge.restore` and `knowledge.source.worker_preview`, the time
-Node's built-in `fetch` waits for response headers. Under the Postgres storage authority
+Node's built-in `fetch` waits for response headers, and 120 s for `erasure.export`, whose
+one answer reads every section of the subject. Under the Postgres storage authority
 each of the first five can wait inside the call until no server process can still be
 copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its

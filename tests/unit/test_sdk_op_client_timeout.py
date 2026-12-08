@@ -70,12 +70,16 @@ def test_a_timeout_the_caller_set_applies_to_every_op() -> None:
     assert _timeouts(_agent(), _calls(("memory.redact", 7.0))) == [(7, 7)]
 
 
-def test_an_erasure_request_takes_the_declared_or_the_callers_timeout() -> None:
-    def erase(agent: Agent) -> Awaitable[Any]:
-        return ErasureClient(agent).request(scope_type="user_id", scope_value="u", requester="r")
+async def _erase_and_export(agent: Agent) -> None:
+    erasure, subject = ErasureClient(agent), {"scope_type": "user_id", "scope_value": "u"}
+    await erasure.request(**subject, requester="r")
+    await erasure.export(**subject, requester="r")
 
-    assert _timeouts(_agent(), erase) == [(PUBLISHER_WAIT_TIMEOUT_S, 60)]
-    assert _timeouts(_agent(timeout_s=90), erase) == [(90, 90)]
+
+def test_an_erasure_and_an_export_take_the_declared_or_the_callers_timeout() -> None:
+    sent = _timeouts(_agent(), _erase_and_export)
+    assert sent == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (120, 60)]
+    assert _timeouts(_agent(timeout_s=90), _erase_and_export) == [(90, 90)] * 2
 
 
 def test_a_sync_agent_and_a_datapacks_agent_leave_an_unset_timeout_unset() -> None:
@@ -105,7 +109,7 @@ def _reference_timeouts(**kw: Any) -> _Sent:
 
 
 def test_the_reference_client_waits_the_longer_of_its_own_and_the_declared_timeout() -> None:
-    assert _reference_timeouts() == [(PUBLISHER_WAIT_TIMEOUT_S,) * 2, (30, 30)]
+    assert _reference_timeouts() == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (30, 30)]
     assert _reference_timeouts(timeout_s=600) == [(600, 600), (600, 600)]
 
 

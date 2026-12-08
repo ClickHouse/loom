@@ -49,7 +49,7 @@ class OpFacts:
     # send it no Idempotency-Key, and the server keeps no replay for it.
     read_only: bool
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
-    # the op while its caller set none, 0 for the SDK's default.
+    # the op while its caller set none, 0 for their default.
     client_timeout_s: int
 
     @classmethod

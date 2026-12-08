@@ -16,9 +16,6 @@ if TYPE_CHECKING:
 
 
 class ErasureClient:
-    # An export reads every section of the subject in one answer.
-    _EXPORT_TIMEOUT_S = 120.0
-
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
@@ -99,7 +96,6 @@ class ErasureClient:
                 "include_tombstoned": include_tombstoned,
                 "section_limit": section_limit,
             },
-            timeout_s=self._EXPORT_TIMEOUT_S,
         )
 
     async def export_user_id(

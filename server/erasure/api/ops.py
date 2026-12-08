@@ -62,6 +62,8 @@ erasure_export = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    # One answer reads every section of the subject.
+    client_timeout_s=120,
 )
 
 
