@@ -32,7 +32,7 @@ async def test_the_join_fake_plays_the_join_s_reads_and_writes(
     assert await ch.query_one("SELECT …") == row
     assert await ch.query_all("SELECT …") == [{"subject": "ann"}]
     assert registry.resolve_subject() == "alice"
-    assert await aliases.subject_aliases("o", "alice") == ["alice"]
+    assert await aliases.verified_spellings("o", "alice") == ["alice"]
     spellings = ["alice", "alice@x.com"]
     assert await grants_repo.stored_spellings("o", "ns", spellings) == []
 

@@ -55,8 +55,8 @@ def wire_join(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> Jo
     async def _none(*_: Any, **__: Any) -> None:
         return None
 
-    async def _alone(org: str, subject: str, ch: Any) -> list[str]:
-        return [subject]
+    async def _alone(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], False
 
     async def _stored(
         org: str, namespace: str, spellings: list[str], *, rows: str = "live", **_: Any
@@ -67,8 +67,7 @@ def wire_join(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> Jo
     async def _insert(row_: dict[str, Any], **_: Any) -> None:
         ch.inserted.append(row_)
 
-    monkeypatch.setattr(aliases, "_CACHE", {})
-    monkeypatch.setattr(aliases, "read_aliases", _alone)
+    monkeypatch.setattr(aliases, "verified_tie", _alone)
     monkeypatch.setattr(grants_repo, "find_any_grant", _none)
     monkeypatch.setattr(grants_repo, "stored_spellings", _stored)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)

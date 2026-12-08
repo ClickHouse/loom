@@ -292,18 +292,20 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
     ch = KeptCH(
         tmp_path,
         ddl("namespaces"),
+        ddl("sso_links"),
         ddl("namespace_grants"),
         "INSERT INTO loom.namespaces (org, namespace, kind, join_policy, active, created_at,"
         f" updated_at) VALUES ('{ORG}', '{ns_name}', 'code', 'open', 1, now(), now())",
+        # Her account, signed in through SSO: its email is verified.
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active,"
+        f" created_at, updated_at) VALUES ('{ORG}', 'alice', 'alice', 'alice@x.com', 1, now(),"
+        " now())",
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
         " granted_by, version, status, pending_since) VALUES"
         f" ('{ORG}', '{ns_name}', 'ann', 'admin', now(), 'ann', 1, 'active', NULL),"
         f" ('{ORG}', '{ns_name}', 'alice@x.com', 'viewer', '2026-01-02 03:04:05',"
         " 'alice@x.com', 1, 'pending', '2026-01-02 03:04:05')",
     )
-
-    async def _tied(org: str, subject: str, _ch: object) -> list[str]:
-        return [subject, "alice@x.com"] if subject == "alice" else [subject]
 
     async def _no_mail(*_a: object, **_k: object) -> None:
         return None
@@ -312,7 +314,6 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _DIRECTORY_STATE)
     monkeypatch.setattr(aliases, "_CACHE", {})
-    monkeypatch.setattr(aliases, "read_aliases", _tied)
     monkeypatch.setattr(ns, "grant_change", lambda *_a: nullcontext())
     monkeypatch.setattr(ns, "tell_admins", _no_mail)
     policies.clear()  # the policies are read from the directory row
