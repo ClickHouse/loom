@@ -228,11 +228,43 @@ async def test_no_check_outside_the_rollup_answers_from_its_read(registry: Recor
         assert repositories_read() is None
         assert await private_candidates_visible(ORG, "team-a")
         await private_candidates_visible_in(ORG, NAMES)
-    reads = [
+    assert _reads(registry) == ["org", "point", "org"]
+
+
+def _reads(registry: RecordingCH) -> list[str]:
+    """Each registry statement sent, in order: a point read or the org read."""
+    return [
         "point" if "namespace = {ns:String}" in s.sql else "org"
         for s in registry.statements(REGISTRY_READS)
     ]
-    assert reads == ["org", "point", "org"]
+
+
+@pytest.mark.parametrize(
+    ("call", "reads"),
+    [
+        # One writer check: its key read, as on a check made alone.
+        ("skill.get", ["point"]),
+        ("skill.usage", ["point"]),
+        # A writer check and an admin check: one org read answers both.
+        ("skill.usage by_subject", ["org"]),
+    ],
+)
+async def test_a_skill_read_of_one_namespace_reads_the_org_only_for_two_checks(
+    registry: RecordingCH, call: str, reads: list[str]
+) -> None:
+    from server.identity.api.models_skills import SkillGetInput, SkillUsageInput
+    from server.identity.app.skill_usage import handle_skill_usage
+    from server.identity.app.skills import handle_skill_get
+
+    with acting_as(_platform_admin()):
+        if call == "skill.get":
+            await handle_skill_get(SkillGetInput(org=ORG, namespace="team-a", name="deploy"))
+        else:
+            by_subject = call == "skill.usage by_subject"
+            await handle_skill_usage(
+                SkillUsageInput(org=ORG, namespace="team-a", by_subject=by_subject)
+            )
+    assert _reads(registry) == reads
 
 
 async def test_the_org_read_reads_no_registry_with_self_service_off(

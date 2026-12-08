@@ -23,9 +23,9 @@ async def private_candidates_visible(org: str, namespace: str) -> bool:
 
 async def private_candidates_visible_in(org: str, namespaces: Iterable[str]) -> list[str]:
     """Those of `namespaces`, in order, that `private_candidates_visible` answers True
-    for, asked through one gate. It reads the caller's grants once, and the org's
-    repository registry at most once (`repositories_read_once`), only for a platform
-    admin's check at writer or above that no claim or grant covers."""
+    for, asked through one gate. It reads the caller's grants once. For a platform
+    admin's checks that no claim or grant covers, it reads the org's repository registry
+    once when it asks about two or more namespaces (`repositories_read_once`)."""
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
     from server.auth.directory import repositories_read_once
@@ -35,8 +35,9 @@ async def private_candidates_visible_in(org: str, namespaces: Iterable[str]) -> 
     if auth is None:
         return [] if settings.auth_actually_required() else list(namespaces)
     gate = CachedGate(auth, org)
-    with repositories_read_once():
-        return [ns for ns in namespaces if await gate.admits(ns, Role.ADMIN)]
+    names = list(namespaces)
+    with repositories_read_once(len(names)):
+        return [ns for ns in names if await gate.admits(ns, Role.ADMIN)]
 
 
 async def candidate_visible(org: str, namespace: str, source_kind: str) -> bool:

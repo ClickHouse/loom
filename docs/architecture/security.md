@@ -313,16 +313,18 @@ authenticated call, from `gates.authorize` in both transports:
    `first_party` false) has none of this authority.
    For a viewer check, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
-   read's admin check), it is also a namespace with an active registry row that is not
-   a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
-   one another replica added a moment ago is one. `learnings.quality` with no namespace,
-   `skill.list`, `skill.get` and `skill.usage` read an org's repositories in one statement
-   at their first check there (`directory.repositories_read_once`), so their registry
-   reads do not grow with the number of namespaces they ask about. A registry that cannot
-   be read covers nothing there: unless a grant admits the check, it answers 503 to retry
-   (who sees unapproved drafts, say, as well as a write), as a grant map past its stale
-   window does, so a default pick or a listing that asks the gate never passes the
-   namespace over as refused. A directory row's `kind` makes no repository.
+   read's admin check), it is also a namespace with an active registry row that is not a
+   maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one. `learnings.quality` with no namespace
+   and `skill.list` read an org's repositories in one statement at their first check
+   there when they make two or more checks (`directory.repositories_read_once`), so their
+   registry reads do not grow with the number of namespaces they ask about; `skill.usage`
+   with `by_subject` reads them in one statement for its writer and admin checks. A call
+   that makes one check reads its row. A registry that cannot be read covers nothing
+   there: unless a grant admits the check, it answers 503 to retry (who sees unapproved
+   drafts, say, as well as a write), as a grant map past its stale window does, so a
+   default pick or a listing that asks the gate never passes the namespace over as
+   refused. A directory row's `kind` makes no repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
