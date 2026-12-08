@@ -11,7 +11,7 @@ TABLE = "loom.query_history_sources"
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, name, source_id, host, port, secure, "
     "user, password_enc, cluster, databases, actor, source_class, created_at, "
-    "tombstoned_at, version"
+    "tombstoned_at, version, query_log"
 )
 
 
@@ -39,10 +39,12 @@ async def list_sources(
 
 
 async def active_after(after: str, limit: int) -> list[dict[str, Any]]:
+    """The live sources the drafting worker reads, in rotation order. A source
+    registered for schema checks only (`query_log = 0`) is never one of them."""
     return await _default_client().query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE source_id > {after:UUID} "
-        "AND tombstoned_at IS NULL ORDER BY source_id LIMIT {lim:UInt32}",
+        "AND tombstoned_at IS NULL AND query_log = 1 ORDER BY source_id LIMIT {lim:UInt32}",
         params={"after": after, "lim": limit},
     )
 

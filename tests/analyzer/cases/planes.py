@@ -747,6 +747,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
     await C.allowlist_list(ORG, NS, ch=ch)
+    await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
+    await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
+    await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
@@ -1103,6 +1106,15 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
 
 
+async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads a schema-check write derives from: one target's newest `define` or
+    `remove` row, and the namespace's attached checks."""
+    from server.knowledge.store import schema_checks
+
+    await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
+    await schema_checks.attached(ORG, NS, 501, ch=ch)
+
+
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The provider rebuild's read of a session's chunks around one stored without a
     vector."""
@@ -1220,7 +1232,6 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.pending_to_decide(
         ORG,
         ["alice", "alice@x.io"],
-        without_admin=True,
         claim=[NS],
         after=(1_700_000_000, NS, "bob"),
         ch=ch,
@@ -1961,6 +1972,12 @@ def cases() -> list[Case]:
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
+        Case(
+            "schema_check_reads",
+            "server.knowledge.store.schema_checks",
+            _schema_check_reads,
+            {},
+        ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),

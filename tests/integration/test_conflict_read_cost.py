@@ -239,7 +239,7 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
             resolved_threshold=0.85,
             resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
 
     set_current_auth(

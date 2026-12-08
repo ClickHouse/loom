@@ -13680,7 +13680,7 @@
        "choices_help": [
         {
          "dest": "create",
-         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>.",
+         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>. Exits 2 when it is refused, with nothing saved, and 3 when it failed once the save may have begun: the key file stays, and the message names the run that finishes it.",
          "metavar": "create"
         },
         {

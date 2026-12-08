@@ -172,7 +172,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
     monkeypatch.setattr(conflicts_repo, "count_review", count)
+
+    async def no_live_pair(*_: Any, **__: Any) -> dict[tuple[str, str], tuple[str, str]]:
+        return {}
+
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", allowlist)
+    monkeypatch.setattr(conflicts_repo, "allowlist_pairs", no_live_pair)
     monkeypatch.setattr(h.webhooks, "announce", announce)
     h.reset_conflicts_count_cache()
     return s

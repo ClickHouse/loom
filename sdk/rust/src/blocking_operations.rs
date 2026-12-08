@@ -2660,6 +2660,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::QueryHistoryRemoveOutput>, crate::CallFailure> {
         self.call("knowledge.query_history.remove", &request, options)
     }
+    /// Call `knowledge.schema_checks.set`.
+    pub fn knowledge_schema_checks_set(
+        &self,
+        request: crate::SchemaCheckSetInput,
+    ) -> Result<crate::SchemaCheckSetOutput, crate::Error> {
+        self.knowledge_schema_checks_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.set` with per-request options and metadata.
+    pub fn knowledge_schema_checks_set_with_options(
+        &self,
+        request: crate::SchemaCheckSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckSetOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.set", &request, options)
+    }
     /// Call `help.search`.
     pub fn help_search(
         &self,

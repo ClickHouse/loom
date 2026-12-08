@@ -548,6 +548,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.query": ("sdk_method",),
     "knowledge.query_history.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.query_history.list": (
@@ -585,6 +586,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.restore": (
         "sdk_method",
         "dashboard",
+    ),
+    "knowledge.schema_checks.set": (
+        "sdk_method",
+        "sdk_example",
     ),
     "knowledge.search": (
         "sdk_method",

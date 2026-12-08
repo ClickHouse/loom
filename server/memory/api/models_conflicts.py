@@ -82,7 +82,8 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair.
+    # the peers; `allow` reactivates all and allowlists each key pair, as an exception
+    # for the two texts it read: a later edit of either memory is checked again.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against
     # just that one), which must be flagged too. If unset, the resolve fans
@@ -190,10 +191,15 @@ class _AllowlistRow(BaseModel):
     allowed_at: datetime
     allowed_by: str
     reason: str
+    # True when the pair exempts only the two texts it was allowed for; false for an
+    # exception by key, which applies to any text under its two keys until removed.
+    bound: bool = False
 
 
 class ConflictsAllowlistListOutput(BaseModel):
     # Live allowed key pairs (`memory_key_a` sorts before `memory_key_b`), newest first.
+    # A pair says whether it is bound to the texts it was allowed for; no content hash
+    # is served.
     rows: list[_AllowlistRow]
 
 

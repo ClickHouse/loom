@@ -705,6 +705,14 @@ def _grant_admits(cap: int | None, known_grant: Role | None | _Unknown, role: Ro
     return cap is None and isinstance(known_grant, Role) and known_grant >= role
 
 
+def platform_reach(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether own platform authority can admit `auth` in `org` where its claim does not
+    (`_platform_covers`): a token that wields platform_admin
+    (`AuthorizationClaims.wielded_roles`), in a tenant org (not blank, `-` or `*`). At
+    writer or above, the token's `ns_write` claim still bounds that authority."""
+    return org not in ORG_FREE and auth.has_role(Role.PLATFORM_ADMIN)
+
+
 async def _platform_covers(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
@@ -721,8 +729,8 @@ async def _platform_covers(
     in it); when that registry read fails it raises `ClassificationUnavailable`, which
     the gate answers with a 503 unless a grant admits the call. A blank, `-` or `*` org
     is no tenant. Only a token that wields the role holds this authority
-    (`AuthorizationClaims.wielded_roles`)."""
-    if org in ORG_FREE or not auth.has_role(Role.PLATFORM_ADMIN):
+    (`platform_reach`)."""
+    if not platform_reach(auth, org):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)
@@ -1138,6 +1146,7 @@ __all__ = [
     "live_claims",
     "may_be_restricted",
     "names_namespace",
+    "platform_reach",
     "restricted_allows",
     "restricted_verdict",
     "row_in_scope",

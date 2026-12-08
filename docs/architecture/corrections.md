@@ -252,7 +252,7 @@ admins until a reviewer decides it.
 | `citations`   | quotes from documents, each a reference and the quoted words, as [`knowledge.citations.check`](../features/knowledge.md#checking-a-quote) takes them |
 | `conflicting` | up to 10 [references](#references) to what contradicts the change; a document may be named at a revision, `document:<source URI>@<revision>`         |
 | `supports`    | up to 10 references to what supports it, in the same form                                                                                            |
-| `resolves`    | up to 10 ids of the knowledge reports the change resolves                                                                                            |
+| `resolves`    | up to 10 ids of the knowledge reports the change resolves; a plan names at most 10 distinct reports                                                  |
 
 The plan cites at most 50 quotes in all, in at most 4 namespaces with the correction's
 own counted, and keeps at most 16 KiB of references. Past a bound the call is refused
@@ -313,11 +313,17 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `reference_not_found` with `field` and `index`. An item then needs a quote that was
    found, or a report among its `supports`; without either it is 422 `unsupported`.
 5. **Reports to resolve.** Each `resolves` entry is a report among the correction's
-   inputs or the item's `supports`, on a memory row a `revise` item of the plan revises
-   or the procedure a `procedure` item revises: the report's identity tuple and
-   `target_key` are that row's or that procedure's. A report on a document,
-   on another row or with no target, and one the author cannot read, is 422
-   `report_not_resolved_by_plan`.
+   inputs or the item's `supports`, and the plan holds the item that fixes it. A report
+   on a memory row is fixed by the `revise` item of the plan that revises that row, or
+   the `procedure` item that revises that procedure: the report's identity tuple and
+   `target_key` are that row's or that procedure's. A report with no target is fixed by
+   an `add` item that lists it and writes a row for the whole namespace (`user_id` and
+   `session_id` both `-`), the first such item in plan order: the report record names a
+   memory row only where every reader of the namespace is served it, so an `add` in a
+   user's scope fixes none. A report on a document, on another row, and one the author
+   cannot read, is 422 `report_not_resolved_by_plan` with `item` and the entry's
+   `index`. A plan names at most 10 distinct reports; more is 422 `too_many_reports`,
+   refused before any read.
 6. **The write.** Each item is judged by a dry run of the `memory.set` it would become. A
    `revise` writes under the row's identity, key and type with the row's own tags,
    entities, confidence, `char_limit`, pin and validity, on the condition that the row
@@ -401,7 +407,9 @@ hash.
 A correction opened on a report about a document ends with a plan that resolves nothing,
 or with `no_correction_needed` and the document named as a gap in a stage: a plan
 changes memory rows, definitions and procedures, and a report is resolved only by a
-`revise` of the row, or a `procedure` item on the procedure, it is about.
+`revise` of the row, or a `procedure` item on the procedure, it is about, or, with no
+target, by an `add` for the whole namespace. A report on a document is resolved through
+[the report's own op](knowledge-reports.md#maintainers-actions).
 
 ## Accepting a plan
 
@@ -462,6 +470,9 @@ plan that takes no decision.
    `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
+7. **The reports** the plan resolves, each resolved on what its item published or held
+   open with a reason, and their lines stored in one row version
+   ([reports](#reports)).
 
 | The recheck finds                                                                              | The call                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -566,15 +577,85 @@ already stated under another key published no row with the trace: it is `refused
 `PRECONDITION_FAILED` and `reason: "already_stated"`. An error that is no refusal, such
 as a store failure, ends the call with that error; the outcomes stored so far stay.
 
-| After the call        | `plan_state`                                            |
-| --------------------- | ------------------------------------------------------- |
-| every item is applied | `applied`                                               |
-| some are              | `partly_applied`; the same call tries the refused items |
-| none is               | `awaiting_review`, with the refusals in `outcomes`      |
+| After the call                                                           | `plan_state`                                                            |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| every item is applied and every report line is `resolved` or `dismissed` | `applied`                                                               |
+| some item is applied, and an item is not or a [report](#reports) is open | `partly_applied`; the same call tries the refused items and the reports |
+| no item is applied                                                       | `awaiting_review`, with the refusals in `outcomes`                      |
 
 `applied_items` is the count, and `decided_by` is the person behind the accept that
-stored the latest outcome, as a cancel stores its person. The answer is the correction and
-its `outcomes`. The call is audited.
+stored the latest outcome or line, as a cancel stores its person. The answer is the
+correction, its `outcomes` and its `reports`. The call is audited.
+
+### Reports
+
+After the items, under the same claim, each report the plan names in `resolves` gets one
+line, in the order the plan first names them. The accept never writes a report: a report
+is resolved by `knowledge.reports.update`, called in process as the reviewer, and
+[its rule](knowledge-reports.md#maintainers-actions) decides whether the revision named
+is the one readers are served. For each report, in this order:
+
+1. A stored line that is `resolved` or `dismissed` is kept, and nothing is read.
+2. When an item that lists the report has no `applied` outcome, the line is `open` with
+   `item_refused` and the first such item. The report is not read.
+3. The report is read as the reviewer. One that is `resolved` gives a `resolved` line
+   with the report's own revision, and one someone dismissed a `dismissed` line; neither
+   is written to. One the read does not find stays `open` as `resolve_failed`.
+4. The item that fixes the report ([check 5](#checks-at-submission)) must be applied:
+   otherwise the line is `open` with `item_refused` and that item.
+5. A report on a procedure waits for the procedure's own evaluation. The procedure is
+   read: while it serves the item's graph with the revision under test, the line is
+   `open` with `under_test`; when it serves another graph, the evaluation restored the
+   graph before or someone revised the procedure, and the line is `open` with
+   `revision_replaced`. Once the revision is accepted, the report is resolved on the
+   version of the procedure's row read here: each evaluation rewrites the row, so the
+   version the accept published is no longer the served one.
+6. A report with no target is resolved with a reference to the added row
+   (`resolution_kind: "memory"`, the row's key and agent); the report record reads the
+   revision itself. The added row's head is read first: when it is not the `memory_id`
+   and `version` the item's outcome holds, the line is `open` with
+   `not_served_revision` and no call is made.
+7. One `knowledge.reports.update` with `action: "resolve"` and `expected_version` the
+   version read: for a report about a target, `resolution_revision` is the published
+   `version` as decimal text.
+
+A line is `{report_id, state, resolution_revision, reason, item}`:
+
+| `state`     | Means                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `resolved`  | the report is resolved on `resolution_revision`, decimal text as the report serves it                        |
+| `dismissed` | someone dismissed the report; it settles the line, or a plan could never read `applied`                      |
+| `open`      | `reason` holds the code of what holds it, and `item` the item for `item_refused`; both are empty unless open |
+
+| `reason` of an open line | The report stays open because                                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_refused`           | `item`, which lists the report or fixes it, is not applied                                                                                                                                            |
+| `under_test`             | the procedure revision is not accepted yet                                                                                                                                                            |
+| `revision_replaced`      | the procedure serves another graph than the item's                                                                                                                                                    |
+| `not_served_revision`    | readers are served another revision than the published one                                                                                                                                            |
+| a code of the report     | the report record refused the resolution: `target_gone`, `not_newer`, `not_accepted`, `awaits_promotion`, `reference_gone` and [its other codes](knowledge-reports.md#maintainers-actions), unchanged |
+| `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error, a refusal with no code; it is logged                                                                            |
+
+A line holds ids, a revision number and a code, never a refusal's words; a client words
+the codes it knows and prints any other as it is. No failure of a resolve fails the
+call or undoes a publication: the accept answers 200 with its lines.
+
+While a line is open the plan is `partly_applied` and `apply` stays in `actions`. The
+same call, with the same hash, publishes nothing for an applied item and settles the
+open lines. A line the plan cannot settle (the target was deleted, readers are served a
+later revision, the procedure revision was replaced) is closed on the report itself,
+with a resolve or a dismissal; the next accept reads the report as settled.
+`knowledge.corrections.cancel` rejects a `partly_applied` plan whether an item or a line
+holds it open. `get` serves the stored lines as `reports`, empty until an accept ran; a
+plan that names no report has none and is `applied` when its items are.
+
+The lines are stored with the items' outcomes in the `outcomes` column, in one row
+version after the last report, with the reviewer as its `actor`; a repeat that changes
+no line stores no version. An accept that stopped
+after a resolve and before that write loses nothing: the next accept reads the report's
+own state first, so no report is resolved twice. The correction's write fence is not
+held across a report's update, which takes the report's own claim and fence. Each
+resolve the accept made leaves the audit row of `knowledge.reports.update`.
 
 ### Retries
 
@@ -586,7 +667,7 @@ trace its caller sends, which is never this one, and a revision that holds anoth
 a copy of the row and a restored row carry no correction trace, so only the plan's own
 write matches. An accept whose work passes the claim's share of its lifetime is cut off
 and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
-the resume read. An erasure that reaches a person the correction names, or the reviewer,
+the resume read, and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
 refuses the accept before it publishes an item and refuses each outcome write, as it
 refuses every correction write; the rows already published are ordinary memory rows.
 
@@ -700,6 +781,7 @@ opener creates the next attempt.
 | An external address       | 500 characters                    |
 | `cost.usd` of one stage   | 0 to 1000                         |
 | Items of one plan         | 1 to 10                           |
+| Reports one plan resolves | 10                                |
 | Citations of one plan     | 50, in at most 4 namespaces       |
 | References a plan keeps   | 16 KiB                            |
 | References in one list    | 10                                |
@@ -786,10 +868,10 @@ any live replica of any deployment sharing the database has a schema version bel
 table's migration, or no heartbeat has been read, `knowledge.corrections.open`,
 `knowledge.corrections.checkpoint`, `knowledge.corrections.close`,
 `knowledge.corrections.cancel` and `knowledge.corrections.apply` answer 503 `OVERLOADED`
-with `retry_after_s: 30`. Before a
-rollback, delete the table's rows, and
-delete again after the first older replica serves, or accept no erasure request until
-this build serves again: an erasure the older build completes leaves the table
+with `retry_after_s: 30`. Before a rollback, delete the table's rows, and delete again
+once every process of this build has exited and the send bound has passed since the last
+one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default): an erasure
+the older build completes leaves the erased user's or namespace's rows in the table
 ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know change plans refuses `result: "awaiting_review"` with 422 and
@@ -804,6 +886,12 @@ grade `cited` and the trace are a grade and a trace to it. It does not refuse th
 `correction:` prefix on a caller's write. Such a row carries its own writer as `actor`,
 and the resume read counts a head only inside an accept by an independent admin who
 named the plan's hash, so a forged trace publishes nothing a direct write would not.
+
+A build that does not know the report lines stores a plan `applied` once every item is
+applied and resolves no report: its reports are resolved with `knowledge.reports.update`.
+It refuses a report with no target in `resolves`, and it reads every entry of `outcomes`
+as an item's, so it cannot serve a correction that holds a line. While two such builds
+serve, accept a plan that names a report through the build that knows the lines.
 
 A build that does not know definition and procedure items refuses a plan with a
 `procedure` action or a definition target with 422. It serves the rows such an item
@@ -855,8 +943,11 @@ action and target key), says when `--sha256` is not the plan's hash, and prints 
 reason when the caller may not accept; it sends nothing. With `--apply` it prints one
 line an item, `applied` with the key and the version (`v<version> (promoted)` for a
 definition, `revision <n> (under test)` for a procedure) or `refused` with the write's
-code,
-then the plan's state, and exits 0 only when the plan reads `applied`. A plan is
+code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
+dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
+that names one),
+then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
+same report lines after the items. A plan is
 submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
     _merge_extractions,
@@ -1031,12 +1032,16 @@ async def _step_bulk_write(
     entries: list[_BulkSetEntry] = []
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
+    # Only a caller's tag makes a coding capture's row a rule for its files; the
+    # extractor's word for a claim never does.
+    coding = _is_coding_capture(state)
     for fact in facts:
         # Merge extracted tags with caller's extra_tags
         seen: set[str] = set()
         merged: list[str] = []
         role_tags = _source_role_tags(state.messages, fact)
-        for t in list(fact.get("tags") or []) + list(state.extra_tags) + role_tags:
+        own_tags = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
+        for t in own_tags + list(state.extra_tags) + role_tags:
             ts = str(t)
             if ts and ts not in seen:
                 seen.add(ts)

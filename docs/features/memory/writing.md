@@ -95,6 +95,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`.
+- An entry whose text a
+  [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
+  is left out and the rest of the batch is written: its result has `version: 0` and
+  `conflict_verdict: checks_required`, and `skipped_checks_required` lists it with
+  `memory_key`, `suite`, `revision`, `state`, the counts `passed`, `failed` and
+  `unavailable`, and `content_sha256`. Once an administrator of the namespace records
+  passing results for that hash with `knowledge.suites.submit_results`, the same entry is
+  written. A pinned or locked key is reported as such first. `memory.append_batch`
+  leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
 
 ## The checks, in order
 
@@ -340,7 +349,15 @@ not plainly written, a `reason`:
 | `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), or `refines`: under `newest_wins` the item retired the live memories it updates.                                                                                                                                     |
 | `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                              |
 | `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise). |
-| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write) or `pinned_peer` (too close to a pinned memory).                                                                                                                                           |
+| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory) or `checks_required` (a required regression suite holds the text).                                                                           |
+
+An entry refused as `checks_required` carries `content_sha256`: its key is one a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
+and the suite holds no passing results for the item's text. Once an administrator of the
+namespace records them for that hash with `knowledge.suites.submit_results`, a re-run
+writes the item. The other entries of the request are written, and a `dry_run` reports
+the same entries. The import says `refused`, never `held`, for a suite's refusal: `held`
+means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
 keep only the newer: the later `valid_at` (an undated entry counts as said at the time of
