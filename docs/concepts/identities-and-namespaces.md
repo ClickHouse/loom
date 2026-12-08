@@ -501,7 +501,7 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   confidence, sensitivity label, validity, source trace, source resource and character
   limit, and its `source_class` when that is `derived`, `external` or `imported`. Leave
   out any other `source_class`, which the server decides, and a `source_trace` that starts
-  with `copy_rule:`: `memory.set` refuses both from a caller (422). This is an edit: a
+  with `copy_rule:` or `correction:`: `memory.set` refuses both from a caller (422). This is an edit: a
   governed definition lapses (`changed`) until an admin promotes the edited text with its
   hash. The name keeps one shared definition, and promoting a second is refused (409
   `DEFINITION_NAME_TAKEN`).

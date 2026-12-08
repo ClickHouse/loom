@@ -255,7 +255,7 @@ def test_references_at_the_row_bound_with_addresses_outside_ascii_are_read_whole
 
 
 def test_a_refused_read_stops_the_others() -> None:
-    """Fails when a read that raised leaves another one running after `_each` answered."""
+    """Fails when a read that raised leaves another one running after `each` answered."""
     stopped: list[str] = []
 
     async def refused() -> None:
@@ -270,7 +270,7 @@ def test_a_refused_read_stops_the_others() -> None:
 
     async def scenario() -> None:
         with pytest.raises(ValueError, match="refused"):
-            await plans._each([slow, refused, slow])
+            await plans.each([slow, refused, slow])
         # Before the loop closes, which would cancel what is left.
         assert stopped == ["slow", "slow"]
 
@@ -305,6 +305,7 @@ def test_every_op_that_answers_a_correction_prices_the_plan_it_serves() -> None:
     and that plan's quote check, declares no budget for the shape that check notes."""
     serving = [op for op in ALL_OPERATIONS if "correction" in op.output_model.model_fields]
     assert sorted(op.name.rsplit(".", 1)[1] for op in serving) == [
+        "apply",
         "cancel",
         "checkpoint",
         "close",
@@ -336,3 +337,108 @@ def test_a_passage_is_cut_at_word_boundaries_and_its_span_selects_the_quote() ->
     solid = compared_text("x" * 600 + " the quoted words here " + "y" * 600)
     [(mid, _)] = locate_each(solid, ["the quoted words here"])
     assert passage(solid, mid) == ("the quoted words here", [[0, 21]])
+
+
+def test_the_stale_rule_names_each_reason() -> None:
+    """Fails when a moved target, a taken key or a changed source does not make an item
+    stale with its own reason, or when a citation the reviewer cannot read does."""
+    revise = _stored(_item())
+    at = {"version": 7, "content_sha256": SHA}
+    assert rules.stale_reason(revise, at, [("found", "")]) == ""
+    for head in (None, {**at, "version": 8}, {**at, "content_sha256": "c" * 64}):
+        assert rules.stale_reason(revise, head, []) == "target_changed"
+    add = _stored(_add("refund", "pricing/refund"))
+    assert rules.stale_reason(add, None, []) == ""
+    assert rules.stale_reason(add, at, []) == "key_holds_row"
+    for reason in ("superseded", "missing", "too_large"):
+        assert rules.citation_blocks("unchecked", reason) == ("stale", reason)
+        assert rules.stale_reason(revise, at, [("found", ""), ("unchecked", reason)]) == reason
+    missed = "not_in_cited_revision"
+    assert rules.stale_reason(revise, at, [(missed, "")]) == missed
+    # The target is judged first; a check that read nothing is no changed source.
+    assert rules.stale_reason(revise, None, [("unchecked", "superseded")]) == "target_changed"
+    assert rules.citation_blocks("found", "") == ("", "")
+    assert rules.citation_blocks("unchecked", "over_budget") == ("over_budget", "")
+    for reason in ("unreadable", "revision_not_recorded", "kind_not_checked", ""):
+        assert rules.citation_blocks("unchecked", reason) == ("unreadable", "")
+        assert rules.stale_reason(revise, at, [("unchecked", reason)]) == ""
+    # A redacted item holds no text to publish.
+    assert rules.stale_reason({**revise, "value": None}, at, []) == "target_changed"
+
+
+def test_the_plan_state_follows_the_outcomes() -> None:
+    """Fails when all, some or no applied items do not read `applied`,
+    `partly_applied` and `awaiting_review`, or a stale item does not end the plan."""
+    order = ["a", "b", "c"]
+    done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
+    refused = rules.outcome("b", rules.ITEM_REFUSED, code="BLACKLISTED")
+    assert rules.plan_state_after(3, done) == ("applied", 3)
+    some = rules.with_outcome(done, refused, order)
+    assert [o["item"] for o in some] == order
+    assert rules.plan_state_after(3, some) == ("partly_applied", 2)
+    assert rules.plan_state_after(3, [refused]) == ("awaiting_review", 0)
+    assert rules.plan_state_after(3, []) == ("awaiting_review", 0)
+    stale = rules.outcome("c", rules.ITEM_STALE, reason="target_changed")
+    assert rules.plan_state_after(3, rules.with_outcome(some, stale, order)) == ("stale", 1)
+    # A repeat that publishes the refused item replaces its outcome in place.
+    again = rules.with_outcome(some, done[1], order)
+    assert again == done and rules.applied_names(again) == set(order)
+    assert refused == {
+        "item": "b",
+        "state": "refused",
+        "memory_id": "",
+        "version": 0,
+        "content_sha256": "",
+        "code": "BLACKLISTED",
+        "reason": "",
+    }
+
+
+def test_a_redacted_item_keeps_its_place_and_loses_its_value() -> None:
+    """Fails when blanking one item changes another, or leaves the value."""
+    plan = rules.canonical([_stored(_item()), _stored(_add("refund", "pricing/refund"))])
+    blank = rules.stored_items(rules.without_value(plan, "price"))
+    assert (blank[0]["value"], blank[0]["redacted"]) == (None, True)
+    assert blank[1] == rules.stored_items(plan)[1]
+    assert rules.item_named(plan, "refund") == blank[1] and rules.item_named(plan, "x") is None
+
+
+def test_only_a_version_that_keeps_the_text_carries_the_correction_trace() -> None:
+    """Fails when a copy, a restored row or a revision with another text keeps the trace
+    of an accepted plan: its redaction would then blank the plan's item."""
+    from server.memory.domain import delete_marks
+
+    trace = delete_marks.correction_trace("c1", "price")
+    assert delete_marks.correction_of(trace) == ("c1", "price")
+    assert delete_marks.carried_trace(trace) == trace
+    assert delete_marks.copied_trace(trace) == ""
+    assert delete_marks.copied_trace("session:42") == "session:42"
+    with pytest.raises(ValueError, match="correction:"):
+        delete_marks.caller_trace(trace)
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        ({"r1": "bo", "r2": "cy"}, ""),
+        ({"r1": "ann", "r2": "cy"}, "filer"),
+        # The report that is gone may be the reviewer's own.
+        ({"r2": "cy"}, "filer"),
+        ({}, "filer"),
+    ],
+)
+def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_reviewer(
+    read: dict[str, str], answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the filer of a report that is gone accepts a plan because the item's
+    other report names someone else."""
+    from server.knowledge.app import corrections, report_refs
+
+    async def readable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+        return {ident: {"reporter": reporter} for ident, reporter in read.items()}
+
+    monkeypatch.setattr(report_refs, "readable_reports", readable)
+    item = _stored(_item(supports=["report:r1", "report:r2"]))
+    row = {"org": "acme", "namespace": "kb", "opened_by": "human:host"}
+    row["plan"] = rules.canonical([item])
+    assert asyncio.run(corrections.not_independent(row, {"ann"}, "ann")) == answer

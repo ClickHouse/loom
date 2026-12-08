@@ -20780,7 +20780,7 @@
     },
     {
      "dest": "corrections",
-     "help": "List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`).",
+     "help": "List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`).",
      "metavar": "corrections"
     },
     {
