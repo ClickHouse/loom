@@ -20,6 +20,7 @@ repository, with no grant capping it (`_platform_covers`).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
@@ -973,8 +974,9 @@ async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | N
 
 
 class CachedGate:
-    """`check_authorized` for one token in one org, for the listings and the
-    default that must agree with the gate: the gate itself, handed the grant
+    """`check_authorized` for one token in one org, for the listings that must agree
+    with the gate, and for the default, which asks it without platform reach
+    (`admits_without_platform_reach`): the gate itself, handed the grant
     it falls back to from the cached grant maps (`server.core.grant_cache`)
     instead of a fresh read per namespace. Each map is read at most once per
     gate. (A claim capped at a revoked grant still has the gate read a
@@ -1004,6 +1006,27 @@ class CachedGate:
         return self._maps[subject]
 
     async def admits(self, namespace: str, required_role: Role) -> bool:
+        return await self._admits(self.auth, namespace, required_role)
+
+    async def admits_without_platform_reach(self, namespace: str, required_role: Role) -> bool:
+        """`admits` with platform reach removed: the gate's answer for the same token
+        with `platform_admin` lowered to `writer`, the role a sign-in carries without it
+        (`login.platform_roles`), so every other rule applies as to any token. The real
+        token's subject check and cell check run first, in the gate's order
+        (`tenancy.acted_for_and_held`): the lowered token is scoped to its own org
+        (`tenancy.scoped_to`), so its own cell check could place an org there that the
+        real token never places."""
+        if not self.auth.has_role(Role.PLATFORM_ADMIN):
+            return await self.admits(namespace, required_role)
+        from server.auth import tenancy
+
+        try:
+            await tenancy.acted_for_and_held(self.org, self.auth)
+        except PermissionError:
+            return False
+        return await self._admits(_without_platform_admin(self.auth), namespace, required_role)
+
+    async def _admits(self, auth: AuthInfo, namespace: str, required_role: Role) -> bool:
         known: Role | None
         if namespace and namespace == self.provisioned:
             known = Role.ADMIN
@@ -1017,7 +1040,7 @@ class CachedGate:
             known = await self._grant_role(namespace)
         try:
             await check_authorized(
-                self.auth,
+                auth,
                 required_role,
                 self.org,
                 namespace,
@@ -1040,6 +1063,13 @@ class CachedGate:
         if not self._inherited:
             return None
         return rank_role((await self.grants(self._inherited)).rank(namespace) or 0)
+
+
+def _without_platform_admin(auth: AuthInfo) -> AuthInfo:
+    """`auth` with its `platform_admin` role lowered to `writer`, the role a sign-in
+    carries without it, which reaches only what its claims and grants do."""
+    lowered = (Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in auth.roles)
+    return dataclasses.replace(auth, roles=tuple(dict.fromkeys(lowered)))
 
 
 def scope_flags(op: Operation) -> dict[str, bool]:

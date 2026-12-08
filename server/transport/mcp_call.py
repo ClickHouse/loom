@@ -33,7 +33,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import caller_org, home_namespace
+from server.identity.app.caller_home import caller_org, home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -204,18 +204,16 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
         return
     from server.auth.fanout import resolve_fanout
 
+    org = present(arguments.get("org")) or ""
     try:
-        fanout = await resolve_fanout(present(arguments.get("org")) or "")
-    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        fanout = await resolve_fanout(org)
+        # The home is chosen from every namespace of the caller, before the cap.
+        accessible = list(fanout.namespaces)
+        if accessible:
+            default = str(arguments.get("namespace") or "")
+            arguments["namespace"] = await search_home(auth, org, accessible, default)
+    except Exception as e:  # noqa: BLE001 — the search keeps the namespace filled in
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
-        return
-    # The home is chosen from every namespace of the caller, before the cap.
-    accessible = list(fanout.namespaces)
-    if accessible:
-        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        arguments["namespace"] = home_namespace(
-            accessible, subject, str(arguments.get("namespace") or "")
-        )
 
 
 async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:

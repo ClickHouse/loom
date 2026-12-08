@@ -48,7 +48,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org = {org:String}" if scoped else ""),
+        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
         cl.KEYS_SQL,
         *(
             build(
@@ -129,7 +129,7 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await ir.integrity_counts(ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
-    await admin_repo.budget_violations(3600, 50, org=org, ch=ch)
+    await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
     # supervisor make (latest row per key, the resume cursor).
     from server.workers import status_store
@@ -194,6 +194,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
             if p.default is not inspect.Parameter.empty:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
+                elif pname == "orgs" and org is not None:
+                    kwargs[pname] = [org]
                 continue
             value: Any
             if pname == "group_by":
