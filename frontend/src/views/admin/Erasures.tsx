@@ -157,6 +157,8 @@ export function ErasuresPanel() {
       {body}
       {dialog && (
         <ScopeDialog
+          // Its scope is chosen from the namespace's: another namespace, or none, starts it over.
+          key={identity.namespace}
           mode={dialog}
           scopes={dialog === "request" ? eraseScopes : exportScopes}
           onClose={(changed) => {
@@ -334,26 +336,26 @@ function ScopeDialog({
               ? "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left."
               : `Downloads the memories, documents, conversations and events Loom holds for the scope as one JSON file, up to ${SECTION_LIMIT.toLocaleString()} rows a section; conversations also stop at a size limit.`}
           </p>
-          {/* A single scope is still said: one user's spans the org. */}
-          {scopes.length > 1 ? (
+          {scopes.length > 1 && (
             <ChoiceGroup
               label="Scope"
               value={kind}
               onChange={setKind}
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
             />
-          ) : (
+          )}
+          {/* A single scope is still said: one user's spans the org. */}
+          {(scopes.length === 1 || kind === "namespace") && (
             <MetaList>
-              <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>
+              {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
+              {kind === "namespace" && (
+                <MetaRow label="Namespace">
+                  <span className="font-mono">{namespace}</span>
+                </MetaRow>
+              )}
             </MetaList>
           )}
-          {kind === "namespace" ? (
-            <MetaList>
-              <MetaRow label="Namespace">
-                <span className="font-mono">{namespace}</span>
-              </MetaRow>
-            </MetaList>
-          ) : (
+          {kind === "user_id" && (
             <TextField
               id="erasure-user-id"
               label="User id"

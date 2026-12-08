@@ -5,7 +5,7 @@
 import { Suspense } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 
 vi.mock("./registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
 vi.mock("../lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
@@ -238,7 +238,7 @@ describe("with no namespace picked", () => {
     expect(posts.filter((p) => p.op === "ops.health" && "namespace" in p.body)).toEqual([]);
   });
 
-  it("Health's projection failures are the org's: the list and Retry name no namespace", async () => {
+  it("Health's projection failures are the org's, and say so: the list and Retry name no namespace", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
     });
@@ -256,7 +256,12 @@ describe("with no namespace picked", () => {
     const user = userEvent.setup();
     render(<Health />);
     await user.click(await screen.findByRole("tab", { name: /Projection failures/ }));
-    await user.click(await screen.findByRole("button", { name: "Retry failures" }));
+    // The org is the scope: badged, each row's namespace named, and Retry says how far it reaches.
+    const table = await screen.findByRole("table", { name: "Projection failures" });
+    expect(screen.getByText("organization")).toBeInTheDocument();
+    expect(within(table).getAllByText("Namespace").length).toBeGreaterThan(0);
+    expect(within(table).getAllByText("team").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Retry failures across the org" }));
     await settle();
     const ops = posts.filter((p) => p.op.startsWith("ops.projection_failures."));
     expect(ops.map((p) => p.op)).toEqual(
@@ -277,6 +282,27 @@ describe("with no namespace picked", () => {
     expect(screen.queryByText("Coding agents")).toBeNull();
     expect(screen.queryByText("No operations recorded")).toBeNull();
     expect(posts.filter((p) => p.op === "cost.summary" || p.op === "cost.agent_summary")).toEqual([]);
+    expect(blank()).toEqual([]);
+  });
+
+  it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+    });
+    const row = { day: "2000-01-01", namespace: "team", operation: "", ops: 3, errors: 0, tokens: 10 };
+    answers = {
+      "cost.summary": { rows: [{ ...row, embed_tokens: 0, cost_usd: 0.5, latency_p95_ms: 1 }] },
+      "cost.agent_summary": { rows: [], total_turns: 0, total_sessions: 0, total_cost_usd: 0, unpriced_turns: 0 },
+    };
+    render(<Spending />);
+    fireEvent.click(await screen.findByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector("[cui-select-item]")).not.toBeNull());
+    const offered = [...document.querySelectorAll("[cui-select-item]")].map((o) => o.getAttribute("data-value"));
+    expect(offered).toEqual(["namespace"]);
+    const summary = posts.filter((p) => p.op === "cost.summary");
+    expect(summary).toHaveLength(1);
+    expect(summary[0].body).not.toHaveProperty("namespace");
+    expect(summary[0].body.group_by).toEqual(["day", "namespace"]);
     expect(blank()).toEqual([]);
   });
 

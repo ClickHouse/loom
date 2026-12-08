@@ -925,7 +925,9 @@ shows the same namespace.
   The header's search lists no documents, profile or memories, only the namespaces under
   **Jump to**, and New and an agent's **Forget its memories** are unavailable, with the
   reason. Guardrails, Health, the Audit log, Settings and Usage keep what they show of the
-  org and say why their namespace's parts are empty.
+  org and say why their namespace's parts are empty. For an org admin, Health's projection
+  failures and Usage's breakdown by namespace then cover the org's namespaces they can
+  read, with each row's namespace named, and Retry says it reaches across the org.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without

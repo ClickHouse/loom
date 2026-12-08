@@ -240,6 +240,20 @@ describe("ErasuresPanel", () => {
     );
   });
 
+  it("starts an open Erase over on the one scope left when the namespace empties", async () => {
+    signIn(["org_admin"]);
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    expect(within(await screen.findByRole("dialog", { name: "Erase data" })).getByRole("radiogroup")).toBeVisible();
+    // A Back to the address with no namespace picked.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await waitFor(() => expect(within(dialog).queryByRole("radiogroup")).toBeNull());
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("User id")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Namespace")).toBeNull();
+  });
+
   it("exports the scope as a JSON file and says which sections were cut", async () => {
     signIn(["admin"]);
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
