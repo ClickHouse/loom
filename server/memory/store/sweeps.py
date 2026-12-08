@@ -167,8 +167,14 @@ async def find_embedding_stubs(
     for part in parts:
         rows.extend(await _stub_rows(ch, part, params, extra_where))
     if len(parts) > 1:
-        rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
+        _oldest_first(rows)
     return rows[: int(batch_size)]
+
+
+def _oldest_first(rows: list[dict[str, Any]]) -> None:
+    """Sort the rows of several sliced reads by `created_at`, oldest first, as each
+    slice's statement ordered its own (a row with none, as a test's fake answers, last)."""
+    rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
 
 
 def _stub_key(r: dict[str, Any]) -> tuple[str, ...]:
@@ -328,14 +334,15 @@ async def find_memories_to_reindex(
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that
-    # lands meanwhile fences above it. One keyed read for the batch. That read can
+    # lands meanwhile fences above it. Keyed reads, a form field of keys each. They can
     # also see a high write's fence landing after the row read; the reindex re-reads
     # the heads after its insert for that (`memory.reindex`).
     keys: list[tuple[str, str, str, str]] = [
         (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
         for r in rows
     ]
-    newest = await ch.query_all(
+    newest = await query_all_sliced(
+        ch,
         """
         SELECT agent, user_id, session_id, memory_key, max(version) AS ev
         FROM loom.memory_embeddings
@@ -345,7 +352,8 @@ async def find_memories_to_reindex(
               IN {keys:Array(Tuple(String, String, String, String))}
         GROUP BY agent, user_id, session_id, memory_key
         """,
-        params={"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        {"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        "keys",
     )
     ev = {
         (str(n["agent"]), str(n["user_id"]), str(n["session_id"]), str(n["memory_key"])): int(
@@ -549,7 +557,7 @@ async def find_memories_without_embedding_rows(
         "keys",
     )
     # A form field of keys at a time, each its own oldest: the oldest of them all.
-    heads.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
+    _oldest_first(heads)
     return await _not_owed_a_document(heads[: params["lim"]])
 
 

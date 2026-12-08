@@ -27,6 +27,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core.datetimes import utc_now
 from server.core.hashing import hash_text
+from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
@@ -78,7 +79,6 @@ async def _refresh_entities(rows: list[dict[str, Any]]) -> None:
         return
     try:
         from server.core.ch import get_client
-        from server.core.repo_base import query_all_sliced
 
         keys = list({r["memory_key"] for r in rows})
         fresh = await query_all_sliced(

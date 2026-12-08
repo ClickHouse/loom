@@ -116,6 +116,6 @@ async def index_late_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = 
     for table, e in failed:
         # The write landed; BM25 weights catch up on a rebuild.
         _log.warning(
-            "bm25 stats: late rows not folded into %s for %d keys: %s", table, len(keys), e
+            "bm25 stats: late rows of %d keys not all folded into %s: %s", len(keys), table, e
         )
     return 0 if failed else len(late)

@@ -123,3 +123,65 @@ async def test_the_entity_refresh_of_long_keys_reads_a_form_field_at_a_time(
     await w._refresh_entities(rows)
     assert _fits(sent) and sorted(k for part in sent for k in part) == sorted(k[5] for k in KEYS)
     assert all(r["entities"] == ["fresh"] for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time() -> None:
+    """`memory.reindex` takes up to 2000 rows; their keys' newest embedding versions are
+    read a form field of keys at a time, and every row is written above its own."""
+    rows = [
+        _row(("o", "n", "claude-code", "user@example.com", "-", f"fact/{i:06d}-" + "k" * 20))
+        for i in range(2000)
+    ]
+
+    class _CH:
+        def __init__(self) -> None:
+            self.sent: list[list[Any]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "max(version) AS ev" not in sql:
+                return [r | {"version": 1} for r in rows]
+            self.sent.append(params["keys"])
+            fields = ("agent", "user_id", "session_id", "memory_key")
+            return [dict(zip(fields, k, strict=True)) | {"ev": 5} for k in params["keys"]]
+
+    ch = _CH()
+    out = await sweeps.find_memories_to_reindex(
+        "o",
+        "n",
+        embedding_model="m",
+        force=True,
+        limit=2000,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert _fits(ch.sent) and sum(len(p) for p in ch.sent) == 2000
+    assert len(out) == 2000 and {r["version"] for r in out} == {6}
+
+
+@pytest.mark.asyncio
+async def test_the_canonical_read_of_many_ids_binds_a_form_field_at_a_time() -> None:
+    """`memory.dedup_collapse` takes up to 5000 duplicates; more than about 3,276
+    distinct canonical ids exceed one form field, so they go a field at a time and every
+    id's canonical is answered."""
+    import uuid
+
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import dedup
+
+    ids = [str(uuid.UUID(int=i + 1)) for i in range(5000)]
+    sent: list[list[str]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params["ids"])
+            return [{"namespace": "n", "canonical_id": i} for i in params["ids"]]
+
+    rows = await dedup.canonical_rows_by_ids(
+        "o",
+        ["n"],
+        ids,
+        scope=WHOLE_NAMESPACE,
+        ch=_CH(),  # type: ignore[arg-type]
+    )
+    assert _fits(sent) and sorted(i for part in sent for i in part) == sorted(ids)
+    assert sorted(r.canonical_id for r in rows) == sorted(ids)
