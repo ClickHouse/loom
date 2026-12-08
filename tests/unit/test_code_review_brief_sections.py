@@ -1135,7 +1135,9 @@ async def test_a_brief_on_a_busy_pool_serves_every_section(
             await asyncio.sleep(0.05)
             return type("R", (), {"column_names": ("n",), "result_rows": [(1,)]})()
 
-    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 30)):
+    # a read deadline far above the build's ~1 s, short enough that a leaked share slot
+    # fails the test in seconds
+    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 5)):
         monkeypatch.setattr(settings, key, value)
     client = ch_mod.CHClient()
     client._client = _Driver()

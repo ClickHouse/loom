@@ -739,8 +739,8 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
 
 
 def pool_reading() -> dict[str, int]:
-    """`{limit, in_use, waiters, share_in_use, share_waiters, overloaded_total,
-    timeouts_total}` for this process — a snapshot, no store touched. Share waiters
+    """This process's `limit`, `in_use`, `waiters`, `share_in_use`, `share_waiters`,
+    `overloaded_total` and `timeouts_total`, a snapshot with no store touched. Share waiters
     (`bulk_share()`) are not pool waiters."""
     return {
         "limit": int(settings.ch_pool_maxsize),

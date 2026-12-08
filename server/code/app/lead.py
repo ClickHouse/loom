@@ -142,8 +142,8 @@ LEAD_KINDS = frozenset(
     }
 )
 # The `unread` kind `degraded` lists: a fixed server-side bound (the lead's pool slots, or a
-# full pool) left the leg unread. A failed leg is noted with the error `_answer`
-# returns; every other kind is a limit working, not a fallback.
+# full pool) left the leg unread. A failed leg is noted with the error `_answer` returns;
+# every other kind is a limit working, not a fallback.
 _DEGRADED = frozenset({"busy"})
 
 

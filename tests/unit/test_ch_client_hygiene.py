@@ -644,7 +644,8 @@ async def test_share_statements_past_the_share_wait_and_are_never_refused(
 ) -> None:
     """A fan-out wider than the pool waits for the share's slots instead of being refused
     after `ch_pool_wait_ms`; the same fan-out outside the share is refused."""
-    fake = _CountingAsync(plan={"SELECT slow": [0.2] * 16})
+    gate = asyncio.Event()
+    fake = _CountingAsync(plan={"SELECT slow": [0.2] * 8 + [gate] * 4})
     c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
     refused = ch_mod.pool_reading()["overloaded_total"]
     fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(8)))
@@ -654,8 +655,11 @@ async def test_share_statements_past_the_share_wait_and_are_never_refused(
     assert ch_mod.pool_reading()["overloaded_total"] == refused
     r = ch_mod.pool_reading()
     assert r["share_in_use"] == 0 and r["share_waiters"] == 0 and r["in_use"] == 0
+    outside = [asyncio.create_task(c.query_all(f"SELECT slow {i}")) for i in range(8)]
     with pytest.raises(OverloadedError):
-        await asyncio.gather(*(c.query_all(f"SELECT slow {i}") for i in range(8)))
+        await asyncio.gather(*outside)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*outside, return_exceptions=True), timeout=2.0)
 
 
 async def test_a_request_read_takes_a_slot_at_once_while_the_share_is_full(
@@ -845,9 +849,15 @@ async def test_a_share_wait_has_no_ceiling_when_its_class_has_none(
 
 
 async def test_a_pool_of_one_slot_has_a_share_of_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = _FakeAsync()
-    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=60, ch_timeout_read_s=1.0)
-    await asyncio.gather(_in_share(c, "SELECT a"), _in_share(c, "SELECT b"))
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT a": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    first = asyncio.create_task(_in_share(c, "SELECT a"))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(_in_share(c, "SELECT b"))
+    await asyncio.sleep(0.2)  # past ch_pool_wait_ms: the second waits on the share, unrefused
+    held.set()
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=2.0)
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT a", "SELECT b"]
 
 

@@ -972,6 +972,7 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
 
 
 _BUSY = "every ClickHouse connection of this process is busy; retry shortly"
+_REFUSED = f"code.review_brief: symbols_failed (OVERLOADED: {_BUSY})"
 
 
 def _cache_clock(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -984,9 +985,6 @@ def _cache_clock(monkeypatch: pytest.MonkeyPatch) -> Any:
     clock = ManualClock()
     monkeypatch.setattr(ttl_cache_mod, "time", SimpleNamespace(monotonic=clock.monotonic))
     return clock
-
-
-_REFUSED = f"code.review_brief: symbols_failed (OVERLOADED: {_BUSY})"
 
 
 def _impact_refused(monkeypatch: pytest.MonkeyPatch, *, counted: bool, error: Exception) -> None:
