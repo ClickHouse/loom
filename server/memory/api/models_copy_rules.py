@@ -69,9 +69,8 @@ class MemoryCopyRuleSetInput(BaseModel):
     conditions: CopyRuleConditions
     # A rule is saved paused unless this is true.
     enabled: bool = False
-    # How often the rule may run unattended, in hours, 1 to 720, with
-    # `schedule_revision`; 0 turns the schedule off. Left out, the stored schedule is
-    # kept unless the save changes the conditions, which ends it.
+    # Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the
+    # schedule off, and left out keeps the stored one unless the save changes the conditions.
     schedule_hours: int | None = Field(default=None, ge=0, le=720)
     # The rule's revision the caller previewed and consents to run unattended; required
     # with `schedule_hours` of 1 to 720 and refused without it. A revision the rule is

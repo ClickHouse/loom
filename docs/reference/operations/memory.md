@@ -571,7 +571,7 @@ Save a copy rule in the namespace it writes into, or consent to its schedule; a 
 | `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
 | `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
 | `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
-| `schedule_hours` | `int \| None` | `None` | How often the rule may run unattended, in hours, 1 to 720, with `schedule_revision`; 0 turns the schedule off. |
+| `schedule_hours` | `int \| None` | `None` | Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the schedule off, and left out keeps the stored one unless the save changes the conditions. |
 | `schedule_revision` | `int \| None` | `None` | The rule's revision the caller previewed and consents to run unattended; required with `schedule_hours` of 1 to 720 and refused without it. |
 
 | Output field | Type | Meaning |
