@@ -7,6 +7,7 @@ holder's keys. Each test uses names of its own and deletes them at the end.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -45,15 +46,33 @@ async def test_a_free_wave_is_taken_by_one_holder_and_released_in_one_delete() -
 
 
 @pytest.mark.asyncio
-async def test_a_wave_over_a_held_key_inserts_none_of_its_keys() -> None:
+async def test_a_wave_over_a_live_key_is_refused_and_inserts_none_of_its_keys() -> None:
     c = CHClient()
     await c.connect()
     names = _names(4)
     other = await leases.take(names[1], ttl_s=60, ch=c)
     assert other is not None
     try:
-        assert await leases.take_free(names, ttl_s=60, ch=c) is None
+        with pytest.raises(leases.LeaseBusy) as busy:
+            await leases.take_free(names, ttl_s=60, ch=c)
+        assert str(busy.value) == names[1]
         assert await _holders(c, names) == {names[1]: other.holder}
+    finally:
+        await other.release()
+        await c.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_wave_over_a_stale_key_is_left_to_the_key_by_key_takeover() -> None:
+    c = CHClient()
+    await c.connect()
+    names = _names(3)
+    other = await leases.take(names[0], ttl_s=1, ch=c)
+    assert other is not None
+    try:
+        await asyncio.sleep(2.5)  # its holder stopped renewing: the key is stale
+        assert await leases.take_free(names, ttl_s=60, ch=c) is None
+        assert await _holders(c, names) == {names[0]: other.holder}
     finally:
         await other.release()
         await c.disconnect()
