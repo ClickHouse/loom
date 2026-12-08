@@ -1,6 +1,7 @@
 """The curator's one content write is a review candidate. Its modules reach the write
 path of facts only to ask what a write would do: no handler of an operation is named in
-them but `memory.set`'s, and that one is called as a dry run."""
+them but `memory.set`'s, and that one is called as a dry run. The module that counts a
+pass's findings names the handlers of the two reports it runs, which write nothing."""
 
 from __future__ import annotations
 
@@ -11,16 +12,20 @@ from server.operations.registry import ALL_OPERATIONS
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 # Every module of the scheduled pass and of what it writes: the worker, each step, the
-# gates, the prompts, the codes and the store.
+# gates, the prompts, the codes, the finding counts and the store.
 MODULES = sorted(
     [
         *SERVER.glob("memory/workers/curator*.py"),
         *SERVER.glob("memory/app/curator*.py"),
         *SERVER.glob("memory/domain/curator*.py"),
         *SERVER.glob("memory/store/curator*.py"),
+        *SERVER.glob("memory/*/finding_counts.py"),
     ]
 )
 ALLOWED = "handle_memory_set"
+# The reports a pass counts, by the one module that runs them. Each is a read: its
+# operation declares that it changes nothing.
+REPORTS = {"finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
 
 
 def _handlers() -> set[str]:
@@ -87,11 +92,15 @@ def test_the_curator_calls_memory_set_only_as_a_dry_run() -> None:
         "curator_questions.py",
         "curator_gates.py",
         "curator_prompts.py",
+        "finding_counts.py",
     }
+    reads = {op.handler.__name__ for op in ALL_OPERATIONS if op.read_only}
+    assert set().union(*REPORTS.values()) <= reads
     calls = 0
     for path in MODULES:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         named = (_named(tree) & handlers) - _defined(tree)
+        named -= REPORTS.get(path.name, set())
         assert named <= {ALLOWED}, (path.name, sorted(named - {ALLOWED}))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):

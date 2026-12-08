@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"

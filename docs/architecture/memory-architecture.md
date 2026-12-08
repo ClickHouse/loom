@@ -534,7 +534,7 @@ the later of two statements of one attribute in a batch retires the earlier.
 | `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                                                                                                        |
 | `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.                                                                                                |
 | `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
-| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).                                                                                                |
+| `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                        |
 | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
 | `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |

@@ -93,7 +93,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
-| Review queue (drafted answers)    | `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                          | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
+| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))        | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
@@ -238,6 +238,22 @@ many items wait for a person, by state, and how many name nobody who can act, or
 weekly reminder. It reads `off` when the namespace named none, and
 `not posted, the inbox is not this namespace's` when the named inbox is no longer one
 the namespace owns. Under it is the newest reminder, with its week and its status.
+
+A namespace in `assist` mode with drafted answers waiting for review also prints a
+`drafts` line and one line per draft: its key, whether its question is still kept and
+the quote check's verdict, with the reason of one that is not `found`:
+
+```console
+drafts: 2 of 20 waiting for review
+  curator/gap/3f9a1c0b7d2e: question current, evidence found
+  curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
+```
+
+No question, drafted answer or passage is printed. `--json` prints the
+[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
+the passage around its quotes, and `learnings.list` serves the drafted answer and its
+hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
+signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
 
 In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
