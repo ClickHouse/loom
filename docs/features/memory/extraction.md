@@ -84,8 +84,9 @@ its own is dropped, and that memory gets one `evidence` usage event instead. A l
 stays when an earlier fact the step keeps has its key, so the write sees both statements
 of that key. Every fact the step keeps goes on to the
 [write-time conflict check](conflicts-and-refusal.md).
-A fact the extractor gave a `valid_at`, a `valid_to` or a `foresight` window is compared
-with no stored memory, and an `append_only` namespace skips this read.
+A fact with a `valid_at`, a `valid_to` or a `foresight` window is compared with no stored
+memory. A `valid_at` equal to the time of the latest timestamped turn the fact cites does
+not count: that fact is compared. An `append_only` namespace skips this read.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
