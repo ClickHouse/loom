@@ -590,6 +590,40 @@ async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
 
 
 @pytest.mark.asyncio
+async def test_an_org_wide_token_reads_its_account_rows_a_few_at_a_time(monkeypatch) -> None:
+    """An org-wide token reaches every configured org. Its account-row and grant-map reads
+    each hold a ClickHouse connection, so one listing runs a few at a time
+    (`repos._READS_AT_ONCE`) and leaves the pool to other requests."""
+    import asyncio
+
+    import server.core.grant_cache as grant_cache
+    from server.auth import service_accounts
+
+    in_flight = peak = 0
+
+    async def _held(result: Any) -> Any:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return result
+
+    async def _inherits(org: str, sub: str, **_k: Any) -> str | None:
+        return await _held("ann")
+
+    async def _map(org: str, subject: str) -> grant_cache.GrantMap:
+        return await _held(grant_cache.GrantMap(ranks={"code-x": 1}))
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+    keys = [(f"org-{i:02d}", "code-x") for i in range(20)]
+    roles = await repos_mod._inherited_roles("*", "sa:bot", keys, {}, set())
+    assert roles == dict.fromkeys(keys, "viewer")
+    assert peak == repos_mod._READS_AT_ONCE
+
+
+@pytest.mark.asyncio
 async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) -> None:
     """A failed read of the account row reads as no inheritance
     (`service_accounts.sa_creator`), as the gate's own read does: the listing keeps the

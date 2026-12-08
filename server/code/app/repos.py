@@ -7,7 +7,7 @@ import asyncio
 import functools
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any, NamedTuple
 
 from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
@@ -377,8 +377,8 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
     caller's grants; for an `sa:` subject of a token with no creator claim, up to two more
-    in each org the token reaches, read together across orgs: its account row (cached once
-    found), and where that account inherits, its creator's cached grant map. A failed
+    in each org the token reaches, read across orgs a few at a time: its account row (cached
+    once found), and where that account inherits, its creator's cached grant map. A failed
     policies or maintainers read lists only what the caller reads; a failed grants or
     grant-map read leaves the gate its own read; a failed account-row read reads as no
     inheritance, as the gate's own does; the listing fails on none of them."""
@@ -500,12 +500,12 @@ async def _inherited_roles(
     from server.core import grant_cache
 
     # For an org-wide token every org but the account's is an uncached miss, so the
-    # account rows are read together.
+    # account rows are read side by side, a few at a time.
     orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
-    creators = await asyncio.gather(*(inheriting_creator(o, subject) for o in orgs))
-    found = {o: c for o, c in zip(orgs, creators, strict=True) if c is not None}
-    creator_maps = await asyncio.gather(*(grant_cache.grant_map(o, c) for o, c in found.items()))
-    maps = dict(zip(found, creator_maps, strict=True))
+    creators = await _a_few_at_a_time(lambda o: inheriting_creator(o, subject), orgs)
+    found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
+    creator_maps = await _a_few_at_a_time(lambda oc: grant_cache.grant_map(*oc), found)
+    maps = {o: m for (o, _), m in zip(found, creator_maps, strict=True)}
     inherited: _Keyed = {}
     for key in keys:
         creator_grants = maps.get(key[0])
@@ -515,6 +515,19 @@ async def _inherited_roles(
         if role is not None:
             inherited[key] = role.name.lower()
     return inherited
+
+
+# Reads one listing runs at once: each holds a ClickHouse connection, and an org-wide
+# token reads per org. Not a setting: one request's fan-out, as `sharing._grant_maps`.
+_READS_AT_ONCE = 8
+
+
+async def _a_few_at_a_time[A, T](read: Callable[[A], Awaitable[T]], args: list[A]) -> list[T]:
+    """`read` over `args` in order, `_READS_AT_ONCE` side by side."""
+    out: list[T] = []
+    for i in range(0, len(args), _READS_AT_ONCE):
+        out.extend(await asyncio.gather(*(read(a) for a in args[i : i + _READS_AT_ONCE])))
+    return out
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
