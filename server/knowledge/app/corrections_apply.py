@@ -16,15 +16,24 @@ is this plan's own write, and is recorded; a definition is recorded only when th
 layer holds that content, and is promoted otherwise; a procedure that serves the item's
 graph is recorded. The targets and the citations of the rest are then checked again
 under the reviewer's token, all of them before any of their writes: a moved target or an
-edited source stores the plan `stale`, which is final. Rules live in
-`server.knowledge.domain.correction_plan` (docs/architecture/corrections.md).
+edited source stores the plan `stale`, which is final.
+
+After the items, under the same claim, each report the plan resolves gets its line. A
+report every listing item of which is applied is resolved by the report record's own
+update, as the reviewer, on the revision its item published; the record decides whether
+that revision is the one readers are served, and a resolve it refuses leaves the report
+open with the record's code. Nothing here writes a report. The plan is `applied` once
+every item is applied and every line is resolved or dismissed; a repeat of the accept
+settles the lines still open. Rules live in `server.knowledge.domain.correction_plan`
+(docs/architecture/corrections.md).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from types import SimpleNamespace
@@ -45,7 +54,8 @@ from server.knowledge.api.models_corrections import (
     KnowledgeCorrectionsApplyInput,
     KnowledgeCorrectionsApplyOutput,
 )
-from server.knowledge.app import citation_passage, corrections, record_writes
+from server.knowledge.api.models_reports import KnowledgeReportsUpdateInput
+from server.knowledge.app import citation_passage, corrections, record_writes, report_refs
 from server.knowledge.app import correction_plan as plans
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as plan_rules
@@ -60,9 +70,12 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
 from server.observability import audit
 
-# One accept holds the correction's claim for the resume read, the recheck and every
-# item's write and outcome: ten items, each one memory write and one row version, with
-# one promotion for a definition.
+log = logging.getLogger(__name__)
+
+# One accept holds the correction's claim for the resume read, the recheck, every item's
+# write and outcome and the reports' lines: ten items, each one memory write and one row
+# version, with one promotion for a definition; then ten reports, each one read of what
+# its item published and one report write, and one row version for their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
@@ -201,16 +214,22 @@ async def _store(
     caller: corrections.Caller,
     started_s: int,
     results: Sequence[dict[str, Any]],
+    lines: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The next version of `row` with `results`, items' outcomes, stored: the plan's
-    state and applied count follow them, and `decided_by` is the reviewer whose accept
-    stores them, as a cancel stores its person: the version's writer is the person its
-    erasure finds."""
-    order = [item["item"] for item in plan_rules.stored_items(row["plan"])]
+    """The next version of `row` with `results`, items' outcomes, stored, and with
+    `lines` in place of the reports' lines when given: the plan's state and applied
+    count follow them, and `decided_by` is the reviewer whose accept stores them, as a
+    cancel stores its person: the version's writer is the person its erasure finds."""
+    items = plan_rules.stored_items(row["plan"])
+    order = [item["item"] for item in items]
     outcomes = json.loads(row["outcomes"])
     for result in results:
         outcomes = plan_rules.with_outcome(outcomes, result, order)
-    state, applied = plan_rules.plan_state_after(len(order), outcomes)
+    if lines is not None:
+        outcomes = plan_rules.with_lines(outcomes, lines)
+    state, applied = plan_rules.plan_state_after(
+        len(order), outcomes, plan_rules.named_reports(items)
+    )
     changed = {
         **row,
         "version": int(row["version"]) + 1,
@@ -425,12 +444,164 @@ async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutpu
     return written
 
 
+def _open(report_id: str, reason: str, item: str = "") -> dict[str, Any]:
+    return plan_rules.report_line(report_id, plan_rules.REPORT_OPEN, reason=reason, item=item)
+
+
+async def _resolve(
+    row: dict[str, Any],
+    report: Mapping[str, Any],
+    revision: int,
+    added: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The line of one resolve, made by the report record's own update as the reviewer,
+    on the report version read: `resolved` on `revision` when the record made it; `open`
+    with the record's reason code when it refused the resolution with one; `open` as
+    `resolve_failed`, logged, for anything else. A report about a target names
+    `revision`. A report with no target names `added`, the target of the row its item
+    added, and no revision: the record reads it. No failure leaves this function: the
+    publication stands whatever its report's resolve does."""
+    from server.knowledge.app.reports import handle_knowledge_reports_update
+
+    ident = str(report["report_id"])
+    update = KnowledgeReportsUpdateInput(
+        org=row["org"],
+        namespace=row["namespace"],
+        report_id=ident,
+        action="resolve",
+        expected_version=int(report["version"]),
+        resolution_revision="" if added else str(revision),
+        resolution_kind="memory" if added else "",
+        resolution_key=added["memory_key"] if added else "",
+        resolution_agent=added["agent"] if added else "",
+    )
+    try:
+        await handle_knowledge_reports_update(update)
+    except LoomServerError as e:
+        why = plan_rules.resolve_refusal(e.status_code, e.code, str(e.extra.get("reason") or ""))
+        if why == "resolve_failed":
+            log.warning(
+                "correction %s: report %s was not resolved: %s", row["correction_id"], ident, e.code
+            )
+        return _open(ident, why)
+    except Exception:  # a failed resolve leaves its report open and never fails the accept
+        log.warning(
+            "correction %s: report %s was not resolved", row["correction_id"], ident, exc_info=True
+        )
+        return _open(ident, "resolve_failed")
+    # The update is an audited op: its in-process call leaves the row the transport writes.
+    await audit.emit(
+        "knowledge.reports.update",
+        org=row["org"],
+        namespace=row["namespace"],
+        actor=writer_actor(),
+        subject=audit.input_subject(update),
+    )
+    return plan_rules.report_line(
+        ident, plan_rules.REPORT_RESOLVED, resolution_revision=str(revision)
+    )
+
+
+async def _report_line(
+    row: dict[str, Any],
+    items: Sequence[dict[str, Any]],
+    outcomes: Sequence[Mapping[str, Any]],
+    ident: str,
+    report: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The line of one report every listing item of which is applied. `report` is the
+    report as stored now, None when the reviewer reads none. One that is resolved or
+    dismissed is settled as it is. Otherwise the item that fixes it must be applied and
+    still be what readers are served: a procedure serves the item's graph with no
+    revision under test, and is named at the row version read here, since each
+    evaluation rewrites the row; a row added for a report with no target is still the
+    head its outcome names. Then the report record resolves it."""
+    from server.memory.app.procedure_evolve import pending_revision
+
+    if report is None:
+        return _open(ident, "resolve_failed")
+    if report["state"] == plan_rules.REPORT_RESOLVED:
+        return plan_rules.report_line(
+            ident, plan_rules.REPORT_RESOLVED, resolution_revision=report["resolution_revision"]
+        )
+    if report["state"] == plan_rules.REPORT_DISMISSED:
+        return plan_rules.report_line(ident, plan_rules.REPORT_DISMISSED)
+    item = plan_rules.publishing_item(report, items)
+    if item is None:
+        log.warning("correction %s: no item fixes report %s", row["correction_id"], ident)
+        return _open(ident, "resolve_failed")
+    published = next(
+        (o for o in plan_rules.item_outcomes(outcomes) if o["item"] == item["item"]), None
+    )
+    if published is None or published["state"] != plan_rules.ITEM_APPLIED:
+        return _open(ident, "item_refused", item["item"])
+    revision = int(published["version"])
+    if item["action"] == plan_rules.PROCEDURE:
+        head = await plans.exact_row(row, item["target"])
+        serving = plans.serving_digest(head)
+        under_test = (
+            head is not None
+            and serving is not None
+            and pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        )
+        why = plan_rules.revision_reason(serving, published["digest"], under_test=under_test)
+        if why or head is None:
+            return _open(ident, why)
+        revision = int(head.version or 0)
+    if report["target_kind"]:
+        return await _resolve(row, report, revision)
+    head = await plans.exact_row(row, item["target"])
+    if head is None or (head.memory_id, int(head.version or 0)) != (
+        published["memory_id"],
+        revision,
+    ):
+        return _open(ident, "not_served_revision")
+    return await _resolve(row, report, revision, item["target"])
+
+
+async def _settle_reports(
+    row: dict[str, Any], caller: corrections.Caller, started_s: int
+) -> dict[str, Any]:
+    """The report phase of an accept, under its claim: one line for each report the plan
+    resolves, in the order the plan first names them, stored in one row version after
+    the last. A stored line that is resolved or dismissed is kept and nothing is read. A
+    report one of whose listing items is not applied stays open on the first such item,
+    unread. The rest are read as the reviewer in one statement and settled one at a
+    time. A call stopped before the lines are stored loses nothing: the next accept
+    reads each report's own state first, so none is resolved twice."""
+    items = plan_rules.stored_items(row["plan"])
+    named = plan_rules.named_reports(items)
+    if not named:
+        return row
+    outcomes = json.loads(row["outcomes"])
+    stored = {line["report_id"]: line for line in plan_rules.report_lines(outcomes)}
+    lines: dict[str, dict[str, Any]] = {}
+    for ident in named:
+        if ident in stored and plan_rules.settled(stored[ident]):
+            lines[ident] = stored[ident]
+            continue
+        refused = plan_rules.unapplied(plan_rules.listing(items, ident), outcomes)
+        if refused:
+            lines[ident] = _open(ident, "item_refused", refused)
+    unread = [ident for ident in named if ident not in lines]
+    reports = await report_refs.readable_reports(
+        row["org"], row["namespace"], unread, admin=caller.admin, person=caller.person
+    )
+    for ident in unread:
+        lines[ident] = await _report_line(row, items, outcomes, ident, reports.get(ident))
+    settled = [lines[ident] for ident in named]
+    if settled == plan_rules.report_lines(outcomes):
+        # A repeat that changed no line stores no version.
+        return row
+    return await _store(row, caller, started_s, [], settled)
+
+
 async def _accept(
     row: dict[str, Any], caller: corrections.Caller, started_s: int
 ) -> tuple[dict[str, Any], list[list[citation_passage.Passage]]]:
     """Under the claim: the resume read, which makes the promotion a written definition
-    lacks; the recheck; then each write with its outcome. Answers the row as last stored
-    and the quote check made, per item of the plan."""
+    lacks; the recheck; each write with its outcome; then the reports' lines. Answers
+    the row as last stored and the quote check made, per item of the plan."""
     org, namespace = row["org"], row["namespace"]
     items = plan_rules.stored_items(row["plan"])
     done = plan_rules.applied_names(json.loads(row["outcomes"]))
@@ -471,7 +642,7 @@ async def _accept(
         await record_writes.refuse_erased(org, namespace, started_s, people)
     for item, head in pending:
         row = await _store(row, caller, started_s, [await _publish(row, item, head)])
-    return row, checks
+    return await _settle_reports(row, caller, started_s), checks
 
 
 async def handle_knowledge_corrections_apply(
@@ -515,4 +686,5 @@ async def handle_knowledge_corrections_apply(
     return KnowledgeCorrectionsApplyOutput(
         correction=await corrections.served_to(row, caller, checks),
         outcomes=corrections.served_outcomes(row),
+        reports=corrections.served_reports(row),
     )

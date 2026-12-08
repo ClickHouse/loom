@@ -896,6 +896,9 @@ type CorrectionPlanTarget = wire.CorrectionPlanTarget
 // CorrectionPlanTargetServed is a model used by Loom operations.
 type CorrectionPlanTargetServed = wire.CorrectionPlanTargetServed
 
+// CorrectionReportLine is a model used by Loom operations.
+type CorrectionReportLine = wire.CorrectionReportLine
+
 // CorrectionStage is a model used by Loom operations.
 type CorrectionStage = wire.CorrectionStage
 

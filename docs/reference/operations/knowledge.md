@@ -118,6 +118,7 @@ Accept a change plan by its hash: each item is published as your own write, unde
 | --- | --- | --- |
 | `correction` | `Correction` |  |
 | `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
+| `reports` | `list[CorrectionReportLine]` | One line for each report the plan resolves, as this call left it. |
 
 ## `knowledge.corrections.cancel`
 

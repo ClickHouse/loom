@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
-from server.code.app.common import schedule_code_trace_validation_failure
+from server.code.app.common import plane_org_for, schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
@@ -46,6 +46,7 @@ from server.operations.toolsets import (
     MCP_ASSISTANT_OPS,
     cap_assistant_lists,
 )
+from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
@@ -78,7 +79,12 @@ from server.transport.mcp_config import (
     _ok,
 )
 from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
-from server.transport.mcp_identity import _caller_defaults, note_default_namespace
+from server.transport.mcp_identity import (
+    _caller_defaults,
+    acting_org,
+    fills_caller_org,
+    note_default_namespace,
+)
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
 from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP, hidden_refusal, is_hidden
 from server.transport.mcp_outcome import (
@@ -272,13 +278,22 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:
-    """Whether the call acts in the caller's own org: it names none, or the defaults'.
-    The default namespace is one of that org's, so a call naming another org gets none.
-    A call with no token (a single-user server) is always home: no platform authority
-    reaches another org's namesake, and HTTP fills the install's namespace whatever org
-    the call names (`gates.with_single_user_identity`)."""
-    return auth is None or present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+def _in_home_org(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
+) -> bool:
+    """Whether the call acts in the caller's own org: the org it names, else, where no
+    default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
+    the defaults'. The default namespace is one of that org's, so a call acting in
+    another org gets none.
+    With no token (a single-user server) a call is home on every op but a code or tracker
+    one, whose namespace names an index; HTTP's `gates.with_single_user_identity` skips
+    those too."""
+    if auth is None:
+        return not ar.is_plane_op(op.name)
+    org = present(arguments.get("org"))
+    if org is None and not fills_caller_org(op, auth):
+        org = gates.resolve_org(op, None, auth)
+    return org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -303,7 +318,6 @@ def _forbidden_result(
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help."""
     from server.auth.authz import ActedForRefused
-    from server.transport import access_refusal as ar
 
     # A refused subject is no index's refusal, as on HTTP.
     if ar.is_plane_op(op.name) and ns and not isinstance(err, ActedForRefused):
@@ -704,21 +718,6 @@ async def _resolve_tool(
     return op
 
 
-def _fills_caller_org(op: Operation) -> bool:
-    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
-    every op that takes an org but code.*, which acts in the code plane's."""
-    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
-
-
-def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
-    """The org a call acts in: the one it names, else the caller's where the defaults fill
-    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
-    named_org = present(arguments.get("org"))
-    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
-        return filled
-    return gates.resolve_org(op, named_org, auth)
-
-
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
@@ -736,11 +735,13 @@ async def _another_cells_org(
         return None
     from server.auth import tenancy
 
-    org = _acting_org(op, arguments, auth)
+    org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.acted_for_and_held(org, auth)
+        # The sign-up org, served to an org-wide or org-less token, is checked with no
+        # principal, as the middleware checks it: recorded or refused, never placed.
+        await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
@@ -782,13 +783,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # Fill in identity-tuple defaults the caller omitted (LLMs call with just
-    # the action args). Existing args win — explicit namespace is honored.
-    # code.* ops are EXEMPT: the gate authorizes them against the code plane's
-    # org and namespace (`with_resolved_org` and `with_target` fill an absent
-    # one, the handler a missing org), whereas the caller's MEMORY namespace
-    # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain.
+    # The caller's identity defaults fill what the call left out; which org and namespace a
+    # code or tracker call takes: `fills_caller_org` and `_in_home_org`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -800,7 +796,7 @@ async def _bind_caller_identity(
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(arguments, defaults, auth)
+    in_home_org = _in_home_org(op, arguments, defaults, auth)
     unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
     if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
@@ -815,8 +811,8 @@ async def _bind_caller_identity(
         and takes_default_ns
         and not op.name.startswith("code.")
     )
-    if defaults and not op.name.startswith("code."):
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
+    if defaults:
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -857,21 +853,27 @@ async def _bind_caller_identity(
 
 
 def _fill_identity_defaults(
-    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
+    op: Operation,
+    arguments: dict[str, Any],
+    defaults: dict[str, Any],
+    takes_default_ns: bool,
+    auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the namespace only where the call takes the default one."""
+    place): the org where `fills_caller_org`, the org the cell pre-check checks
+    (`acting_org`); on every op but code.* the namespace, only where the call takes the
+    default one, and the rest (no tracker op takes an agent, user or session). A tracker
+    op's org filled with no token is the tracker plane's where one is set
+    (`plane_org_for`): its sources live there, and its other ops act there."""
+    # A blank or "-" org names none, as the gates read it.
+    if defaults["org"] and fills_caller_org(op, auth) and not present(arguments.get("org")):
+        arguments["org"] = (auth is None and plane_org_for(op.name)) or defaults["org"]
+    if op.name.startswith("code."):
+        return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
-        # A blank or "-" org names none, as the gates read it.
-        if k == "namespace":
-            missing = takes_default_ns
-        elif k == "org":
-            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
-            missing = not present(arguments.get(k))
-        else:
-            missing = not arguments.get(k)
-        if v and k in field_names and missing:
+        missing = takes_default_ns if k == "namespace" else not arguments.get(k)
+        if v and k != "org" and k in field_names and missing:
             arguments[k] = v
 
 

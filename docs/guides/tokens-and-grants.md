@@ -477,9 +477,9 @@ be admitted at once on an open namespace) and decides as below:
 
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
-waits for an admin, as on `approval`,
-and to a caller with no grant or request there it answers as for an absent name, except a
-repository whose rule resolves to `approval`, which takes their request.
+waits for an admin, as on `approval`, and to a caller with no grant or request there it
+answers as for an absent name, except a repository whose rule resolves to `approval`,
+which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
@@ -488,15 +488,26 @@ harness or bot writing to a new name), or one whose last admin's grants were rev
 their account was erased. A request there waits on the org's admins instead, who can adopt the
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
 `has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
-token with no per-namespace roles, whom the gate admits as an admin of that namespace, and their `grants.approve` decides it. An
-org admin's token admits them where its claim covers the namespace (`*` covers every one);
-a platform admin's own authority covers every namespace but a repository. Nobody is emailed:
-`org_admin` is a token's role, not an account with an address. No org authority reaches a
-restricted namespace, so a request there with no admin of its own is refused with 409
-`PRECONDITION_FAILED` and `reason: "no_admin"`, rather than filed where no one can see it.
+token with no per-namespace roles, whom the gate admits as an admin of that namespace, and
+their `grants.approve` decides it. An org admin's token admits them where its claim covers
+the namespace (`*` covers every one); a platform admin's own authority covers every
+namespace but a repository. Nobody is emailed: `org_admin` is a token's role, not an
+account with an address. No org authority reaches a restricted namespace, so a request
+there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
+`reason: "no_admin"`, rather than filed where no one can see it.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
+
+`namespace.join`, `namespace.leave` and `namespace.cancel_request` act on the caller's rows
+under any of their spellings: the login handle and the verified emails tied to it, matched
+in any case, as the gate matches them. A join decides over all of them, so asking for a
+role held or already requested under another spelling changes nothing. Otherwise it writes
+over one of those rows instead of filing a second one: a row that already holds a request,
+which the new request replaces, then the highest active grant, then a row spelled as the
+caller. A leave revokes each active grant, leaving a request with no grant beside it, and
+is refused before any write when those grants are every admin grant on the namespace; a
+cancel clears the request on each row that holds one.
 
 **Code namespaces** (`kind=code`, one per indexed repository and branch) have readers
 (`viewer`) and maintainers (`admin`). `visibility=public` makes one joinable, not readable:

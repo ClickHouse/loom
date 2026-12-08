@@ -12558,6 +12558,7 @@ class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
 class KnowledgeCorrectionsApplyOutput(TypedDict, total=False):
     correction: Required["Correction"]
     outcomes: NotRequired[list["CorrectionOutcome"]]
+    reports: NotRequired[list["CorrectionReportLine"]]
 
 
 class Correction(TypedDict, total=False):
@@ -12580,6 +12581,7 @@ class Correction(TypedDict, total=False):
     plan_items: NotRequired[int]
     applied_items: NotRequired[int]
     outcomes: NotRequired[list["CorrectionOutcome"]]
+    reports: NotRequired[list["CorrectionReportLine"]]
     cost_usd: NotRequired[float]
     limits: Required["CorrectionLimits"]
     inputs: NotRequired[list["CorrectionInput"]]
@@ -12684,6 +12686,16 @@ class CorrectionOutcome(TypedDict, total=False):
     revision: NotRequired[int]
     digest: NotRequired[str]
     under_test: NotRequired[bool]
+
+
+class CorrectionReportLine(TypedDict, total=False):
+    "What an accept did with one report the plan resolves."
+
+    report_id: Required[str]
+    state: Required[Literal["resolved", "dismissed", "open"]]
+    resolution_revision: NotRequired[str]
+    reason: NotRequired[str]
+    item: NotRequired[str]
 
 
 class CorrectionLimits(TypedDict, total=False):

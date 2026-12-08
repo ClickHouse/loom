@@ -750,3 +750,9 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     # the screen then reads the namespace it resolved to: in that org too, never the token's
     assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
     assert {org for org, _ in reads} == {plane}
+
+    # a name that is no branch is read in the code plane's org as well
+    reads.clear()
+    req["params"]["arguments"] = {"namespace": "code-pl", "query": "q"}
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert reads == [(plane, "code-pl")]
