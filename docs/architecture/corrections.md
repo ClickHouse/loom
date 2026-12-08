@@ -472,7 +472,9 @@ statement over the namespace's key range that reads no JSON column (`inputs`, `l
 `stages`, `plan`, `outcomes`), ordered by `(updated_at, correction_id)` and cut at one
 row more than the page, whose presence says another page follows. The table has no
 partition and no TTL: a correction is the record of why a later revision exists. The
-table is in ClickHouse under either storage authority; a correction is not live memory.
+table is in ClickHouse today under either storage authority, since a correction is not
+live memory; the [storage layout](storage-layout.md#the-clickhouse-tables) names the
+store it is planned for.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write. `people` holds the persons the row rests on: the person
