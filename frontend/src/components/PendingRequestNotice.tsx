@@ -9,7 +9,7 @@ import { IconButton } from "./IconButton";
 import { relativeTime, sentenceCase } from "../lib/format";
 import { roleWord, withdrawWords } from "../lib/namespace";
 import { useStore } from "../lib/state";
-import { withdrawRequest } from "../lib/pendingKey";
+import { withdrawRequest } from "../lib/waitingRequests";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so a refused call isn't mysterious, with Withdraw and Dismiss. */

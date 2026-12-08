@@ -8,7 +8,7 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
-import { pendingKey } from "./lib/pendingKey";
+import { pendingKey } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -220,7 +220,7 @@ describe("boot order", () => {
   });
 
   it("records pending requests under the org and the whoami subject's key", async () => {
-    // Browse writes the same key when a join goes pending; `pendingKey.test.ts` pins the
+    // Browse writes the same key when a join goes pending; `waitingRequests.test.ts` pins the
     // format, which lives in users' browsers.
     vi.stubGlobal(
       "fetch",

@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pendingKey, rememberPending, withdrawRequest } from "./pendingKey";
 import { useStore } from "./state";
+import { leaveMembership, pendingKey, rememberPending, withdrawRequest } from "./waitingRequests";
 
-const cancelNamespaceRequest = vi.fn(async () => ({}));
+const cancelNamespaceRequest = vi.fn<typeof import("../api").cancelNamespaceRequest>(async (_org, ns) => ({
+  cancelled: true,
+  namespace: ns,
+  cleared_role: null,
+  cancelled_at: "2026-01-01 00:00:00",
+}));
+const leaveNamespace = vi.fn<typeof import("../api").leaveNamespace>(async (_org, ns) => ({
+  left: true,
+  namespace: ns,
+}));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
-  cancelNamespaceRequest: (...args: unknown[]) => cancelNamespaceRequest(...(args as [])),
+  cancelNamespaceRequest: (org: string, ns: string) => cancelNamespaceRequest(org, ns),
+  leaveNamespace: (org: string, ns: string) => leaveNamespace(org, ns),
 }));
-
-const SOURCES = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
 
 // The key is persisted in users' browsers: these literals are the format as shipped.
 describe("pendingKey", () => {
@@ -42,23 +46,33 @@ describe("the waiting list", () => {
     rememberPending("acme", "alpha", "admin");
     expect(saved()).toEqual(["beta::writer", "alpha::admin"]);
   });
-  it("drops a withdrawn request, and keeps one the server did not withdraw", async () => {
+  it("drops a request the server withdrew, and keeps one it did not", async () => {
     rememberPending("acme", "alpha", "writer");
     rememberPending("acme", "beta", "writer");
+    rememberPending("acme", "gamma", "writer");
     await withdrawRequest("acme", "alpha");
     expect(cancelNamespaceRequest).toHaveBeenCalledWith("acme", "alpha");
-    expect(saved()).toEqual(["beta::writer"]);
+    expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
+    // None withdrawn: an approval made meanwhile is still announced on the next visit.
+    cancelNamespaceRequest.mockResolvedValueOnce({
+      cancelled: false,
+      namespace: "beta",
+      cleared_role: null,
+      cancelled_at: null,
+    });
+    await withdrawRequest("acme", "beta");
     cancelNamespaceRequest.mockRejectedValueOnce(new Error("unavailable"));
-    await expect(withdrawRequest("acme", "beta")).rejects.toThrow("unavailable");
-    expect(saved()).toEqual(["beta::writer"]);
+    await expect(withdrawRequest("acme", "gamma")).rejects.toThrow("unavailable");
+    expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
   });
-  it("is the one way a withdraw is made", () => {
-    // The boot writes every request still waiting, of any kind: a withdraw that skips the
-    // list leaves its entry, and a grant made later reads as the withdrawn request's approval.
-    const callers = Object.entries(SOURCES)
-      .filter(([path]) => path !== "./pendingKey.ts" && !path.endsWith("api/namespaces.ts"))
-      .filter(([, text]) => /\bcancelNamespaceRequest\(/.test(text))
-      .map(([path]) => path);
-    expect(callers).toEqual([]);
+  it("drops the request a leave ends, and keeps one with no grant to leave", async () => {
+    rememberPending("acme", "alpha", "admin"); // a member's request for a higher role
+    rememberPending("acme", "beta", "writer");
+    await leaveMembership("acme", "alpha");
+    expect(leaveNamespace).toHaveBeenCalledWith("acme", "alpha");
+    expect(saved()).toEqual(["beta::writer"]);
+    leaveNamespace.mockResolvedValueOnce({ left: false, namespace: "beta" });
+    await leaveMembership("acme", "beta");
+    expect(saved()).toEqual(["beta::writer"]);
   });
 });

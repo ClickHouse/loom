@@ -17,7 +17,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { withdrawRequest } from "../lib/pendingKey";
+import { withdrawRequest } from "../lib/waitingRequests";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";

@@ -39,7 +39,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey } from "./lib/pendingKey";
+import { pendingKey } from "./lib/waitingRequests";
 import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";

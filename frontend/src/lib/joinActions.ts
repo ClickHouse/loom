@@ -1,5 +1,5 @@
-import { joinNamespace, leaveNamespace, type JoinResponse } from "../api";
-import { withdrawRequest } from "./pendingKey";
+import { joinNamespace, type JoinResponse } from "../api";
+import { leaveMembership, withdrawRequest } from "./waitingRequests";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { invalidateShared } from "./sharedReads";
@@ -93,7 +93,7 @@ export async function leaveTarget(t: JoinTarget): Promise<boolean> {
   )
     return false;
   try {
-    await leaveNamespace(t.org, t.namespace);
+    await leaveMembership(t.org, t.namespace);
     invalidateShared("mine:");
     toast(`Left ${t.label}`, "ok");
     return true;

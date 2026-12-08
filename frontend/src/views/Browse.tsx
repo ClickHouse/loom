@@ -5,9 +5,9 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { browseNamespaces, joinNamespace, leaveNamespace, type BrowseEntry, type MyNamespaceEntry } from "../api";
+import { browseNamespaces, joinNamespace, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { rememberPending, withdrawRequest } from "../lib/pendingKey";
+import { leaveMembership, rememberPending, withdrawRequest } from "../lib/waitingRequests";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
@@ -379,7 +379,7 @@ export function Browse() {
     )
       return;
     try {
-      await leaveNamespace(identity.org, ns);
+      await leaveMembership(identity.org, ns);
       toast(`Left ${ns}`, "ok");
       invalidateShared("mine:");
       load();
