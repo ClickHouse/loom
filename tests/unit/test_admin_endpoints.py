@@ -125,13 +125,16 @@ def test_audit_summary_default_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        # One event type in two orgs: the answer sums them.
         return [
             {
+                "org": org,
                 "event_type": "memory.set",
-                "cnt": 42,
-                "first_ts": datetime(2026, 5, 17, 12, 0, tzinfo=UTC),
-                "last_ts": datetime(2026, 5, 17, 12, 5, tzinfo=UTC),
+                "cnt": cnt,
+                "first_ts": datetime(2026, 5, 17, 12, first, tzinfo=UTC),
+                "last_ts": datetime(2026, 5, 17, 12, last, tzinfo=UTC),
             }
+            for org, cnt, first, last in (("dev", 40, 1, 5), ("acme", 2, 0, 3))
         ]
 
     monkeypatch.setattr(admin_repo, "audit_summary", fake)
@@ -142,6 +145,9 @@ def test_audit_summary_default_window(
     assert body["since_seconds"] == 86400
     assert len(body["rows"]) == 1
     assert body["rows"][0]["event_type"] == "memory.set"
+    assert body["rows"][0]["count"] == 42
+    assert body["rows"][0]["first_ts"].startswith("2026-05-17T12:00")
+    assert body["rows"][0]["last_ts"].startswith("2026-05-17T12:05")
 
 
 def test_audit_summary_rejects_out_of_range_since(client: TestClient) -> None:
@@ -164,11 +170,13 @@ def test_events_tail_filters_thread_through(
         since_seconds: int,
         limit: int,
         *,
+        orgs: list[str] | None = None,
         filters: dict[str, Any] | None = None,
         operator: bool = False,
     ) -> list[dict[str, Any]]:
         captured["since"] = since_seconds
         captured["limit"] = limit
+        captured["orgs"] = orgs
         captured["filters"] = filters
         captured["operator"] = operator
         return []
@@ -188,7 +196,8 @@ def test_events_tail_filters_thread_through(
     assert captured["operator"] is False
     assert captured["since"] == 120
     assert captured["limit"] == 5
-    assert captured["filters"] == {"org": "clickhouse", "agent": "bot", "success": False}
+    assert captured["orgs"] == ["clickhouse"]
+    assert captured["filters"] == {"agent": "bot", "success": False}
 
 
 def test_budget_set_install(
