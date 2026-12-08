@@ -273,6 +273,9 @@ class _SetCoalescer:
         rows_by_key: dict[str, list[dict[str, Any]]] = {}
         for written_row in res.get("written") or []:
             rows_by_key.setdefault(str(written_row.get("memory_key")), []).append(written_row)
+        held_by_key: dict[str, list[dict[str, Any]]] = {}
+        for listed in res.get("skipped_checks_required") or []:
+            held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -285,6 +288,8 @@ class _SetCoalescer:
             # unstamped row (unchecked, or a restatement skipped) is clear.
             row["conflict_verdict"] = row.get("conflict_verdict") or "clear"
             row["noop"] = int(row.get("version") or 0) == 0
+            # taken even for a caller gone: the key's next held entry keeps its own
+            held = _next_held(held_by_key, row)
             if row["conflict_verdict"] == "blacklist_unchecked":
                 unchecked.append((entry, fut))
                 continue
@@ -302,6 +307,9 @@ class _SetCoalescer:
             refusal = _COALESCED_REFUSALS.get(row["conflict_verdict"])
             if refusal is not None:
                 status, detail = _refusal_detail(row, *refusal)
+                if detail["code"] == "CHECKS_REQUIRED":
+                    # The suite and the hash to record results under, as the 409 lists them.
+                    detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
             fut.set_result(row)
@@ -332,14 +340,30 @@ class _SetCoalescer:
                 await asyncio.wait(list(self._inflight))
 
 
+def _next_held(
+    held_by_key: dict[str, list[dict[str, Any]]], row: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The entry of `skipped_checks_required` that belongs to `row`, as a list, or [] for
+    a row no required regression suite holds. The server lists a key's held entries in
+    the order of the key's `checks_required` rows, so each row takes the next one: two
+    held texts of one key each get their own content hash."""
+    if row["conflict_verdict"] != "checks_required":
+        return []
+    listed = held_by_key.get(str(row["memory_key"])) or []
+    return [listed.pop(0)] if listed else []
+
+
 def _value_bytes(entry: dict[str, Any]) -> int:
     """The bytes of an entry's value as the server checks it: its JSON, which is ASCII."""
     return len(json.dumps(entry.get("value")))
 
 
 # Verdicts of a row the server answered before the blacklist read its value: unchanged
-# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one.
-_NOT_CHECKED_VERDICTS = frozenset({"clear", "pinned", "locked", "blacklist_unchecked"})
+# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one, a
+# text a required regression suite holds.
+_NOT_CHECKED_VERDICTS = frozenset(
+    {"clear", "pinned", "locked", "blacklist_unchecked", "checks_required"}
+)
 
 
 def _entries_within(
@@ -363,6 +387,11 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
+    "checks_required": (
+        409,
+        "CHECKS_REQUIRED",
+        "the value is held by a required regression suite",
+    ),
 }
 
 
@@ -2203,11 +2232,14 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` / `skipped_locked` (the live
         row is pinned or locked), `skipped_blacklisted`, `merged`,
-        `rejected_pinned`. A row not written has version 0, and its
-        `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked`
-        (too long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked` or `rejected` (close to a pinned row), with
-        `pinned_blocker_id` naming the pinned row for the last two.
+        `rejected_pinned`, and `skipped_checks_required` (entries whose text a
+        required regression suite holds, each with its suite and the
+        `content_sha256` to record results under). A row not written has
+        version 0, and its `conflict_verdict` says why: `blacklisted`,
+        `blacklist_unchecked` (too long for this request's blacklist regexes:
+        send it in a smaller request), `pinned`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
+        `rejected`) or `checks_required`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

@@ -725,7 +725,8 @@ export interface ImportCuratedRow {
   memory_key: string;
   section_heading: string;
   bytes_written: number;
-  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped";
+  /** `rejected_checks_required`: a required regression suite holds the section's text. */
+  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "rejected_checks_required" | "skipped";
   rejection_reason: string;
   pinned_blocker_id: string | null;
 }
