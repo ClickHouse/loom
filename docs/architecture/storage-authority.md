@@ -412,18 +412,18 @@ sequenceDiagram
    - before the namespace generation is taken, which every commit to the namespace
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
-     check, then a value a deletion refused answers 422 `forgotten`, and an unfinished
-     erasure that may reach the namespace answers 503. These reads need no generation
+     check, then an unfinished erasure that may reach the namespace answers 503, then a
+     value a deletion refused answers 422 `forgotten`. These reads need no generation
      lock: an erasure's Postgres step (`steps_pg._erase_once`) and a forget write the
      evidence and refusals they read under one of the commit's refusal locks, taken
-     exclusively, so either they wait for this commit or it waits for them and reads what
-     they wrote;
-   - an erasure's ledger row and two writers of refusals take no lock the commit takes.
-     An erasure's ClickHouse capture (`erasure.store.refusals._capture_source`) runs
-     while that row is open; a user erasure registered after the commit's read may
-     refuse a value the commit lands for another identity, which the erasure does not
-     remove (it removes the user's rows and the consolidated rows they fed). An instance
-     import (`cli.instance_import._write_refusals`) may refuse a value a commit running
+     exclusively, so either they wait for this commit or it waits for them and reads
+     what they wrote. Registering an erasure, its ClickHouse capture
+     (`erasure.store.refusals._capture_source`) and an instance import
+     (`cli.instance_import._write_refusals`) take none of these locks. The capture runs
+     while the erasure's ledger row is open, which the 503 covers; a user erasure
+     registered after the commit's read may refuse a value the commit lands for another
+     identity, which the erasure does not remove (it removes the user's rows and the
+     consolidated rows they fed), and an import may refuse a value a commit running
      alongside it lands. Either way the commit counts as made just before that writer:
      the refusals stop later writes of the value and remove nothing the commit wrote;
    - the namespace generation is advanced by the number of rows, which locks it; when

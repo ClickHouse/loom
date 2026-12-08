@@ -6047,11 +6047,12 @@ class StorageSettings(BaseModel):
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
     # Milliseconds a memory commit or a `memory.redact` waits for a lock (a commit's refusal
-    # locks or its namespace's generation; an erasure of the scope holds both while it runs)
-    # before answering a retryable 503, so a long erasure does not hold every pooled
-    # connection it blocks; also how long a read that judges a head once it settles (a
-    # write whose commit answer was lost, a sensitivity relabel's close of its owed facts,
-    # by the sweep or the projection repair) waits on each head's lock.
+    # locks, which a forget of its user and an erasure take exclusively, a user erasure for
+    # the whole organization; or its namespace's generation) before answering a retryable
+    # 503, so a long erasure does not hold every pooled connection it blocks; also how long
+    # a read that judges a head once it settles (a write whose commit answer was lost, a
+    # sensitivity relabel's close of its owed facts, by the sweep or the projection repair)
+    # waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering

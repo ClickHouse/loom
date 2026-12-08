@@ -760,10 +760,9 @@ async def commit_versions(
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
-        # Before _BUMP, so the namespace's commits do not queue behind these reads. The
-        # refusal locks order them against erasures and forgets. An erasure's ClickHouse
-        # capture (`_capture_source`) and an instance import take no lock; the refusal
-        # check answers 503 while the erasure's ledger row is open.
+        # Before _BUMP, so the namespace's commits do not queue behind these reads; the
+        # refusal locks order them against erasures and forgets (storage-authority.md,
+        # "The write path", for the writers that take none).
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
