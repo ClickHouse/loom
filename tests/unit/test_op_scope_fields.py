@@ -110,7 +110,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # registers the inbox in the gated namespace; a name owned elsewhere is a conflict
     # that names the owner only to its readers
     ("inbox.register", "inbox"): "server.tasks.app.inboxes.handle_inbox_register",
-    # A platform admin's own token reaches every org; no other reaches the op
+    # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",

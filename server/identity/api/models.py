@@ -434,12 +434,12 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant or ask for, writer by default: viewer on an open namespace whose
-    # directory row is not restricted is active at once, and a join for more than the
-    # caller holds waits for an admin's grants.approve. A closed namespace takes none, nor
-    # does one whose row is restricted from a caller with no grant or request there, unless
-    # it is a repository whose rule resolves to approval. The creator is auto-granted admin
-    # at register time.
+    # Role to self-grant or ask for, writer by default. Viewer on an open namespace that is
+    # not restricted (by its directory row or its repository config) is active at once, and
+    # a join for more than the caller holds waits for an admin's grants.approve. A closed
+    # namespace takes none, nor does a restricted one from a caller with no grant or request
+    # there, unless it is a repository whose rule resolves to approval. The creator is
+    # auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
@@ -458,7 +458,8 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending.
+    # Active admins who can approve the pending request; empty when nothing is pending, or
+    # when the namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
@@ -518,7 +519,8 @@ class _MineEntry(BaseModel):
     # Role queued for on a gated namespace; None when no request is outstanding.
     pending_role: str | None = None
     pending_since: datetime | None = None
-    # Admins who could approve; populated only when pending_role is set.
+    # Admins who could approve; populated only when pending_role is set, and empty when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     visibility: VisibilityStr = "private"
     # `memory`, `code`, `tracker`, `qa`, `bench`, `collection` or `personal` (a `col-` name).

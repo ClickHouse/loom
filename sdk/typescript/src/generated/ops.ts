@@ -3619,6 +3619,7 @@ export interface PendingForMeEntry {
   current_role: "viewer" | "writer" | "admin";
   requested_role: "viewer" | "writer" | "admin";
   pending_since?: string | null;
+  has_admin?: boolean;
 }
 
 export interface GrantsPendingForMeOutput {
@@ -7458,6 +7459,49 @@ export interface MemoryBulkSetInput {
   detect_updates?: boolean | null;
 }
 
+export interface MemoryChangesInput {
+  org: string;
+  namespace: string;
+  since: string; // date-time
+  until?: string | null;
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
+  kinds?: Array<"added" | "revised" | "retired" | "deleted" | "restored">;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface MemoryChange {
+  agent: string;
+  user_id: string;
+  session_id: string;
+  memory_key: string;
+  kind: "added" | "revised" | "retired" | "deleted" | "restored";
+  version_before?: number | null;
+  version_before_text?: string | null;
+  recorded_before?: string | null;
+  version_after: number;
+  version_after_text?: string;
+  recorded_after: string; // date-time
+  changed_at: string; // date-time
+  actor?: string;
+  source_class?: string;
+  source_trace?: string;
+  text_changed: boolean;
+  versions_in_window: number;
+}
+
+export interface MemoryChangesOutput {
+  since: string; // date-time
+  until: string; // date-time
+  changes: MemoryChange[];
+  counts: Record<string, number>;
+  truncated?: boolean;
+  next_cursor?: string | null;
+  coverage: Coverage;
+}
+
 export interface MemoryClearInput {
   org: string;
   namespace: string;
@@ -8270,6 +8314,9 @@ export interface MemoryHistoryInput {
   run_id?: string;
   memory_key: string;
   limit?: number;
+  since?: string | null;
+  until?: string | null;
+  cursor?: string | null;
 }
 
 export interface MemoryHistoryRow {
@@ -8300,10 +8347,22 @@ export interface MemoryHistoryRow {
   lock_reason?: string;
   lock_until?: string | null;
   withheld?: "refused" | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  valid_to?: string | null;
+  retired_at?: string | null;
+  amend?: boolean;
+  held_for?: HeldFor | null;
+}
+
+export interface HeldFor {
+  start: string; // date-time
+  end?: string | null;
 }
 
 export interface MemoryHistoryOutput {
   rows: MemoryHistoryRow[];
+  next_cursor?: string | null;
 }
 
 export interface MemoryImportEntry {
@@ -13649,6 +13708,7 @@ export type OpName =
   | "memory.brief"
   | "memory.bulk_get"
   | "memory.bulk_set"
+  | "memory.changes"
   | "memory.clear"
   | "memory.consolidate"
   | "memory.copy_rule.delete"
@@ -14098,6 +14158,7 @@ export interface OpMap {
   "memory.brief": { input: MemoryBriefInput; output: MemoryBriefOutput };
   "memory.bulk_get": { input: MemoryBulkGetInput; output: MemoryBulkGetOutput };
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
+  "memory.changes": { input: MemoryChangesInput; output: MemoryChangesOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
   "memory.consolidate": { input: MemoryConsolidateInput; output: MemoryConsolidateOutput };
   "memory.copy_rule.delete": { input: MemoryCopyRuleDeleteInput; output: MemoryCopyRuleDeleteOutput };
@@ -14547,6 +14608,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true },
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
   { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -14767,4 +14829,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 446;
+export const GENERATED_OP_COUNT = 447;

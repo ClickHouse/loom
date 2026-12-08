@@ -2404,6 +2404,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- `memory.changes` on this build lists the keys both builds wrote, with a coverage
+  block and no text, and a base build that has no such op answers 404;
+  `memory.history` with `since` and `until` lists the period's revisions on this build,
+  and a base build that does not read the two fields names them in `ignored_args`;
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

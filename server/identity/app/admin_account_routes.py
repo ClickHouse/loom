@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
-from server.auth import agents, machines, oauth, revocation, subject_revocation, tenancy
+from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.grant_claims import NotClaimed
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
@@ -19,7 +19,7 @@ from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
-from server.insights.app.admin_routes import require_admin
+from server.insights.app.admin_routes import admit_org, require_admin
 
 log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -31,19 +31,30 @@ def _by(info: AuthInfo | None) -> str:
     return f"admin:{info.subject}" if info else "admin:local"
 
 
+def _admit(info: AuthInfo | None, action: str) -> account_admin.Admit:
+    """`admit_org` for each org an action finds its rows in, which its body does not
+    name: an SSO account action naming no org spans every org, and a bot action acts in
+    the bot's org."""
+
+    async def admit(org: str) -> None:
+        await admit_org(info, org, action)
+
+    return admit
+
+
 def _only_a_person(info: AuthInfo | None, done: str, on_host: str) -> None:
-    """Only a human admin may create lasting credentials or change human sign-in."""
+    """Only a human admin may create lasting credentials or change human sign-in. A
+    third-party client's session never gets here: it does not wield platform_admin
+    (`AuthorizationClaims.wielded_roles`), so `require_admin` refuses it."""
     if info is None:
         return
-    third_party_session = bool(info.session_id) and not info.first_party
-    if info.is_service_account or info.subject.startswith("sa:") or third_party_session:
+    if info.is_service_account or info.subject.startswith("sa:"):
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": f"{done} by a person signed in to Loom as a platform admin, or on "
-                f"the host (`{on_host}`), never with a service account's token or a "
-                "third-party client's session",
+                f"the host (`{on_host}`), never with a service account's token",
             },
         )
 
@@ -70,12 +81,14 @@ class AdoptInput(_Input):
 async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     """The password accounts at a domain and why any is skipped; with `apply`,
     links the rest (see `loom sso adopt`)."""
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(input.org, info)
+    await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
         _only_a_person(info, "accounts are adopted", "loom sso adopt")
     try:
         plan = await account_admin.adopt_plan(input.domain, input.org, input.skip)
+        # With no org the plan spans every org: each is admitted before it is shown or adopted.
+        for org in sorted({a["org"] for a in plan}):
+            await admit_org(info, org, "adopt accounts in")
         linked = (
             await account_admin.adopt(plan, by=_by(info), keep_tokens=input.keep_tokens)
             if input.apply
@@ -106,8 +119,7 @@ class LinkInput(_Input):
 @router.post("/v1/admin/sso.link")
 async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     """Point one password account at the address its owner signs in with (see `loom sso link`)."""
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(input.org, info)
+    await admit_org(info, input.org, "link an account in")
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
@@ -128,10 +140,11 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/sso.unlink")
 async def sso_unlink(input: EmailInput, info: Admin) -> dict[str, Any]:
     """Detach the email's accounts from their SSO sign-in (see `loom sso unlink`)."""
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(input.org, info)
+    await admit_org(info, input.org, "unlink accounts in")
     _only_a_person(info, "an SSO link is undone", "loom sso unlink")
-    accounts = await account_admin.unlink(input.email, input.org, by=_by(info))
+    accounts = await account_admin.unlink(
+        input.email, input.org, by=_by(info), admit=_admit(info, "unlink accounts in")
+    )
     return {"unlinked": [{"org": org, "namespace": ns} for org, ns in accounts]}
 
 
@@ -139,11 +152,15 @@ async def sso_unlink(input: EmailInput, info: Admin) -> dict[str, Any]:
 async def sso_password_link(input: EmailInput, info: Admin, request: Request) -> dict[str, Any]:
     """A one-time link (valid for `password_link_ttl_seconds`) that gives the email's SSO
     accounts a password."""
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(input.org, info)
+    await admit_org(info, input.org, "give accounts a password in")
     _only_a_person(info, "an SSO account is given a password", "loom sso password-link")
     try:
-        code, namespaces = await account_admin.password_link(input.email, input.org, by=_by(info))
+        code, namespaces = await account_admin.password_link(
+            input.email,
+            input.org,
+            by=_by(info),
+            admit=_admit(info, "give accounts a password in"),
+        )
     except ValueError as e:
         raise _invalid(e) from None
     url = f"{oauth.issuer(request)}/oauth/set-password?code={code}"
@@ -173,8 +190,7 @@ class BotInput(_Input):
 async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     """Register a bot. With `generate_key` the answer carries its private key,
     once: Loom keeps only the public half."""
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(input.org, info)
+    await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
         # successor: a leaked token would become a permanent one.
@@ -255,7 +271,13 @@ class NameInput(_Input):
 @router.post("/v1/admin/bots.disable")
 async def bots_disable(input: NameInput, info: Admin) -> dict[str, Any]:
     """Disable a bot: its proofs are refused and the tokens it holds revoked."""
-    return {"disabled": await account_admin.disable_bot(input.name, by=_by(info))}
+    try:
+        disabled = await account_admin.disable_bot(
+            input.name, by=_by(info), admit=_admit(info, "disable a bot in")
+        )
+    except ValueError as e:
+        raise _invalid(e) from None
+    return {"disabled": disabled}
 
 
 class ProvisionAgentInput(_Input):
@@ -274,7 +296,9 @@ async def bots_provision_agent(input: ProvisionAgentInput, info: Admin) -> dict[
     """
     set_query_tag("admin.bots_provision_agent")  # this route is not under the transports
     try:
-        org, namespace = await account_admin.provision_agent(input.name, input.agent, by=_by(info))
+        org, namespace = await account_admin.provision_agent(
+            input.name, input.agent, by=_by(info), admit=_admit(info, "provision an agent in")
+        )
     except ValueError as e:
         raise _invalid(e) from None
     return {"org": org, "namespace": namespace, "subject": agents.subject(input.name, input.agent)}
@@ -307,8 +331,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
         raise _invalid(ValueError(f"org must name one org, got {org!r}"))
-    # A cell acts only in the orgs it holds (the body names this one).
-    await tenancy.ensure_held(org, info)
+    await admit_org(info, org, "revoke a subject in")
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"

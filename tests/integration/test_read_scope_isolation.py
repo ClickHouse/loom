@@ -37,6 +37,7 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -65,7 +66,7 @@ _UNBUILDABLE = {
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references).
+# text hash and type, a report's evidence references, a change list's earlier bound).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -101,6 +102,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # of two types, so its model accepts the body and the answer is the gate's.
     "text_sha256": {str: "a" * 64},
     "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
 }
 
 

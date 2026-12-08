@@ -501,6 +501,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "target_kind": "memory",
         "target_key": seed.keys[0],
     }
+    if "since" in model.model_fields and model.model_fields["since"].is_required():
+        # A window that opens an hour before the call: the walk reaches an op that needs one.
+        hints["since"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
         literal = typing.get_args(field.annotation)
@@ -1675,6 +1678,54 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
     got = r.json()
     assert (got["found"], got["owner_email"], got["active"]) == (True, "", True), r.text[:300]
     assert "auto-registered" in got["tags"], r.text[:300]
+
+
+def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_org(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """A third-party client's sign-in session (`first_party` false) counts `platform_admin`
+    as writer (security.md, who wields platform_admin): it reads no namespace of another
+    org, no org-wide rollup of it, and adopts no namespace there. The same person's
+    first-party session reads both."""
+    claims: dict[str, Any] = {
+        "subject": "leak-platform-person",
+        "org": f"{seed.org}-ops",
+        "namespaces": ["ops-home"],
+        "roles": ["platform_admin"],
+        "is_service_account": False,
+        "session_id": f"leak-family-{uuid.uuid4().hex[:8]}",
+    }
+    third_party = mint_test_token(**claims)
+    first_party = mint_test_token(**claims, first_party=True)
+    # The org-wide rollup scopes by `context.resolve_org_scope`, which reads every
+    # namespace of the org for a token that counts the role; the first-party session
+    # shows the canary agent is there to see.
+    rollup = {"org": seed.org}
+    wait_until(
+        lambda: seed.leaked(
+            _past_own_pace(control_plane_url, first_party, "agents.connected", rollup).text
+        ),
+        max_wait=60,
+        interval=1,
+        description="the first-party session to see the canary agent org-wide",
+    )
+    r = _past_own_pace(control_plane_url, third_party, "agents.connected", rollup)
+    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+    read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
+    r = _post(control_plane_url, third_party, "memory.get", read)
+    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+    # A server that does not require auth leaves the admin routes open to every caller.
+    if (
+        httpx.post(f"{control_plane_url}/v1/insights.catalog", json={}, timeout=30).status_code
+        == 401
+    ):
+        adopt = {"org": seed.org, "namespace": seed.ns_a, "new_admin": "leak-platform-person"}
+        r = _post(control_plane_url, third_party, "admin/namespace.adopt", adopt)
+        assert r.status_code == 403, r.text[:200]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
+    r = _post(control_plane_url, first_party, "memory.get", read)
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
 
 
 def test_error_bodies_do_not_echo_canaries(control_plane_url, seed, tokens) -> None:
@@ -4583,6 +4634,197 @@ def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_
             description="the revoked token to be refused",
         )
         _same_as_a_key_never_written(lambda k, field: read(k, field, connection), key, nonce)
+
+
+# memory.changes names keys, never text, so a key is the canary. A caller who may not
+# read a namespace's history is answered as the caller's memory.history is, and a caller
+# whose scope holds none of it gets no entry, zero counts and no bound to follow.
+
+
+def _changes_as_no_history(
+    changed: typing.Callable[[], httpx.Response],
+    history: typing.Callable[[], httpx.Response],
+    leaked: typing.Callable[[str], bool],
+) -> None:
+    """`changed()` answers a caller as a namespace that holds no history the caller
+    reads: refused with the status and code of the caller's memory.history, or
+    answered with no entry, zero counts, no cursor and no retained history."""
+    then, today = changed(), history()
+    assert then.status_code == today.status_code, (then.text, today.text)
+    assert not leaked(then.text), then.text
+    if then.status_code != 200:
+        assert then.json()["detail"]["code"] == today.json()["detail"]["code"], (
+            then.text,
+            today.text,
+        )
+        return
+    body = then.json()
+    assert body["changes"] == [] and set(body["counts"].values()) == {0}, then.text
+    assert (body["truncated"], body["next_cursor"]) == (False, None), then.text
+    coverage = body["coverage"]
+    assert {g["reason"] for g in coverage["gaps"]} <= {"pending"}, then.text
+    assert coverage["kinds"][0]["retained_from"] is None, then.text
+    assert today.json()["rows"] == [], today.text
+
+
+def _window(asked: str) -> dict[str, str]:
+    """A window that holds a row `_held_then` wrote and ends at the time it returned."""
+    until = datetime.fromisoformat(asked)
+    return {"since": (until - timedelta(hours=6)).isoformat(), "until": asked}
+
+
+def test_memory_changes_other_namespace(control_plane_url, seed, tokens) -> None:
+    """Tenant A lists its canary keys as changed; a caller of another namespace or
+    another org is answered as it is for the history of one of them."""
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    window = {"since": (datetime.now(UTC) - timedelta(days=1)).isoformat()}
+    own = _post(control_plane_url, tokens["a_writer"], "memory.changes", {**scope, **window})
+    assert own.status_code == 200, own.text
+    assert seed.keys[0] in {c["memory_key"] for c in own.json()["changes"]}, own.text
+    assert all("value" not in c for c in own.json()["changes"]), "a change list carries no text"
+    history = {**scope, "agent": "a", "memory_key": seed.keys[0]}
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        token = tokens[who]
+        _changes_as_no_history(
+            lambda token=token: _post(
+                control_plane_url, token, "memory.changes", {**scope, **window}
+            ),
+            lambda token=token: _post(control_plane_url, token, "memory.history", history),
+            lambda text: seed.keys[0] in text or bool(seed.leaked(text)),
+        )
+
+
+def _narrowed_changes(
+    control_plane_url: str, ch_client, scope: str
+) -> tuple[typing.Callable[..., httpx.Response], str, str]:
+    """A key of user `u-1` in session `s-1`, and a call of memory.changes or
+    memory.history by a token narrowed to one user's rows or one session's."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-changes"), "past"
+    key = f"note-{_canary()}"
+    row = _past_row(org, ns, key, f"{_canary()} private note", "u-1", "s-1")
+    asked = _held_then(control_plane_url, ch_client, row)
+
+    def call(op: str, user: str, named: tuple[str | None, str | None]) -> httpx.Response:
+        token = mint_token(
+            subject=f"sa:changes-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            read_scope=scope,
+            read_user_id=user,
+        )
+        body: dict[str, Any] = {"org": org, "namespace": ns}
+        body |= {k: v for k, v in zip(("user_id", "session_id"), named, strict=True) if v}
+        if op == "memory.changes":
+            body |= _window(asked)
+        else:
+            body |= {"agent": "a", "memory_key": key}
+        return _post(control_plane_url, token, op, body)
+
+    return call, key, asked
+
+
+def _changes_of_another(control_plane_url: str, ch_client, scope: str) -> None:
+    call, key, _asked = _narrowed_changes(control_plane_url, ch_client, scope)
+    own = call("memory.changes", "u-1", ("u-1", "s-1"))
+    assert own.status_code == 200, own.text
+    assert [c["memory_key"] for c in own.json()["changes"]] == [key], own.text
+    assert own.json()["counts"]["added"] == 1, own.text
+    other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
+    for named in [other, *([(None, None)] if scope == "own_user" else [])]:
+        _changes_as_no_history(
+            lambda named=named: call("memory.changes", other[0], named),
+            lambda named=named: call("memory.history", other[0], named),
+            lambda text: key in text,
+        )
+
+
+def test_memory_changes_other_user(control_plane_url, ch_client) -> None:
+    """A token narrowed to one user's rows lists and counts nothing of another user's
+    changes, whether it names its own user or none."""
+    _changes_of_another(control_plane_url, ch_client, "own_user")
+
+
+def test_memory_changes_other_session(control_plane_url, ch_client) -> None:
+    """A token narrowed to one session's rows lists and counts nothing of another
+    session's changes, whether it names its own session or none."""
+    _changes_of_another(control_plane_url, ch_client, "own_session")
+
+
+def _shared_changes(shared: _Shared, key: str, asked: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The change list and the history of `key` in the shared collection, as bodies."""
+    scope = {"org": shared.org, "namespace": shared.parent}
+    return {**scope, **_window(asked)}, {**scope, "agent": "a", "memory_key": key}
+
+
+def test_memory_changes_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked lists none of its changes: the
+    answer is the one the user's memory.history gets."""
+
+    def call(user: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        return _post_as(control_plane_url, shared.org, user, op, body)
+
+    key, _nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    granted = call("direct", "memory.changes", _shared_changes(shared, key, asked)[0])
+    assert granted.status_code == 200, granted.text
+    assert key in {c["memory_key"] for c in granted.json()["changes"]}, granted.text
+    key, _nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    changes, history = _shared_changes(shared, key, asked)
+    _changes_as_no_history(
+        lambda: call("revoked", "memory.changes", changes),
+        lambda: call("revoked", "memory.history", history),
+        lambda text: key in text,
+    )
+
+
+def test_memory_changes_revoked_token(
+    control_plane_url, shared, ch_client, mint_test_token
+) -> None:
+    """A token revoked after it listed a change lists nothing with the same request:
+    the answer is the one its memory.history gets."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    key, _nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+    changes, history = _shared_changes(shared, key, asked)
+
+    def call(op: str, body: dict[str, Any], on: httpx.Client | None = None) -> httpx.Response:
+        if on is None:
+            return _post(control_plane_url, token, op, body)
+        return on.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    held = call("memory.changes", changes)
+    assert held.status_code == 200, held.text
+    assert key in {c["memory_key"] for c in held.json()["changes"]}, held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    subject = f"{shared.org}/user:{user}"
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the calls reach the process
+    # that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "change list leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: call("memory.changes", changes, connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _changes_as_no_history(
+            lambda: call("memory.changes", changes, connection),
+            lambda: call("memory.history", history, connection),
+            lambda text: key in text,
+        )
 
 
 def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_token) -> None:

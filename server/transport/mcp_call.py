@@ -231,15 +231,13 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     error that is not Loom's a 503, and the caller's own (an org another cell holds, a
     name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
-        # check only the subject and the org's cell.
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # checks only the subject and the org's cell.
+        await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
         emit_token_refusal(
@@ -730,22 +728,20 @@ async def _another_cells_org(
     new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
     are read: they live in that org, so reading them would only find none and refuse the
     call as a validation failure. A call acting in another org is the op gate's to check.
-    As at the gate (`gates.authorize`), the subject the token acts for is checked first: a
-    refused one gets the gate's refusal, and learns nothing of where the org is placed,
-    nor places or records it."""
+    As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
+    first: a refused one gets the gate's refusal, and learns nothing of where the org is
+    placed, nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
 
     org = _acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
     try:
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))

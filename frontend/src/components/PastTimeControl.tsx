@@ -192,7 +192,8 @@ const SINCE: Record<string, { text: string; state: BadgeState }> = {
   deleted: { text: "deleted since", state: "danger" },
 };
 
-const VERDICT_WORDS: Record<string, string> = {
+/** What a read at a time or of a version says when it serves no text, by its verdict. */
+export const VERDICT_WORDS: Record<string, string> = {
   no_recorded_assertion: "Nothing was recorded under this key at that time.",
   not_retained: "This key is past its retention window, so what it held is not kept.",
   withdrawn: "What was recorded then was withdrawn.",

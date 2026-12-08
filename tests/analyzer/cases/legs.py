@@ -360,6 +360,38 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the keys that changed in a window: the key that ends a page's span, the page to
+    # the end of the scope and up to a key, its detail rows and the counts; narrowed,
+    # with a retention window and without what a user erasure's fence drops, which the
+    # two statements of the history start leave out too
+    changed = past_time.ChangeQuery(
+        org=ORG,
+        namespace=NS,
+        agent="bot" if c["narrowed"] else None,
+        user_id="u1" if c["narrowed"] else None,
+        session_id=None,
+        since_ns=record_ns - 86_400_000_000_000,
+        until_ns=record_ns,
+        retention_days=30 if c["narrowed"] else None,
+        now_s=1_700_000_000,
+        fenced_users=("u2",) if c["narrowed"] else (),
+    )
+    await past_time.changed_keys(
+        changed,
+        scope=scope,
+        kinds=["added", "deleted"] if c["narrowed"] else [],
+        after=ids[0] if c["narrowed"] else None,
+        limit=10,
+        ch=ch,
+    )
+    await ch.query_all(*past_time._changes(changed, scope=scope, after=ids[0], up_to=ids[1]))
+    await past_time._change_details(ch, changed, [(ids[0], 3)])
+    await past_time.change_counts(changed, scope=scope, ch=ch)
+    fenced = changed.fenced_users
+    await past_time.before_retained_history(
+        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+    )
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
     # a list's keys: the first page of a whole namespace by its head at the record time,
     # and a later page of one identity under a prefix, for a world time
     head = past_time.HeadFilters(

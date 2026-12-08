@@ -2248,6 +2248,14 @@ class MemoryOps:
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
         )
 
+    async def changes(
+        self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangesOutput:
+        """`memory.changes`."""
+        return cast(
+            "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
+        )
+
     async def clear(
         self, body: _ops.MemoryClearBody | None = None, /, **options: Any
     ) -> _ops.MemoryClearOutput:

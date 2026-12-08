@@ -1295,6 +1295,10 @@
               "body",
               "options"
             ],
+            "changes": [
+              "body",
+              "options"
+            ],
             "clear": [
               "body",
               "options"
@@ -3227,6 +3231,16 @@
           "session_id",
           "idempotency_key"
         ],
+        "changes": [
+          "since",
+          "until",
+          "agent",
+          "user_id",
+          "session_id",
+          "kinds",
+          "limit",
+          "cursor"
+        ],
         "clear": [
           "confirm_subject",
           "user_id",
@@ -3297,7 +3311,10 @@
           "session_id",
           "run_id",
           "agent_id",
-          "limit"
+          "limit",
+          "since",
+          "until",
+          "cursor"
         ],
         "lineage": [
           "memory_key",
