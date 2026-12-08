@@ -245,8 +245,8 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
 
 
 def _cutoff_read_at(monkeypatch) -> float:
-    """Pins the clock the cutoff reads, at a whole second: the least room past it."""
-    sample = datetime.fromtimestamp(1_000, UTC)
+    """Pins the clock the cutoff reads just before a second, where the cutoff is closest to it."""
+    sample = datetime.fromtimestamp(1_000.999, UTC)
 
     class Pinned(datetime):
         @classmethod
