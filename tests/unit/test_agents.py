@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.auth import agents, machines, self_signup
+from server.core.errors import GrantBusyError
 from server.identity.app.directory import IdentityDirectory
 from server.observability import audit
 
@@ -39,6 +40,8 @@ def world(monkeypatch) -> dict[str, Any]:
         "grant_rows": set(),
         "used": set(),
         "traced": set(),
+        # The trusts as saved, which `ensure_namespace` reads again under the trust's claim.
+        "bots": {"fleet": _TRUST},
     }
 
     class _CH:
@@ -72,7 +75,11 @@ def world(monkeypatch) -> dict[str, Any]:
         traced = namespace in state["traced"] and not skip_request_traces
         return traced or namespace in state["used"]
 
+    async def get(name: str, *, active_only: bool = True) -> machines.Machine | None:
+        return state["bots"].get(name)
+
     monkeypatch.setattr(IdentityDirectory, "in_use", in_use)
+    monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(agents, "get_client", lambda: _CH())
     monkeypatch.setattr(self_signup, "provision_account", provision)
     monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
@@ -156,10 +163,45 @@ def test_a_caller_cannot_give_a_namespace_a_trusts_mark() -> None:
 
 
 def test_a_trust_makes_no_more_agents_than_its_limit(world) -> None:
-    trust = {**_TRUST, "max_agents": 1}
-    assert _ensure(trust) == _ensure(trust) == "fleet-a1"  # still its own
+    world["bots"]["fleet"] = {**_TRUST, "max_agents": 1}
+    assert _ensure() == _ensure() == "fleet-a1"  # still its own
     with pytest.raises(machines.Refused, match="made its agents"):
-        _ensure(trust, "a2")
+        _ensure(agent="a2")
+
+
+@pytest.mark.parametrize(
+    ("saved", "refusal", "says"),
+    [
+        ({**_TRUST, "org": "beta"}, GrantBusyError, "moved to another org"),
+        (None, machines.Refused, "no active bot"),  # disabled
+        ({**_TRUST, "agent_claim": ""}, machines.Refused, "no active bot"),
+        ({**_TRUST, "max_agents": 0}, machines.Refused, "has made its agents"),
+    ],
+)
+def test_a_trust_changed_since_its_caller_read_it_makes_no_namespace(
+    world, saved: machines.Machine | None, refusal: type[Exception], says: str
+) -> None:
+    """The caller read the trust before the namespace's claim (an exchange as it verified
+    the token): a move, a disable, a dropped agent claim or a lowered limit saved since is
+    read again under the trust's claim, and no namespace is made from the row read first."""
+    world["bots"]["fleet"] = saved
+    with pytest.raises(refusal, match=says):
+        _ensure()
+    assert world["made"] == [] and world["granted"] == []
+
+
+def test_a_trust_disabled_since_its_agents_row_was_made_finishes_no_grant(world) -> None:
+    """A first exchange cut off after the row leaves the owner grant to the next one; once
+    the trust is disabled, none writes it."""
+    world["rows"]["fleet-a1"] = {
+        "active": True,
+        "tags": ["machine:fleet"],
+        "owner_email": "sa:fleet:a1",
+    }
+    world["bots"]["fleet"] = None
+    with pytest.raises(machines.Refused, match="no active bot"):
+        _ensure()
+    assert world["granted"] == []
 
 
 class _Counter:
@@ -175,11 +217,11 @@ def test_each_new_agent_and_each_refusal_at_the_cap_is_counted(world, monkeypatc
 
     counter = _Counter()
     monkeypatch.setattr(metrics, "_agents_provisioned", counter)
-    trust = {**_TRUST, "max_agents": 1}
-    _ensure(trust)
-    _ensure(trust)  # its own again: not a new agent
+    world["bots"]["fleet"] = {**_TRUST, "max_agents": 1}
+    _ensure()
+    _ensure()  # its own again: not a new agent
     with pytest.raises(machines.Refused):
-        _ensure(trust, "a2")
+        _ensure(agent="a2")
     assert counter.ticks == [
         {"loom.org": "acme", "loom.trust": "fleet", "outcome": "made"},
         {"loom.org": "acme", "loom.trust": "fleet", "outcome": "at_cap"},

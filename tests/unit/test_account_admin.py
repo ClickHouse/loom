@@ -220,6 +220,33 @@ def test_a_bot_moved_to_another_org_after_its_disable_was_admitted_is_left(world
     assert world["bots"]["triage"]["active"] and world["revoked"] == []
 
 
+def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
+    # The org a create moves the bot out of is admitted before the bot's lock is taken; a
+    # replace that moves it to a third org in between must not have it taken from there
+    # unchecked. The race is the caller's to retry, not an input error.
+    asyncio.run(
+        account_admin.create_bot(
+            {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
+        )
+    )
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+        world["bots"]["triage"] = {**world["bots"]["triage"], "org": "gamma"}
+
+    async def create() -> None:
+        orgs = await account_admin.admit_bot_move("triage", "acme", admit)
+        await account_admin.create_bot(
+            _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
+        )
+
+    with pytest.raises(GrantBusyError, match="moved to another org"):
+        asyncio.run(create())
+    assert admitted == ["beta"]
+    assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
+
+
 def _agent_trust(**changed: Any) -> dict[str, Any]:
     return {
         "name": "fleet",
@@ -231,79 +258,107 @@ def _agent_trust(**changed: Any) -> dict[str, Any]:
     }
 
 
+@pytest.fixture
+def agent_rows(monkeypatch) -> dict[str, Any]:
+    """What `agents.ensure_namespace` reads and writes: no row under the agent's name, the
+    `live` agent namespaces the trust has made, and the namespaces it `made`."""
+    from server.auth import agents, self_signup
+    from server.identity.app.directory import IdentityDirectory
+
+    state: dict[str, Any] = {"live": 0, "made": []}
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            return {"n": state["live"]} if "count()" in sql else None
+
+    async def provision(**kw: Any) -> None:
+        state["made"].append(kw["namespace"])
+
+    async def in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(agents, "get_client", lambda: _CH())
+    monkeypatch.setattr(IdentityDirectory, "in_use", in_use)
+    monkeypatch.setattr(self_signup, "provision_account", provision)
+    return state
+
+
+@pytest.mark.parametrize("when", ["admit", "claim"])
 @pytest.mark.parametrize(
     ("change", "refusal", "says"),
     [
+        ({}, None, ""),
         ({"org": "beta"}, GrantBusyError, "moved to another org"),
         ({"active": False}, ValueError, "no active bot"),
         ({"agent_claim": ""}, ValueError, "no active bot"),
+        ({"max_agents": 1}, ValueError, "has made its agents"),
     ],
 )
-def test_a_trust_changed_after_its_org_was_admitted_provisions_no_agent(
-    world, monkeypatch, change: dict[str, Any], refusal: type[Exception], says: str
+def test_a_trust_changed_after_it_was_read_provisions_no_agent(
+    world,
+    agent_rows,
+    monkeypatch,
+    when: str,
+    change: dict[str, Any],
+    refusal: type[Exception] | None,
+    says: str,
 ) -> None:
-    """A replace between the admit of the trust's org and the namespace's making moves the
-    trust (retry: its new org is admitted then), disables it or drops its agent claim: no
-    namespace is made from the row read before the admit."""
-    from unittest.mock import AsyncMock
-
-    from server.auth import agents
-
-    world["bots"]["fleet"] = _agent_trust()
-    made = AsyncMock(return_value="fleet-a1")
-    monkeypatch.setattr(agents, "ensure_namespace", made)
-
-    async def admit(org: str) -> None:
-        world["bots"]["fleet"] = {**world["bots"]["fleet"], **change}
-
-    with pytest.raises(refusal, match=says):
-        asyncio.run(account_admin.provision_agent("fleet", "a1", by="ops", admit=admit))
-    assert made.await_count == 0
-
-
-def test_an_agents_namespace_is_made_from_the_trust_read_under_its_claim(
-    world, monkeypatch
-) -> None:
-    """The trust is read again under its claim once its org is admitted, so a lowered
-    `max_agents` saved meanwhile is the one the namespace counts against; the claim is
-    released before the namespace is made, which takes it itself."""
+    """`agents.ensure_namespace` reads the trust again under its claim before it writes,
+    so a replace or a disable saved at any point after `provision_agent` read the trust (at
+    the admit of its org, or as the namespace's own claim is taken) is the one that counts:
+    a move is retried (its new org is admitted then), a disable or a dropped agent claim
+    refuses, and a lowered `max_agents` is the limit counted. No namespace is made from the
+    row read first."""
     from contextlib import asynccontextmanager
 
     from server.auth import agents
 
     world["bots"]["fleet"] = _agent_trust()
-    claimed: list[bool] = []
-    reads: list[bool] = []  # whether the trust's claim was held at each read and the make
-    made: list[dict[str, Any]] = []
-    free_get = machines.get
+    agent_rows["live"] = 1
 
-    @asynccontextmanager
-    async def bot_change(name: str) -> Any:
-        claimed.append(True)
-        try:
-            yield
-        finally:
-            claimed.pop()
-
-    async def get(name: str, **kw: Any) -> Any:
-        reads.append(bool(claimed))
-        return await free_get(name, **kw)
-
-    async def ensure_namespace(m: machines.Machine, agent: str, *, by: str) -> str:
-        reads.append(bool(claimed))
-        made.append(dict(m))
-        return "fleet-a1"
+    def save_the_change() -> None:
+        world["bots"]["fleet"] = {**world["bots"]["fleet"], **change}
 
     async def admit(org: str) -> None:
-        world["bots"]["fleet"] = {**world["bots"]["fleet"], "max_agents": 1}
+        if when == "admit":
+            save_the_change()
 
-    monkeypatch.setattr(account_admin, "bot_change", bot_change)
+    claim = agents.account_change
+
+    @asynccontextmanager
+    async def account_change(org: str, namespace: str) -> Any:
+        if when == "claim":
+            save_the_change()
+        async with claim(org, namespace):
+            yield
+
+    monkeypatch.setattr(agents, "account_change", account_change)
+    call = account_admin.provision_agent("fleet", "a1", by="ops", admit=admit)
+    if refusal is None:
+        assert asyncio.run(call) == ("acme", "fleet-a1")
+        assert agent_rows["made"] == ["fleet-a1"]
+    else:
+        with pytest.raises(refusal, match=says):
+            asyncio.run(call)
+        assert agent_rows["made"] == []
+
+
+def test_a_malformed_agent_name_is_refused_before_the_trust_is_read(world, monkeypatch) -> None:
+    """The name's format is public: a malformed one answers 422 at once, before the trust is
+    read or its org admitted, never 503 after waiting on another change to the trust."""
+    world["bots"]["fleet"] = _agent_trust()
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+
+    async def get(name: str, **kw: Any) -> Any:
+        raise AssertionError("the trust was read")
+
     monkeypatch.setattr(machines, "get", get)
-    monkeypatch.setattr(agents, "ensure_namespace", ensure_namespace)
-    out = asyncio.run(account_admin.provision_agent("fleet", "a1", by="ops", admit=admit))
-    assert out == ("acme", "fleet-a1")
-    assert [m["max_agents"] for m in made] == [1]
-    assert reads == [False, True, False]  # read, read again under the claim, then made
+    with pytest.raises(ValueError, match="lower-case"):
+        asyncio.run(account_admin.provision_agent("fleet", "A1", by="ops", admit=admit))
+    assert admitted == []
 
 
 def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monkeypatch) -> None:
