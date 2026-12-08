@@ -9865,6 +9865,7 @@ export interface NamespaceGetOutput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;
@@ -10036,6 +10037,7 @@ export interface NamespaceEntry {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  reminder_inbox?: string;
   conflict_threshold?: number | null;
   retention_days?: number;
   warm_days?: number;
@@ -10163,6 +10165,8 @@ export interface NamespaceRegisterInput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  /** Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty t */
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;

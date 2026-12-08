@@ -21,8 +21,9 @@ run, with their settings. To move a whole deployment onto new hosts, see
 |                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
-`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
-cleared for the target's owners to set again. Imported memories and documents carry
+`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
+`released_aliases` are cleared for the target's owners to set again. Imported memories
+and documents carry
 `source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,

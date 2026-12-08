@@ -118,6 +118,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:code_rename",
         "process:consolidation",
         "process:loom",
+        "process:namespace_reminder",
         "process:period_digest",
         "process:proposal_policy",
         "process:session_brief",

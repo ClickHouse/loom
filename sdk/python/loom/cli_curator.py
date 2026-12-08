@@ -19,6 +19,11 @@ operation's answer, which holds each write's arguments. The caller is a namespac
 
   loom curator mode --namespace support findings
   loom curator mode --namespace support findings --apply
+
+`loom curator reminders`: the task inbox that receives a namespace's weekly reminder.
+
+  loom curator reminders --namespace support --inbox support-reviews
+  loom curator reminders --namespace support --off --apply
 """
 
 from __future__ import annotations
@@ -65,11 +70,32 @@ the new mode, so every other setting keeps its stored value. The caller is a nam
 admin.
 """
 
+_REMINDERS_DOC = """Name the task inbox that receives a namespace's weekly reminder, or turn it off.
+
+  loom curator reminders --namespace support --inbox support-reviews
+  loom curator reminders --namespace support --inbox support-reviews --apply
+  loom curator reminders --namespace support --off --apply
+
+The inbox receives the namespace's weekly reminder: a task that says how much in the
+namespace waits for a person and which accounts should act. It is a task inbox the
+namespace owns, and everyone who reads that inbox reads the reminder. Naming the inbox
+turns the reminder on and `--off` turns it off. The reminder does not depend on the
+curator's mode or on the curator's scheduled pass being switched on.
+
+Reads the namespace with `namespace.get` and prints the row it would send. With
+`--apply` it sends that row with `namespace.register`: the stored owner and tags and
+the inbox, so every other setting keeps its stored value. The caller is a namespace
+admin.
+"""
+
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "curator",
-        help="report what in a namespace needs a person, and set its curator mode",
+        help=(
+            "report what in a namespace needs a person, set its curator mode and "
+            "name its reminders inbox"
+        ),
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -96,6 +122,25 @@ def add_parser(sub: Any) -> None:
     mode.add_argument("--namespace", required=True, help="the namespace to set it on")
     add_apply_flags(mode, sends="send the row with namespace.register")
     _session_options(mode)
+    reminders = actions.add_parser(
+        "reminders",
+        help="name the task inbox that receives the namespace's weekly reminder, or turn it off",
+        description=_REMINDERS_DOC,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    reminders.add_argument("--namespace", required=True, help="the namespace to set it on")
+    target = reminders.add_mutually_exclusive_group(required=True)
+    target.add_argument("--inbox", type=_inbox_name, help="a task inbox the namespace owns")
+    target.add_argument("--off", action="store_true", help="send no reminder")
+    add_apply_flags(reminders, sends="send the row with namespace.register")
+    _session_options(reminders)
+
+
+def _inbox_name(value: str) -> str:
+    """The name as given. A blank one is refused: the server reads it as off."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("name an inbox, or pass --off")
+    return value
 
 
 def _session_options(p: argparse.ArgumentParser) -> None:
@@ -132,9 +177,11 @@ async def status(args: argparse.Namespace, base_url: str | None) -> dict[str, An
         return answer
 
 
-async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    """The `namespace.register` row that sets the mode on `--namespace`: the stored owner
-    and tags, which a register replaces, and the mode. Sent unless the run is a dry run."""
+async def _register_setting(
+    args: argparse.Namespace, base_url: str | None, field: str, value: str
+) -> dict[str, Any]:
+    """The `namespace.register` row that sets one field on `--namespace`: the stored owner
+    and tags, which a register replaces, and the field. Sent unless the run is a dry run."""
     async with _session(args, base_url) as agent:
         stored = await agent.call("namespace.get", {})
         if not stored.get("found"):
@@ -144,11 +191,21 @@ async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, 
             "namespace": args.namespace,
             "owner_email": stored["owner_email"],
             "tags": list(stored.get("tags") or []),
-            "curator_mode": args.mode,
+            field: value,
         }
         if not args.dry_run:
             await agent.call("namespace.register", row)
         return row
+
+
+async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The row that sets the curator's mode on `--namespace`."""
+    return await _register_setting(args, base_url, "curator_mode", args.mode)
+
+
+async def set_reminders(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The row that names the reminder inbox of `--namespace`, or clears it."""
+    return await _register_setting(args, base_url, "reminder_inbox", "" if args.off else args.inbox)
 
 
 def _line(text: object) -> str:
@@ -393,9 +450,19 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom curator status` and `loom curator mode` print."""
+    """What `loom curator status`, `loom curator mode` and `loom curator reminders`
+    print."""
     import asyncio
 
+    if args.action == "reminders":
+        row = asyncio.run(set_reminders(args, base_url))
+        if args.dry_run:
+            said = APPLY_HINT
+        elif args.off:
+            said = "sent: reminders are off"
+        else:
+            said = f"sent: reminders go to inbox {_line(args.inbox)}"
+        return f"{json.dumps(row, indent=2)}\n{said}"
     if args.action == "mode":
         row = asyncio.run(set_mode(args, base_url))
         said = APPLY_HINT if args.dry_run else f"sent: the curator mode is {args.mode}"
