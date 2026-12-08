@@ -8,14 +8,14 @@ which orders it against commits and their erasure and refusal checks. A commit t
 not taken its refusal locks yet waits, then refuses a write of a memory the erasure
 removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
 (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
-erasure removes what it committed. It then advances the scope's generation rows, so an
-admission that captured the old generation checks the gap again. A user's scope also
-takes the consolidated rows the user's memories fed in their own namespace. Then it
-waits out every publisher that may still be sending what it deleted: a publisher stops
-sending when its lease is about to end, an insert it sent before then starts within the
-transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most the
-write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow then
-find every copy that arrives within that bound.
+erasure removes what that commit wrote in the erased scope. It then advances the scope's
+generation rows, so an admission that captured the old generation checks the gap again.
+A user's scope also takes the consolidated rows the user's memories fed in their own
+namespace. Then it waits out every publisher that may still be sending what it deleted:
+a publisher stops sending when its lease is about to end, an insert it sent before then
+starts within the transit allowance of the lease's end (`pg_lease.leased`), and it runs
+for at most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps
+that follow then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source

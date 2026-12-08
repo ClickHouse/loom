@@ -762,7 +762,8 @@ async def commit_versions(
             )
         # Before _BUMP, so the namespace's commits do not queue behind these reads. The
         # refusal locks order them against erasures and forgets; an erasure's ClickHouse
-        # capture (`_capture_source`) takes none, and its open ledger row answers 503.
+        # capture (`_capture_source`) takes no refusal lock, and the refusal check
+        # answers 503 while its ledger row is open.
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
