@@ -747,7 +747,9 @@ async def redact_item(
     version stores the item with no value and `redacted`, and empties every stage's
     reason, the closing reason and the decision's: each may quote the text.
     `plan_sha256` keeps naming what was approved. A correction that is gone and an item
-    whose value has another hash write nothing."""
+    whose value has another hash write nothing. A `procedure` item is blanked without
+    the comparison: the redacted row holds the whole procedure, the item only its graph,
+    and the version's trace named the item."""
     started_s = int(time.time())
     if await corrections_store.latest(org, namespace, correction_id) is None:
         return
@@ -759,7 +761,8 @@ async def redact_item(
         held_item = None if row is None else plan_rules.item_named(row["plan"], item)
         if row is None or held_item is None or held_item["value"] is None:
             return
-        if served_content_sha256(held_item["value"]) != redacted_sha256:
+        graph_only = held_item["action"] == plan_rules.PROCEDURE
+        if not graph_only and served_content_sha256(held_item["value"]) != redacted_sha256:
             return
         stages = [{**stage, "reason": ""} for stage in json.loads(row["stages"])]
         changed = {

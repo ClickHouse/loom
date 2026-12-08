@@ -26294,6 +26294,8 @@ pub enum CorrectionPlanItemServedAction {
     Revise,
     #[serde(rename = "add")]
     Add,
+    #[serde(rename = "procedure")]
+    Procedure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26317,6 +26319,8 @@ pub struct CorrectionPlanTargetServed {
     pub user_id: String,
     #[serde(default = "default_correction_plan_target_served_session_id")]
     pub session_id: String,
+    #[serde(default = "default_correction_plan_target_served_graph_digest")]
+    pub graph_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26324,10 +26328,20 @@ pub struct CorrectionPlanTargetServed {
 pub struct CorrectionPlanExisting {
     #[serde(default = "default_correction_plan_existing_value")]
     pub value: Value,
+    #[serde(default = "default_correction_plan_existing_version")]
     pub version: Integer,
     #[serde(default = "default_correction_plan_existing_version_text")]
     pub version_text: String,
+    #[serde(default = "default_correction_plan_existing_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_correction_plan_existing_graph")]
+    pub graph: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_correction_plan_existing_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_correction_plan_existing_digest")]
+    pub digest: String,
+    #[serde(default = "default_correction_plan_existing_steps")]
+    pub steps: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26399,6 +26413,10 @@ pub enum CorrectionPlanItemServedReaders {
 pub enum CorrectionPlanAffectedKind {
     #[serde(rename = "memory")]
     Memory,
+    #[serde(rename = "shared_definition")]
+    SharedDefinition,
+    #[serde(rename = "procedure")]
+    Procedure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26411,6 +26429,8 @@ pub struct CorrectionPlanAffected {
     pub memory_key: String,
     #[serde(default = "default_correction_plan_affected_version_text")]
     pub version_text: String,
+    #[serde(default = "default_correction_plan_affected_revision")]
+    pub revision: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26423,6 +26443,8 @@ pub struct CorrectionPlanItemServed {
     pub proposed: Value,
     #[serde(default = "default_correction_plan_item_served_redacted")]
     pub redacted: bool,
+    #[serde(default = "default_correction_plan_item_served_proposed_steps")]
+    pub proposed_steps: Vec<String>,
     #[serde(default = "default_correction_plan_item_served_existing")]
     pub existing: Option<CorrectionPlanExisting>,
     #[serde(default = "default_correction_plan_item_served_target_changed")]
@@ -26474,6 +26496,18 @@ pub struct CorrectionOutcome {
     pub code: String,
     #[serde(default = "default_correction_outcome_reason")]
     pub reason: String,
+    #[serde(default = "default_correction_outcome_promoted")]
+    pub promoted: bool,
+    #[serde(default = "default_correction_outcome_promotion_event")]
+    pub promotion_event: String,
+    #[serde(default = "default_correction_outcome_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_correction_outcome_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_correction_outcome_digest")]
+    pub digest: String,
+    #[serde(default = "default_correction_outcome_under_test")]
+    pub under_test: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27042,6 +27076,8 @@ pub enum CorrectionPlanItemAction {
     Revise,
     #[serde(rename = "add")]
     Add,
+    #[serde(rename = "procedure")]
+    Procedure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -27116,6 +27152,12 @@ pub struct CorrectionPlanTarget {
         deserialize_with = "present_value"
     )]
     pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub graph_digest: Option<String>,
 }
 impl Default for CorrectionPlanTarget {
     fn default() -> Self {
@@ -27133,6 +27175,7 @@ impl CorrectionPlanTarget {
             agent: None,
             user_id: None,
             session_id: None,
+            graph_digest: None,
         }
     }
     pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
@@ -27165,6 +27208,10 @@ impl CorrectionPlanTarget {
     }
     pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn graph_digest(mut self, graph_digest: impl Into<String>) -> Self {
+        self.graph_digest = Some(graph_digest.into());
         self
     }
 }
@@ -75318,17 +75365,41 @@ fn default_correction_plan_target_served_user_id() -> String {
 fn default_correction_plan_target_served_session_id() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
 }
+fn default_correction_plan_target_served_graph_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_correction_plan_item_served_proposed() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_correction_plan_item_served_redacted() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_correction_plan_item_served_proposed_steps() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_correction_plan_existing_value() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_correction_plan_existing_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_correction_plan_existing_version_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_existing_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_existing_graph() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_existing_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_plan_existing_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_existing_steps() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_correction_plan_item_served_existing() -> Option<CorrectionPlanExisting> {
     serde_json::from_str("null").expect("schema default")
@@ -75389,6 +75460,9 @@ fn default_correction_plan_affected_memory_id() -> String {
 fn default_correction_plan_affected_version_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_correction_plan_affected_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_correction_plan_item_served_affects() -> Vec<CorrectionPlanAffected> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -75424,6 +75498,24 @@ fn default_correction_outcome_code() -> String {
 }
 fn default_correction_outcome_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_promoted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_correction_outcome_promotion_event() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_outcome_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_under_test() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_correction_outcomes() -> Vec<CorrectionOutcome> {
     serde_json::from_str("[]").expect("schema default")

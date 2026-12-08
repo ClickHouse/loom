@@ -4061,15 +4061,17 @@ export interface Correction {
 
 export interface CorrectionPlanItemServed {
   item: string;
-  action: "revise" | "add";
+  action: "revise" | "add" | "procedure";
   target: CorrectionPlanTargetServed;
   /** The item's value; null once a redaction of the version it published removed it. */
   proposed?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   /** True when the version this item published was redacted: the plan no longer holds its value. */
   redacted?: boolean;
-  /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
+  /** procedure: the live steps of the proposed graph, in order. */
+  proposed_steps?: string[];
+  /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
-  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. null when you cannot tell. */
+  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. procedure: whether it serves another graph than the i */
   target_changed?: boolean | null;
   citations?: CorrectionPlanCitation[];
   /** The item's citations by verdict: always the three. */
@@ -4095,13 +4097,22 @@ export interface CorrectionPlanTargetServed {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  graph_digest?: string;
 }
 
 export interface CorrectionPlanExisting {
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
-  version: number;
+  version?: number;
   version_text?: string;
-  content_sha256: string;
+  content_sha256?: string;
+  /** procedure: the graph the procedure serves now. */
+  graph?: Record<string, unknown> | null;
+  /** procedure: the revision it serves now. */
+  revision?: number;
+  /** procedure: the digest of the serving graph. */
+  digest?: string;
+  /** procedure: the serving graph's live steps, in order. */
+  steps?: string[];
 }
 
 export interface CorrectionPlanCitation {
@@ -4127,12 +4138,15 @@ export interface CorrectionPlanReference {
 }
 
 export interface CorrectionPlanAffected {
-  kind?: "memory";
+  /** memory: the row the item writes. shared_definition: the definition the namespace's shared layer serves once the item is promoted. procedure: the procedure whose */
+  kind?: "memory" | "shared_definition" | "procedure";
   /** The row the item revises; empty for an add. */
   memory_id?: string;
   memory_key: string;
   /** The version the item revises, as text; empty for an add. */
   version_text?: string;
+  /** procedure: the revision the procedure serves now; 0 when you cannot read it. */
+  revision?: number;
 }
 
 export interface CorrectionOutcome {
@@ -4148,8 +4162,20 @@ export interface CorrectionOutcome {
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
-  /** refused: the write's reason code when it has one. stale: target_changed, key_holds_row, or the quote check's reason. */
+  /** refused: the write's reason code when it has one. stale: target_changed, target_not_found, key_holds_row, or the quote check's reason. */
   reason?: string;
+  /** applied, a definition: true, the shared layer serves the published text to every reader of the namespace. */
+  promoted?: boolean;
+  /** applied, a definition: the promotion's event id; empty when an earlier accept made the promotion and stopped before it stored this outcome. */
+  promotion_event?: string;
+  /** applied, a procedure: its key. */
+  memory_key?: string;
+  /** applied, a procedure: the revision that serves the graph. */
+  revision?: number;
+  /** applied, a procedure: the graph's digest. */
+  digest?: string;
+  /** applied, a procedure: true while the procedure's own evaluation has not yet accepted the revision or restored the graph before it. */
+  under_test?: boolean;
 }
 
 export interface CorrectionLimits {
@@ -4281,10 +4307,10 @@ export interface KnowledgeCorrectionsCheckpointOutput {
 export interface CorrectionPlanItem {
   /** The item's name, unique in the plan: letters, digits, '_', '.' and '-', starting with a letter or a digit. */
   item: string;
-  /** revise: a new version of a memory row. add: a row under a key that holds none. */
-  action: "revise" | "add";
+  /** revise: a new version of a memory row. add: a row under a key that holds none. procedure: a revision of a procedure's graph. */
+  action: "revise" | "add" | "procedure";
   target: CorrectionPlanTarget;
-  /** The proposed content, as memory.set takes `value`. */
+  /** The proposed content, as memory.set takes `value`; for a procedure the proposed graph, as procedure.revise takes `graph`. */
   value: Record<string, unknown> | unknown[] | string | number | boolean;
   /** The quotes the change rests on, each with `quote`, checked as knowledge.citations.check checks them. A reference to each cited revision is kept, never the quote */
   citations?: Citation[];
@@ -4292,7 +4318,7 @@ export interface CorrectionPlanItem {
   conflicting?: string[];
   /** References to what supports the change; only a report you can read supports an item that has no quote found in its cited revision. References only, never copied */
   supports?: string[];
-  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises. */
+  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises or the procedure a */
   resolves?: string[];
 }
 
@@ -4303,12 +4329,14 @@ export interface CorrectionPlanTarget {
   version?: number | string;
   /** revise: the content_sha256 the row was read at. */
   content_sha256?: string;
-  /** add: the key to write. */
+  /** add: the key to write. procedure: its key. */
   memory_key?: string;
   memory_type?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;
+  /** procedure: the digest of the graph the procedure serves, as procedure.revise answered it. */
+  graph_digest?: string;
 }
 
 export interface KnowledgeCorrectionsCloseInput {

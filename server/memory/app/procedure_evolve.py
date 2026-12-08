@@ -64,7 +64,7 @@ def _apply_gate(
         live_steps,
     )
 
-    pend = _pending_revision(value)
+    pend = pending_revision(value)
     if pend is None:
         return "none"
     if by_revision is None:
@@ -157,7 +157,7 @@ def _apply_gate(
     return verdict
 
 
-def _pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
+def pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
     """The revision under test the row holds, or None. A record without the accepted
     revision it is judged against (empty, or written by hand) counts as none."""
     pend = value.get("pending_revision")
@@ -204,6 +204,7 @@ async def _rmw_procedure(
     memory_key: str,
     mutate: Callable[[dict[str, Any]], dict[str, Any]],
     attempts: int = 6,
+    trace: str = "",
 ) -> tuple[int, dict[str, Any]]:
     """Read-modify-write a procedure row under optimistic concurrency.
 
@@ -212,6 +213,7 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    `trace` is the server's own `source_trace` of the version written, '' for none.
     """
     import asyncio
 
@@ -230,21 +232,21 @@ async def _rmw_procedure(
             memory_key,
         )
         new_value = mutate(value)
+        write = MemorySetInput(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+            value=new_value,
+            memory_type="procedural",
+            tags=["procedure", *list(new_value.get("tags", []))],
+            if_match_sha256=sha,
+        )
+        write._trace = trace
         try:
-            result = await handle_memory_set(
-                MemorySetInput(
-                    org=org,
-                    namespace=namespace,
-                    agent=agent,
-                    user_id=user_id,
-                    session_id=session_id,
-                    memory_key=memory_key,
-                    value=new_value,
-                    memory_type="procedural",
-                    tags=["procedure", *list(new_value.get("tags", []))],
-                    if_match_sha256=sha,
-                )
-            )
+            result = await handle_memory_set(write)
             return int(result.version), new_value
         except HTTPException as e:
             code = ""
@@ -341,7 +343,7 @@ async def _evolve_ledger(
         memory_key=input.memory_key,
         since=str(probe.get("ledger_folded_through") or ""),
     )
-    pend = _pending_revision(probe)
+    pend = pending_revision(probe)
     if pend is not None:
         by_revision = await procedure_ledger.stats_by_revision(
             org=input.org,
@@ -586,7 +588,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     out: dict[str, Any] = {}
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
-        pend = _pending_revision(value)
+        pend = pending_revision(value)
         # Proposing the accepted graph again withdraws the revision under test. That graph
         # may carry a rejected digest (a forced retry that was accepted), so it is never
         # refused as a rejected retry.
@@ -665,6 +667,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         input.session_id,
         input.memory_key,
         mutate,
+        trace=input._trace,
     )
     return ProcedureReviseOutput(
         memory_key=input.memory_key,

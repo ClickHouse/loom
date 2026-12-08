@@ -1,9 +1,11 @@
 """A correction's change plan: the rules of its items, its bounds, its hash.
 
 A correction that found something wrong is closed `awaiting_review` with a plan of 1 to
-`MAX_ITEMS` items. An item revises one memory row at a named version and hash, or adds
-a row under a key that holds none, with the proposed value, the citations it rests on
-and the references that support or contradict it. The stored item keeps, in place of
+`MAX_ITEMS` items. An item revises one memory row at a named version and hash, adds a
+row under a key that holds none, or revises a procedure's graph at a named digest, with
+the proposed value, the citations it rests on and the references that support or
+contradict it. A `revise` or an `add` of a definition names the namespace-wide row the
+shared layer governs. The stored item keeps, in place of
 each citation, a reference to the cited document revision
 (`server.knowledge.domain.citation_pointer`): no quoted text. The plan's hash is what a
 reviewer approves. No I/O here; `server/knowledge/app/correction_plan.py` reads the
@@ -47,13 +49,15 @@ _SOURCE_MOVED: frozenset[str] = frozenset({"superseded", "missing", "too_large"}
 MAX_ITEMS = 10  # not a setting: the bound of one plan read whole
 MAX_ITEM_REFS = 10  # not a setting: the bound of one item's list of references
 ITEM_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
-ACTIONS: tuple[str, ...] = ("revise", "add")
-# The types a plan item neither revises nor adds: each has its own review path.
-UNSUPPORTED_TYPES: frozenset[str] = frozenset({"definition", "procedural"})
+PROCEDURE = "procedure"
+ACTIONS: tuple[str, ...] = ("revise", "add", PROCEDURE)
+DEFINITION_TYPE = "definition"
+PROCEDURE_TYPE = "procedural"
 _DEFINITION_KEYS = "definition/"
 
 _ITEM_NAME = re.compile(ITEM_NAME_PATTERN)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_GRAPH_DIGEST = re.compile(r"[0-9a-f]{16}")
 # What an item's target holds once stored, for both actions.
 _IDENTITY = ("agent", "user_id", "session_id")
 
@@ -65,15 +69,25 @@ def _refused(item: str, message: str, reason: str = "") -> CorrectionRefused:
 
 def target_key(item: Mapping[str, Any]) -> tuple[str, ...]:
     """What names the row an item changes: the memory id of a `revise`, the identity
-    tuple and key of an `add`."""
+    tuple and key of an `add` and of a `procedure`."""
     target = item["target"]
     if item["action"] == "revise":
         return ("revise", str(target["memory_id"]))
-    return ("add", *(str(target[part]) for part in _IDENTITY), str(target["memory_key"]))
+    return ("key", *(str(target[part]) for part in _IDENTITY), str(target["memory_key"]))
 
 
 def _check_target(item: Mapping[str, Any]) -> None:
     name, target = item["item"], item["target"]
+    if item["action"] == PROCEDURE:
+        if target["memory_id"] or not target["memory_key"] or target["agent"] == "*":
+            raise _refused(name, "a procedure item names the procedure's memory_key and one agent")
+        if not _GRAPH_DIGEST.fullmatch(str(target["graph_digest"])):
+            raise _refused(
+                name, "a procedure item names graph_digest, the digest of the graph it revises"
+            )
+        if not isinstance(item["value"], Mapping):
+            raise _refused(name, "a procedure item's value is the proposed graph, an object")
+        return
     if item["action"] == "revise":
         if not is_uuid(str(target["memory_id"])):
             raise _refused(name, "a revise names the row's memory_id")
@@ -87,14 +101,40 @@ def _check_target(item: Mapping[str, Any]) -> None:
         raise _refused(name, "an add names a memory_key and no memory_id")
     if target["agent"] == "*":
         raise _refused(name, "an add names one agent, not '*'")
-    check_type(name, str(target["memory_type"]), str(target["memory_key"]))
+    check_type(name, target)
 
 
-def check_type(item: str, memory_type: str, memory_key: str) -> None:
-    """Refuses a row a plan item does not change: a definition, a procedure, and a key
-    under `definition/`."""
-    if memory_type in UNSUPPORTED_TYPES or memory_key.startswith(_DEFINITION_KEYS):
-        raise _refused(item, "a plan changes no definition and no procedure", "type_not_supported")
+def is_definition(target: Mapping[str, Any]) -> bool:
+    """Whether a target that passed `check_type` is the namespace-wide definition row
+    the shared layer governs: its item is published by a promotion."""
+    return bool(target["memory_type"] == DEFINITION_TYPE)
+
+
+def check_type(item: str, target: Mapping[str, Any]) -> None:
+    """Refuses the row a `revise` or an `add` does not change. `target` holds the row's
+    type, key and identity. A procedure is changed by a `procedure` item. A definition
+    is changed only as the row the shared layer governs: type `definition`, agent, user
+    and session `-`, under its own `definition/` key; any other is refused with the
+    promotion's own sentence."""
+    memory_type, memory_key = str(target["memory_type"]), str(target["memory_key"])
+    if memory_type == PROCEDURE_TYPE:
+        raise _refused(
+            item,
+            "a procedure is changed by an item whose action is procedure",
+            "type_not_supported",
+        )
+    under_prefix = memory_key.startswith(_DEFINITION_KEYS)
+    if memory_type != DEFINITION_TYPE and not under_prefix:
+        return
+    if memory_type != DEFINITION_TYPE:
+        why = "only a row of type definition is promoted under a definition/ key"
+    elif any(target[part] != "-" for part in _IDENTITY):
+        why = "a definition is promoted from its namespace-wide row: agent, user and session '-'"
+    elif not under_prefix or memory_key == _DEFINITION_KEYS:
+        why = "a definition is promoted under its own definition/ key"
+    else:
+        return
+    raise _refused(item, why, "definition_scope")
 
 
 def check_items(items: Sequence[Mapping[str, Any]], max_citations: int) -> None:
@@ -195,8 +235,9 @@ def report_ids(refs: Sequence[str]) -> list[str]:
 
 def resolves(report: Mapping[str, Any], revised: Sequence[Mapping[str, Any]]) -> bool:
     """Whether a plan resolves `report`: its target is a memory row one of the plan's
-    `revise` items revises. `revised` holds those items' stored targets; a report names
-    a memory by its identity tuple and key."""
+    `revise` items revises, or the procedure one of its `procedure` items revises.
+    `revised` holds those items' stored targets; a report names a memory by its identity
+    tuple and key."""
     if report["target_kind"] != "memory":
         return False
     named = (*(report[part] for part in _IDENTITY), report["target_key"])
@@ -209,7 +250,7 @@ def refuse_unresolved(item: str) -> CorrectionRefused:
     return _refused(
         item,
         "resolves names a report that is not among the correction's inputs or the item's "
-        "supports, or whose target no revise item of this plan revises",
+        "supports, or whose target no revise or procedure item of this plan revises",
         "report_not_resolved_by_plan",
     )
 
@@ -275,11 +316,15 @@ def _cited(references: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, int]]
 
 def _asked_target(item: Mapping[str, Any]) -> tuple[Any, ...]:
     """What a request states of its target: for a `revise` the id, version and hash;
-    for an `add` the identity, key and type."""
+    for an `add` the identity, key and type; for a `procedure` the identity, key and
+    digest."""
     target = item["target"]
     if item["action"] == "revise":
         return (target["memory_id"], int(target["version"]), target["content_sha256"])
-    return (*(target[part] for part in _IDENTITY), target["memory_key"], target["memory_type"])
+    named = (*(target[part] for part in _IDENTITY), target["memory_key"])
+    if item["action"] == PROCEDURE:
+        return (*named, target["graph_digest"])
+    return (*named, target["memory_type"])
 
 
 def same_plan(
@@ -318,13 +363,20 @@ def named_refs(items: Sequence[Mapping[str, Any]]) -> list[str]:
 def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str:
     """Why the row an item changes is no longer what the plan was written against, ''
     when it still is. `head` is the served row at the item's key under exactly the
-    item's identity, with its `version` and `content_sha256`, None when there is none.
-    A `revise` needs the row at the item's version and hash (`target_changed`); an
-    `add` needs the key free (`key_holds_row`)."""
+    item's identity, with its `version` and `content_sha256`, None when there is none;
+    for a `procedure` it holds `graph_digest`, the digest of the graph the procedure
+    serves, and is None when the key holds no procedure. A `revise` needs the row at
+    the item's version and hash (`target_changed`); an `add` needs the key free
+    (`key_holds_row`); a `procedure` needs the procedure (`target_not_found`) serving
+    the graph of the item's digest (`target_changed`)."""
     target = item["target"]
     if item["value"] is None:
         # A redacted item holds no text to publish.
         return "target_changed"
+    if item["action"] == PROCEDURE:
+        if head is None:
+            return "target_not_found"
+        return "" if head["graph_digest"] == target["graph_digest"] else "target_changed"
     if item["action"] == "add":
         return "" if head is None else "key_holds_row"
     at = None if head is None else (int(head["version"]), head["content_sha256"])
@@ -373,10 +425,13 @@ def outcome(
     content_sha256: str = "",
     code: str = "",
     reason: str = "",
+    **published: Any,
 ) -> dict[str, Any]:
     """One item's outcome as the row stores it: `applied` with the published row's id,
     version and hash; `refused` with the write's code and its reason when it has one;
-    `stale` with the reason."""
+    `stale` with the reason. `published` holds what an applied definition item adds
+    (`promoted`, `promotion_event`) and what an applied procedure item states
+    (`memory_key`, `revision`, `digest`, `under_test`)."""
     return {
         "item": item,
         "state": state,
@@ -385,6 +440,7 @@ def outcome(
         "content_sha256": content_sha256,
         "code": code,
         "reason": reason,
+        **published,
     }
 
 
