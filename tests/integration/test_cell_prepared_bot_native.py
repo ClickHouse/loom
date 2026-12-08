@@ -194,13 +194,26 @@ def _ready(node, certificate, end):
             if response.status_code != 200:
                 return False
             body = response.json()
-            return body.get("readiness", {}).get("ready") is True
+            if body.get("readiness", {}).get("ready") is not True:
+                return False
+            # Health permits recording mode. Bot proof requires this web process to
+            # have read enforced mode from the store.
+            result = node["ch"].query(
+                "SELECT tenancy_mode FROM cell_heartbeats WHERE instance_id = {instance:String}",
+                parameters={"instance": body["deployment_config"]["instance_id"]},
+                settings={"max_execution_time": 2},
+            )
+            return result.result_rows == [("enforced",)]
 
         remaining = end - time.monotonic()
         assert remaining > 0, "The original preparation budget expired"
         wait_until(
-            ready, max_wait=remaining, interval=0.2, description="prepared own-host readiness"
+            ready,
+            max_wait=remaining,
+            interval=0.2,
+            description="prepared own-host readiness in enforced mode",
         )
+        assert time.monotonic() < end, "Enforced mode arrived after the preparation budget"
         response = client.get(node["origin"] + "/v1/health/deployment")
         assert response.status_code == 200
         assert response.json()["deployment_id"] == node["deployment_id"]
