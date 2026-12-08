@@ -191,12 +191,15 @@ class DependencyReviewTests(unittest.TestCase):
     def test_missing_snapshot_requires_a_complete_diff_on_both_sides(self):
         with self.assertRaises(POLICY.ReviewError):
             review(missing_head([]), comparison(["docs/example.md"] * 300))
-        for diff in (
-            comparison(["sdk/rust/Cargo.toml"]),
-            comparison(["docs/example.md"] * 300),
-            comparison(["docs/example.md"], merge_base=ANCESTOR),
+        for diff, message in (
+            (comparison(["sdk/rust/Cargo.toml"]), "snapshot inputs changed"),
+            (comparison(["docs/example.md"] * 300), "Too many changed files"),
+            (
+                comparison(["docs/example.md"], merge_base=ANCESTOR),
+                "Cannot verify the pull request merge base",
+            ),
         ):
-            with self.subTest(diff=diff), self.assertRaises(POLICY.ReviewError):
+            with self.subTest(message=message), self.assertRaisesRegex(POLICY.ReviewError, message):
                 review(
                     missing_head([]),
                     comparison(["docs/example.md"], merge_base=ANCESTOR),
