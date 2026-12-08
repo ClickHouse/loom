@@ -1174,13 +1174,15 @@ which is what an accept approves. Each item shows, in the plan's order:
   not text is printed as indented JSON on both sides. An added memory shows the proposed
   content alone, as **New**, and a row the reader cannot read shows "You cannot read the
   current content." above the proposal;
-- **Changed since the plan** when the memory or procedure the item changes is not the one
-  the plan was written on;
+- **Changed since the plan** on an item this plan has not published, when the memory or
+  procedure it changes is not the one the plan was written on, or the key it adds now
+  holds a memory;
 - each citation with its document's address and revision. A quote that is in the cited
   revision shows the passage around it with the quoted words marked; any other shows why
   in words, such as "the document changed since" or "the quote cuts a word". A citation
-  of a document the reader cannot read is counted ("1 citation you cannot read") and
-  nothing of it is shown;
+  whose document the server does not name to the reader (one the reader cannot read, one
+  that is gone, or one the check did not reach) is counted ("1 citation with no document
+  shown to you") and nothing of it is shown;
 - how many citations read found, not in the cited revision and not checked, with the
   reasons, and "Found means the words are in the cited text, not that they support the
   claim.": the check compares words and does not judge the claim;
@@ -1188,8 +1190,9 @@ which is what an accept approves. Each item shows, in the plan's order:
   and the memories, shared definitions and procedures it changes.
 
 The verdicts, the passages and the document names are the ones the server computes for
-the reader on each read. The page prints no memory version: a published row is named by
-the first 12 characters of its content hash.
+the reader on each read. The page prints no memory version from a number: a published
+row is named by the first 12 characters of its content hash, and a resolved report's line
+carries its revision as the server writes it in text.
 
 **Accept and publish** is shown while the plan awaits review or is published in part. It
 sends the hash of the plan on the page, so a plan that changed since the page read it is
@@ -1211,8 +1214,9 @@ After an accept the page shows one line for each item (**Published** with the fi
 characters of the published content hash, **Published, under test** for a procedure
 revision that waits for its evaluation, or **Refused** with the error code of the write)
 and one line for each report the plan resolves: resolved on a revision, dismissed, or
-still open with the reason. A refused item or an open report leaves the plan published in
-part, and a repeat of the accept tries them again. When the reviewer cannot read a
+still open with the reason. A refused item or an open report leaves the plan open to a
+repeat of the accept, which tries them again: the plan reads published in part once an
+item is published, and awaiting review while none is. When the reviewer cannot read a
 document an item cites, the page names the item and says that an admin who can read the
 document must accept; any other refusal is shown in the server's words.
 
@@ -1220,6 +1224,9 @@ document must accept; any other refusal is shown in the server's words.
 the plan awaits review or is published in part. It asks for a reason of at most 500
 characters. What the plan published stays, and the plan reads **Rejected** with its
 published count.
+
+When an accept or a rejection sent from the page leaves the plan with neither button, the
+keyboard focus moves to the **Plan** heading.
 
 A proposal opens from its key in the list, and
 `/admin/review_queue?tab=proposals&key=<key>`, the key percent-encoded, opens the pending proposal under that

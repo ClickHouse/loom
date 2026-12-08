@@ -179,7 +179,8 @@ describe("A correction's plan", () => {
   });
 
   // Fails if a citation the server did not name is drawn as a row, with a revision, or
-  // with anything it carries; or if it is left out of the count.
+  // with anything it carries; if it is left out of the count; or if the count gives a
+  // cause: the server names no document for one that is gone as for one kept back.
   it("shows a count and no document name for a citation the reader cannot read", async () => {
     await open(
       planned({
@@ -196,7 +197,7 @@ describe("A correction's plan", () => {
       }),
     );
     const row = planItem();
-    expect(within(row).getByText("1 citation you cannot read")).toBeInTheDocument();
+    expect(within(row).getByText("1 citation with no document shown to you")).toBeInTheDocument();
     expect(within(row).queryByText("kept back")).toBeNull();
     expect(within(row).getAllByText(/^revision /)).toHaveLength(1);
     // The citation that is named reads its reason in words.
@@ -241,7 +242,8 @@ describe("A correction's plan", () => {
   });
 
   // Fails if a plan whose target moved cannot be sent from the page, is sent without the
-  // warning, or the page keeps Accept on the plan the server stored stale.
+  // warning, or the page keeps Accept on the plan the server stored stale; or if the focus
+  // of the button that leaves drops to the page.
   it("a changed target can still be sent and reads stale after", async () => {
     const moved = planned({ plan: [item({ target_changed: true })] });
     const { ops } = await open(
@@ -271,6 +273,8 @@ describe("A correction's plan", () => {
     expect(screen.getByText("Stale, 0 of 1 published")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Accept|Reject/ })).toBeNull();
     expect(screen.queryByText(PLAN_STALE_WARNING)).toBeNull();
+    // The button pressed is gone: the focus it held is on the plan's heading.
+    expect(screen.getByRole("heading", { name: "Plan" })).toHaveFocus();
   });
 
   // Fails if the accept names another hash than the plan on the page, such as one read
@@ -286,8 +290,8 @@ describe("A correction's plan", () => {
     expect(sent(1)).toMatchObject({ org: "acme", namespace: "team", correction_id: ID, approved_sha256: SHA });
   });
 
-  // Fails if a rejection is sent with no reason, or the page keeps the decision buttons on
-  // the plan it rejected.
+  // Fails if a rejection is sent with no reason, the page keeps the decision buttons on
+  // the plan it rejected, or the focus drops to the page when they leave.
   it("needs a reason to reject", async () => {
     const half = planned({
       plan_state: "partly_applied",
@@ -317,10 +321,12 @@ describe("A correction's plan", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: /Accept|Reject/ })).toBeNull();
     expect(screen.getByText("bo")).toBeInTheDocument();
+    // The dialog's opener is gone: the focus is on the plan's heading.
+    expect(screen.getByRole("heading", { name: "Plan" })).toHaveFocus();
   });
 
-  // Fails if a rejected plan still shows the refusal of an accept sent before it, the
-  // sentence about a changed plan, or that accept's answer in place of the plan as read.
+  // Fails if a rejected plan still shows the refusal of an accept sent before it or the
+  // sentence about a changed plan.
   it("a rejection clears what an earlier accept left on the page", async () => {
     const reject = async () => {
       await userEvent.click(screen.getByRole("button", { name: "Reject plan…" }));
@@ -354,26 +360,9 @@ describe("A correction's plan", () => {
     expect(await screen.findByText(PLAN_CHANGED)).toBeInTheDocument();
     await reject();
     expect(screen.queryByText(PLAN_CHANGED)).toBeNull();
-
-    // The accept's answer gives way to the plan as read after the rejection.
-    cleanup();
-    const once = [{ item: NAME, state: "refused", code: "PRECONDITION_FAILED" }];
-    const held = planned({ outcomes: once });
-    await open(
-      planned(),
-      json({ correction: held, outcomes: once, reports: [] }),
-      read(held),
-      json({ correction: rejected }),
-      read({ ...rejected, outcomes: [{ item: NAME, state: "stale", reason: "target_changed" }] }),
-    );
-    await userEvent.click(accept());
-    expect(await screen.findByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
-    await reject();
-    expect(screen.getByText("Stale: the target changed since the plan was prepared")).toBeInTheDocument();
-    expect(screen.queryByText("Refused: PRECONDITION_FAILED")).toBeNull();
   });
 
-  // Fails if the answer of an accept is not shown, a refused item reads as published, or
+  // Fails if what an accept did is not shown, a refused item reads as published, or
   // a published row is named by anything but the head of its content hash; or if the row
   // an item published reads as a target that moved under the plan.
   it("shows a refused item beside the applied ones and the report line", async () => {

@@ -1,10 +1,8 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   applyCorrection,
-  cancelCorrection,
   type CorrectionDetail as Correction,
   type CorrectionOutcome,
   type CorrectionPlanCitation,
@@ -14,14 +12,14 @@ import {
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
 import { DiffView } from "../../components/DiffView";
-import { Alert, fieldError, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
+import { Alert, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { citationReason, FOUND_NOTE } from "../../lib/citationReasons";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
+import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 import { Passage } from "./CuratorDraftReview";
 
 const ACTION: Record<string, string> = { revise: "Revise", add: "Add", procedure: "Revise procedure" };
@@ -70,14 +68,12 @@ const DECIDABLE = new Set(["awaiting_review", "partly_applied"]);
 export const PLAN_STALE_WARNING =
   "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish nothing.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
-/** The op's bound on a stored reason. */
-const REASON_MAX = 500;
 
 /** A code in words; one this build does not know, as the server sent it. */
-const worded = (words: Record<string, string>, code: string) => (Object.hasOwn(words, code) ? words[code] : code);
+export const worded = (words: Record<string, string>, code: string) =>
+  Object.hasOwn(words, code) ? words[code] : code;
 /** A revision's name: the head of its content hash. */
 const short = (sha256: string) => sha256.slice(0, 12);
-const counted = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
 /** What an accept did with one item. A published row is named by its content hash: its
  *  version is above 2^53, which a parsed JSON number rounds. */
@@ -140,35 +136,40 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const [line, setLine] = useState<string | null>(null);
   // A 409 that named no stale plan: the sentence shows unless the plan read again is stale.
   const [changed, setChanged] = useState(false);
-  // What the accept sent from here answered, shown until the next one.
-  const [answer, setAnswer] = useState<Pick<Correction, "outcomes" | "reports"> | null>(null);
   const [rejecting, setRejecting] = useState(false);
   // Set before the first render that shows `busy`: a second press in the same turn sends nothing.
   const inFlight = useRef(false);
+  // A decision was sent from here: the read after it may take the buttons away.
+  const decided = useRef(false);
+  const heading = useId();
   const mounted = useMounted();
 
   const planState = correction.plan_state ?? "";
   const decidable = DECIDABLE.has(planState);
   const actions = correction.actions ?? [];
   const items = correction.plan ?? [];
-  const outcomes = (answer ?? correction).outcomes ?? [];
-  const reports = (answer ?? correction).reports ?? [];
+  const outcomes = correction.outcomes ?? [];
+  const reports = correction.reports ?? [];
   const published = new Set(outcomes.filter((o) => o.state === "applied").map((o) => o.item));
   // An accept judges only the items it has not published.
   const warned = decidable && items.some((item) => !published.has(item.item) && staleNow(item));
 
+  useEffect(() => {
+    // The buttons leave with the decision: the focus they held goes to the plan's heading.
+    if (decided.current && !decidable) document.getElementById(heading)?.focus();
+  }, [decidable, heading]);
+
   const accept = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
+    decided.current = true;
     setBusy(true);
     setLine(null);
     setChanged(false);
-    setAnswer(null);
     try {
-      const out = await applyCorrection({ org, namespace }, correction.correction_id, correction.plan_sha256 ?? "");
-      if (!mounted.current) return;
-      setAnswer({ outcomes: out.outcomes ?? [], reports: out.reports ?? [] });
-      onChanged();
+      await applyCorrection({ org, namespace }, correction.correction_id, correction.plan_sha256 ?? "");
+      // The read that follows serves what the accept did with each item and report.
+      if (mounted.current) onChanged();
     } catch (error) {
       if (!mounted.current) return;
       const refusal = error instanceof ApiError ? error : null;
@@ -187,7 +188,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
 
   return (
     <section className="space-y-3">
-      <SectionHeading label="Plan" />
+      <SectionHeading label="Plan" id={heading} focusable />
       <MetaList>
         <MetaRow label="State">{state}</MetaRow>
         {correction.decided_by && (
@@ -246,17 +247,22 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
         </div>
       )}
       {rejecting && (
-        <RejectDialog
+        <CorrectionReasonDialog
           org={org}
           namespace={namespace}
           correctionId={correction.correction_id}
+          title="Reject this plan"
+          description="Nothing more of the plan is published, and what it published stays. The reason is stored on the correction."
+          keepLabel="Keep the plan"
+          submitLabel="Reject plan"
+          waitReason="Wait for the rejection to finish."
           onClose={() => setRejecting(false)}
           onDone={() => {
             setRejecting(false);
+            decided.current = true;
             // What an accept sent before left here is about the plan as it was.
             setLine(null);
             setChanged(false);
-            setAnswer(null);
             onChanged();
           }}
         />
@@ -334,7 +340,9 @@ function References({ label, references }: { label: string; references: Correcti
 
 function Item({ item, published }: { item: CorrectionPlanItem; published: boolean }) {
   const citations = item.citations ?? [];
-  // A document this reader cannot read arrives unnamed: it is counted, never drawn.
+  // A citation arrives unnamed when the server names no document to this reader: one the
+  // reader cannot read, one that is gone, one the check did not reach. It is counted,
+  // never drawn, and the count gives no cause.
   const named = citations.filter((c) => c.key);
   const unnamed = citations.length - named.length;
   const verdicts = Object.entries(item.verdict_counts ?? {});
@@ -362,7 +370,9 @@ function Item({ item, published }: { item: CorrectionPlanItem; published: boolea
                 <Citation key={`${i}:${citation.key}`} citation={citation} />
               ))}
               {unnamed > 0 && (
-                <li className="text-text-muted">{`${counted(unnamed, "citation", "citations")} you cannot read`}</li>
+                <li className="text-text-muted">
+                  {`${fmtInt(unnamed)} ${unnamed === 1 ? "citation" : "citations"} with no document shown to you`}
+                </li>
               )}
             </ul>
             <p className="m-0 tabular">
@@ -402,91 +412,5 @@ function Item({ item, published }: { item: CorrectionPlanItem; published: boolea
         )}
       </Panel>
     </li>
-  );
-}
-
-/**
- * Reject a plan that awaits review or is published in part, with a reason. One write runs
- * at a time, and nothing is sent again without a press. A refusal is one alert in the
- * dialog, in the server's words, and the dialog stays open with what was typed.
- */
-function RejectDialog({
-  org,
-  namespace,
-  correctionId,
-  onClose,
-  onDone,
-}: {
-  org: string;
-  namespace: string;
-  correctionId: string;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  // The field error shows from the first press on.
-  const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState<string | null>(null);
-  const inFlight = useRef(false);
-  const mounted = useMounted();
-  const id = useId();
-  const typed = reason.trim();
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (inFlight.current) return;
-    if (!typed) {
-      setChecked(true);
-      document.getElementById(`${id}reason`)?.focus();
-      return;
-    }
-    inFlight.current = true;
-    setBusy(true);
-    setLine(null);
-    try {
-      await cancelCorrection({ org, namespace }, correctionId, typed);
-      if (mounted.current) onDone();
-    } catch (error) {
-      if (mounted.current) setLine(errorLine(error));
-    } finally {
-      inFlight.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      open
-      // Escape, Close and a press beside the dialog do nothing while the write runs.
-      onOpenChange={(open) => !open && !busy && onClose()}
-      title="Reject this plan"
-      description="Nothing more of the plan is published, and what it published stays. The reason is stored on the correction."
-      className="w-full max-w-[520px]"
-    >
-      <form noValidate className="space-y-4" onSubmit={(e) => void submit(e)}>
-        <TextAreaField
-          id={`${id}reason`}
-          label="Reason"
-          value={reason}
-          onChange={setReason}
-          readOnly={busy}
-          maxLength={REASON_MAX}
-          rows={3}
-          {...fieldError(`${id}error`, checked && !typed ? "Enter a reason." : null)}
-        />
-        {line && <Alert role="alert" state="danger" text={line} />}
-        <ModalFooter>
-          <Unavailable reason={busy ? "Wait for the rejection to finish." : null}>
-            <Button type="secondary" htmlType="button" onClick={onClose}>
-              Keep the plan
-            </Button>
-          </Unavailable>
-          <BusyButton type="danger" htmlType="submit" busy={busy}>
-            Reject plan
-          </BusyButton>
-        </ModalFooter>
-      </form>
-    </Modal>
   );
 }

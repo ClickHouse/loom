@@ -419,7 +419,8 @@ that text. Each item becomes a memory write of the reviewer's own, a definition 
 also its promotion, and a procedure item a revision of the procedure
 ([definition and procedure items](#definition-and-procedure-items)); the correction
 itself writes no memory. The op is not served over MCP: a session that read a plan does not
-publish it. It is called over HTTP, through an SDK, or with `loom corrections accept`.
+publish it. It is called over HTTP, through an SDK, with `loom corrections accept`, or from
+the dashboard's Review queue ([the Review queue](../features/dashboard.md#the-review-queue)).
 
 ### Who accepts
 
