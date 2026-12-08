@@ -437,20 +437,35 @@ async def _publish(group: list[_Entry]) -> None:
     deadline = min(e.committed.deadline for e in group)
     rows = [r for e in group if not e.rows_sent for r in e.committed.rows]
     docs = [d for e in group for d in served.get(id(e), {}).values()]
+    # The embedding worker fills a stub by the head ClickHouse holds, so an entry with one
+    # sends its documents only in a send that landed its rows; else on its resend.
+    stubbed = {
+        id(e)
+        for e in group
+        if any(d.get("embedding_dim") == 0 for d in served.get(id(e), {}).values())
+    }
     acknowledged: set[tuple[Any, ...]] = set()
     rows_finished = asyncio.Event()
+    rows_landed = False
 
     async def send_rows() -> None:
+        nonlocal rows_landed
         try:
             for block in partition_blocks(rows, created_month):
                 await inserts.insert_memory_versions(block, ch=ch, published=True)
+            rows_landed = True
         finally:
             rows_finished.set()
 
     async def send_documents() -> None:
         # Both sends acquire the same consent fences; competing can split their claims.
         await rows_finished.wait()
-        for block in partition_blocks(docs, created_month):
+        sent = docs
+        if not rows_landed:
+            sent = [
+                d for e in group if id(e) not in stubbed for d in served.get(id(e), {}).values()
+            ]
+        for block in partition_blocks(sent, created_month):
             admitted = await inserts.insert_embedding_rows(block, ch=ch)
             acknowledged.update(_doc_key(row) for row in admitted)
 
@@ -472,6 +487,10 @@ async def _publish(group: list[_Entry]) -> None:
         )
     rows_in = not isinstance(rows_error, BaseException)
     documents_in = not isinstance(docs_error, BaseException)
+    held = set() if rows_in else stubbed
+    for e in group:
+        if id(e) in held:
+            served[id(e)] = {}
     if documents_in:
         for e in group:
             attempted = served.get(id(e), {})
@@ -495,7 +514,7 @@ async def _publish(group: list[_Entry]) -> None:
     )
     for e in group:
         e.rows_sent = e.rows_sent or rows_in
-        e.documents_sent = e.documents_sent or documents_in
+        e.documents_sent = e.documents_sent or (documents_in and id(e) not in held)
     failed = [x for x in (rows_error, docs_error) if isinstance(x, BaseException)]
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])

@@ -386,10 +386,11 @@ async def insert_versions_over_heads(
     of it is raised once the commit is published. `landed` runs once the rows are in,
     outside the lease: on ClickHouse right after the insert, before `then`; under Postgres
     after the publish, whatever `then` did. `documented`: the rows that owe a live search
-    document, which `then` writes; under Postgres only documents ClickHouse holds at
-    their row's version are settled, and the delivery worker builds one it did not.
-    `documents`, under Postgres: the documented rows' search documents, sent after the
-    rows in the publish's flush, which settles them in place of `then`. `sources`: the
+    document, which `then` writes unless `documents` holds them; under Postgres only
+    documents ClickHouse holds at their row's version are settled, and the delivery
+    worker builds one it did not. `documents`, under Postgres: every documented row's
+    search document, sent after the rows in the publish's flush, which settles it; no
+    settle read runs. `sources`: the
     revisions the rows copy (`Admission.sources`), with `live_sources` each still its
     key's live head. `on_commit` is called once the rows are in, before
     holder cleanup or publication can fail. A commit whose
