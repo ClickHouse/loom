@@ -1155,7 +1155,7 @@ async def _read_edit_targets(
         failed: Exception | None = None
         async with share_edit_example_reads():
             # Raised inside the example-read group, the error would come out wrapped in an
-            # ExceptionGroup, and in place of a cancel that lands meanwhile.
+            # ExceptionGroup, and in place of a cancel that lands while the group's reads stop.
             try:
                 results = await gather_edit_reads(readers, read_target)
             except Exception as e:  # noqa: BLE001 — raised once the example-read group has closed
