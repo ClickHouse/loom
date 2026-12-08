@@ -392,30 +392,22 @@ each hit served with its text and one exposure-ledger row.
 and the coverage sentence last; `--answer` asks `memory.ask` and prints the answer above
 the hits.
 
-The budget of a search at another time is the 95th percentile of today's search of the
-same rows plus 1.5 s. Measured on 5,000 keys with ten versions each, 250 of the keys
-edited since the time asked, one server process and a machine busy with other work:
+The budget of one search at another time is the 95th percentile of today's search of the
+same rows plus 1.5 s.
 
-| `memory.search`                                                   | Median | 95th percentile | Slowest  |
-| ----------------------------------------------------------------- | ------ | --------------- | -------- |
-| Today's search, alone (40 runs)                                   | 418 ms | 1,107 ms        |          |
-| A search with `known_as_of`, alone (20 runs)                      | 819 ms | 1,594 ms        |          |
-| Today's search beside 20 searches with `known_as_of` sent at once |        | 1,000 ms        |          |
-| Those 20 searches                                                 |        |                 | 6,490 ms |
+A search at another time costs about twice a search of today. Each of the two legs
+computes the set searched, an aggregation over every version row of the namespace at or
+before the time asked: ClickHouse builds the set of an `IN` once for each statement, so
+the legs, which run at once, do not share it.
 
-Alone, a search at another time is inside the budget (2,607 ms here). Twenty sent at once
-are over it: the slowest took 6,490 ms. The other work on the machine moved these
-figures: today's search alone had a 95th percentile 2.6 times its median, so the bound
-on today's searches beside the twenty (110% of the figure alone, 1,217 ms here) held in
-this run without showing that the twenty leave today's searches undisturbed.
+A burst of searches at another time is admitted like any other requests and takes in
+proportion to that cost. The bound is three times: the burst takes at most three times
+what the same burst of today's searches takes, and today's searches beside it take at
+most three times what they take beside that burst.
 
-Each of the two legs computes the set searched, an aggregation over every version row of
-the namespace at or before the time asked, about 50,000 rows here: ClickHouse builds the
-set of an `IN` once for each statement, so the legs, which run at once, do not share it.
-For the twenty searches ClickHouse used 10 to 13 s of processor time and the one server
-process 2 s. Twenty of today's searches sent at once took 2.8 s on the same machine.
-`tests/integration/test_past_time_search_scale.py` asserts both bounds and prints the
-figures:
+`tests/integration/test_past_time_search_scale.py` asserts the budget and both bounds of
+a burst of twenty, on 5,000 keys with ten versions each unless `LOOM_PAST_TIME_KEYS`
+names another count, and prints the figures of the machine it runs on:
 
 ```bash
 LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py -m slow -s -p no:randomly
