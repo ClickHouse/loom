@@ -782,7 +782,7 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
-        # The busiest definition of the name; rides only when larger than the row's own count.
+        # The name's busiest definition, only when larger than the row's own count.
         if int(st.get("fan_in_name") or 0) > r["fan_in_nontest"]:
             r["fan_in_name"] = int(st["fan_in_name"])
     return ids
