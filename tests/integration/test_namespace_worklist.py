@@ -52,17 +52,17 @@ SHA_A, SHA_B = "a" * 64, "b" * 64
 
 
 class _Tenant:
-    """One fresh org with the `worklist` namespace, an admin token and both clients."""
+    """One fresh org with the namespace `ns`, an admin token and both clients."""
 
-    def __init__(self, http: httpx.Client, ch: Any, mint: Callable[..., str]) -> None:
-        self.http, self.ch, self._mint = http, ch, mint
+    def __init__(self, http: httpx.Client, ch: Any, mint: Callable[..., str], ns: str = NS) -> None:
+        self.http, self.ch, self._mint, self.ns = http, ch, mint, ns
         self.org = unique_org("worklist")
         self.token = self.mint()
         self._written = 0
 
     def mint(self, **claims: Any) -> str:
         """An admin token on the namespace; `claims` narrow it."""
-        return self._mint(org=self.org, namespaces=[NS], roles=["admin"], **claims)
+        return self._mint(org=self.org, namespaces=[self.ns], roles=["admin"], **claims)
 
     def call(self, op: str, body: dict[str, Any] | None = None, token: str = "") -> Any:
         r = self.post(op, body, token)
@@ -72,7 +72,7 @@ class _Tenant:
     def post(self, op: str, body: dict[str, Any] | None = None, token: str = "") -> httpx.Response:
         return self.http.post(
             f"/v1/{op}",
-            json={"org": self.org, "namespace": NS, **(body or {})},
+            json={"org": self.org, "namespace": self.ns, **(body or {})},
             headers={"Authorization": f"Bearer {token or self.token}"},
         )
 
@@ -81,7 +81,7 @@ class _Tenant:
 
     def token_for(self, role: str, subject: str) -> str:
         """A service account's token with `role` on the namespace."""
-        return self._mint(org=self.org, namespaces=[NS], roles=[role], subject=subject)
+        return self._mint(org=self.org, namespaces=[self.ns], roles=[role], subject=subject)
 
     def definitions(self, count: int) -> None:
         """`count` namespace-wide definitions written directly in one insert, sharing
@@ -93,7 +93,7 @@ class _Tenant:
             [
                 [
                     self.org,
-                    NS,
+                    self.ns,
                     "-",
                     "-",
                     "-",
@@ -140,7 +140,7 @@ class _Tenant:
             [
                 [
                     self.org,
-                    NS,
+                    self.ns,
                     name,
                     revision,
                     "save",
@@ -192,7 +192,7 @@ class _Tenant:
             [
                 [
                     self.org,
-                    NS,
+                    self.ns,
                     "bot",
                     "-",
                     session,
@@ -233,7 +233,7 @@ class _Tenant:
         at = datetime.now(UTC).replace(microsecond=0)
         self.ch.insert(
             "loom.memory_served_daily",
-            [[self.org, NS, memory_id, agent, day or at.date(), n, at]],
+            [[self.org, self.ns, memory_id, agent, day or at.date(), n, at]],
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
         )
 
@@ -248,7 +248,7 @@ class _Tenant:
         self.ch.insert(
             "loom.stewardship_events",
             [
-                [self.org, NS, "memory", key, "bot", at, "assign", ANA, 90, "process:lead"]
+                [self.org, self.ns, "memory", key, "bot", at, "assign", ANA, 90, "process:lead"]
                 for key in keys
             ],
             column_names=[
@@ -281,13 +281,13 @@ class _Tenant:
             "INSERT INTO loom.memory SELECT * REPLACE ({status:String} AS status, "
             "version + 1 AS version) FROM loom.memory FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
-            parameters={"org": self.org, "ns": NS, "key": key, "status": status},
+            parameters={"org": self.org, "ns": self.ns, "key": key, "status": status},
         )
 
     def served_total(self, memory_id: str = "") -> int:
         """The served reads the namespace recorded, or those on one row."""
         where = "org = {org:String} AND namespace = {ns:String}"
-        params = {"org": self.org, "ns": NS}
+        params = {"org": self.org, "ns": self.ns}
         if memory_id:
             where += " AND memory_id = {mid:UUID}"
             params["mid"] = memory_id
@@ -313,6 +313,14 @@ class _Tenant:
 def tenant(control_plane_url: str, ch_client: Any, mint_test_token: Callable[..., str]) -> Any:
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as http:
         yield _Tenant(http, ch_client, mint_test_token)
+
+
+@pytest.fixture
+def lone_tenant(control_plane_url: str, ch_client: Any, mint_test_token: Callable[..., str]) -> Any:
+    """A tenant on a namespace no other test names: an operator's rate-limit override is
+    keyed by the namespace's name alone and reaches that name in every org."""
+    with httpx.Client(base_url=control_plane_url, timeout=60.0) as http:
+        yield _Tenant(http, ch_client, mint_test_token, ns=f"worklist-{uuid.uuid4().hex[:8]}")
 
 
 def _items(out: dict[str, Any], kind: str) -> list[dict[str, Any]]:
@@ -1370,18 +1378,19 @@ def test_the_oldest_skill_draft_is_listed_when_more_wait_than_the_limit(tenant: 
 
 
 def test_a_draft_saved_during_the_read_never_fails_it(
-    tenant: _Tenant, control_plane_url: str, mint_test_token: Callable[..., str]
+    lone_tenant: _Tenant, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """Fifty saves, one after another, while twenty reads run at once. Fails on a read
     or a save that is not answered 200, on a read where the kind is not listed, or on
     an entry that names a revision that was never a draft."""
     saves, readers, skills = 50, 20, 5
+    tenant = lone_tenant
     # The saves and the reads share the namespace's `default` bucket: the operator's
-    # override raises it on this namespace.
+    # override raises it on this namespace, which no other test holds.
     platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
     raised = httpx.post(
         f"{control_plane_url}/v1/admin/ratelimit.set",
-        json={"namespace": NS, "op_class": "default", "capacity": 2000, "rate": 200},
+        json={"namespace": tenant.ns, "op_class": "default", "capacity": 2000, "rate": 200},
         headers={"Authorization": f"Bearer {platform}"},
         timeout=30.0,
     )
