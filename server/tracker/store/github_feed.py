@@ -86,13 +86,11 @@ def owner_tag(org: str, owner_uuid: str) -> str:
     return "loom-github-feed:" + hashlib.sha256(f"{org}\0{owner_uuid}".encode()).hexdigest()
 
 
-async def claim_owner(
-    ch: _CHClient, org: str, owner_uuid: str, *, replicated: bool = False
-) -> None:
+async def claim_owner(ch: _CHClient, org: str, owner_uuid: str) -> None:
     # CREATE's COMMENT grammar requires a literal. The generated tag contains
     # only a fixed prefix and hexadecimal digest, never caller-provided SQL.
     tag = owner_tag(org, owner_uuid)
-    await ch.execute(statements(replicated=replicated)[0] + f" COMMENT '{tag}'")
+    await ch.execute(statements()[0] + f" COMMENT '{tag}'")
 
 
 async def owner_marker(ch: _CHClient) -> str:
@@ -103,15 +101,14 @@ async def owner_marker(ch: _CHClient) -> str:
     return str(row["comment"]) if row else ""
 
 
-def create_table(name: str, columns: dict[str, str], key: str, replicated: bool = False) -> str:
+def create_table(name: str, columns: dict[str, str], key: str) -> str:
     if name not in TABLES:
         raise ValueError("unknown feed table")
     fields = ", ".join(f"`{column}` {kind}" for column, kind in columns.items())
-    engine = "ReplicatedReplacingMergeTree" if replicated else "ReplacingMergeTree"
     return (
         f"CREATE TABLE IF NOT EXISTS {name} ({fields}, "
         "version DateTime64(3, 'UTC') DEFAULT now64(3)) "
-        f"ENGINE = {engine}(version) ORDER BY ({key})"
+        f"ENGINE = ReplacingMergeTree(version) ORDER BY ({key})"
     )
 
 
@@ -182,19 +179,16 @@ INNER JOIN feed_repositories AS r FINAL ON d.org = r.org AND d.repository = r.re
 INNER JOIN feed_owner AS o FINAL ON d.org = o.org AND r.owner_uuid = o.owner_uuid"""
 
 
-def statements(*, replicated: bool = False) -> list[str]:
-    from functools import partial
-
-    table = partial(create_table, replicated=replicated)
+def statements() -> list[str]:
     return [
-        table("feed_owner", OWNER_COLUMNS, "org"),
-        table("feed_repositories", REPOSITORY_COLUMNS, "org, repository"),
-        table("feed_issues", item_columns("github_issues"), "org, repository, number"),
-        table("feed_prs", item_columns("github_prs"), "org, repository, number"),
-        table("feed_comments", COMMENT_COLUMNS, "org, repository, review, comment_id"),
-        table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
-        table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
-        table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
+        create_table("feed_owner", OWNER_COLUMNS, "org"),
+        create_table("feed_repositories", REPOSITORY_COLUMNS, "org, repository"),
+        create_table("feed_issues", item_columns("github_issues"), "org, repository, number"),
+        create_table("feed_prs", item_columns("github_prs"), "org, repository, number"),
+        create_table("feed_comments", COMMENT_COLUMNS, "org, repository, review, comment_id"),
+        create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
+        create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
+        create_table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

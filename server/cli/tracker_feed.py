@@ -149,7 +149,7 @@ async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) 
     )
     try:
         await connect_external(client, deployment=deployment, orgs=(args.org,))
-        await _validate_writer(client, endpoint.database, initializing=args.feed_command == "init")
+        await _validate_writer(client, endpoint.database)
     except BaseException:  # Keep the opening failure through record cleanup.
         with suppress(BaseException):
             await client.disconnect()
@@ -157,24 +157,23 @@ async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) 
     return client
 
 
-async def _validate_writer(client: Any, database: str, *, initializing: bool = False) -> None:
+async def _validate_writer(client: Any, database: str) -> None:
     from server.tracker.domain.github_feed import writer_grants
     from server.tracker.store import github_feed as store
 
     for statement in ("SHOW GRANTS", "SHOW GRANTS FINAL"):
         rows = await client.query_all(statement)
         writer_grants([str(next(iter(row.values()))) for row in rows], database)
-    engines = {"ReplacingMergeTree", "SharedReplacingMergeTree"}
-    if initializing:
-        engines.add("ReplicatedReplacingMergeTree")
-    if any(row["engine"] not in engines for row in await store.table_engines(client)):
+    if any(
+        row["engine"] not in {"ReplacingMergeTree", "SharedReplacingMergeTree"}
+        for row in await store.table_engines(client)
+    ):
         raise FeedInputError("unsupported feed record table engine; use a dedicated feed record")
 
 
 async def _work(
     args: argparse.Namespace,
     record: Any,
-    deployment: Any,
     owner: str,
     allowed: set[str],
     open_repos: set[str],
@@ -185,13 +184,7 @@ async def _work(
 
     scope = dict(org=args.org, owner_uuid=owner)
     if args.feed_command == "init":
-        from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
-        from server.settings import settings
-
-        replicated = await deployment_uses_replicated_mergetree(
-            deployment, settings.ch_replicated_mergetree
-        )
-        await feed.initialize(record, args.org, owner, replicated=replicated)
+        await feed.initialize(record, args.org, owner)
         return {"initialized": True}
     if args.feed_command == "configure":
         await feed.configure(
@@ -261,9 +254,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     endpoint, allowed, open_repos, _reader = await _registered(args)
                 record = await _connection(args, endpoint, deployment)
-                result = await _work(
-                    args, record, deployment, owner, allowed, open_repos, application
-                )
+                result = await _work(args, record, owner, allowed, open_repos, application)
             except BaseException:  # Keep work failure through the owned record close.
                 if record is not None:
                     with suppress(BaseException):

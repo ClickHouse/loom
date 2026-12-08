@@ -137,7 +137,6 @@ def test_writer_grants_accept_only_direct_record_and_metadata_authority(scope):
         [
             f"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW ON {scope} TO writer",
             "GRANT SELECT ON system.columns TO writer",
-            "GRANT TABLE ENGINE ON ReplicatedReplacingMergeTree TO writer",
         ],
         "team_feed",
     )
@@ -152,9 +151,6 @@ def test_writer_grants_accept_only_direct_record_and_metadata_authority(scope):
         ["GRANT SELECT ON other.* TO writer"],
         ["GRANT SELECT ON team_feed.* TO writer WITH GRANT OPTION"],
         ["GRANT reader_role TO writer"],
-        ["GRANT TABLE ENGINE ON * TO writer"],
-        ["GRANT TABLE ENGINE ON KeeperMap TO writer"],
-        ["GRANT TABLE ENGINE ON ReplicatedReplacingMergeTree TO writer WITH GRANT OPTION"],
         ["GRANT SELECT ON team_feed.* TO writer", "GRANT ALL ON *.* TO writer"],
     ],
 )
