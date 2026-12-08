@@ -594,8 +594,11 @@ the answer while their tokens fit; the first that does not fit and every citing 
 after it answer `checked: false` with `over_budget`. Name such a proposal in
 `memory_keys` to read its counts. A check that fails answers `checked: false` with
 `unavailable`, the listing's `degraded` names `citations_unread`, and neither the
-listing nor a decision fails. A `high` proposal carries no check in the listing, and a
-proposal that cites nothing, a rejection and a key left undecided carry `null`.
+listing nor a decision fails. A listed proposal whose text the listing did not read, as
+when its row is written again while the listing runs, answers the same way with an
+empty `value_preview`: list again to read it. A `high` proposal carries no check in the
+listing, and a proposal that cites nothing, a rejection and a key left undecided carry
+`null`.
 
 The counts inform the reviewer and change nothing else: not `advice`, not the order of
 the listing, and no decision. `found` says the words are in the cited text, not that
