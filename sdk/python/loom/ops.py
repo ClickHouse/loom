@@ -6193,6 +6193,13 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "memory.list": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
 }
 
 
@@ -18007,6 +18014,9 @@ class MemoryListInput(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     include_proposed: NotRequired[bool]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
@@ -18039,6 +18049,9 @@ class MemoryListBody(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     include_proposed: NotRequired[bool]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
@@ -18058,9 +18071,33 @@ class MemoryListOutput(TypedDict, total=False):
     unchanged: NotRequired[bool]
     hidden: NotRequired[int]
     hidden_hint: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
+    next_cursor: NotRequired[Optional[str]]
 
 
 class MemoryListEntry(TypedDict, total=False):
+    verdict: NotRequired[
+        Optional[
+            Literal[
+                "value",
+                "no_recorded_assertion",
+                "not_retained",
+                "withdrawn",
+                "ended",
+                "redacted",
+                "pending",
+            ]
+        ]
+    ]
+    recorded_at: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    status_dated: NotRequired[Optional[bool]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[Optional[str]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     confidence: Required[float]
@@ -18089,6 +18126,9 @@ class MemoryListEntry(TypedDict, total=False):
     content_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[str]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    valid_to: NotRequired[Optional[str]]
 
 
 class MemoryLockInput(TypedDict, total=False):
@@ -18400,6 +18440,7 @@ class MemorySetInput(TypedDict, total=False):
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
+    citations: NotRequired[list["Citation"]]
 
 
 class MemorySetBody(TypedDict, total=False):
@@ -18433,6 +18474,7 @@ class MemorySetBody(TypedDict, total=False):
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
+    citations: NotRequired[list["Citation"]]
 
 
 class MemorySetOutput(TypedDict, total=False):
@@ -18527,6 +18569,25 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+
+
+class ProposalCitationCheck(TypedDict, total=False):
+    checked: Required[bool]
+    reason: NotRequired[str]
+    verdict_counts: NotRequired[dict[str, int]]
+    reason_counts: NotRequired[dict[str, int]]
+    note: NotRequired[str]
+    documents: NotRequired[list["CitedDocument"]]
+
+
+class CitedDocument(TypedDict, total=False):
+    namespace: Required[str]
+    key: Required[str]
+    revision: Required[int]
+    verdict: Required[Literal["found", "not_in_cited_revision", "unchecked"]]
+    reason: NotRequired[str]
+    missed: NotRequired[int]
 
 
 class MemoryProposalsInput(TypedDict, total=False):
@@ -18582,6 +18643,7 @@ class MemoryProposal(TypedDict, total=False):
     checks: NotRequired[Optional["ProposalChecks"]]
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
+    citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -20461,6 +20523,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
     budget_alert_inbox: NotRequired[Optional[str]]
+    reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
@@ -20694,6 +20757,7 @@ class NamespaceEntry(TypedDict, total=False):
     daily_cost_cap_usd: NotRequired[float]
     daily_user_cost_cap_usd: NotRequired[float]
     budget_alert_inbox: NotRequired[str]
+    reminder_inbox: NotRequired[str]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[int]
     warm_days: NotRequired[int]
@@ -20817,6 +20881,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
     budget_alert_inbox: NotRequired[Optional[str]]
+    reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
@@ -20893,6 +20958,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
     budget_alert_inbox: NotRequired[Optional[str]]
+    reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
@@ -20928,6 +20994,7 @@ class NamespaceRegisterCategoryInput(TypedDict, total=False):
     name: Required[str]
     description: NotRequired[str]
     summary: NotRequired[str]
+    if_match_sha256: NotRequired[str]
 
 
 class NamespaceRegisterCategoryBody(TypedDict, total=False):
@@ -20938,11 +21005,13 @@ class NamespaceRegisterCategoryBody(TypedDict, total=False):
     name: Required[str]
     description: NotRequired[str]
     summary: NotRequired[str]
+    if_match_sha256: NotRequired[str]
 
 
 class NamespaceRegisterCategoryOutput(TypedDict, total=False):
     category_id: Required[str]
     embedded: Required[bool]
+    written: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOntologyInput(TypedDict, total=False):

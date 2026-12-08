@@ -24,6 +24,7 @@ from server.memory.api.models_common import (
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
+from server.memory.domain.grounding import CITED
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -123,6 +124,17 @@ class _BulkSetEntry(BaseModel):
     @classmethod
     def _source_trace(cls, v: str) -> str:
         return caller_trace(v)
+
+    @field_validator("grounding")
+    @classmethod
+    def _no_cited_grade(cls, v: str) -> str:
+        """`cited` is graded by the write that checked a proposal's citations: an entry
+        sets the column directly and carries no checked reference."""
+        if v == CITED:
+            raise ValueError(
+                "`cited` is set by memory.set from a proposal's `citations`, never by an entry"
+            )
+        return v
 
 
 class MemoryBulkSetInput(_Identity):

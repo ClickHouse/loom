@@ -8279,6 +8279,9 @@ export interface MemoryListInput {
   include_superseded?: boolean;
   include_proposed?: boolean;
   as_of?: string | null;
+  known_as_of?: string | null;
+  stated_dates_only?: boolean;
+  cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
   contains?: string | null;
@@ -8289,6 +8292,16 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   memory_key: string;
   memory_type: string;
   confidence: number;
@@ -8317,6 +8330,9 @@ export interface MemoryListEntry {
   content_sha256?: string;
   char_limit?: number | null;
   sensitivity?: string;
+  actor?: string;
+  source_class?: string;
+  valid_to?: string | null;
 }
 
 export interface MemoryListOutput {
@@ -8329,6 +8345,8 @@ export interface MemoryListOutput {
   unchanged?: boolean;
   hidden?: number;
   hidden_hint?: string;
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface MemoryLockInput {
@@ -8549,6 +8567,8 @@ export interface MemorySetInput {
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
   proposed?: boolean;
+  /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
+  citations?: Citation[];
 }
 
 export interface MemorySetOutput {
@@ -8610,6 +8630,25 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  citation_check?: ProposalCitationCheck | null;
+}
+
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  note?: string;
+  documents?: CitedDocument[];
+}
+
+export interface CitedDocument {
+  namespace: string;
+  key: string;
+  revision: number;
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  reason?: string;
+  missed?: number;
 }
 
 export interface MemoryProposalDecideOutput {
@@ -8652,6 +8691,7 @@ export interface MemoryProposal {
   checks?: ProposalChecks | null;
   copied_from?: string;
   copy_rule?: string;
+  citation_check?: ProposalCitationCheck | null;
 }
 
 export interface ProposalAdviceReason {
@@ -9865,6 +9905,7 @@ export interface NamespaceGetOutput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;
@@ -10036,6 +10077,7 @@ export interface NamespaceEntry {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  reminder_inbox?: string;
   conflict_threshold?: number | null;
   retention_days?: number;
   warm_days?: number;
@@ -10163,6 +10205,8 @@ export interface NamespaceRegisterInput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  /** Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty t */
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;
@@ -10195,11 +10239,13 @@ export interface NamespaceRegisterCategoryInput {
   name: string;
   description?: string;
   summary?: string;
+  if_match_sha256?: string;
 }
 
 export interface NamespaceRegisterCategoryOutput {
   category_id: string;
   embedded: boolean;
+  written?: boolean | null;
 }
 
 export interface NamespaceRegisterOntologyInput {
@@ -14165,7 +14211,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 60, audit: true, readOnly: false },
-  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.outcome", group: "memory", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

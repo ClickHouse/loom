@@ -502,6 +502,16 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:hidden_hint"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:coverage"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:next_cursor"
+    );
 }
 #[test]
 fn memory_related() {
@@ -6889,6 +6899,11 @@ fn namespace_get() {
         "namespace.get:budget_alert_inbox"
     );
     assert_eq!(
+        encoded["reminder_inbox"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:reminder_inbox"
+    );
+    assert_eq!(
         encoded["conflict_threshold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:conflict_threshold"
@@ -7202,6 +7217,11 @@ fn namespace_register_category() {
         serde_json::from_str("{\"category_id\":\"sample\",\"embedded\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register_category:written"
+    );
 }
 #[test]
 fn namespace_list_categories() {

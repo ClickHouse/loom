@@ -1160,8 +1160,16 @@ async def test_a_restate_the_sweep_owed_is_finished_by_the_reconcile_replay(monk
         {"links": []},
         {"links": [["m", "sha", "a", "b"]], "close_ids": []},
         {"links": "m", "close_ids": []},
+        {"links": [], "close_ids": [], "kept": ["alice"], "named": {}},
+        {"links": [], "close_ids": [], "kept": {}, "named": {"m": "alice"}},
     ],
-    ids=["no-close-ids", "a-link-without-its-deleted-flag", "links-not-a-list"],
+    ids=[
+        "no-close-ids",
+        "a-link-without-its-deleted-flag",
+        "links-not-a-list",
+        "entity-lists-not-by-row",
+        "a-row-whose-entities-are-no-list",
+    ],
 )
 async def test_a_restore_payload_without_its_links_is_malformed(payload) -> None:
     """A restore replays the links and closes it records: a payload missing them is

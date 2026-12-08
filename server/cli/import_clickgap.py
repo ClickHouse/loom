@@ -306,7 +306,8 @@ async def _clickgap_dry_run_report(
 class _ClickgapWrite:
     """Request-scoped state the import-clickgap write phases share: the
     destination tuple, the CH client, the embedder, and the per-run clock and
-    version stamped on every row."""
+    the version stamped on every row but a category's, which `write_category`
+    versions."""
 
     ch: Any
     org: str
@@ -334,9 +335,12 @@ class _ClickgapWrite:
 async def _clickgap_write_categories(
     w: _ClickgapWrite, cat_meta_by_loom_id: dict[str, dict[str, str]]
 ) -> None:
-    """Embed each canonical category and insert it into loom.categories."""
+    """Embed the canonical categories in one batch and write each as a registration is
+    written: under the claim on its name, with a version above the row it replaces."""
+    from server.identity.app.namespace_catalog import write_category
+
     ch, org, ns, embedder = w.ch, w.org, w.ns, w.embedder
-    live_model, run_version, now = w.live_model, w.run_version, w.now
+    live_model, now = w.live_model, w.now
     # 1. Categories → loom.categories.
     if cat_meta_by_loom_id:
         cat_ids = list(cat_meta_by_loom_id.keys())
@@ -358,13 +362,13 @@ async def _clickgap_write_categories(
                 "embedding": vec,
                 "embedding_model": live_model,
                 "embedding_dim": len(vec),
-                "version": run_version,
                 "created_at": now,
                 "tombstoned_at": None,
             }
             for cid, vec in zip(cat_ids, cat_vecs, strict=False)
         ]
-        await ch.insert("loom.categories", cat_inserts)
+        for row in cat_inserts:
+            await write_category(row, ch=ch)
     print(f"  ✓ {len(cat_meta_by_loom_id)} categories")
 
 

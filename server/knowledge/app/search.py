@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
-from server.core import bm25
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
@@ -324,80 +323,18 @@ async def lexical_search(
     *,
     ch: _CHClient | None = None,
 ) -> list[ChunkHit]:
-    """The lexical leg: Okapi BM25 over the query tokens (`server.core.bm25`;
-    tf and the document length both counted in the words of the chunk's context and
-    text), restricted by the text indexes to chunks whose context or text contains at
-    least one token, top-K by BM25 descending.
-    Each hit also carries its cosine distance so fusion has both legs for every
-    candidate. Returns [] when the query has no tokens or the corpus statistics are
-    cold (no avgdl yet)."""
+    """The lexical leg: Okapi BM25 over the query tokens (`server.core.bm25`; tf and the
+    document length both counted in the words of the chunk's context and text) among
+    the chunks in which a query token has a positive count, top-K by BM25 descending,
+    then by distance, then by key (`lexical_leg.rank`). Each hit also carries its
+    cosine distance so fusion has both legs for every candidate. Returns [] when the
+    query has no tokens or the corpus statistics are cold (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
-    ch = ch or _default_client()
-    where, params = _common_where(q)
-    params["toks"] = q.tokens
-    params["idfs"] = [float(x) for x in q.idfs]
-    params["avgdl"] = float(q.avgdl)
-    # Both text indexes use the df views' tokeniser; a part without one of them
-    # (merged, or inserted before the context index) is read in full.
-    where.append(
-        "(hasAnyTokens(content_lc, {toks:Array(String)})"
-        " OR hasAnyTokens(context_lc, {toks:Array(String)}))"
-    )
-    # A chunk with no text is left out of the corpus statistics and the df views, so it
-    # is no lexical candidate either, whatever its context.
-    where.append("content != ''")
-    # The row is split once; tf and dl both read the one array.
-    bm25_expr = bm25.bm25_sum_sql(
-        bm25.tf_array_sql("countEqual(words, tok)", "{toks:Array(String)}"),
-        "{idfs:Array(Float32)}",
-        dl="length(words)",
-        avgdl="{avgdl:Float32}",
-    )
-    # Direct read is off (the SETTINGS line), as the memory, tracker and code-grep
-    # text-index legs set it: it can drop rows under ORDER BY ... LIMIT.
-    sql = f"""
-        WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            {bm25_expr} AS lexical
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY lexical DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-        SETTINGS query_plan_direct_read_from_text_index = 0
-    """
-    rows = await ch.query_all(sql, params=params)
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            **_structure(r.get("chunk_metadata")),
-            lexical_score=float(r["lexical"] or 0.0),
-            ingested_at=r.get("ingested_at"),
-            score=float(r["lexical"] or 0.0),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.rank(q, ch=ch)).hits
 
 
 @dataclass(frozen=True)

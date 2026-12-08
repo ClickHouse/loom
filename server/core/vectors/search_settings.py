@@ -16,7 +16,7 @@ def vector_search_settings(
     """The `SETTINGS ...` fragment for a vector-ranked read, or "" when the read
     is a plain exact scan.
 
-    No table has a vector-similarity index, so the only setting a vector read
+    No search reads a vector-similarity index, so the only setting a vector read
     needs is the codes-first read: `vector_search_use_quantized_codes = 1` with
     its shortlist size, `vector_search_index_fetch_multiplier`. Callers append
     this to a query that already ends in `ORDER BY <bare cosineDistance(col,

@@ -64,6 +64,7 @@ from server.core.datetimes import (
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
+from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
@@ -86,6 +87,7 @@ _CLEARED: dict[str, Any] = {
     "classify_endpoint": "",
     "released_aliases": [],
     "budget_alert_inbox": "",
+    "reminder_inbox": "",
 }
 
 
@@ -1156,7 +1158,9 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
     """A live source head (`_live`) as a `memory.bulk_set` entry. Its time of writing
     becomes the import's; its validity, sensitivity, expiry and temporal anchor stay the
     source's. A pin is not carried: it would refuse the target owners' own later writes
-    of a close fact."""
+    of a close fact. Neither are the grade and the references of a `cited` head: they
+    name documents of the source, and an entry cannot claim the grade."""
+    cited = m.grounding == CITED
     ttl = None
     if m.expires_at is not None:  # from the write; a row that expired since lands, and expires
         ttl = max(1, int((as_aware_utc(m.expires_at) - utc_now()).total_seconds()))
@@ -1177,8 +1181,8 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
         "char_limit": m.char_limit,
         "files": m.files,
         "concepts": m.concepts,
-        "evidence": m.evidence,
-        "grounding": m.grounding,
+        "evidence": "" if cited else m.evidence,
+        "grounding": "" if cited else m.grounding,
         "sensitivity": m.sensitivity,
     }
 

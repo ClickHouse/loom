@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 207 tables + 5 views + 19 materialized views.
+-- Counts: 208 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (207)
+-- Tables (208)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -447,6 +447,26 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(df_added_at)
 ORDER BY (org, namespace, term)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.chunk_vectors
+CREATE TABLE IF NOT EXISTS loom.chunk_vectors
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `source_uri` String,
+    `chunk_idx` UInt32,
+    `doc_version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
 
 -- loom.chunks
 CREATE TABLE IF NOT EXISTS loom.chunks
@@ -3758,7 +3778,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `released_aliases` Array(String) DEFAULT [],
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
     `budget_alert_inbox` String DEFAULT '',
-    `curator_mode` LowCardinality(String) DEFAULT ''
+    `curator_mode` LowCardinality(String) DEFAULT '',
+    `reminder_inbox` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

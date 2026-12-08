@@ -840,10 +840,20 @@ after its DELETE the drop reads the rows again, writes back the links a row stil
 and undoes the ends its own close stamped on their edges, so a stated end or a weight
 stays. The DELETE reaches the values the drop read and no later value; of a write of
 one of those values that lands between the drop's last read of the row and the DELETE,
-it also takes a link to a pair the row named at neither of the drop's reads, which the
-restore does not know. A failed restore
+it also takes a link to a pair the row named at neither of the drop's reads. The
+restore writes those back with the others: a row still `high` that holds one of
+those values gets the link of every pair of the entities on it that is inside neither
+of the DELETE's two entity lists for the row, and such a pair's edge is open through the
+write that named it. A write that lands after the DELETE was sent is not reached by it.
+A write in that window that leaves the row plain with the same value gets back the links
+the drop read, and no other: the entities on a plain row may be the entity worker's tags,
+of which its writer linked no pair, so a link that write made to a pair the row did not
+link when the drop read its links stays deleted until the row's next write. A failed restore
 is recorded as `entity_edges_restore`, which `projection_repair` replays against the rows
-as they are then; a row made `high` again since gets its links back and its drop runs
+as they are then; the record holds the DELETE's two entity lists for each row, so the
+replay writes back the links the restore would have, and a record without them writes
+back only links the drop read; a row
+made `high` again since gets its links back and its drop runs
 again. A close recorded
 for a high row names no value: its repair ends each of the row's values with an open
 edge that the row no longer holds, and keeps the edges between entities the row names.
@@ -1696,6 +1706,14 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
 `user_id`, so a user's erasure finds them after the row itself is gone.
+
+The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
+scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+the named namespaces, or, for a user, those of every namespace that holds a row of the
+user. A row of another user that leaves with such a partition is a copy of a vector
+`loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
+The census counts the table, so a row left in scope fails the saga and its resume runs
+the step again.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

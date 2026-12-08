@@ -4,12 +4,18 @@ registered categories."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.ch import get_client
+from server.core import leases
+from server.core.ch import get_client, own_write_reads
+from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.versions import next_version
 from server.identity.api.models_namespace_catalog import (
     NamespaceListCategoriesInput,
     NamespaceListCategoriesOutput,
@@ -251,14 +257,108 @@ async def _compute_taxonomy(ch: Any, input: NamespaceTaxonomyInput) -> Namespace
     )
 
 
+async def _live_category(ch: Any, org: str, namespace: str, name: str) -> dict[str, Any] | None:
+    """The live category of `name`, or None when the name is unregistered or tombstoned:
+    one row by the table's whole sort key, read where a row another replica wrote a
+    moment ago is visible."""
+    with own_write_reads():
+        row: dict[str, Any] | None = await ch.query_one(
+            """
+            SELECT category_id, description, summary, embedding_dim
+            FROM loom.categories FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}
+              AND tombstoned_at IS NULL
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace, "name": name},
+        )
+    return row
+
+
+def _precondition(
+    input: NamespaceRegisterCategoryInput, live: dict[str, Any] | None
+) -> NamespaceRegisterCategoryOutput | None:
+    """What a guarded register does against the `live` category: the answer of a call that
+    writes nothing because the category already holds its description and summary, None
+    when the write may go on, or the 409. Equal content is checked first, so the retry of
+    a guarded create that landed is not refused. A refusal names the category by the name
+    the caller sent and carries no stored text or hash: `namespace.list_categories` serves
+    the description."""
+    if live is not None and (live["description"], live["summary"]) == (
+        input.description,
+        input.summary,
+    ):
+        return NamespaceRegisterCategoryOutput(
+            category_id=str(live["category_id"]),
+            embedded=int(live["embedding_dim"]) > 0,
+            written=False,
+        )
+    if input.if_match_sha256 == "absent":
+        if live is not None:
+            raise PreconditionFailedError(
+                f"category '{input.name}' is already registered; read the categories again"
+            )
+    elif live is None:
+        raise PreconditionFailedError(
+            f"category '{input.name}' is not registered; send if_match_sha256 'absent' to create it"
+        )
+    elif hashlib.sha256(str(live["description"]).encode()).hexdigest() != input.if_match_sha256:
+        raise PreconditionFailedError(
+            f"category '{input.name}' changed since it was read; read the categories again"
+        )
+    return None
+
+
+async def write_category(
+    row: dict[str, Any],
+    *,
+    ch: Any,
+    check: Callable[[], Awaitable[NamespaceRegisterCategoryOutput | None]] | None = None,
+) -> NamespaceRegisterCategoryOutput | None:
+    """Insert one `loom.categories` row under the deployment-wide claim on its name, with
+    a version above the row it replaces. `check` runs first under the claim: what it
+    returns, when not None, is answered and nothing is written. OverloadedError when
+    another registration of the name holds the claim past the wait; a lease store that
+    cannot answer raises and nothing is written."""
+    key = {"org": row["org"], "namespace": row["namespace"], "name": row["name"]}
+    lease = "namespace-category:" + json.dumps(list(key.values()))
+    # A write is at most two reads and one insert; the TTL is margin for a slow insert.
+    async with leases.holding(lease, ttl_s=30, wait_s=5.0) as held:
+        if not held:
+            raise OverloadedError(
+                "another registration of this category is being saved; retry shortly"
+            )
+        if check is not None:
+            answer = await check()
+            if answer is not None:
+                return answer
+        # ClickHouse's clock and the name's newest row, not this host's clock: under FINAL
+        # the highest version is the live category whichever host wrote it.
+        row["version"] = await next_version(ch, "loom.categories", key)
+        await ch.insert("loom.categories", [row])
+    return None
+
+
 async def handle_namespace_register_category(
     input: NamespaceRegisterCategoryInput,
 ) -> NamespaceRegisterCategoryOutput:
-    import hashlib
-
+    """Register or replace a category. A call with `if_match_sha256` checks the live
+    category before the embedding, so a refusal embeds nothing, and again under the
+    claim, which never spans an embedding call. A call without it reads no category."""
     from server.embedding import get_embedder
 
     ch = get_client()
+
+    async def check() -> NamespaceRegisterCategoryOutput | None:
+        return _precondition(
+            input, await _live_category(ch, input.org, input.namespace, input.name)
+        )
+
+    guarded = bool(input.if_match_sha256)
+    if guarded:
+        unwritten = await check()
+        if unwritten is not None:
+            return unwritten
     embedder = get_embedder()
     # Embed description + summary together for a fuller search signal.
     text = (
@@ -277,30 +377,23 @@ async def handle_namespace_register_category(
     cat_id = hashlib.sha256(
         f"{input.org}\x00{input.namespace}\x00{input.name}".encode()
     ).hexdigest()[:32]
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Nanoseconds, as the clickgap import stamps the same deterministic row: a
-    # millisecond version would lose to any imported row under FINAL.
-    version = time.time_ns()
-    await ch.insert(
-        "loom.categories",
-        [
-            {
-                "org": input.org,
-                "namespace": input.namespace,
-                "category_id": cat_id,
-                "name": input.name,
-                "description": input.description,
-                "summary": input.summary,
-                "embedding": embedding or [],
-                "embedding_model": embedder.model_name if embedded else "",
-                "embedding_dim": len(embedding) if embedded else 0,
-                "version": version,
-                "created_at": now,
-                "tombstoned_at": None,
-            }
-        ],
+    row = {
+        "org": input.org,
+        "namespace": input.namespace,
+        "category_id": cat_id,
+        "name": input.name,
+        "description": input.description,
+        "summary": input.summary,
+        "embedding": embedding or [],
+        "embedding_model": embedder.model_name if embedded else "",
+        "embedding_dim": len(embedding) if embedded else 0,
+        "created_at": datetime.now(UTC).replace(tzinfo=None),
+        "tombstoned_at": None,
+    }
+    unwritten = await write_category(row, ch=ch, check=check if guarded else None)
+    return unwritten or NamespaceRegisterCategoryOutput(
+        category_id=cat_id, embedded=embedded, written=True
     )
-    return NamespaceRegisterCategoryOutput(category_id=cat_id, embedded=embedded)
 
 
 async def _category_item_counts(org: str, namespace: str) -> dict[str, int]:

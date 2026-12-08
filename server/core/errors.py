@@ -227,7 +227,8 @@ class PreconditionFailedError(LoomServerError):
     and approve that, never resend the returned hash unseen. An allow of two definitions
     (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first. `knowledge.corrections.open` answers it with `reason:
+    rule first. A category register's refusal carries no hash: list the categories again.
+    `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open
@@ -544,7 +545,9 @@ class BackendUnavailableError(LoomServerError):
     60 s either way), or a credit retraction's mutation check or a session-protection
     proof that was not read asks for 5 s. A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call.
+    write fence stayed contended: resend the same call. A list at another time answers
+    it when each of its three readings of a page met an erasure the reading before it
+    lacked: resend once the erasures have landed.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

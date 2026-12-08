@@ -23,6 +23,7 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
@@ -205,6 +206,14 @@ async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
     """The user as a steward and as the principal that assigned or reviewed, under every
     spelling the directory ties to them. The items stay, unassigned."""
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
+    """The reminder tasks whose brief names the user, under every spelling the directory
+    ties to them."""
+    return await ledger_steps.delete_reminder_tasks_by_user(
+        org, await folded_spellings(org, user_id)
+    )
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
@@ -436,6 +445,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
+    # The index table's partitions of every namespace that holds a row of the user,
+    # after the chunks they are copies of.
+    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_user),
     ("documents.tombstone", _step_tombstone_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
@@ -443,6 +455,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # The reminder tasks whose brief names the user. A transition a person makes after
+    # the step can write a row version that still holds the brief: the census counts it,
+    # and a resumed saga runs the step again.
+    ("tasks.reminder_delete", _step_delete_reminder_tasks_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
@@ -494,6 +510,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The chunk supersede hides the RAG-projected text; documents.tombstone then
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
+    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_namespace),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
     *_LATE_STEPS_NS,
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),

@@ -1891,6 +1891,25 @@ lists it under `failed`) instead of being replaced by the older text.
 **Collapse and narrowing.** Collapsing keeps the best window of a long section, leaving room for another section.
 `narrow_spans` returns one sentence pair instead of a whole section, for one extra batched embed call.
 
+**The lexical leg.** A chunk is a candidate when a word of the query is one of the
+chunk's words: its context and text, lower-cased and split at ASCII whitespace and
+punctuation. Digits and non-ASCII bytes stay inside a word, and so do `~` and control
+bytes: `head~1` is one word, which the query `head~1` finds and the query `head` does
+not. A search ordered by date (`order: "recent"`) matches through the text indexes
+instead, whose tokenizer also splits at `~` and at control bytes: there the query
+`head` finds that chunk and the query `head~1` does not. A query word is at least
+three bytes, and a chunk with no text is no candidate
+whatever its context. The candidates are ordered by BM25, then by distance to the
+query's vector, then by namespace, source, chunk index and version, so chunks of one
+score and one distance return in the same order on every search. Rows stored at one
+namespace, source, chunk index and version are one hit. Chunks whose counts
+of the query's words and whose length are equal score the same. When more of them
+share the score at the end of the page than twice the page holds, the leg returns the
+nearest of them as the vector leg's read finds them: the nearest by full vectors when
+that read's short list holds every chunk of that score, and the short list's nearest
+otherwise; among chunks at one distance there, which ones take the last places is not
+fixed ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty
@@ -2174,6 +2193,34 @@ ORDER BY citations DESC
 After `loom rechunk` or a reindex, a citation that was checked before and kept with its
 text hash still reads `found`. One kept with a revision only reads `superseded`; check
 it again from the live document.
+
+### A proposal that keeps its citations
+
+A proposal written with `citations`
+([citing a document on a proposal](memory/writing.md#citing-a-document-on-a-proposal))
+is checked once when it is written, and its row keeps a reference in place of each cited
+document revision:
+
+```json
+{
+  "kind": "document",
+  "namespace": "handbook",
+  "key": "policies/returns.md",
+  "version": 3,
+  "sha256": "<text_sha256 of the compared text>",
+  "doc_sha256": "<content_sha256 of the document row>",
+  "recheck": ["<the token of each quote that was found>"],
+  "missed": 1
+}
+```
+
+`namespace` is the resolved name, never `@me`. `sha256` and `doc_sha256` are empty when
+no quote of the revision was found, and `missed` counts the quotes that were not. The
+reference holds no quoted text and no count of verdicts. `memory.proposals` and an
+acceptance through `memory.proposal_decide` send the kept tokens through this check
+again, as `recheck` with `ref.sha256`, under the token of the caller who reads the
+proposal: every count a reader is served is a fresh check for that reader, held to the
+bounds above.
 
 ## Inspecting a namespace's documents
 
@@ -3093,14 +3140,18 @@ reports, facts or documents records the investigation as a
   while a namespace is changing each of those numbers can be that old
   ([lexical statistics](../architecture/clickhouse.md#text-indexes-and-lexical-search)).
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
-  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  namespaces a search reads, and the lexical leg splits the context and text of every
+  live chunk of them into words to rank them. That ranking reads no vector and no
+  stored text: both are read at the keys of the page's rows
+  ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
   vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
   not sustain lexical or hybrid search at one search a second
   ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
-  causes beside the size: the ranked lexical statement reads the text and the full
-  vector of every chunk a query word matches, and under load searches are refused by the
-  session-protection check each one runs, not by the vector statement.
+  causes beside the size. The lexical statement it measured read the text and the full
+  vector of every chunk a query word matched, which the ranking does not read. Under
+  load its searches were refused by the session-protection check each one runs, not by
+  the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to
