@@ -750,8 +750,9 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     """A merged brief of this payload version stored with history verdict `regressions`
     and no `history_ranked` (by a build that did not rank its rows by the changed lines and
     hubs; `history_named` alone is such a build) is built again on read, and the build marks
-    itself, so the next read serves it. A marked one, an open PR's, or one of another
-    history verdict is served as stored."""
+    itself, so the next read serves it; so is one of another verdict whose history read the
+    cap cut. A marked one, an open PR's, or one of another history verdict and no cut is
+    served as stored."""
     repo = demo["repo"]
     row = await _stale_row(demo)
     payload = json.loads(row["payload"])
@@ -787,6 +788,14 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     repo.stored = built  # the next read serves the rebuilt brief
     again, notes = await _read()
     assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+    # a history read the cap cut is rebuilt whatever its verdict: a hub may hold a slot
+    cut = {**history, "verdict": "file_fixes", "causes": [*history["causes"], f"{rb.NOT_READ}:2"]}
+    repo.stored = {
+        **row,
+        "payload": json.dumps({**payload, "sections": {**payload["sections"], "history": cut}}),
+    }
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and len(repo.inserted) == 2
 
 
 @pytest.mark.asyncio
