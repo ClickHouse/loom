@@ -79,7 +79,7 @@ async def _erase_and_export(agent: Agent) -> None:
 
 def test_an_erasure_and_an_export_take_the_declared_or_the_callers_timeout() -> None:
     sent = _timeouts(_agent(), _erase_and_export)
-    assert sent == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (120, 60)]
+    assert sent == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (300, 60)]
     assert _timeouts(_agent(timeout_s=90), _erase_and_export) == [(90, 90)] * 2
 
 

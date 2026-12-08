@@ -279,9 +279,9 @@ class ReferenceClient:
         return {"extra_headers": header} if header else {}
 
     def _timeout_for(self, op: str) -> float | None:
-        """The client's timeout, or for an op that declares a longer one, None to the
-        transport this client built, which then reads that long and connects within its
-        default, and that longer timeout to a transport the caller passed."""
+        """The `timeout_s` a call passes: the client's own, unless the op declares a longer
+        one; then None to the transport this client built (it reads that long and connects
+        within its default), or the declared timeout to a transport the caller passed."""
         from loom.ops import spec  # generated; imported lazily to keep import time low
 
         s = spec(op)
