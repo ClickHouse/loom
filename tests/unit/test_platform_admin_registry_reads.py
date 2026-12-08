@@ -259,7 +259,6 @@ def _row(org: str, ns: str, kind: str, active: bool, version: int) -> str:
 
 
 @needs_clickhouse
-@pytest.mark.slow  # eight clickhouse-local runs
 async def test_the_org_read_agrees_with_the_point_read_on_clickhouse() -> None:
     """Merges are stopped, so each insert stays its own part and only `FINAL` decides
     which version counts."""
