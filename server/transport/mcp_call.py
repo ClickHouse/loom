@@ -33,7 +33,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import home_namespace
+from server.identity.app.caller_home import caller_org, home_namespace
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -44,6 +44,7 @@ from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
+    cap_assistant_lists,
 )
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
@@ -230,15 +231,13 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     error that is not Loom's a 503, and the caller's own (an org another cell holds, a
     name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
-    from server.auth.authz import check_acted_for
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH), so these
-        # check only the subject and the org's cell.
-        await check_acted_for(auth, org)
-        await tenancy.ensure_held(org, auth)
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # checks only the subject and the org's cell.
+        await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
         emit_token_refusal(
@@ -623,9 +622,10 @@ async def _resolve_connection_tool(
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
     """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its forced arguments and consumer stamped over the model's own and the
-    arguments it drops (`run_id`) removed (in place), so the model cannot argue any of them
-    away. A token whose `consumer` claim names another consumer keeps its claim
+    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
+    then its forced arguments and consumer stamped over the model's own and the arguments
+    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
+    token whose `consumer` claim names another consumer keeps its claim
     (`resolve_consumer_and_source`)."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
@@ -638,6 +638,14 @@ async def _resolve_connection_tool(
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
     if not isinstance(tool, dict):
+        over = cap_assistant_lists(tool.name, arguments)
+        if over is not None:
+            # Ledgered as the assistant's refusal, as a tool off the roster is.
+            emit_token_refusal(
+                tool.name, auth, error_code="VALIDATION_FAILED", consumer=ASSISTANT_CONSUMER
+            )
+            msg = f"`{over}` takes at most one value on this connection; name one kind a call."
+            return _ok(req_id, tool_error(msg, {"error": msg, "code": "VALIDATION_FAILED"}))
         arguments.update(ASSISTANT_FORCED_ARGS.get(tool.name, {}))
         for dropped in ASSISTANT_DROPPED_ARGS:
             arguments.pop(dropped, None)
@@ -697,33 +705,54 @@ async def _resolve_tool(
     return op
 
 
+def _fills_caller_org(op: Operation) -> bool:
+    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
+    every op that takes an org but code.*, which acts in the code plane's."""
+    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
+
+
+def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the caller's where the defaults fill
+    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
+        return filled
+    return gates.resolve_org(op, named_org, auth)
+
+
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
-    """A call in the token's own org on a cell that does not hold it answers WRONG_CELL,
-    or the refusal of a new org's name past `cell.ORG_MAX_BYTES`, as a tool error before
-    the caller's defaults are read: they live in that org, so reading them would only
-    find none and refuse the call as a validation failure. A call naming another org is
-    the op gate's to check."""
+    """A call acting in the caller's own org (`caller_org`: an org-wide token's is the
+    sign-up org) on a cell that does not hold it answers WRONG_CELL, or the refusal of a
+    new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
+    are read: they live in that org, so reading them would only find none and refuse the
+    call as a validation failure. A call acting in another org is the op gate's to check.
+    As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
+    first: a refused one gets the gate's refusal, and learns nothing of where the org is
+    placed, nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
 
-    # The org the op gate would check (a plane's own org for code.* and tracker.*).
-    if gates.resolve_org(op, arguments.get("org"), auth) != auth.org:
+    org = _acting_org(op, arguments, auth)
+    if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.ensure_held(auth.org, auth)
+        await tenancy.acted_for_and_held(org, auth)
+    except PermissionError as e:
+        emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
+        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
     except (WrongCellError, LoomValidationError) as e:
-        # The caller's to fix. The identity is not bound yet: the row names the token's
-        # org, which the ledger blanks with the rest of the tuple (`events.for_this_cell`).
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org)
+        # The caller's to fix. The identity is not bound yet: the row names the org, which
+        # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
         # The cell could not tell (a 503): counted against the server, then raised.
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org, server_fault=True)
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
         raise
     return None
 
@@ -839,6 +868,7 @@ def _fill_identity_defaults(
         if k == "namespace":
             missing = takes_default_ns
         elif k == "org":
+            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
             missing = not present(arguments.get(k))
         else:
             missing = not arguments.get(k)

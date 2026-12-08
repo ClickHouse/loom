@@ -34,7 +34,7 @@ from server.knowledge.api.models_knowledge import (
     MoveReason,
     _KnowledgeMoveResult,
 )
-from server.knowledge.app import ingest_jobs, ingest_run, writes
+from server.knowledge.app import chunk_writes, ingest_jobs, ingest_run, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -217,6 +217,8 @@ async def _move(doc: DocumentRow | None, dst: str, started: int, moved: set[str]
         reason = "exists"
     except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
         reason = "erased"
+        # The copy taken back may have left its vectors in the index where it went.
+        await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
@@ -276,6 +278,8 @@ async def _claimed(
         # Taken back before the delete: the document stays where it was.
         if copy is not None:
             await _take_back_held(copy)
+            if erased:  # the copy's vectors may be in the index where it went
+                await chunk_writes.reset_after_erasure(org, dst)
         return "erased" if erased else "busy"
     # Run to its end, with what it settles, however the request or the claims end
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
@@ -359,7 +363,7 @@ async def _copy(
         **originals,
     )
     try:
-        landed = await chunks_repo.copy_revision(
+        landed = await chunk_writes.copy_revision(
             doc.org,
             doc.namespace,
             doc.source_uri,

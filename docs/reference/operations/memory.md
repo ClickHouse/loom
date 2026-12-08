@@ -1612,7 +1612,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:`, `copy_rule:` or `correction:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
@@ -1714,7 +1714,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
-| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by last write in the same direction, then by id in one order for both. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
@@ -2290,7 +2290,7 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:`, `copy_rule:` or `correction:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |

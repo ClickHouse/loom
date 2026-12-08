@@ -101,9 +101,27 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.apply`
+
+Accept a change plan by its hash: each item is published as your own memory write, under the target row's identity, with the correction as its trace.
+
+`POST /v1/knowledge.corrections.apply` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `approved_sha256` | `str` | required | The plan_sha256 knowledge.corrections.get served with the plan you read. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
+
 ## `knowledge.corrections.cancel`
 
-End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+End an open correction, or reject the change plan of a closed one, with a reason.
 
 `POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -152,8 +170,9 @@ End an open correction you opened with a result.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
-| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted']` | required |  |
+| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted', 'awaiting_review']` | required |  |
 | `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `plan` | `list[CorrectionPlanItem] \| None` | `None` | With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

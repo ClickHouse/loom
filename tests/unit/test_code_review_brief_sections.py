@@ -499,7 +499,13 @@ class _Repo:
         # the row shape CodeRepo.symbol_stats serves (fan_in_calls /
         # fan_in_nontest); there is no `fan_in` key
         return {
-            "s-load-scip": {"symbol_id": "s-load-scip", "fan_in_calls": 40, "fan_in_nontest": 31}
+            "s-load-scip": {
+                "symbol_id": "s-load-scip",
+                "fan_in_calls": 40,
+                "fan_in_nontest": 31,
+                # the most any definition of the name has: an overload's here
+                "fan_in_name": 45,
+            }
         }
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -842,6 +848,8 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # The registration share rides only where there is one
     assert rows[0]["callers_registration"] == 2 and "callers_registration" not in rows[1]
     assert rows[0]["fan_in"] == 40 and rows[0]["fan_in_nontest"] == 31 and rows[1]["fan_in"] == 0
+    # the name's count rides only where it is larger than the row's own
+    assert rows[0]["fan_in_name"] == 45 and "fan_in_name" not in rows[1]
     assert secs["symbols"]["verdict"] == "touched" and secs["symbols"]["causes"] == [
         "treesitter_only"
     ]
@@ -939,6 +947,99 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     impact_body = calls.calls[0][1]
     assert impact_body["depth"] == 1 and impact_body["files"] == PATHS
     assert impact_body["diff"] == rb.reversed_diff(DIFF)
+
+
+@pytest.mark.asyncio
+async def test_a_hubs_history_is_read_after_the_others_and_its_row_ranks_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a threshold of 45, loadDataParts' name fan-in (45; its own 31) makes it a hub:
+    read after Settings::dump although it has more hop-1 callers, and, its record tracing
+    no issue and no blamed line, ranked last. Past the cap it is not read."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 45)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump", "loadDataParts"]
+    rows = payload["sections"]["history"]["rows"]
+    assert [(r["qualified_name"], r.get("hub")) for r in rows] == [
+        ("DB::Settings::dump", None),
+        ("DB::MergeTreeData::loadDataParts", True),
+    ]
+
+    monkeypatch.setattr(review_brief_build, "MAX_HISTORY_SYMBOLS", 1)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump"]
+    assert f"{rb.NOT_READ}:1" in payload["sections"]["history"]["causes"]
+
+
+class _UncalledFirstRepo(_Repo):
+    """Stats rows only for the parser row of loadDataParts: the compiler row read first
+    has no callers, so the table holds no row for it."""
+
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        assert "s-load" in ids
+        return {
+            "s-load": {
+                "symbol_id": "s-load",
+                "fan_in_calls": 9,
+                "fan_in_nontest": 9,
+                "fan_in_name": 9000,
+            }
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_name_count_reaches_the_row_through_another_id_of_its_key() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(),
+        repo=_UncalledFirstRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    rows = {r["qualified_name"]: r for r in payload["sections"]["symbols"]["rows"]}
+    load = rows["DB::MergeTreeData::loadDataParts"]
+    assert load["fan_in_nontest"] == 0 and load["fan_in_name"] == 9000
+    assert "fan_in_name" not in rows["DB::Settings::dump"]
+
+
+class _BlamedHistoryCalls(_Calls):
+    """`_Calls` whose loadDataParts record names the PR the blame section blames too."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.symbol_history" and out["regression_prs"]:
+            out["regression_prs"] = [
+                *out["regression_prs"],
+                {"pr_number": 118000, "kinds": ["fix"]},
+            ]
+        return out
+
+
+@pytest.mark.asyncio
+async def test_a_history_pr_the_blame_section_blames_carries_its_lines_and_leads() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_BlamedHistoryCalls(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    row = payload["sections"]["history"]["rows"][0]
+    assert row["qualified_name"] == "DB::MergeTreeData::loadDataParts"
+    assert row["regression_prs"] == [
+        {"pr_number": 118000, "kinds": ["fix"], "lines_blamed": 2},
+        {"pr_number": 117000, "kinds": ["fix"]},
+    ]
 
 
 class _CoChangedCalls(_Calls):

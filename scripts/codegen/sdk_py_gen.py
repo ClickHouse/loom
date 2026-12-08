@@ -264,6 +264,9 @@ def build() -> str:
         "    budget_p99_ms: int",
         "    audit: bool",
         "    read_only: bool",
+        "    # How long, in seconds, a client waits for the op's answer while the caller",
+        "    # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.",
+        "    client_timeout_s: int = 0",
         "",
         "",
         "OpName = Literal[",
@@ -284,7 +287,9 @@ def build() -> str:
             f"    {json.dumps(f.name)}: OpSpec({json.dumps(f.name)}, "
             f"{json.dumps(in_name)}, {json.dumps(body_name)}, "
             f"{json.dumps(out_name)}, {f.idempotent}, {json.dumps(f.role)}, "
-            f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}),"
+            f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}"
+            + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
+            + "),"
         )
     out += [
         "}",

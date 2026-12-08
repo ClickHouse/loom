@@ -364,7 +364,7 @@ def test_open_stores_the_row_and_a_repeat_resumes_it(
     ]
     assert store.fences == [[rules.writer_lease_name(ORG)]]
     assert first.inputs[1].revision_text == "3" and first.limits.max_idle_s == 3600
-    assert (first.actions, first.action_reasons) == (["cancel"], {})
+    assert (first.actions, first.action_reasons) == (["cancel"], {"apply": "state"})
     # The repeat names the inputs in another order, other limits and a run: all ignored.
     again = _open(inputs=[MEMORY, "report:r1"], user_id="carol", run_id="r9", limits={})
     assert again.resumed and again.correction == first
@@ -598,18 +598,29 @@ def test_actions_name_only_registered_ops() -> None:
 def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert rules.actions({"state": "open"}) == (["cancel"], {})
+    assert rules.actions({"state": "open"}) == (["cancel"], {"apply": "state"})
     for state in ("closed", "cancelled"):
-        assert rules.actions({"state": state}) == ([], {"cancel": "state"})
+        assert rules.actions({"state": state}) == ([], {"cancel": "state", "apply": "state"})
+    # A plan that takes a decision offers both, and `apply` only to who may accept it.
+    for plan_state in ("awaiting_review", "partly_applied"):
+        planned = {"state": "closed", "plan_state": plan_state}
+        assert rules.actions(planned) == (["cancel", "apply"], {})
+        assert rules.actions(planned, "actor") == (["cancel"], {"apply": "actor"})
+    for plan_state in ("applied", "stale", "rejected"):
+        ended = {"state": "closed", "plan_state": plan_state}
+        assert rules.actions(ended, "actor")[1] == {"cancel": "state", "apply": "state"}
     _as(monkeypatch, "alice")
     cid = _open().correction.correction_id
     assert _get(cid).correction.actions == ["cancel"]
     _as(monkeypatch, "erin", Role.ADMIN)
     seen = _get(cid).correction
-    assert (seen.actions, seen.action_reasons) == (["cancel"], {})
+    assert (seen.actions, seen.action_reasons) == (["cancel"], {"apply": "state"})
     _cancel(cid)
     after = _get(cid).correction
-    assert (after.actions, after.action_reasons) == ([], {"cancel": "state"})
+    assert (after.actions, after.action_reasons) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
 
 
 def test_a_cancel_writes_the_next_version_inside_the_fence(
@@ -1024,7 +1035,7 @@ def test_an_input_document_is_read_at_its_address_whole(
 
 def test_the_results_are_distinct_and_final(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(set(rules.RESULTS)) == 3 and "awaiting_review" not in rules.RESULTS
-    assert typing.get_args(CorrectionResultWire) == rules.RESULTS
+    assert typing.get_args(CorrectionResultWire) == (*rules.RESULTS, "awaiting_review")
     asked = {"stage": "s", "outcome": "completed", "reason": "", "inspected": [], "external": []}
     asked |= {"outputs": [], "cost": {}}
     limits = json.dumps({"max_stages": 20, "max_refs": 50, "max_usd": 0})
@@ -1066,8 +1077,11 @@ def test_the_results_are_distinct_and_final(store: _Store, monkeypatch: pytest.M
         assert (detail["reason"], detail["state"]) == ("state", "cancelled")
         assert "result" not in detail
     assert len(store.inserts) == inserts == written + 2
-    with pytest.raises(PydanticValidationError):
+    # The fourth result takes a plan, and a plan goes with no other result.
+    with pytest.raises(ValidationError):
         _close(cid, "awaiting_review")
+    with pytest.raises(PydanticValidationError):
+        _close(cid, "applied")
 
 
 def test_only_the_opener_records_a_stage_and_closes(
@@ -1385,6 +1399,9 @@ def test_the_correction_modules_import_no_model_client() -> None:
         "server/knowledge/domain/corrections.py",
         "server/knowledge/store/corrections.py",
         "server/knowledge/app/corrections.py",
+        "server/knowledge/domain/correction_plan.py",
+        "server/knowledge/app/correction_plan.py",
+        "server/knowledge/app/citation_passage.py",
         "server/knowledge/app/record_writes.py",
         "server/knowledge/app/report_refs.py",
         "server/knowledge/api/models_corrections.py",

@@ -116,8 +116,9 @@ rows.
 
 On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join is
 pending until an admin approves it; on `approval` every join is pending; `closed` refuses
-joins. A namespace whose directory row is restricted admits nobody at once: unless its
-rule is `closed`, a join for more than a caller holds there is pending, as on `approval`,
+joins. A restricted namespace (by its directory row or, for a repository, its config)
+admits nobody at once: unless its rule is `closed`, a join for more than a caller holds
+there is pending, as on `approval`,
 and to a caller with no grant or request there `namespace.join` answers as for an absent
 name, except on a repository whose rule resolves to `approval`, where their join is
 pending too.
@@ -501,7 +502,7 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   confidence, sensitivity label, validity, source trace, source resource and character
   limit, and its `source_class` when that is `derived`, `external` or `imported`. Leave
   out any other `source_class`, which the server decides, and a `source_trace` that starts
-  with `copy_rule:`: `memory.set` refuses both from a caller (422). This is an edit: a
+  with `copy_rule:` or `correction:`: `memory.set` refuses both from a caller (422). This is an edit: a
   governed definition lapses (`changed`) until an admin promotes the edited text with its
   hash. The name keeps one shared definition, and promoting a second is refused (409
   `DEFINITION_NAME_TAKEN`).

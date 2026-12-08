@@ -965,6 +965,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.corrections.apply",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.citations.check",
         true,
         true,
@@ -1396,6 +1403,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("collection.delete", true, false, &["org"], &[]),
     ("agents.connected", true, true, &["org"], &[]),
     ("admin.users", true, false, &["org"], &[]),
+    ("instance.export", false, false, &[], &[]),
+    ("instance.import", false, false, &[], &[]),
+    ("instance.transfer.get", true, false, &[], &[]),
+    ("instance.transfer.list", true, false, &[], &[]),
+    ("instance.transfer.delete", true, false, &[], &[]),
+    ("instance.bundle.put_part", true, false, &[], &[]),
+    ("instance.bundle.get_part", true, false, &[], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
@@ -21922,6 +21936,32 @@ pub struct CuratorBudget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorLastReminder {
+    pub task_id: String,
+    pub week: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorStewardship {
+    #[serde(default = "default_curator_stewardship_by_state")]
+    pub by_state: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_curator_stewardship_nobody_to_act")]
+    pub nobody_to_act: Integer,
+    #[serde(default = "default_curator_stewardship_reminder_inbox")]
+    pub reminder_inbox: String,
+    #[serde(default = "default_curator_stewardship_inbox_ok")]
+    pub inbox_ok: bool,
+    #[serde(default = "default_curator_stewardship_last_reminder")]
+    pub last_reminder: Option<CuratorLastReminder>,
+    #[serde(default = "default_curator_stewardship_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -21949,6 +21989,8 @@ pub struct CuratorStatusOutput {
     pub opinions: Option<CuratorOpinions>,
     #[serde(default = "default_curator_status_output_budget")]
     pub budget: Option<CuratorBudget>,
+    #[serde(default = "default_curator_status_output_stewardship")]
+    pub stewardship: Option<CuratorStewardship>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21970,6 +22012,8 @@ pub enum CuratorStatusInputSectionsItem {
     Opinions,
     #[serde(rename = "budget")]
     Budget,
+    #[serde(rename = "stewardship")]
+    Stewardship,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24733,6 +24777,8 @@ pub struct PendingForMeEntry {
     pub requested_role: PendingForMeEntryRequestedRole,
     #[serde(default = "default_pending_for_me_entry_pending_since")]
     pub pending_since: Option<String>,
+    #[serde(default = "default_pending_for_me_entry_has_admin")]
+    pub has_admin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25911,6 +25957,376 @@ impl InsightsQueryInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct BundlePart {
+    pub transfer_id: String,
+    pub seq: Integer,
+    pub parts: Integer,
+    pub data_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BundleGetPartInput {
+    pub transfer_id: String,
+    pub seq: Integer,
+}
+impl BundleGetPartInput {
+    pub fn new(transfer_id: impl Into<String>, seq: impl Into<Integer>) -> Self {
+        Self {
+            transfer_id: transfer_id.into(),
+            seq: seq.into(),
+        }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<BundlePart>, crate::CallFailure> {
+        client
+            .call("instance.bundle.get_part", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferKind {
+    #[serde(rename = "export")]
+    Export,
+    #[serde(rename = "upload")]
+    Upload,
+    #[serde(rename = "import")]
+    Import,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferStatus {
+    #[serde(rename = "receiving")]
+    Receiving,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Transfer {
+    pub id: String,
+    pub kind: TransferKind,
+    pub status: TransferStatus,
+    pub requested_by: String,
+    pub orgs: Vec<String>,
+    pub namespaces: Vec<String>,
+    pub bundle_id: String,
+    pub map_yaml: String,
+    pub apply: bool,
+    pub expect_plan: String,
+    pub parts: Integer,
+    pub size: Integer,
+    pub sha256: String,
+    pub result: std::collections::HashMap<String, Value>,
+    pub error: String,
+    pub attempts: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BundlePutPartInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub transfer_id: Option<String>,
+    pub seq: Integer,
+    pub data_b64: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub last: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sha256: Option<String>,
+}
+impl BundlePutPartInput {
+    pub fn new(seq: impl Into<Integer>, data_b64: impl Into<String>) -> Self {
+        Self {
+            transfer_id: None,
+            seq: seq.into(),
+            data_b64: data_b64.into(),
+            last: None,
+            sha256: None,
+        }
+    }
+    pub fn transfer_id(mut self, transfer_id: impl Into<String>) -> Self {
+        self.transfer_id = Some(transfer_id.into());
+        self
+    }
+    pub fn last(mut self, last: bool) -> Self {
+        self.last = Some(last);
+        self
+    }
+    pub fn sha256(mut self, sha256: impl Into<String>) -> Self {
+        self.sha256 = Some(sha256.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client
+            .call("instance.bundle.put_part", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstanceExportInput {
+    pub orgs: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespaces: Option<Option<Vec<String>>>,
+}
+impl InstanceExportInput {
+    pub fn new(orgs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            orgs: orgs.into_iter().map(Into::into).collect(),
+            namespaces: None,
+        }
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(Some(namespaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn namespaces_null(mut self) -> Self {
+        self.namespaces = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client.call("instance.export", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstanceImportInput {
+    pub bundle_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub map_yaml: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub apply: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expect_plan: Option<String>,
+}
+impl InstanceImportInput {
+    pub fn new(bundle_id: impl Into<String>) -> Self {
+        Self {
+            bundle_id: bundle_id.into(),
+            map_yaml: None,
+            apply: None,
+            expect_plan: None,
+        }
+    }
+    pub fn map_yaml(mut self, map_yaml: impl Into<String>) -> Self {
+        self.map_yaml = Some(map_yaml.into());
+        self
+    }
+    pub fn apply(mut self, apply: bool) -> Self {
+        self.apply = Some(apply);
+        self
+    }
+    pub fn expect_plan(mut self, expect_plan: impl Into<String>) -> Self {
+        self.expect_plan = Some(expect_plan.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client.call("instance.import", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferDeleteInput {
+    pub transfer_id: String,
+}
+impl TransferDeleteInput {
+    pub fn new(transfer_id: impl Into<String>) -> Self {
+        Self {
+            transfer_id: transfer_id.into(),
+        }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client
+            .call("instance.transfer.delete", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferGetInput {
+    pub transfer_id: String,
+}
+impl TransferGetInput {
+    pub fn new(transfer_id: impl Into<String>) -> Self {
+        Self {
+            transfer_id: transfer_id.into(),
+        }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client.call("instance.transfer.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferListOutputTransferKind {
+    #[serde(rename = "export")]
+    Export,
+    #[serde(rename = "upload")]
+    Upload,
+    #[serde(rename = "import")]
+    Import,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferListOutputTransferStatus {
+    #[serde(rename = "receiving")]
+    Receiving,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferListOutputTransfer {
+    pub id: String,
+    pub kind: TransferListOutputTransferKind,
+    pub status: TransferListOutputTransferStatus,
+    pub requested_by: String,
+    pub orgs: Vec<String>,
+    pub namespaces: Vec<String>,
+    pub bundle_id: String,
+    pub map_yaml: String,
+    pub apply: bool,
+    pub expect_plan: String,
+    pub parts: Integer,
+    pub size: Integer,
+    pub sha256: String,
+    pub result: std::collections::HashMap<String, Value>,
+    pub error: String,
+    pub attempts: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferListOutput {
+    pub transfers: Vec<TransferListOutputTransfer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for TransferListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl TransferListInput {
+    pub fn new() -> Self {
+        Self { limit: None }
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<TransferListOutput>, crate::CallFailure> {
+        client.call("instance.transfer.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeBulkEntryResult {
     pub source_uri: String,
     pub doc_id: String,
@@ -26250,6 +26666,195 @@ pub enum CorrectionState {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanItemServedAction {
+    #[serde(rename = "revise")]
+    Revise,
+    #[serde(rename = "add")]
+    Add,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanTargetServed {
+    #[serde(default = "default_correction_plan_target_served_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_correction_plan_target_served_version")]
+    pub version: Integer,
+    #[serde(default = "default_correction_plan_target_served_version_text")]
+    pub version_text: String,
+    #[serde(default = "default_correction_plan_target_served_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_correction_plan_target_served_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_correction_plan_target_served_memory_type")]
+    pub memory_type: String,
+    #[serde(default = "default_correction_plan_target_served_agent")]
+    pub agent: String,
+    #[serde(default = "default_correction_plan_target_served_user_id")]
+    pub user_id: String,
+    #[serde(default = "default_correction_plan_target_served_session_id")]
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanExisting {
+    #[serde(default = "default_correction_plan_existing_value")]
+    pub value: Value,
+    pub version: Integer,
+    #[serde(default = "default_correction_plan_existing_version_text")]
+    pub version_text: String,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanCitationVerdict {
+    #[serde(rename = "found")]
+    Found,
+    #[serde(rename = "not_in_cited_revision")]
+    NotInCitedRevision,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanCitation {
+    #[serde(default = "default_correction_plan_citation_namespace")]
+    pub namespace: Option<String>,
+    #[serde(default = "default_correction_plan_citation_key")]
+    pub key: Option<String>,
+    #[serde(default = "default_correction_plan_citation_version")]
+    pub version: Option<Integer>,
+    pub verdict: CorrectionPlanCitationVerdict,
+    #[serde(default = "default_correction_plan_citation_reason")]
+    pub reason: String,
+    #[serde(default = "default_correction_plan_citation_passage")]
+    pub passage: String,
+    #[serde(default = "default_correction_plan_citation_quote_spans")]
+    pub quote_spans: Vec<Vec<Integer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanReferenceKind {
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "gap")]
+    Gap,
+    #[serde(rename = "run")]
+    Run,
+    #[serde(rename = "reflection")]
+    Reflection,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanReference {
+    #[serde(rename = "ref", default = "default_correction_plan_reference_ref")]
+    pub r#ref: Option<String>,
+    pub kind: CorrectionPlanReferenceKind,
+    pub readable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanItemServedReaders {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "user")]
+    User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanAffectedKind {
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanAffected {
+    #[serde(default = "default_correction_plan_affected_kind")]
+    pub kind: CorrectionPlanAffectedKind,
+    #[serde(default = "default_correction_plan_affected_memory_id")]
+    pub memory_id: String,
+    pub memory_key: String,
+    #[serde(default = "default_correction_plan_affected_version_text")]
+    pub version_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanItemServed {
+    pub item: String,
+    pub action: CorrectionPlanItemServedAction,
+    pub target: CorrectionPlanTargetServed,
+    #[serde(default = "default_correction_plan_item_served_proposed")]
+    pub proposed: Value,
+    #[serde(default = "default_correction_plan_item_served_redacted")]
+    pub redacted: bool,
+    #[serde(default = "default_correction_plan_item_served_existing")]
+    pub existing: Option<CorrectionPlanExisting>,
+    #[serde(default = "default_correction_plan_item_served_target_changed")]
+    pub target_changed: Option<bool>,
+    #[serde(default = "default_correction_plan_item_served_citations")]
+    pub citations: Vec<CorrectionPlanCitation>,
+    #[serde(default = "default_correction_plan_item_served_verdict_counts")]
+    pub verdict_counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_correction_plan_item_served_reason_counts")]
+    pub reason_counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_correction_plan_item_served_note")]
+    pub note: String,
+    #[serde(default = "default_correction_plan_item_served_supports")]
+    pub supports: Vec<CorrectionPlanReference>,
+    #[serde(default = "default_correction_plan_item_served_conflicting")]
+    pub conflicting: Vec<CorrectionPlanReference>,
+    #[serde(default = "default_correction_plan_item_served_resolves")]
+    pub resolves: Vec<String>,
+    pub readers: CorrectionPlanItemServedReaders,
+    #[serde(default = "default_correction_plan_item_served_affects")]
+    pub affects: Vec<CorrectionPlanAffected>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionOutcomeState {
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionOutcome {
+    pub item: String,
+    pub state: CorrectionOutcomeState,
+    #[serde(default = "default_correction_outcome_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_correction_outcome_version")]
+    pub version: Integer,
+    #[serde(default = "default_correction_outcome_version_text")]
+    pub version_text: String,
+    #[serde(default = "default_correction_outcome_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_correction_outcome_code")]
+    pub code: String,
+    #[serde(default = "default_correction_outcome_reason")]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CorrectionLimits {
@@ -26434,6 +27039,18 @@ pub struct Correction {
     pub reason: String,
     #[serde(default = "default_correction_decided_by")]
     pub decided_by: String,
+    #[serde(default = "default_correction_plan")]
+    pub plan: Vec<CorrectionPlanItemServed>,
+    #[serde(default = "default_correction_plan_sha256")]
+    pub plan_sha256: String,
+    #[serde(default = "default_correction_plan_state")]
+    pub plan_state: String,
+    #[serde(default = "default_correction_plan_items")]
+    pub plan_items: Integer,
+    #[serde(default = "default_correction_applied_items")]
+    pub applied_items: Integer,
+    #[serde(default = "default_correction_outcomes")]
+    pub outcomes: Vec<CorrectionOutcome>,
     #[serde(default = "default_correction_cost_usd")]
     pub cost_usd: f64,
     pub limits: CorrectionLimits,
@@ -26449,6 +27066,60 @@ pub struct Correction {
     pub action_reasons: std::collections::HashMap<String, String>,
     pub opened_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsApplyOutput {
+    pub correction: Correction,
+    #[serde(default = "default_knowledge_corrections_apply_output_outcomes")]
+    pub outcomes: Vec<CorrectionOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsApplyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+    pub approved_sha256: String,
+}
+impl KnowledgeCorrectionsApplyInput {
+    pub fn new(correction_id: impl Into<String>, approved_sha256: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+            approved_sha256: approved_sha256.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsApplyOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.apply", &self, options)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26739,6 +27410,210 @@ pub enum KnowledgeCorrectionsCloseInputResult {
     EvidenceUnavailable,
     #[serde(rename = "budget_exhausted")]
     BudgetExhausted,
+    #[serde(rename = "awaiting_review")]
+    AwaitingReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionPlanItemAction {
+    #[serde(rename = "revise")]
+    Revise,
+    #[serde(rename = "add")]
+    Add,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CorrectionPlanTargetVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for CorrectionPlanTargetVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for CorrectionPlanTargetVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanTarget {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub version: Option<CorrectionPlanTargetVersion>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub content_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_type: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+}
+impl Default for CorrectionPlanTarget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CorrectionPlanTarget {
+    pub fn new() -> Self {
+        Self {
+            memory_id: None,
+            version: None,
+            content_sha256: None,
+            memory_key: None,
+            memory_type: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+        }
+    }
+    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
+        self.memory_id = Some(memory_id.into());
+        self
+    }
+    pub fn version(mut self, version: CorrectionPlanTargetVersion) -> Self {
+        self.version = Some(version);
+        self
+    }
+    pub fn content_sha256(mut self, content_sha256: impl Into<String>) -> Self {
+        self.content_sha256 = Some(content_sha256.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(memory_key.into());
+        self
+    }
+    pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
+        self.memory_type = Some(memory_type.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionPlanItem {
+    pub item: String,
+    pub action: CorrectionPlanItemAction,
+    pub target: CorrectionPlanTarget,
+    pub value: Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub conflicting: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub supports: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub resolves: Option<Vec<String>>,
+}
+impl CorrectionPlanItem {
+    pub fn new(
+        item: impl Into<String>,
+        action: CorrectionPlanItemAction,
+        target: CorrectionPlanTarget,
+        value: impl Into<Value>,
+    ) -> Self {
+        Self {
+            item: item.into(),
+            action,
+            target,
+            value: value.into(),
+            citations: None,
+            conflicting: None,
+            supports: None,
+            resolves: None,
+        }
+    }
+    pub fn citations(mut self, citations: Vec<Citation>) -> Self {
+        self.citations = Some(citations);
+        self
+    }
+    pub fn conflicting(mut self, conflicting: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.conflicting = Some(conflicting.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn supports(mut self, supports: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.supports = Some(supports.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn resolves(mut self, resolves: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.resolves = Some(resolves.into_iter().map(Into::into).collect());
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26759,6 +27634,12 @@ pub struct KnowledgeCorrectionsCloseInput {
     pub correction_id: String,
     pub result: KnowledgeCorrectionsCloseInputResult,
     pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub plan: Option<Option<Vec<CorrectionPlanItem>>>,
 }
 impl KnowledgeCorrectionsCloseInput {
     pub fn new(
@@ -26772,6 +27653,7 @@ impl KnowledgeCorrectionsCloseInput {
             correction_id: correction_id.into(),
             result,
             reason: reason.into(),
+            plan: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26780,6 +27662,14 @@ impl KnowledgeCorrectionsCloseInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn plan(mut self, plan: Vec<CorrectionPlanItem>) -> Self {
+        self.plan = Some(Some(plan));
+        self
+    }
+    pub fn plan_null(mut self) -> Self {
+        self.plan = Some(None);
         self
     }
     pub async fn send(
@@ -57584,6 +58474,10 @@ pub struct WorklistKind {
     pub reason: String,
     pub settle_op: String,
     pub settle_role: String,
+    #[serde(default = "default_worklist_kind_listing_role")]
+    pub listing_role: String,
+    #[serde(default = "default_worklist_kind_capped")]
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57613,6 +58507,31 @@ pub struct WorklistItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WorklistEntry {
+    pub kind: String,
+    pub target_kind: String,
+    pub target_key: String,
+    pub agent: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub revision: Option<Integer>,
+    pub state: String,
+    pub label: String,
+    pub waiting_since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorklistNotListed {
+    pub kind: String,
+    pub cause: String,
+    pub listing_role: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceWorklistOutput {
     pub org: String,
     pub namespace: String,
@@ -57620,6 +58539,12 @@ pub struct NamespaceWorklistOutput {
     pub window_days: Integer,
     pub kinds: Vec<WorklistKind>,
     pub items: Vec<WorklistItem>,
+    #[serde(default = "default_namespace_worklist_output_entries")]
+    pub entries: Vec<WorklistEntry>,
+    #[serde(default = "default_namespace_worklist_output_not_listed")]
+    pub not_listed: Vec<WorklistNotListed>,
+    #[serde(default = "default_namespace_worklist_output_unknown_kinds")]
+    pub unknown_kinds: Vec<String>,
     pub served_recorded: bool,
     pub served_covers: String,
 }
@@ -57651,6 +58576,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<Vec<String>>>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -57664,6 +58595,7 @@ impl NamespaceWorklistInput {
             namespace: None,
             window_days: None,
             limit: None,
+            kinds: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -57680,6 +58612,14 @@ impl NamespaceWorklistInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(Some(kinds.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
         self
     }
     pub async fn send(
@@ -65818,6 +66758,8 @@ pub struct StewardshipCounts {
     pub by_state: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_stewardship_counts_by_problem")]
     pub by_problem: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_stewardship_counts_nobody_to_act")]
+    pub nobody_to_act: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74313,6 +75255,27 @@ fn default_curator_budget_unavailable() -> String {
 fn default_curator_status_output_budget() -> Option<CuratorBudget> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_stewardship_by_state() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_curator_stewardship_nobody_to_act() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_stewardship_reminder_inbox() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_stewardship_inbox_ok() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_stewardship_last_reminder() -> Option<CuratorLastReminder> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_stewardship_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_stewardship() -> Option<CuratorStewardship> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_row_category() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -74589,6 +75552,9 @@ fn default_pending_for_me_entry_kind() -> String {
 fn default_pending_for_me_entry_pending_since() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_pending_for_me_entry_has_admin() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_grants_revoke_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -74707,6 +75673,143 @@ fn default_correction_reason() -> String {
 fn default_correction_decided_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_correction_plan_target_served_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_target_served_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_plan_target_served_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_target_served_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_target_served_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_target_served_memory_type() -> String {
+    serde_json::from_str("\"semantic\"").expect("schema default")
+}
+fn default_correction_plan_target_served_agent() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_correction_plan_target_served_user_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_correction_plan_target_served_session_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_correction_plan_item_served_proposed() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_item_served_redacted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_correction_plan_existing_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_existing_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_item_served_existing() -> Option<CorrectionPlanExisting> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_item_served_target_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_citation_namespace() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_citation_key() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_citation_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_citation_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_citation_passage() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_citation_quote_spans() -> Vec<Vec<Integer>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_item_served_citations() -> Vec<CorrectionPlanCitation> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_item_served_verdict_counts() -> std::collections::HashMap<String, Integer>
+{
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_correction_plan_item_served_reason_counts() -> std::collections::HashMap<String, Integer>
+{
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_correction_plan_item_served_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_reference_ref() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_plan_item_served_supports() -> Vec<CorrectionPlanReference> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_item_served_conflicting() -> Vec<CorrectionPlanReference> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_item_served_resolves() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_affected_kind() -> CorrectionPlanAffectedKind {
+    serde_json::from_str("\"memory\"").expect("schema default")
+}
+fn default_correction_plan_affected_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_affected_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_item_served_affects() -> Vec<CorrectionPlanAffected> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan() -> Vec<CorrectionPlanItemServed> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_plan_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_plan_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_applied_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_outcome_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_outcome_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_code() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcome_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_outcomes() -> Vec<CorrectionOutcome> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_correction_cost_usd() -> f64 {
     serde_json::from_str("0").expect("schema default")
 }
@@ -74790,6 +75893,9 @@ fn default_correction_actions() -> Vec<String> {
 }
 fn default_correction_action_reasons() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_corrections_apply_output_outcomes() -> Vec<CorrectionOutcome> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_corrections_get_output_correction() -> Option<Correction> {
     serde_json::from_str("null").expect("schema default")
@@ -78817,11 +79923,26 @@ fn default_namespace_validate_output_skipped() -> Vec<String> {
 fn default_namespace_validate_output_keys_scoped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_worklist_kind_listing_role() -> String {
+    serde_json::from_str("\"viewer\"").expect("schema default")
+}
+fn default_worklist_kind_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_worklist_item_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worklist_item_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_not_listed() -> Vec<WorklistNotListed> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_unknown_kinds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_observe_crystallize_output_enqueued() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -79844,8 +80965,12 @@ fn default_stewardship_counts_by_state() -> std::collections::HashMap<String, In
 fn default_stewardship_counts_by_problem() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_stewardship_counts_nobody_to_act() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_stewardship_list_output_counts() -> StewardshipCounts {
-    serde_json::from_str("{\"total\":0,\"by_state\":{},\"by_problem\":{}}").expect("schema default")
+    serde_json::from_str("{\"total\":0,\"by_state\":{},\"by_problem\":{},\"nobody_to_act\":0}")
+        .expect("schema default")
 }
 fn default_stewardship_list_output_fallback_steward() -> String {
     serde_json::from_str("\"\"").expect("schema default")

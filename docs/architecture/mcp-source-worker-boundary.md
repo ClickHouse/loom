@@ -39,20 +39,20 @@ the request. A selection holds at most 240 identities, so a proof's deadline, on
 seconds. The resulting setup grant is as old as its oldest check and expires when that
 check is 300 seconds old, the age setup accepts, which leaves at least 56 seconds to
 preview and confirm the largest selection. A worker that needs longer for one identity
-makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript SDK
-waits up to 300 seconds for it, and a Python, Go, Ruby or Rust SDK caller or an MCP
-client needs a timeout above 242 seconds for a full selection. A proof reserves two
-request slots of its own on Loom's side of the worker for its whole run, so proofs on
-one worker run one at a time on each server process: a second is refused `overloaded`
-before it sends any check, and a proof never fails partway for Loom's own capacity; the
-worker's own limit can still refuse a check. Stored copies and their confirmations share
-`knowledge_source_worker_copy_concurrency` times `knowledge_source_worker_turn_concurrency`
-slots that proofs never take, and live reads keep `max_live_requests`, so none of the three
-refuses another in Loom. The bundled worker admits live reads and access checks through one
-read limit, so there they share its slots, and a proof needs its `concurrent` and
-`concurrent_per_org` to be at least 2 with room for the org's live reads: below that, every
-proof of two or more resources answers `overloaded` ([source
-worker](../../source_worker/README.md#running-the-companion)).
+makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript and
+Python SDKs wait up to 300 seconds for it unless the caller set a timeout, and a Go,
+Java, .NET, Ruby or Rust SDK caller or an MCP client needs a timeout above 242 seconds
+for a full selection. A proof reserves two request slots of its own on Loom's side of
+the worker for its whole run, so proofs on one worker run one at a time on each server
+process: a second is refused `overloaded` before it sends any check, and a proof never
+fails partway for Loom's own capacity; the worker's own limit can still refuse a check.
+Stored copies and their confirmations share `knowledge_source_worker_copy_concurrency`
+times `knowledge_source_worker_turn_concurrency` slots that proofs never take, and live
+reads keep `max_live_requests`, so none of the three refuses another in Loom. The bundled
+worker admits live reads and access checks through one read limit, so there they share its
+slots, and a proof needs its `concurrent` and `concurrent_per_org` to be at least 2 with
+room for the org's live reads: below that, every proof of two or more resources answers
+`overloaded` ([source worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by

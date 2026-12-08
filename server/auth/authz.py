@@ -308,8 +308,7 @@ async def _check_authorized_claims(
     # authorize here (the op gate checked before it got this far).
     from server.auth import tenancy
 
-    await check_acted_for(auth, org)
-    await tenancy.ensure_held(org, auth)
+    await tenancy.acted_for_and_held(org, auth)
 
     if auth.creator:
         await _check_creator(auth, required_role, org, namespace)
@@ -813,11 +812,12 @@ async def _platform_covers(
     For a viewer check, a repository is a configured or snapshot entry (`code_entry`), so
     the read check of a member write (`member_writes`) stays the grant's. At writer or
     above (a write, or a read's admin check), a check outside the token's `ns_write` claim
-    is not covered, and the registry row is read at the call; when that registry read
-    fails it raises `ClassificationUnavailable`, which the gate answers with a 503 unless
-    a grant admits the call. A blank, `-` or `*` org is no tenant. A third-party client's
-    sign-in session gets none of it: an admin reach over every org would let it grant
-    lasting access anywhere."""
+    is not covered, and the registry row is read at the call (inside
+    `directory.repositories_read_once`, read for the whole org at the scope's first check
+    in it); when that registry read fails it raises `ClassificationUnavailable`, which
+    the gate answers with a 503 unless a grant admits the call. A blank, `-` or `*` org
+    is no tenant. A third-party client's sign-in session gets none of it: an admin reach
+    over every org would let it grant lasting access anywhere."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
         return False
     if auth.session_id and not auth.first_party:
@@ -1189,8 +1189,9 @@ class CachedGate:
     instead of a fresh read per namespace. Each map is read at most once per
     gate. (A claim capped at a revoked grant still has the gate read a
     service account's creator for itself.) A platform admin's check at writer or above
-    that no claim or grant covers reads the repository registry at each check and raises
-    `BackendUnavailableError` when it cannot (`_platform_covers`).
+    that no claim or grant covers reads the repository registry at each check (once per
+    org inside `directory.repositories_read_once`) and raises `BackendUnavailableError`
+    when it cannot (`_platform_covers`).
 
     `provisioned`: a personal namespace `gates.authorize` gives this person,
     with an admin grant, before the gate runs (`caller_home`); counted as
