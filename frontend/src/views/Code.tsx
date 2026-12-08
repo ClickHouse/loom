@@ -533,17 +533,25 @@ function RepositoriesHome({
       toastError(`Couldn't retire ${b.namespace}`, e);
     }
   };
+  // A repository's retirement can run for minutes: a second one while it runs would race it.
+  const removing = useRef(new Set<string>());
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches);
     const anchor = mine[0];
     if (!anchor) return;
+    const key = `${anchor.org}/${anchor.repo}`;
+    if (removing.current.has(key)) {
+      toast(`${anchor.repo} is being removed already`, "error");
+      return;
+    }
     const ok = await confirmAction({
       title: `Remove ${anchor.repo}?`,
       message: retireAllMessage(anchor.repo, mine),
       confirmLabel: mine.length === 1 ? "Retire index" : `Retire ${mine.length} indexes`,
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || removing.current.has(key)) return;
+    removing.current.add(key);
     try {
       const out = await removeCodeRepoAll(
         anchor.org,
@@ -555,6 +563,8 @@ function RepositoriesHome({
       onChanged();
     } catch (e) {
       toastError(`Couldn't remove ${anchor.repo}`, e);
+    } finally {
+      removing.current.delete(key);
     }
   };
   /** The links a repository holds now, primary first. */

@@ -404,7 +404,8 @@ class CodeRepoRemoveRefused(BaseModel):
     branch: str
     # The error code a single `code.repo.remove` would have answered (REPO_FROM_CONFIG, ...).
     code: str
-    # Why, for a person: a refusal's own message, or a generic one for an internal error.
+    # Why, for a person: a refusal's own message, a generic one for an internal error, or
+    # "retired, and not erased" for a branch left unlisted with its rows to erase.
     message: str
 
 

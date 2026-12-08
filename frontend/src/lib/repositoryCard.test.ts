@@ -307,7 +307,7 @@ describe("retireAllMessage and retireAllSummary", () => {
 
   it("reports what was retired, then each branch that was not", () => {
     expect(retireAllSummary({ repo: "acme/w", removed: [{ namespace: "code-w" }], refused: [] })).toBe(
-      "Retired 1 branch of acme/w · their rows are purging in the background",
+      "Retired 1 branch of acme/w · its rows are purging in the background",
     );
     expect(
       retireAllSummary({

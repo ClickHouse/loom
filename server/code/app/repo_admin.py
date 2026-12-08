@@ -669,7 +669,7 @@ def _refusal(
 ) -> CodeRepoRemoveRefused:
     """A branch `code.repo.remove_all` did not wholly retire: the error's code, and
     `message`, else a refusal's own message, else a generic one, so an internal error's
-    text stays in the log."""
+    text stays in the log. Without `message` the branch is still listed, to retry."""
     detail = e.to_detail() if isinstance(e, LoomServerError) else {}
     return CodeRepoRemoveRefused(
         namespace=namespace,
@@ -678,8 +678,7 @@ def _refusal(
         message=message
         or str(
             detail.get("message")
-            or "the retirement did not finish: the server log names the step; "
-            "a branch no longer listed is erased with erasure.request"
+            or "the retirement did not finish: the server log names the step; retry"
         ),
     )
 

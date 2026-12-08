@@ -351,7 +351,7 @@ export function retireAllSummary(out: {
 }): string {
   const n = out.removed.length;
   const done = `Retired ${n} ${n === 1 ? "branch" : "branches"} of ${out.repo}`;
-  if (out.refused.length === 0) return `${done} · their rows are purging in the background`;
+  if (out.refused.length === 0) return `${done} · ${n === 1 ? "its" : "their"} rows are purging in the background`;
   // The server's message says whether a branch was left listed or retired and not erased.
   return `${done} · ${out.refused.map((r) => `${r.namespace}: ${r.message}`).join("; ")}`;
 }

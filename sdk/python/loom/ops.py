@@ -1516,6 +1516,7 @@ OPS: dict[str, OpSpec] = {
         120000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "code.repo.set_access": OpSpec(
         "code.repo.set_access",
