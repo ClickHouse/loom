@@ -304,14 +304,76 @@ the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and
 blacklist pattern of `org` or `global` scope. The checks that read the token's own role
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted, so these refusals of such a token say the role
-counts as `writer` and why (`authz.with_unwielded_note`): the gate's refusals of another
-org, of a namespace the token's claim and grants do not cover and of a role short of
-the op's; the MCP org check; the `/v1/admin` gate; the collection gate; erasure's
-refusals of a mirror and of a scope the token does not administer; a blacklist scope;
-an assigned source's removal; an instance transfer; and the self-service repository
-rule. Every other refusal gives its own reason only. The `namespace.restricted_access` audit row of such a token
-records the counted roles beside the minted ones (`wielded_roles`).
+`/v1/whoami` lists the roles as minted, so a refusal that turns on the role says it
+counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the token
+holds the role without wielding it, and the role wielded would admit the call; a token
+that wields the role or never held it gets no note. Where no namespace binds the check
+(an org-level role, another org, a check `platform_admin` passes anywhere) the role
+alone decides, and so it does on a namespace the token's claim covers, where only the
+role is short. Otherwise the namespace must be a tenant org's (not blank, `-` or `*`)
+and no mirror's or code store's name, and what kind it is decides: platform reach covers
+any but a repository, at writer or above only inside the token's `ns_write` claim
+(`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer),
+and the repository read authority adds a repository's read.
+
+No refusal tells what a namespace is to a caller that cannot read it, except the
+restricted gate's note (below). The gate's other refusals decide the note on the kind,
+which their join hint tells anyway (`_access_hint`, after the note where both apply). A handler that takes a yes or no from
+`authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
+refusal of a code or tracker index, which replaces the gate's message, decide it on the
+kind only where the caller reads the namespace (`authz.wielding_admits_read`); over MCP
+that is the gate's own note (`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a
+read's refusal has the note from the token and the name alone, the same for a restricted
+namespace and a missing one, and a refusal above a read has none; the MCP namespace
+screen, which refuses any call on a namespace the caller cannot read, follows the call's
+role the same way.
+
+So no refusal offers a remedy that would not admit the call, with one window: the note
+and the join hint read a namespace's kind from this process's snapshot
+(`_is_code_namespace`), while the gate reads a repository from the registry
+(`directory().is_repository`). A repository registered since the snapshot last
+refreshed is refused as a repository at writer or above, and that refusal can carry the
+note and no join hint until the snapshot holds it.
+
+A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
+which a token wielding the role reads on its own authority whether or not the claim
+names the repository, and on the own-role factor when the direct grant reaches the role;
+any other restricted namespace the claim does not name refuses without it, and an update
+of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). The
+gate's message is the same for every restricted refusal, so its note is the one thing
+that tells a token holding the role whether a restricted namespace it cannot read is a
+repository. A
+delegated token refused on its creator's grant gets none, and a namespace-scoped token
+(one with `ns_roles`) refused on its role for a namespace gets none: no scoped token
+wields the role, and the refusal names the token to mint. Neither transport adds it to a
+refused subject (`ActedForRefused`), and the error envelope adds it to no 403: one the
+role does not decide (a restricted namespace made public, a poster an inbox's policy
+denies, `TASK_POSTER_DENIED`) would name a remedy that does not exist, and
+`memory.apply` carries a row's refusal in its answer.
+
+The refusals that carry it (`tests/unit/test_platform_authority.py` lists each function
+that decides it):
+
+- the gate's;
+- a route's refusal of another org (`admin_routes.refuse_foreign_org`,
+  `tenancy.refused_because`, `task.watch`), and the MCP org check;
+- the MCP refusals of a namespace, collection, code or tracker index the token may not
+  read (`mcp_auth._not_accessible_result`, `access_refusal.refusal`);
+- the update of an existing namespace (`registration.not_admin_error`) and, on the
+  restricted gate's own-role factor only, of a restricted one;
+- a shared document source, a tracker source's rotation or removal, an inbox's owner or
+  admin side, a post to an inbox and a task watch;
+- a copy, a copy rule's save, run or deletion, a cross-promotion, a procedure fork, a
+  coverage watch, a code fan-out, an owner report and a verification;
+- the `/v1/admin` gate, the collection gate and an instance transfer;
+- the erasure refusals of a mirror, of a scope the token does not administer and of an
+  export of a user or a namespace list without the org-wide view;
+- a blacklist scope, an assigned source's removal, the self-service repository rule and
+  a git proxy identity.
+
+Every other refusal gives its own reason only. The `namespace.restricted_access` audit
+row of a token holding the role without wielding it records the counted roles beside the
+minted ones (`wielded_roles`).
 
 A trusted caller holding the role acts for subjects of its own org only, unless its
 token is org-wide (`*`), and there holds `writer` on its claim plus the subject's grants.

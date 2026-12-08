@@ -36,6 +36,9 @@ Result = Literal["confirmed", "correction_requested", "needs_evidence"]
 Unavailable = Literal["absent", "high", "size", "unhashed"]
 
 STATES: tuple[State, ...] = get_args(State)
+# The states in which an item waits for a person: every state before `due`, which is a
+# review coming up.
+WAITING_STATES: tuple[State, ...] = STATES[: STATES.index("due")]
 PROBLEMS: tuple[Problem, ...] = get_args(Problem)
 
 # not a setting: every surface means the same days by "due".

@@ -492,6 +492,9 @@ posted reminder as any task.
   state function.
 - `server/memory/app/stewardship.py` — the four handlers, `stewardship_heads`,
   `require_fleet`.
+- `server/memory/app/worklist.py` — `_reviews`, the `review` kind of
+  [`namespace.worklist`](../features/namespaces-and-sharing.md#reviews-in-the-worklist):
+  the items in a state before `due`, from the derivation the list uses.
 - `server/knowledge/store/documents.py` — `document_heads`, the head read of a document
   target, with `head_hashes` in `server/knowledge/store/pg_documents.py` under the
   Postgres authority.
