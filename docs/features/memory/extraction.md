@@ -318,9 +318,11 @@ the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is n
 A command that names no runner may have run its tests before or after any of its stash
 commands, so it has no verdict where one of them puts the change away. Nor has a command
 too long to be kept whole that keeps such a stash: it may be the words of a comment whose
-start was cut, or be brought back in the part that was cut. A session whose last run has no
-verdict gets no record: that run takes the place of a pass before it, where a command that
-is no run leaves the pass as the last run.
+start was cut, or be brought back in the part that was cut. Where the runner stands only
+in quoted text, a `;` or `|` in quoted text after the stash is brought back ends a part
+too, so `echo "restored; ok"` there leaves the command without a verdict. A session whose
+last run has no verdict gets no record: that run takes the place of a pass before it,
+where a command that is no run leaves the pass as the last run.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a
@@ -340,7 +342,8 @@ pytest b`). A session gets no record, and its extraction prompt is the one above
 unchanged, when:
 
 - it changed nothing but tests, ran no test after its last change, its last test run
-  failed or has no verdict (a stashed run, above), or it sent no observations;
+  failed or has no verdict (as with a run on the change and another off it, above), or
+  it sent no observations;
 - the summary of its last run is not in the stored output. The plugins store the last
   800 characters of what a command printed, from a line start, and the server the start
   and the end of a longer output a client sends whole. A runner that prints more than
