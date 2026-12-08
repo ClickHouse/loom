@@ -1,7 +1,7 @@
 """Every member of a repository's code namespace may add team
 file rules there, and revise or delete the rules they wrote — nothing more.
 
-The rule is `member_writes.is_member` beside `claim_reaches`, asked
+The rule is `member_writes.is_member` beside the token's own write ceiling, asked
 by the transports' gate (`authorize_op`) only after the ordinary gate refused;
 the handlers' second check (`assert_own_row`) refuses another principal's row
 with a hint naming its author, key and what a member can do instead.
@@ -9,6 +9,7 @@ with a hint naming its author, key and what a member can do instead.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -94,7 +95,7 @@ async def test_a_non_member_cannot_write_the_private_repositorys_namespace() -> 
         await _authorize("bob", "memory.set", "code-example-private")
     with pytest.raises(PermissionError) as refused:
         await _authorize("carol", "memory.set", "code-clickhouse")  # no grant at all
-    assert "member" not in str(refused.value)  # the ordinary gate's refusal
+    assert not re.search(_MEMBER_REFUSAL, str(refused.value))  # the ordinary gate's refusal
 
 
 @pytest.mark.asyncio
@@ -151,8 +152,8 @@ async def test_the_rule_never_widens_a_read() -> None:
 _MEMBER_REFUSAL = (
     r"acts for a member of this repository, but its claim does not reach it\. A token "
     r"whose namespaces name the repository \(and whose write claim, if it has one, holds "
-    r"it\) writes there: a member's own team rows at viewer, and more at the role their "
-    r"grant there allows\.$"
+    r"it\) writes there: a member's own team rows at viewer, and more where the grant it is "
+    r"checked against \(for a delegated token, its creator's\) allows more\.$"
 )
 
 
@@ -160,7 +161,7 @@ def _token(**claims: Any) -> AuthInfo:
     """A token of bob, who holds viewer on the repository: the gate above admits his
     read there, as the real one reads a repository through the grant (a delegated
     token's through its creator's, here bob's own)."""
-    bob = AuthInfo(subject="bob", org=ORG, namespaces=(), roles=(), is_service_account=True)
+    bob = AuthInfo(subject="bob", org=ORG, namespaces=(), roles=(), is_service_account=False)
     return replace(bob, **claims)
 
 
@@ -207,7 +208,6 @@ def _token(**claims: Any) -> AuthInfo:
                 namespaces=("code-clickhouse", "team-notes"),
                 roles=(Role.WRITER,),
                 write_namespaces=("team-notes",),
-                is_service_account=False,
             ),
             id="primary-write-claim-leaves-it-out",
         ),
@@ -233,23 +233,35 @@ async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInf
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "own", [None, Role.ADMIN], ids=["no-grant-of-its-own", "an-admin-grant-of-its-own"]
+)
 async def test_a_service_account_of_a_member_is_told_it_acts_for_one(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, own: Role | None
 ) -> None:
-    """Its subject holds no grant of its own; its creator's makes it a member there."""
-    creators = {"sa:ci": "bob"}
+    """Its creator's grant makes it a member there, and is the grant its token is checked
+    against, whatever the account holds itself."""
+    grants = dict(GRANTS)
+    if own is not None:
+        grants[("code-clickhouse", "sa:ci")] = own
 
     async def check_authorized(auth, required_role, org=None, namespace=None, **_kw):
-        role = GRANTS.get((namespace, creators.get(auth.subject, auth.subject)))
+        role = grants.get((namespace, auth.creator or auth.subject))
         if role is None or role.value < required_role.value:
             raise PermissionError(f"{required_role.name} required on {org}/{namespace}")
 
     async def lookup_grant(org, namespace, subject):
-        return GRANTS.get((namespace, creators.get(subject, subject)))
+        return grants.get((namespace, subject)) or grants.get((namespace, "bob"))
 
     monkeypatch.setattr(authz, "check_authorized", check_authorized)
     monkeypatch.setattr(authz, "_lookup_grant", lookup_grant)
-    auth = _token(subject="sa:ci", namespaces=("team-notes",), roles=(Role.WRITER,), creator="bob")
+    auth = _token(
+        subject="sa:ci",
+        namespaces=("team-notes",),
+        roles=(Role.WRITER,),
+        creator="bob",
+        is_service_account=True,
+    )
     set_current_auth(auth)
     with pytest.raises(PermissionError, match=_MEMBER_REFUSAL):
         await cmw.authorize_op(
@@ -258,7 +270,7 @@ async def test_a_service_account_of_a_member_is_told_it_acts_for_one(
 
 
 @pytest.mark.asyncio
-async def test_a_maintainer_whose_token_misses_the_repository_is_told_the_role_it_needs(
+async def test_a_maintainer_whose_token_misses_the_repository_is_told_which_token_writes_there(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Their grant allows the op, so a token naming the repository at that role writes
@@ -299,7 +311,6 @@ async def test_a_maintainer_whose_token_misses_the_repository_is_told_the_role_i
                 namespaces=("code-clickhouse", "team-notes"),
                 roles=(Role.WRITER,),
                 write_namespaces=("code-clickhouse",),
-                is_service_account=False,
             ),
             id="primary-write-claim-holds-it",
         ),

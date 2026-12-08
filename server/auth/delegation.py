@@ -396,6 +396,15 @@ def ceiling_role(
     return min(flat, Role.ADMIN)
 
 
+def write_ceiling(token: AuthorizationClaims, org: str, namespace: str) -> Role | None:
+    """The most `token` itself allows for a write on `namespace`: `ceiling_role` at write,
+    and the token's write claim (`ns_write`) holds the namespace when it has one, a
+    primary token's included."""
+    if token.write_namespaces and not token.can_write(org, namespace):
+        return None
+    return ceiling_role(token, org, namespace, write=True)
+
+
 @dataclass(frozen=True)
 class _Account:
     """What the creator's rows in one org say about its delegated tokens."""

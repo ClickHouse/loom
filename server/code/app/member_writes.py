@@ -52,15 +52,14 @@ async def is_member(auth: AuthInfo, op_name: str, org: str, namespace: str) -> b
     ordinary read gate passes (a restricted namespace also needs a token that names it).
     Any other namespace kind, op, or a missing identity is False. No widening for reads:
     this is asked only after the ordinary gate refused a write, and a member writes only
-    where `claim_reaches` holds too."""
+    where the token's own write ceiling (`delegation.write_ceiling`) reaches too."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
     from server.core.errors import IdentityIncompleteError
     from server.operations.base import Role
 
     if op_name not in CODE_MEMBER_WRITE_OPS or not _is_code_namespace(org, namespace):
         return False
-    subject = str(getattr(auth, "subject", "") or "")
-    if not subject or await _lookup_grant(org, namespace, subject) is None:
+    if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
         return False
     try:
         # The read is the member's own: a platform admin's repository read is not membership.
@@ -70,19 +69,6 @@ async def is_member(auth: AuthInfo, op_name: str, org: str, namespace: str) -> b
     except (PermissionError, IdentityIncompleteError):
         return False
     return True
-
-
-def claim_reaches(auth: AuthInfo, org: str, namespace: str) -> bool:
-    """Whether the token's own claim reaches the namespace for a write, so a join never
-    takes a token past the claim it was minted with: its write ceiling (`ceiling_role`: a
-    scoped token's role map names the namespace, a delegated token's claim covers it) and
-    its write claim (`ns_write`, on any token that has one, holds it; `ceiling_role` does
-    not read it for a primary token)."""
-    from server.auth.delegation import ceiling_role
-
-    if ceiling_role(auth, org, namespace, write=True) is None:
-        return False
-    return not auth.write_namespaces or auth.can_write(org, namespace)
 
 
 @marks_unverified
@@ -98,6 +84,7 @@ async def authorize_op(
     made."""
     from server.auth import agents
     from server.auth.authz import check_authorized
+    from server.auth.delegation import write_ceiling
 
     _member_write.set(False)
     try:
@@ -110,7 +97,7 @@ async def authorize_op(
             raise
         if not await is_member(auth, name, org, namespace):
             raise
-        if not claim_reaches(auth, org, namespace):
+        if write_ceiling(auth, org, namespace) is None:
             raise PermissionError(_claim_refusal(name, f"{org}/{namespace}")) from None
         _member_write.set(True)
 
@@ -120,7 +107,8 @@ def _claim_refusal(op_name: str, where: str) -> str:
         f"{op_name} on {where}: this token acts for a member of this repository, but its "
         "claim does not reach it. A token whose namespaces name the repository (and whose "
         "write claim, if it has one, holds it) writes there: a member's own team rows at "
-        "viewer, and more at the role their grant there allows."
+        "viewer, and more where the grant it is checked against (for a delegated token, "
+        "its creator's) allows more."
     )
 
 
