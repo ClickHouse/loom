@@ -997,7 +997,6 @@ async def _marks(
                 n += 1
         return n
 
-    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     await mark_peers_conflicted(org="o", namespace="ns", new_memory_id="n1", peer_ids=list(peers))

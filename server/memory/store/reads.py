@@ -487,9 +487,9 @@ async def heads_by_ids(
 ) -> dict[str, MemoryRow]:
     """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
     spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
-    its key is absent. On ClickHouse, two statements per slice of ids instead of two per id:
-    one locates the ids' keys, one reads those keys' heads under FINAL. `strong` reads both
-    with sequential consistency, as `get_by_id(strong=True)` does."""
+    its key is absent. On ClickHouse, a statement per slice of ids locates their keys and
+    one per slice of keys reads those keys' heads under FINAL, instead of two per id.
+    `strong` reads both with sequential consistency, as `get_by_id(strong=True)` does."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
