@@ -343,17 +343,21 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rule", ["open", "approval"])
 async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
-    plane, monkeypatch
+    plane, monkeypatch, rule: str
 ) -> None:
     """A directory row the listing reads as restricted decides, though the process's
     classification snapshot, refreshed every 30 s, still says standard (another replica's
     pass may have narrowed the row since): its `open` rule lists it to no stranger, as the
-    join refuses one there, and a requester sees its row labelled restricted."""
+    join refuses one there, and its `approval` rule lists it request-only, labelled
+    restricted, as the join takes a stranger's request there. A requester sees its row
+    labelled restricted on either rule."""
     from server.code.api.models_repos import CodeReposInput
 
     _entries, policies = plane
     key = ("clickhouse", "code-clickhouse")
+    policies[key] = rule
     assert not nc.is_restricted_cached(*key)
     standing: dict[tuple[str, str], str] = {}
 
@@ -373,7 +377,8 @@ async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
         )
     )
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
-    assert "code-clickhouse" not in [r.namespace for r in out.repos]
+    listed = [(r.readable, r.classification) for r in out.repos if r.namespace == key[1]]
+    assert listed == ([] if rule == "open" else [(False, "restricted")])
     standing[key] = "pending"
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     (mine,) = [r for r in out.repos if r.namespace == "code-clickhouse"]

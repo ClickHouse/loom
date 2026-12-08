@@ -38,10 +38,10 @@ def repo_slug(value: str) -> str:
 
 
 async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
-    """Every configured repo entry in the org the caller can read. The
-    transport only role-gated this call (skip_namespace_authz); each entry is
-    checked here against the caller's own claims/grants, and one the caller may not read
-    is listed request-only or not at all (`_listing_gate`), never refused with a 403.
+    """Every configured repo entry in the org the caller can read, and the request-only and
+    adoption rows `_listing_gate` permits for those it may not; never a 403. The transport
+    only role-gated this call (skip_namespace_authz); each entry is checked here against
+    the caller's own claims/grants.
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
     code host (`_resolve_candidates`)."""
