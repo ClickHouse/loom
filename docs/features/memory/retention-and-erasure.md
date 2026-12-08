@@ -54,6 +54,13 @@ namespace's row holds a digest of the query and no path. A `namespace` erasure d
 namespace's rows and a `user_id` erasure the rows that carry the user id;
 `LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
 
+The server stores no chat with the assistant and caches no answer: a question carries its
+earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
+chats in that person's browser for 30 days from last use. An answer saved there is what
+that person was already shown, and may quote content erased since, until the chat expires
+or the person deletes it. Sent back as history, such text is never evidence for a later
+answer ([support](../../architecture/assistant.md#support)).
+
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
 no write for `LOOM_NAMESPACE_GC_IDLE_HOURS`, through an erasure saga. It never touches

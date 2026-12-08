@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
@@ -23,4 +24,21 @@ export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
     await delay(10);
   }
   fs.rmSync(box.dir, { recursive: true, force: true });
+}
+
+/** What a hook that had nothing to add leaves: no output, and no error. */
+export const QUIET = { code: 0, stdout: "", stderr: "" };
+
+/** The install's endpoint in memory mode, as the plugin's `server_url` names it. */
+export const memoryMode = (server) => ({
+  CLAUDE_PLUGIN_OPTION_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
+});
+
+/** Have the last lookup of `box`'s checkout, asked of `server` with the
+ *  sandbox's token `t`, say no index holds it. */
+export function unindexed(box, server) {
+  fs.writeFileSync(
+    cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
+    JSON.stringify({ ts: Date.now(), indexed: false }),
+  );
 }

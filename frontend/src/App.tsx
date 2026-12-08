@@ -21,6 +21,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
+import { hasPlatformAdminClaim } from "./lib/role";
 import {
   canReadNamespace,
   deepLinkNamespace,
@@ -28,6 +29,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  reachableNamespaces,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -469,14 +471,30 @@ export default function App() {
         // saved pick still opens (the server answers every read), and any other link's page
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
-        const readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
+        // A platform admin's link no claim or active grant opens, and the saved pick the
+        // landing rule would pass over behind no link or a denied one, read namespace.get
+        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
+        // needs it, and a failed load leaves the link as the claims and grants decided.
+        const savedUnreached =
+          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
+          readable = await import("./lib/platformReach").then(
+            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+            () => false,
+          );
+        }
+        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        // namespace.get has already answered.
+        mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
         // collection only if collection.list names it.
         const collectionLink = initial === "knowledge" && isCollectionName(urlParam("collection"));
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
-        const pick = readable ? linked : saved;
-        const reach = readable ? [linked] : claims;
+        const opened = readable ? linked : null;
+        const pick = opened ?? saved;
+        const reach = opened ? [opened] : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -488,7 +506,7 @@ export default function App() {
           // An empty namespace is the honest "nothing selected" state; every
           // view's ScopeBadge names it. The provisional paint above usually already
           // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, readable ? linked : null);
+          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
           bootView(initial);
         } else {
           // The bare root: the default-namespace chain (saved pick → own memory namespace →
@@ -508,11 +526,7 @@ export default function App() {
               () => setup,
             );
           }
-          bootIdentity(
-            { org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" },
-            denied,
-            readable ? linked : null,
-          );
+          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
 

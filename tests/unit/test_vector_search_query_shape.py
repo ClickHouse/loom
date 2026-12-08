@@ -77,7 +77,7 @@ def test_no_similarity_expression_as_sort_key(path: str) -> None:
 
 
 def test_no_read_sends_a_vector_index_setting() -> None:
-    """No table has a vector-similarity index, so no read carries the index's
+    """No search reads a vector-similarity index, so no read carries the index's
     search settings."""
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text(encoding="utf-8")

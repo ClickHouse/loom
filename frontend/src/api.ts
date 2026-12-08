@@ -17,6 +17,7 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
+/** Save the pick in this browser and as the person's server-side default. */
 export function setSavedNamespace(ns: string): void {
   // Auth-disabled mode serves exactly one namespace: the SPA identity is
   // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
@@ -24,10 +25,18 @@ export function setSavedNamespace(ns: string): void {
   // `loom.user_state` would silently retarget agent writes away from the dashboard. Belt
   // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
   if (isAuthDisabled()) return;
+  keepSavedNamespace(ns);
+  postDefaultNamespace(ns);
+}
+
+/** Save the pick in this browser alone (`savePick`). */
+export function keepSavedNamespace(ns: string): void {
   localStorage.setItem(KEY_NAMESPACE, ns);
-  // Persist server-side too so MCP clients pick up the same default the
-  // next time the user calls a Loom tool. Failure is non-fatal: the
-  // localStorage cache keeps the browser session working.
+}
+
+/** The person's server-side default, so MCP clients pick up the same namespace the next
+ *  time they call a Loom tool. Failure is non-fatal: the browser's pick keeps working. */
+export function postDefaultNamespace(ns: string): void {
   void post("/v1/me/set-default-namespace", { namespace: ns }).catch(() => {
     /* fail-quiet */
   });
