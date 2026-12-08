@@ -247,12 +247,9 @@ async def check_authorized(
     member_write: bool = False,
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
-    `member_write`: the op is one a repository's member may call there
-    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there can name the join: a scoped
-    token's (`_scoped_refusal`), and a delegated token's ceiling refusal (`_check_delegated`).
-    A scoped token whose write claim leaves the repository out, where its subject's grant
-    row there is not live, is asked for a live grant there, not one that allows the role
-    (`_write_claim_refusal`)."""
+    `member_write`: the op is a repository member's own write
+    (`member_writes.CODE_MEMBER_WRITE_OPS`); it changes only a refusal's text, which can
+    then name the join, never what is admitted."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -838,11 +835,14 @@ def _scoped_refusal(
         member_repo = member_write and _is_code_namespace(org, namespace)
         return _write_claim_refusal(required_role, org, namespace, cap, member_repo=member_repo)
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
-    # refusal offers neither.
+    # refusal offers neither. A token minted anew is capped at the subject's grant there,
+    # which a token that does not name the namespace never reads.
+    capped = " (capped at any grant its subject holds there)" if own is None else ""
     return PermissionError(
         f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
         f"{own.name if own else 'no access'} there. To hold it: a token minted with "
-        f"{required_role.name} on that namespace; a grant does not raise a scoped token."
+        f"{required_role.name} on that namespace{capped}; a grant does not raise a scoped "
+        "token."
     )
 
 
@@ -870,10 +870,6 @@ def _write_claim_refusal(
         f"scoped token: {role} required on {org}/{namespace}; token grants {held}. To hold "
         f"it: a token minted with {role} on that namespace and in its write claim{remedy}."
     )
-
-
-# Where a grant below the role is the refusal, raising it is the remedy.
-_RAISE_GRANT = "An admin of the namespace can raise the grant."
 
 
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
@@ -1035,6 +1031,8 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
     return grant_role(row.get("role"))
 
 
+# Where a grant below the role is the refusal, raising it is the remedy.
+_RAISE_GRANT = "An admin of the namespace can raise the grant."
 _JOIN_HINT = (
     " This is a repository namespace: join it from the dashboard's Repositories page, "
     "or call code.repos to see what you can join."

@@ -32,6 +32,11 @@ CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
 JOIN = "This is a repository namespace: join it from the dashboard's Repositories page, or call code.repos"
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
+# Where the token does not name the namespace, it never read the grant that caps a new one.
+UNNAMED_HOW = (
+    "To hold it: a token minted with {role} on that namespace (capped at any grant its "
+    "subject holds there); a grant does not raise a scoped token."
+)
 NO_WRITE_HOW = (
     "To hold it: a token minted with {role} on that namespace and in its write claim; a grant "
     "does not raise a scoped token."
@@ -124,7 +129,7 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
         await authz.check_authorized(_scoped(), Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
-        f"{SCOPED_HOW.format(role='WRITER')}"
+        f"{UNNAMED_HOW.format(role='WRITER')}"
     )
 
 
@@ -181,7 +186,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
 @pytest.mark.parametrize(
     ("auth", "cap", "said"),
     [
-        pytest.param(_scoped(), None, f"no access there. {SCOPED_HOW}", id="unnamed"),
+        pytest.param(_scoped(), None, f"no access there. {UNNAMED_HOW}", id="unnamed"),
         pytest.param(
             _scoped(CODE_NS, "writer", write=("shared-notes",)),
             None,
@@ -385,7 +390,7 @@ async def test_a_scoped_token_s_member_write_on_a_memory_namespace_names_no_join
         await member_writes.authorize_op(_scoped(), MEMBER_SET, org=ORG, namespace=MEMORY_NS)
     assert str(ei.value) == (
         f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
-        f"{SCOPED_HOW.format(role='WRITER')}"
+        f"{UNNAMED_HOW.format(role='WRITER')}"
     )
 
 
@@ -406,7 +411,7 @@ async def test_scoped_token_refused_on_a_memory_namespace_does_not(plane) -> Non
     msg = str(ei.value)
     assert msg == (
         f"scoped token: VIEWER required on {ORG}/{MEMORY_NS}; token grants no access there. "
-        f"{SCOPED_HOW.format(role='VIEWER')}"
+        f"{UNNAMED_HOW.format(role='VIEWER')}"
     )
     assert "Repositories" not in msg
 
@@ -464,6 +469,15 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             id="scoped_with_a_grant",
         ),
         pytest.param(
+            _scoped("other", "writer"),
+            "viewer",
+            # The token does not name the namespace, so the remedy says a grant there caps
+            # the new token: here a viewer grant would cap it below WRITER.
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
+            f"{UNNAMED_HOW.format(role='WRITER')}",
+            id="scoped_unnamed_beside_a_lower_grant",
+        ),
+        pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "admin",
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
@@ -496,10 +510,10 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     would send the caller to ask for a change that admits nothing: where the subject's
     grant is below the role or not live, the scoped refusal names both limits, as either
     may be the lower, and where it allows the role, only the token's own role. A
-    token whose write claim leaves the namespace out is told that claim refuses it, and,
-    as a token minted anew is capped at the grant there too, a grant below the role or,
-    where its grant row is not live, that it holds no access there and needs a grant
-    that allows the role."""
+    token whose write claim leaves the namespace out is told that claim refuses it and,
+    as a token minted anew is capped at the grant there too, that it needs a grant that
+    allows the role where its grant is below it, or, where its grant row is not live,
+    that it holds no access there and needs one."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)
