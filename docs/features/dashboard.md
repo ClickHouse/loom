@@ -116,6 +116,20 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
 an entity to see its connections. See [entity graph](entity-graph.md).
 
+In a memory's drawer, an **Edit** or the **Restore** of a superseded memory that a
+required regression suite refuses is shown as a notice in place: under the text field of
+the edit, or under the Status row of the restore. The editor stays open with the text as
+typed, and a superseded memory keeps showing the text its restore would write. The
+notice names the held key, the suite and its revision, the state of the suite's checks
+for that text, and the **Content hash** results are recorded under, with **Copy hash**.
+An administrator of the namespace reads there to record passing results for the hash
+with `knowledge.suites.submit_results` and gets a link to the suite's page; anyone else
+reads that an administrator records them. A token narrowed below the namespace is shown
+no state, and a refusal that serves no hash shows the server's sentence, which names the
+read that answers the hash. The notice stays until the edit closes, a later attempt
+succeeds or fails for another reason, or the drawer moves to another memory. See
+[requiring passing results](regression-suites.md#require-passing-results).
+
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
