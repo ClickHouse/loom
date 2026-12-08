@@ -184,9 +184,15 @@ async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
     monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
+    # MASTER's row is restricted; BRANCH was restricted until a newer version deleted it.
+    shapes = (
+        (MASTER, 1, "now()", "restricted"),
+        (BRANCH, 1, "now() - 60", "restricted"),
+        (BRANCH, 0, "now()", "standard"),
+    )
     rows = ", ".join(
-        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, 'standard', {live}, now(), {at})"
-        for ns, live, at in ((MASTER, 1, "now()"), (BRANCH, 1, "now() - 60"), (BRANCH, 0, "now()"))
+        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, '{cls}', {live}, now(), {at})"
+        for ns, live, at, cls in shapes
     )
     ch = LocalCH(
         ddl("namespaces"),
@@ -197,7 +203,46 @@ async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     state = await repos_mod._repo_directory_state(None)
     assert (state.policies, state.kinds) == ({(ORG, MASTER): "approval"}, {(ORG, MASTER): "code"})
+    assert state.restricted == frozenset({(ORG, MASTER)})
     assert state.maintained == set()
+
+
+@pytest.mark.asyncio
+async def test_directory_state_reads_grants_stored_in_another_case_on_clickhouse(
+    monkeypatch,
+) -> None:
+    """A grant stored under another spelling of the caller's subject (`Avery@X`, and a role
+    padded as ` Writer `) is the caller's, read by the real statement: a member there with
+    the role the gate reads, and a request beside it as waiting."""
+    import server.auth.default_namespace as default_namespace
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
+    monkeypatch.setattr(default_namespace, "auth_off_subject", lambda: ME)
+    namespaces = ", ".join(
+        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, 'standard', 1, now(), now())"
+        for ns in (MASTER, BRANCH)
+    )
+    grants = (
+        f"('{ORG}', '{MASTER}', 'Avery@X', ' Writer ', 'active', 'ann', 1), "
+        f"('{ORG}', '{BRANCH}', 'AVERY@x', 'viewer', 'pending', 'AVERY@x', 1)"
+    )
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        f"requires_approval, classification, active, created_at, updated_at) VALUES {namespaces}",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by, "
+        f"version) VALUES {grants}",
+    )
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    state = await repos_mod._repo_directory_state(None)
+    assert state.standing == {(ORG, MASTER): "member", (ORG, BRANCH): "pending"}
+    assert state.roles == {(ORG, MASTER): "writer"}
 
 
 @pytest.mark.asyncio
@@ -225,6 +270,7 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
                         "requires_approval": False,
                         "kind": "code",
                         "join_policy": "open",
+                        "classification": "standard",
                     }
                     for ns in (MASTER, PRIVATE, BRANCH)
                 ]
@@ -240,7 +286,7 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    policies, kinds, standing, roles, maintained = await repos_mod._repo_directory_state(
+    policies, kinds, standing, roles, maintained, _ = await repos_mod._repo_directory_state(
         _login_token()
     )
     assert maintained == {(ORG, MASTER), (ORG, PRIVATE)}
@@ -290,7 +336,7 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     token = replace(_login_token(), subject="Avery@X")
-    _p, _k, standing, roles, _m = await repos_mod._repo_directory_state(token)
+    _p, _k, standing, roles, _m, _ = await repos_mod._repo_directory_state(token)
     assert "lower(subject) IN {subs:Array(String)}" in seen["sql"]
     assert seen["subs"] == ["avery@x"]
     assert standing == {
@@ -316,7 +362,7 @@ async def test_directory_state_grants_read_failure_yields_none(monkeypatch) -> N
             raise RuntimeError("grants table unreachable")
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _k, _s, _r, maintained = await repos_mod._repo_directory_state(_login_token())
+    _p, _k, _s, _r, maintained, _ = await repos_mod._repo_directory_state(_login_token())
     assert maintained is None
 
 
@@ -346,7 +392,7 @@ async def test_directory_state_caller_grants_failure_leaves_the_gate_its_own_rea
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _k, _s, roles, maintained = await repos_mod._repo_directory_state(_login_token())
+    _p, _k, _s, roles, maintained, _ = await repos_mod._repo_directory_state(_login_token())
     assert maintained is None and roles == {}
     assert repos_mod._known_grant_kw(roles, (ORG, MASTER), grants_read=maintained is not None) == {}
 

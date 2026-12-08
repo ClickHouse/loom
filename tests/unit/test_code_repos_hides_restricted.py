@@ -306,9 +306,10 @@ async def test_an_open_restricted_entry_is_hidden_as_the_join_answers(plane, by,
 async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
     plane, monkeypatch, standing, rule, ns
 ) -> None:
-    """The join answers them there whatever the rule (it hides a restricted namespace
-    only from a caller with no grant or request there), so their own row stays on the
-    page: a member whose token does not name a restricted repository is told so there."""
+    """A member or requester the listing's grants read finds there keeps their own row on
+    the page whatever the rule (the join hides a restricted namespace only from a caller
+    with no grant or request there): a member whose token does not name a restricted
+    repository is told so there."""
     from server.code.api.models_repos import CodeReposInput
 
     _entries, policies = plane
@@ -338,6 +339,45 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
     restricted = ns == "code-example-private"
     reason = "not_member" if standing == "pending" else "token_scope" if restricted else "closed"
     assert (mine.my_status, mine.unreadable_reason) == (standing, reason)
+
+
+@pytest.mark.asyncio
+async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
+    plane, monkeypatch
+) -> None:
+    """A directory row the listing reads as restricted decides, though the process's
+    classification snapshot (refreshed every 30 s, perhaps from another replica's
+    earlier pass) still says standard: its `open` rule lists it to no stranger, as the
+    join refuses one there, and a member sees its row labelled restricted."""
+    from server.code.api.models_repos import CodeReposInput
+
+    _entries, policies = plane
+    key = ("clickhouse", "code-clickhouse")
+    assert not nc.is_restricted_cached(*key)
+    standing: dict[tuple[str, str], str] = {}
+
+    async def _state(auth):
+        return repos_mod._DirectoryState(
+            policies, dict.fromkeys(policies, "code"), standing, {}, set(), frozenset({key})
+        )
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert "code-clickhouse" not in [r.namespace for r in out.repos]
+    index_status.reset_repo_status_cache()
+    standing[key] = "pending"
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    (mine,) = [r for r in out.repos if r.namespace == "code-clickhouse"]
+    assert (mine.classification, mine.my_status) == ("restricted", "pending")
 
 
 @pytest.mark.asyncio

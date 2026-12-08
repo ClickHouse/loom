@@ -258,9 +258,9 @@ async def test_a_repository_restricted_by_its_entry_alone_holds_a_request_for_an
     assert (row["status"], row["role"]) == ("pending", "viewer")
 
 
-# (namespace, kind, visibility, join_policy, requires_approval, classification): eleven
-# restricted shapes, by the row or, for the `code-e-*` rows, by a repository's entry, and
-# two that are not.
+# (namespace, kind, visibility, join_policy, requires_approval, classification): twelve
+# restricted shapes, by the row or, for the `*-e-*` rows, by a repository's entry (one
+# over a row that is not a repository's), and two that are not.
 _SHAPES = [
     ("mem-r", "memory", "public", "approval", 0, "restricted"),
     ("code-r-approval", "code", "private", "approval", 0, "restricted"),
@@ -273,10 +273,13 @@ _SHAPES = [
     ("code-e-inherit", "code", "private", "inherit", 0, "standard"),
     ("code-e-open", "code", "private", "open", 0, "standard"),
     ("code-e-closed", "code", "private", "closed", 0, "standard"),
+    ("mem-e-approval", "memory", "public", "approval", 0, "standard"),
     ("code-plain", "code", "private", "open", 0, "standard"),
     ("mem-public", "memory", "public", "inherit", 0, "standard"),
 ]
-_ENTRIES = frozenset({"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed"})
+_ENTRIES = frozenset(
+    {"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed", "mem-e-approval"}
+)
 
 
 @pytest.mark.parametrize("named", [_ENTRIES, frozenset()], ids=["entries", "no-entries"])
