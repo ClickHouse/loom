@@ -121,3 +121,20 @@ def test_a_capture_that_sends_recalled_keys_is_told_the_field_is_ignored() -> No
     block = ignored_block(OPERATIONS_BY_NAME["memory.set_from_messages"], args)
     # Served, not refused: no field of the op is near enough to be offered for it.
     assert block == {"ignored_args": ["recalled_keys"]}
+
+
+def test_a_queued_capture_that_holds_recalled_keys_is_rebuilt_without_it() -> None:
+    """A capture queued by a build that took the field is run by this one."""
+    import json
+
+    from server.memory.app.extraction_queue import rebuild_input
+
+    payload = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "messages": [{"role": "user", "content": "I drink espresso."}],
+        "recalled_keys": ["coffee_type"],
+    }
+    rebuilt = rebuild_input({"payload": json.dumps(payload)})
+    assert rebuilt.defer is False and not hasattr(rebuilt, "recalled_keys")
