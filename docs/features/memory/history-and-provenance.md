@@ -196,6 +196,15 @@ on every row from the token and the operation. The `source_class` values are in
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
 
+A row that an accepted [correction plan](../../architecture/corrections.md#the-published-row)
+published carries the trace `correction:<correction_id>:<item>`, the reviewer as
+`actor`, the class `derived`, the first cited document as `source_resource_id`, and the
+grade `cited` with the references to the cited revisions. A `memory.update` that keeps
+the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
+holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
+starts with `memory.delete_version:`, `copy_rule:` or `correction:`: a caller's write
+that carries one is refused with 422.
+
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
 citation alongside the old wording.

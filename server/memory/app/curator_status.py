@@ -14,8 +14,12 @@ curator needs there with whether each is met, read through the functions the wor
 reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
 lists what the model answered about each pending proposal, read back from the pass rows
 (`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
-curator's share of it. No model is called and nothing is written. The transport admits
-a namespace admin with a whole-namespace read scope before any read here
+curator's share of it. The `stewardship` section counts the items under stewardship by
+state, as `stewardship.list` does, and names the inbox of the weekly reminder with the
+newest reminder posted there. No model is called and nothing is written. A process
+computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
+ClickHouse pool and a call past them waits its turn. The transport admits a namespace
+admin with a whole-namespace read scope before any read here
 (docs/architecture/curator.md)."""
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
@@ -37,6 +41,7 @@ from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorFindings,
     CuratorLastPass,
+    CuratorLastReminder,
     CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
@@ -44,9 +49,10 @@ from server.memory.api.models_curator import (
     CuratorSetup,
     CuratorStatusInput,
     CuratorStatusOutput,
+    CuratorStewardship,
 )
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions
+from server.memory.app import curator_opinions, stewardship
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.domain import curator as codes
@@ -60,11 +66,14 @@ from server.memory.domain.context_layout import (
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
+from server.memory.store import reminders as reminder_store
 from server.memory.store.reads import statuses_by_ids
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
 from server.settings import settings
+from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
+from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.domain.session_runs import pass_started_s
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
@@ -98,13 +107,30 @@ class _Pin:
     tokens: int
 
 
+# The calls a process computes at once; a call past them waits its turn. A call that
+# names no section holds 22 ClickHouse connections at its widest: two such calls leave
+# the other operations a third of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# three ask for more than that pool holds, so a statement past it waits and is refused
+# once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
+# call that raises gives its turn back while the statements gathered beside the failed
+# one still run.
+CALLS_AT_ONCE = 2  # not a setting: one call's width against the default pool sets it
+_computing = asyncio.Semaphore(CALLS_AT_ONCE)
+
+
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    async with _computing:
+        return await _status(input)
+
+
+async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
     (
         (running, proposals, flagged, stale, pin, (primer, unpin)),
         opinions,
         budget,
+        attention,
     ) = await asyncio.gather(
         asyncio.gather(
             _running(org, ns),
@@ -119,6 +145,7 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
+        _stewardship(org, ns) if codes.STEWARDSHIP in wanted else _not_asked(),
     )
     if proposals is not None and opinions is not None:
         proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
@@ -142,11 +169,47 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         unpin=_findings(org, ns, unpin, revisions),
         opinions=_asked_opinions(opinions, input) if codes.OPINIONS in wanted else None,
         budget=budget,
+        stewardship=attention,
     )
 
 
 async def _not_asked() -> None:
     return None
+
+
+async def _stewardship(org: str, ns: str) -> CuratorStewardship:
+    """The namespace's items under stewardship by state, from the derivation
+    `stewardship.list` counts with, and where its weekly reminder goes. The inbox is
+    read first; the counts, whether the namespace still owns the inbox and the newest
+    reminder posted there are then read side by side, and with no inbox named no task
+    is read. A namespace with more items than one derivation reads gets no counts and
+    still its reminder fields. A read that fails is said, in the section and in
+    `degraded`, and fills no field: a count of 0 would read as nothing waiting."""
+    try:
+        inbox = await reminder_store.reminder_inbox(org, ns)
+        derived, owned, last = await asyncio.gather(
+            stewardship.attention(org, ns, naive_utc_now()),
+            inbox_owned_by(org, ns, inbox) if inbox else _not_asked(),
+            reminder_tasks.last_reminder(org, ns, inbox) if inbox else _not_asked(),
+        )
+    except Exception as e:  # noqa: BLE001 — an unread section is said, and the others are served
+        degradations.partial("curator.status", "stewardship_unread", e)
+        return CuratorStewardship(unavailable=codes.UNREADABLE)
+    return CuratorStewardship(
+        by_state=derived.by_state,
+        nobody_to_act=derived.nobody_to_act,
+        reminder_inbox=inbox,
+        inbox_ok=bool(owned),
+        last_reminder=None
+        if last is None
+        else CuratorLastReminder(
+            task_id=last.task_id,
+            week=last.week,
+            status=last.status,
+            created_at=_at(last.created_at),
+        ),
+        unavailable=codes.TOO_LARGE if derived.too_large else "",
+    )
 
 
 def _asked_opinions(

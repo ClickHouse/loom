@@ -663,8 +663,9 @@ def _authorship(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
 
 def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
     """The `source_trace` of a revision that holds another text than `existing`: the
-    row's, less a copy rule's marker, which says the rule's run wrote the text. A
-    revision that keeps the text carries the row's trace, as the builder does."""
+    row's, less the marker of a copy rule's run or of an accepted plan, which says who
+    wrote the text. A revision that keeps the text carries the row's trace, as the
+    builder does."""
     if new_value == existing.value:
         return {}
     return {"source_trace": copied_trace(existing.source_trace)}

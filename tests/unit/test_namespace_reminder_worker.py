@@ -454,22 +454,22 @@ async def test_a_key_reaches_its_trigger_and_posts(
     land: Field, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a count at its trigger posts nothing, or is left out of the brief."""
-    monkeypatch.setitem(rules.TRIGGERS, "reports_open", 2)
+    monkeypatch.setitem(rules.TRIGGERS, "checks_failed", 2)
     await land.add("team", SETTLED)
-    land.waiting = {"reports_open": 1}
+    land.waiting = {"checks_failed": 1}
     assert (await land.run())[0] == _outcome(namespaces=1)
-    land.waiting = {"reports_open": 2}
+    land.waiting = {"checks_failed": 2}
     assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
     brief = json.loads(land.tasks()[0]["brief"])
-    assert brief["waiting"] == {"reports_open": 2}
-    assert brief["objective"] == "Waiting in team: 2 reports open."
+    assert brief["waiting"] == {"checks_failed": 2}
+    assert brief["objective"] == "Waiting in team: 2 checks failed."
     assert (brief["accounts"], brief["stewardship"]["overdue"]) == ([], 0)
 
 
 async def test_a_key_without_a_trigger_posts_nothing(land: Field) -> None:
     """Fails when a count that is only shown causes a post by itself; beside a count
     that does, it is in the brief."""
-    assert rules.TRIGGERS == {}
+    assert "proposals_pending" not in rules.TRIGGERS
     await land.add("team", SETTLED)
     land.waiting = {"proposals_pending": 40}
     assert (await land.run())[0] == _outcome(namespaces=1)
@@ -478,4 +478,4 @@ async def test_a_key_without_a_trigger_posts_nothing(land: Field) -> None:
     assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
     brief = json.loads(land.tasks()[0]["brief"])
     assert brief["waiting"] == {"proposals_pending": 40}
-    assert brief["objective"] == "Waiting in team: 2 overdue, 40 proposals pending."
+    assert brief["objective"] == "Waiting in team: 2 overdue, 40 pending proposals."

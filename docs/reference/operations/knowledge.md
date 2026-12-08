@@ -101,6 +101,24 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.apply`
+
+Accept a change plan by its hash: each item is published as your own memory write, under the target row's identity, with the correction as its trace.
+
+`POST /v1/knowledge.corrections.apply` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `approved_sha256` | `str` | required | The plan_sha256 knowledge.corrections.get served with the plan you read. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
+
 ## `knowledge.corrections.cancel`
 
 End an open correction, or reject the change plan of a closed one, with a reason.

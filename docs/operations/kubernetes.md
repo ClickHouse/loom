@@ -350,13 +350,18 @@ merged over `cache` for the workers pods, which also keep a checkout per compile
 about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
 about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
 repository, not measured). A checkout shares the mirror's packs by hard link, which
-needs both on the cache volume.
+needs both on the cache volume. The pod that runs an [instance transfer](./consolidation.md)
+holds its bundle twice under `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`)
+while it runs.
 
 `cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
 empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI
 snapshot controller and a `VolumeSnapshotClass` for the EBS driver). The mirrors and
 checkouts then fetch only what is new, and the C++ tier skips its CMake configure.
 Refresh the snapshot now and then: an old one still works, it just leaves more to fetch.
+Take it while `/app/var/transfer-work` is empty: an instance transfer holds its bundle
+there while it runs, password hashes included, and a snapshot keeps it where no erasure
+reaches it.
 
 ## Compiler tiers
 
