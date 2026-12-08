@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_in_scope, with_unwielded_note
 from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -139,7 +139,12 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     ):
         raise HTTPException(
             status_code=403,
-            detail={"code": "FORBIDDEN", "message": f"no access to namespace {input.namespace!r}"},
+            detail={
+                "code": "FORBIDDEN",
+                "message": with_unwielded_note(
+                    f"no access to namespace {input.namespace!r}", current_auth()
+                ),
+            },
         )
     row = await _resolve_row(input)
     if row is None:

@@ -721,7 +721,7 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     canonical check (a scoped token's per-namespace role is its ceiling; an
     unscoped token needs the namespace in its claim plus a role, else a grant,
     with the service-account creator fallback). Returns the caller subject."""
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_in_scope, with_unwielded_note
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
@@ -732,9 +732,8 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{auth.subject!r} cannot read {org}/{namespace}; cannot fork from it"
-        )
+        refused = f"{auth.subject!r} cannot read {org}/{namespace}; cannot fork from it"
+        raise AuthInsufficientError(with_unwielded_note(refused, auth))
     return auth.subject
 
 

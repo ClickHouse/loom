@@ -140,14 +140,14 @@ async def acted_for_and_held(
     await ensure_held(org, auth if principal else None)
 
 
-def refused_because(e: PermissionError) -> str:
-    """Why `acted_for_and_held` refused, for the caller, read from the refusal's kind
-    rather than its text."""
-    from server.auth.authz import ActedForRefused
+def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str:
+    """Why `acted_for_and_held` refused `auth`, for the caller, read from the refusal's
+    kind rather than its text."""
+    from server.auth.authz import ActedForRefused, with_unwielded_note
 
     if isinstance(e, ActedForRefused):
         return "the subject this token acts for is refused there"
-    return "the token is for another org"
+    return with_unwielded_note("the token is for another org", auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:

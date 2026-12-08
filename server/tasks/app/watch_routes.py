@@ -34,7 +34,7 @@ from starlette.responses import StreamingResponse
 
 from server.settings import settings
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.app.common import _err, _warning_read_filters
+from server.tasks.app.common import _err, _role_refused, _warning_read_filters
 from server.tasks.domain import cursors as task_cursors
 from server.tasks.store.rows import TaskEventRow
 
@@ -153,7 +153,7 @@ async def _resolve_key(
     try:
         await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
-        message = f"cannot watch org {org!r}: {tenancy.refused_because(e)}"
+        message = f"cannot watch org {org!r}: {tenancy.refused_because(e, auth)}"
         raise _err(403, "AUTH_INSUFFICIENT", message) from e
     if inbox:
         row = await repo.fetch_inbox_row(org, inbox)
@@ -163,7 +163,7 @@ async def _resolve_key(
         if row is None or not await _in_scope(org, row["owner_namespace"], write=False):
             raise _err(404, "RESOURCE_NOT_FOUND", "inbox not found")
         if not await _in_scope(org, row["owner_namespace"], write=True):
-            raise _err(403, "AUTH_INSUFFICIENT", "not a writer on the inbox's owner namespace")
+            raise _role_refused("not a writer on the inbox's owner namespace")
         await note_restricted_access(
             auth, op="task.watch", org=org, namespace=row["owner_namespace"], transport="http"
         )

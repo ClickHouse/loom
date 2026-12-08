@@ -124,8 +124,9 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     repository with, so only a platform admin (`_is_platform_admin`) attaches one to an
     index or reads a remote under one, whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY
     says. Anyone else is refused with `refusal`, before any remote job."""
-    if identity and not _is_platform_admin(current_auth()):
-        raise AuthInsufficientError(refusal)
+    auth = current_auth()
+    if identity and not _is_platform_admin(auth):
+        raise AuthInsufficientError(authz.with_unwielded_note(refusal, auth))
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"

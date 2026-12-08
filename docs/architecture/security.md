@@ -304,21 +304,29 @@ the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and
 blacklist pattern of `org` or `global` scope. The checks that read the token's own role
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted, so these refusals of such a token say the role
-counts as `writer` and why (`authz.with_unwielded_note`): the gate's refusals of another
-org, of a namespace the token's claim and grants do not cover (a claim capped at a grant
-below the op's role included) and of a role short of the op's; the restricted gate's one
-refusal (`_check_restricted`) and the refusal to register or restore a restricted
-namespace; the MCP org check; the MCP refusals of a namespace or collection the token
-may not read (`mcp_auth._not_accessible_result`) and on a code or tracker index
-(`access_refusal.refusal`), which take a yes or no from the gate or replace its message,
-so each adds the note from the token alone and reads the same whether or not the
-namespace exists; the `/v1/admin` gate; the collection gate; the refusals of an erasure
-request of a mirror and of a scope the token does not administer, and of an export of a
-user or a namespace list without the org-wide view; a blacklist scope; an assigned
-source's removal; an instance transfer; and the self-service repository rule. Every
-other refusal gives its own reason only. The `namespace.restricted_access` audit row of
-such a token records the counted roles beside the minted ones (`wielded_roles`).
+`/v1/whoami` lists the roles as minted, so a refusal that turns on the role says it
+counts as `writer` and why (`authz.with_unwielded_note`). The refusal adds the note
+where it is made, from the request's token alone, so the answer reads the same whether
+or not the namespace exists and a token that wields the role or never held it gets none.
+The error envelope does not add it to every 403: a 403 the role does not decide (a
+subject SCIM refused, a restricted namespace made public, a poster an inbox denies)
+would name a remedy that does not exist, and `memory.apply` carries a row's refusal in
+its answer. The refusals that carry it: the gate's refusals of another org
+(`tenancy.refused_because` where a route reports one), of a namespace the token's claim
+and grants do not cover (a claim capped at a grant below the op's role included) and of
+a role short of the op's; the restricted gate's refusal (`_check_restricted`); the MCP
+org check and the MCP refusals of a namespace, collection, code or tracker index the
+token may not read (`mcp_auth._not_accessible_result`, `access_refusal.refusal`); a
+handler's refusal after a yes or no from `authz.row_in_scope`: an update of an existing
+or restricted namespace (`registration.not_admin_error`), a shared document source, an
+inbox's owner or admin side, a task watch, a copy, a copy rule, a cross-promotion, a
+procedure fork, a coverage watch, an owner report and a verification; the `/v1/admin`
+gate; the collection gate; the erasure refusals of a mirror, of a scope the token does
+not administer and of an export of a user or a namespace list without the org-wide view;
+a blacklist scope; an assigned source's removal; an instance transfer; the self-service
+repository rule and a git proxy identity. Every other refusal gives its own reason only.
+The `namespace.restricted_access` audit row of such a token records the counted roles
+beside the minted ones (`wielded_roles`).
 
 A trusted caller holding the role acts for subjects of its own org only, unless its
 token is org-wide (`*`), and there holds `writer` on its claim plus the subject's grants.

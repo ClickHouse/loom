@@ -59,9 +59,13 @@ async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = 
 def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
     """The refusal of a non-admin who would rewrite a registered name or register an
     in-use one as new: one answer, so the two cannot be told apart."""
-    return AuthInsufficientError(
+    from server.auth.authz import with_unwielded_note
+    from server.auth.context import current_auth
+
+    message = (
         f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace"
     )
+    return AuthInsufficientError(with_unwielded_note(message, current_auth()))
 
 
 async def namespace_claimable(org: str, namespace: str) -> bool:

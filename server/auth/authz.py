@@ -411,9 +411,7 @@ async def _check_authorized_claims(
 
     # Be specific so the failing gate is visible to debug clients.
     if capped:
-        # The grant step above admits on the grant alone, so raising it is one remedy; the
-        # other is platform reach, which a held platform_admin the token does not wield
-        # lacks, so the refusal says so.
+        # Raising the grant is one remedy; platform reach, which needs the role wielded, the other.
         raise _refused(
             with_unwielded_note(
                 f"{_capped_message(org, namespace, required_role)} An admin of the namespace "

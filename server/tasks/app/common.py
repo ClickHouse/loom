@@ -61,6 +61,14 @@ def _err(status: int, code: str, message: str, **extra: Any) -> HTTPException:
     return HTTPException(status_code=status, detail=detail)
 
 
+def _role_refused(message: str) -> HTTPException:
+    """The 403 of a namespace role check, saying why a held platform_admin does not count."""
+    from server.auth.authz import with_unwielded_note
+    from server.auth.context import current_auth
+
+    return _err(403, "AUTH_INSUFFICIENT", with_unwielded_note(message, current_auth()))
+
+
 def _not_found() -> HTTPException:
     return _err(404, "RESOURCE_NOT_FOUND", "task not found")
 
@@ -215,7 +223,7 @@ async def _in_scope(org: str, namespace: str, *, write: bool, hides_answer: bool
 
 async def _require_owner_side(org: str, namespace: str) -> None:
     if not await _in_scope(org, namespace, write=True):
-        raise _err(403, "AUTH_INSUFFICIENT", "not a writer on the inbox's owner namespace")
+        raise _role_refused("not a writer on the inbox's owner namespace")
 
 
 async def _require_admin_side(org: str, namespace: str) -> None:
@@ -223,7 +231,7 @@ async def _require_admin_side(org: str, namespace: str) -> None:
     from server.operations.base import Role
 
     if not await row_in_scope(org, namespace, Role.ADMIN):
-        raise _err(403, "AUTH_INSUFFICIENT", "not an admin of the inbox's owner namespace")
+        raise _role_refused("not an admin of the inbox's owner namespace")
 
 
 def _is_poster(task: TaskRow, subject: str) -> bool:

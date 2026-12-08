@@ -1070,7 +1070,7 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
         await tenancy.acted_for_and_held(named_org, info)
     except PermissionError as e:
         where = "the token's own org" if named_org is None else f"org {org!r}"
-        message = f"cannot {action} {where}: {tenancy.refused_because(e)}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(e, info)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
         ) from e

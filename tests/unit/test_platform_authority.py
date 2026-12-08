@@ -17,11 +17,12 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import authz, context, delegation, sharing, tenancy
 from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
-from server.code.app import repo_admin
+from server.code.app import coverage_watch, repo_admin
 from server.code.domain.index import repos
 from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -32,9 +33,11 @@ from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.knowledge.app import sources
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import blacklist
+from server.memory.app import blacklist, procedure_evolve
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.operations.base import Role, grant_rank
+from server.tasks.app import common as tasks_common
+from server.tasks.app import watch_routes
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -92,6 +95,9 @@ async def _ok(value: Any) -> Any:
 
 
 _ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com")
+_SHARED = SimpleNamespace(
+    kind="drive", credential_mode="shared", worker_history=None, org=HOME, namespace="team"
+)
 
 # Each check that admits `platform_admin`, asked for another org where it names one. The
 # gate's repository reads are asked in the token's own org, where no org check refuses
@@ -305,6 +311,18 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
+    "standard namespace update": lambda a: namespace_app.require_admin_of_existing(
+        {"classification": "standard"}, HOME, "team", a.subject, visibility=None
+    ),
+    "shared source sync": lambda a: sources._require_syncable(_SHARED),
+    "inbox admin side": lambda a: tasks_common._require_admin_side(HOME, "team"),
+    "inbox owner side": lambda a: tasks_common._require_owner_side(HOME, "team"),
+    "coverage watch": lambda a: coverage_watch._authorize(HOME, "team", "inbox-1"),
+    "procedure fork": lambda a: procedure_evolve._assert_can_read_namespace(HOME, "team"),
+    "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
+        "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
+    ),
+    "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
 }
 
 
@@ -316,6 +334,9 @@ async def _refusal(auth: AuthInfo, check: Callable[[AuthInfo], Any]) -> str:
                 await made
         except PermissionError as refused:  # AuthInsufficientError included
             return str(getattr(refused, "message", refused))
+        except HTTPException as refused:
+            assert refused.status_code == 403
+            return str(refused.detail["message"])
     raise AssertionError("admitted")
 
 

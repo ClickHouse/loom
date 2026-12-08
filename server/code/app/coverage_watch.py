@@ -28,12 +28,14 @@ _SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
 
 async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
     """The inbox row, after both sides' checks."""
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_in_scope, with_unwielded_note
+    from server.auth.context import current_auth
     from server.operations.base import Role
     from server.tasks.app.inboxes import fetch_inbox
 
     if not await row_in_scope(org, ns, Role.VIEWER):
-        raise AuthInsufficientError(f"not a viewer of code namespace {ns!r}")
+        refused = f"not a viewer of code namespace {ns!r}"
+        raise AuthInsufficientError(with_unwielded_note(refused, current_auth()))
     row = await fetch_inbox(org, inbox)
     # Someone who cannot even read the owner namespace gets the unknown-inbox answer,
     # so the refusal does not confirm the inbox exists; a reader short of writer
@@ -41,7 +43,8 @@ async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
     if row is None or not await row_in_scope(org, str(row["owner_namespace"]), Role.VIEWER):
         raise NotFoundError(f"inbox {inbox!r} is not registered")
     if not await row_in_scope(org, str(row["owner_namespace"]), Role.WRITER):
-        raise AuthInsufficientError("not a writer on the inbox's owner namespace")
+        refused = "not a writer on the inbox's owner namespace"
+        raise AuthInsufficientError(with_unwielded_note(refused, current_auth()))
     return row
 
 
