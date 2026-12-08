@@ -14,7 +14,7 @@ import {
   type MyNamespaceEntry,
 } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { pendingKey } from "../lib/pendingKey";
+import { forgetPending, rememberPending } from "../lib/pendingKey";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
@@ -212,20 +212,9 @@ export function Browse() {
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
         toast(r.role !== asked ? `You keep your ${r.role} access; your ${line}` : `Your ${line}`, "ok");
-        // Persist to the approval-notification cache so even if the
-        // user never visits /memories before the admin approves,
-        // the next dashboard bootstrap diff still fires the "approved by …"
-        // toast. Same key the App.tsx bootstrap reads/writes.
-        try {
-          const whoami = useStore.getState().whoami;
-          const k = pendingKey(whoami?.subject, identity.org);
-          const cur: string[] = JSON.parse(localStorage.getItem(k) || "[]");
-          const entry = `${ns}::${asked}`;
-          if (!cur.includes(entry)) cur.push(entry);
-          localStorage.setItem(k, JSON.stringify(cur));
-        } catch {
-          /* localStorage may be blocked; not load-bearing */
-        }
+        // The next dashboard bootstrap diffs the waiting list against the membership list
+        // and says how the request was decided, even if the person never comes back here.
+        rememberPending(identity.org, ns, asked);
       } else if (r.joined) {
         toast(`Joined ${ns} as ${role}`, "ok");
       } else {
@@ -365,6 +354,7 @@ export function Browse() {
       return;
     try {
       await cancelNamespaceRequest(identity.org, ns);
+      forgetPending(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
       invalidateShared("mine:");
       load();

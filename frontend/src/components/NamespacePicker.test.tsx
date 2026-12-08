@@ -114,7 +114,7 @@ describe("NamespacePicker withdraw", () => {
     fireEvent.click(screen.getByRole("button", { name: /code-x/ }));
     const withdraw = await screen.findByRole("button", { name: /^pending maintainer$/ });
     // A reader's own row reads in the repository's words too.
-    expect(screen.getByLabelText("reader")).toBeInTheDocument();
+    expect(screen.getByLabelText("You're a reader")).toBeInTheDocument();
     await userEvent.setup().hover(withdraw);
     await waitFor(() =>
       expect(withdraw).toHaveAccessibleDescription(

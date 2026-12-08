@@ -17,6 +17,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
+import { forgetPending } from "../lib/pendingKey";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
@@ -319,6 +320,7 @@ export function NamespacePickerList({
       return;
     try {
       await cancelNamespaceRequest(identity.org, ns);
+      forgetPending(identity.org, ns);
       toast(`Withdrew ${word} request`, "ok");
       invalidateShared("mine:");
       // A read that lands ends a failed one's fallback to the stored rows; one that fails
@@ -745,19 +747,11 @@ function RoleIcon({
       <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={`Your ${roleWord(kind, role)} request`} />
     );
   }
-  if (role === "admin") {
-    const word = roleWord(kind, role);
-    return (
-      <Icon
-        name="star"
-        size="xs"
-        color="var(--color-text-muted)"
-        aria-label={`You're ${word === "admin" ? "an" : "a"} ${word}`}
-      />
-    );
-  }
-  const label = role === "jwt" ? "Your token's access" : roleWord(kind, role);
-  return <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={label} />;
+  const word = roleWord(kind, role);
+  const label = role === "jwt" ? "Your token's access" : `You're ${word === "admin" ? "an" : "a"} ${word}`;
+  return (
+    <Icon name={role === "admin" ? "star" : "user"} size="xs" color="var(--color-text-muted)" aria-label={label} />
+  );
 }
 
 function VisibilityBadge({ v }: { v: MyNamespaceEntry["visibility"] }) {
