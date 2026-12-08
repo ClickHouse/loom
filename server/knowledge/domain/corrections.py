@@ -72,11 +72,13 @@ ID_PATTERN = r"^cor-[0-9a-f]{20}-[0-9]{2}$"
 
 class CorrectionRefused(ValueError):
     """The request breaks a correction rule; the message says which. `reason` is the
-    refusal's code, '' when the message alone says it."""
+    refusal's code, '' when the message alone says it. `item` is the name of the plan
+    item the refusal is about, '' when it is about none."""
 
-    def __init__(self, message: str, *, reason: str = "") -> None:
+    def __init__(self, message: str, *, reason: str = "", item: str = "") -> None:
         super().__init__(message)
         self.reason = reason
+        self.item = item
 
 
 def writer_lease_name(org: str) -> str:

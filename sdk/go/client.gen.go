@@ -881,6 +881,9 @@ type CorrectionPlanReference = wire.CorrectionPlanReference
 // CorrectionPlanTarget is a model used by Loom operations.
 type CorrectionPlanTarget = wire.CorrectionPlanTarget
 
+// CorrectionPlanTargetServed is a model used by Loom operations.
+type CorrectionPlanTargetServed = wire.CorrectionPlanTargetServed
+
 // CorrectionStage is a model used by Loom operations.
 type CorrectionStage = wire.CorrectionStage
 

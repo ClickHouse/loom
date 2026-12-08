@@ -3,16 +3,24 @@ hash, the repeated close, and the passage a found citation is served with."""
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from typing import Any
 
+import pydantic
 import pytest
 
+from server.knowledge.api.models_corrections import (
+    CorrectionPlanItem,
+    CorrectionPlanItemServed,
+    CorrectionPlanTarget,
+)
+from server.knowledge.app import correction_plan as plans
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
-from server.knowledge.domain.corrections import CorrectionRefused
+from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
 
 MEMORY_ID = "11111111-1111-4111-8111-111111111111"
 SHA = "a" * 64
@@ -142,6 +150,7 @@ def test_two_items_on_one_target_are_refused() -> None:
         with pytest.raises(CorrectionRefused) as refused:
             rules.check_items(pair, 50)
         assert refused.value.reason == "duplicate_target" and "'b'" in str(refused.value)
+        assert refused.value.item == "b"
     # The same key for another user is another row.
     rules.check_items([_add("a", "pricing/new"), _add("b", "pricing/new", user_id="u1")], 50)
 
@@ -176,7 +185,9 @@ def test_a_target_of_another_form_or_type_is_refused() -> None:
     ):
         with pytest.raises(CorrectionRefused) as refused:
             rules.check_items([unsupported], 50)
-        assert refused.value.reason == "type_not_supported"
+        assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
+        # The 422 names the item, as every refusal of a check does.
+        assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
 
 
 def test_a_report_is_resolved_only_by_a_revise_of_its_row() -> None:
@@ -222,6 +233,69 @@ def test_stored_references_are_read_as_untrusted_text() -> None:
     for held in (None, [], "x", [{"kind": "document"}], [_reference(recheck=["1:2:zz"])]):
         assert rules.references({"citations": held}, "kb") == []
     assert rules.references({}, "kb") == []
+
+
+def test_references_at_the_row_bound_with_addresses_outside_ascii_are_read_whole() -> None:
+    """Fails when an item whose references the plan stored is read with none: the
+    bound is held on the stored text, never on another encoding of it."""
+    held = [_reference(key="\u6587" * 120 + str(n), version=n + 1) for n in range(24)]
+    item = _stored(_item(), *held)
+    stored = json.dumps(held, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # Within 5% of the bound as stored, and past it with spaces and ASCII escapes.
+    assert (
+        0.95 * citation_pointer.MAX_STORED_BYTES
+        < len(stored.encode())
+        <= (citation_pointer.MAX_STORED_BYTES)
+    )
+    assert len(json.dumps(held)) > citation_pointer.MAX_STORED_BYTES
+    (kept,) = rules.stored_items(rules.canonical([item]))
+    assert rules.references(kept, "kb") == held
+
+
+def test_a_refused_read_stops_the_others() -> None:
+    """Fails when a read that raised leaves another one running after `_each` answered."""
+    stopped: list[str] = []
+
+    async def refused() -> None:
+        raise ValueError("refused")
+
+    async def slow() -> None:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append("slow")
+            raise
+
+    async def scenario() -> None:
+        with pytest.raises(ValueError, match="refused"):
+            await plans._each([slow, refused, slow])
+        # Before the loop closes, which would cancel what is left.
+        assert stopped == ["slow", "slow"]
+
+    asyncio.run(scenario())
+
+
+def test_a_target_version_is_a_number_or_its_decimal_text() -> None:
+    """Fails when a caller whose numbers round above 2^53 cannot name the version as
+    text, or when the served target's version is anything but an integer."""
+    version = 1765190000123456789
+    assert CorrectionPlanTarget(version=str(version)).version == version
+    assert CorrectionPlanTarget(version=version).version == version
+    for bad in ("1.5", "-1", "\u0661", str(2**64), -1):
+        with pytest.raises(pydantic.ValidationError):
+            CorrectionPlanTarget(version=bad)
+    sent = CorrectionPlanTarget.model_json_schema()["properties"]["version"]
+    assert {kind["type"] for kind in sent["anyOf"]} == {"integer", "string"}
+    served = CorrectionPlanItemServed.model_json_schema()["$defs"]["CorrectionPlanTargetServed"]
+    assert served["properties"]["version"]["type"] == "integer"
+    assert "version_text" in served["properties"]
+
+
+def test_a_resolves_entry_is_held_to_a_report_ids_length() -> None:
+    item = {"item": "a", "action": "add", "target": {"memory_key": "k"}, "value": "v"}
+    CorrectionPlanItem(**item, resolves=["r" * MAX_REPORT_ID_CHARS])
+    with pytest.raises(pydantic.ValidationError):
+        CorrectionPlanItem(**item, resolves=["r" * (MAX_REPORT_ID_CHARS + 1)])
 
 
 def test_a_passage_is_cut_at_word_boundaries_and_its_span_selects_the_quote() -> None:

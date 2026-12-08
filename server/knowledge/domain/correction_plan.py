@@ -26,7 +26,6 @@ from server.knowledge.domain.corrections import (
     read_ref,
     split_ref,
 )
-from server.memory.domain.grounding import CITED
 
 # The result a correction is closed with when it ends in a plan.
 RESULT = "awaiting_review"
@@ -49,7 +48,7 @@ _IDENTITY = ("agent", "user_id", "session_id")
 
 def _refused(item: str, message: str, reason: str = "") -> CorrectionRefused:
     """A refusal that names the item it is about."""
-    return CorrectionRefused(f"item {item[:64]!r}: {message}", reason=reason)
+    return CorrectionRefused(f"item {item[:64]!r}: {message}", reason=reason, item=item[:64])
 
 
 def target_key(item: Mapping[str, Any]) -> tuple[str, ...]:
@@ -129,8 +128,7 @@ def check_items(items: Sequence[Mapping[str, Any]], max_citations: int) -> None:
 def check_keys(keys: Iterable[str]) -> None:
     """Refuses cited addresses that alone are past what the plan's row stores, before
     any read."""
-    held = sum(len(key.encode("utf-8", "surrogatepass")) for key in set(keys))
-    if held > citation_pointer.MAX_STORED_BYTES:
+    if citation_pointer.oversized(keys):
         raise _references_too_large()
 
 
@@ -249,10 +247,10 @@ def stored_items(plan: str) -> list[dict[str, Any]]:
 
 
 def references(item: Mapping[str, Any], namespace: str) -> list[dict[str, Any]]:
-    """The references a stored item holds, read as untrusted text by the reference
-    builder's own parse; none for an item that cites nothing or holds another shape."""
-    evidence = json.dumps({"citations": item.get("citations")})
-    return citation_pointer.parse(CITED, evidence, namespace)
+    """The references a stored item holds, each held as untrusted text to the form the
+    reference builder reads; none for an item that cites nothing or holds another shape.
+    Their size was held by `canonical` on the text the row stores."""
+    return citation_pointer.listed(item.get("citations"), namespace)
 
 
 def _cited(references: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, int]]:

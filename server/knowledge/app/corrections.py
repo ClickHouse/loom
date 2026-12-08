@@ -306,14 +306,17 @@ def _opened(row: dict[str, Any], caller: Caller) -> bool:
     return bool(caller.opener) and row["opened_by"] == caller.opener
 
 
-async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
+async def _served_to(
+    row: dict[str, Any], caller: Caller, submitted: plans.Submitted | None = None
+) -> Correction:
     """The correction as `caller`, who reads it, is served it. Every distinct reference
     of the inputs, the stages and the plan is read once under the caller's token,
     grouped by kind, for `changed_since`. The opener is served each reference as stored;
     an admin is served one that read finds nothing for with its kind and state alone. An
     input is read as it is stored, a document's address whole; only a stage's reference
     names a document's revision after its address. A plan's items are served as
-    `plans.served` computes them for this reader."""
+    `plans.served` computes them for this reader; `submitted` is the plan this request
+    checked for `caller` and stored on `row`, whose quote check is not made again."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
     stages: list[dict[str, Any]] = json.loads(row["stages"])
     items = plan_rules.stored_items(row["plan"])
@@ -326,6 +329,7 @@ async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
         person=caller.person,
     )
     own = _opened(row, caller)
+    checks = None if submitted is None else submitted.checks
 
     def read(entry: dict[str, Any]) -> dict[str, Any]:
         return rules.shown(entry, now[rules.read_ref(entry["ref"])[0]], own=own)
@@ -334,7 +338,7 @@ async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
         row,
         [rules.shown(i, now[i["ref"]], own=own) for i in inputs],
         [{**stage, "inspected": [read(i) for i in stage["inspected"]]} for stage in stages],
-        await plans.served(row, items, now) if items else [],
+        await plans.served(row, items, now, checks) if items else [],
     )
 
 
@@ -637,8 +641,8 @@ async def close_correction(
     closed with another result or cancelled is refused with its state. `plan` is the
     change plan of an `awaiting_review` close, as `plans.asked` passed it: it is checked
     under the caller's token before the claim is taken and stored with the result in one
-    version. A correction that holds another plan is refused as one closed with another
-    result."""
+    version, and the answer serves it from that check. A correction that holds another
+    plan is refused as one closed with another result."""
     started_s = int(time.time())
     head = await _own(org, namespace, correction_id, caller, "only the opener closes a correction")
     submitted = None
@@ -671,7 +675,10 @@ async def close_correction(
                 lease=rules.writer_lease_name(org),
                 insert=corrections_store.insert_version,
             )
-    return KnowledgeCorrectionsCloseOutput(correction=await _served_to(row, caller))
+    # Only the close that stored the plan serves it from its own check: a repeat is
+    # answered with the stored plan, which another request checked.
+    stored = submitted if fresh else None
+    return KnowledgeCorrectionsCloseOutput(correction=await _served_to(row, caller, stored))
 
 
 async def _caller(org: str, namespace: str, *, reads: bool) -> Caller:

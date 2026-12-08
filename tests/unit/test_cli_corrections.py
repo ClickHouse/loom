@@ -469,7 +469,7 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
         "       Seats are billed yearly.",
         "      citations     1 found, 0 not_in_cited_revision, 1 unchecked",
         "        docs/handbook.md@4  found",
-        "        a document you cannot read  unchecked [unreadable]",
+        "        a document not named to you  unchecked [unreadable]",
         "      supports      report:r1",
         "      conflicting   a memory you cannot read",
         "      resolves      r1",

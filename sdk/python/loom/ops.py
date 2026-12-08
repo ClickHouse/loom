@@ -12205,7 +12205,7 @@ class CorrectionPlanItemServed(TypedDict, total=False):
 
     item: Required[str]
     action: Required[Literal["revise", "add"]]
-    target: Required["CorrectionPlanTarget"]
+    target: Required["CorrectionPlanTargetServed"]
     proposed: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     existing: NotRequired[Optional["CorrectionPlanExisting"]]
     target_changed: NotRequired[Optional[bool]]
@@ -12220,8 +12220,8 @@ class CorrectionPlanItemServed(TypedDict, total=False):
     affects: NotRequired[list["CorrectionPlanAffected"]]
 
 
-class CorrectionPlanTarget(TypedDict, total=False):
-    "The row a plan item changes. A `revise` names `memory_id`, `version` and"
+class CorrectionPlanTargetServed(TypedDict, total=False):
+    "The row a stored plan item changes, as the server read it at submission: the"
 
     memory_id: NotRequired[str]
     version: NotRequired[int]
@@ -12399,6 +12399,19 @@ class CorrectionPlanItem(TypedDict, total=False):
     conflicting: NotRequired[list[str]]
     supports: NotRequired[list[str]]
     resolves: NotRequired[list[str]]
+
+
+class CorrectionPlanTarget(TypedDict, total=False):
+    "The row a plan item changes. A `revise` names `memory_id`, `version` and"
+
+    memory_id: NotRequired[str]
+    version: NotRequired[Union[int, str]]
+    content_sha256: NotRequired[str]
+    memory_key: NotRequired[str]
+    memory_type: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
 
 
 class KnowledgeCorrectionsCloseBody(TypedDict, total=False):

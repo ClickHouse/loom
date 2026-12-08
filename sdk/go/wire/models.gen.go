@@ -3859,7 +3859,7 @@ type CorrectionPlanItem struct {
 type CorrectionPlanItemServed struct {
 	Item          string                           `json:"item"`
 	Action        string                           `json:"action"`
-	Target        CorrectionPlanTarget             `json:"target"`
+	Target        CorrectionPlanTargetServed       `json:"target"`
 	Proposed      json.RawMessage                  `json:"proposed"`
 	Existing      Optional[CorrectionPlanExisting] `json:"existing,omitempty"`
 	TargetChanged Optional[bool]                   `json:"target_changed,omitempty"`
@@ -3883,6 +3883,18 @@ type CorrectionPlanReference struct {
 
 // CorrectionPlanTarget is a model used by Loom operations.
 type CorrectionPlanTarget struct {
+	MemoryID      *string         `json:"memory_id,omitempty"`
+	Version       json.RawMessage `json:"version,omitempty"`
+	ContentSHA256 *string         `json:"content_sha256,omitempty"`
+	MemoryKey     *string         `json:"memory_key,omitempty"`
+	MemoryType    *string         `json:"memory_type,omitempty"`
+	Agent         *string         `json:"agent,omitempty"`
+	UserID        *string         `json:"user_id,omitempty"`
+	SessionID     *string         `json:"session_id,omitempty"`
+}
+
+// CorrectionPlanTargetServed is a model used by Loom operations.
+type CorrectionPlanTargetServed struct {
 	MemoryID      *string `json:"memory_id,omitempty"`
 	Version       *int64  `json:"version,omitempty"`
 	VersionText   *string `json:"version_text,omitempty"`

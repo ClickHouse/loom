@@ -4043,7 +4043,7 @@ export interface Correction {
 export interface CorrectionPlanItemServed {
   item: string;
   action: "revise" | "add";
-  target: CorrectionPlanTarget;
+  target: CorrectionPlanTargetServed;
   proposed: Record<string, unknown> | unknown[] | string | number | boolean;
   /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
   existing?: CorrectionPlanExisting | null;
@@ -4063,15 +4063,11 @@ export interface CorrectionPlanItemServed {
   affects?: CorrectionPlanAffected[];
 }
 
-export interface CorrectionPlanTarget {
-  /** revise: the row's id. */
+export interface CorrectionPlanTargetServed {
   memory_id?: string;
-  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
   version?: number;
   version_text?: string;
-  /** revise: the content_sha256 the row was read at. */
   content_sha256?: string;
-  /** add: the key to write. */
   memory_key?: string;
   memory_type?: string;
   agent?: string;
@@ -4245,6 +4241,21 @@ export interface CorrectionPlanItem {
   supports?: string[];
   /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises. */
   resolves?: string[];
+}
+
+export interface CorrectionPlanTarget {
+  /** revise: the row's id. */
+  memory_id?: string;
+  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
+  version?: number | string;
+  /** revise: the content_sha256 the row was read at. */
+  content_sha256?: string;
+  /** add: the key to write. */
+  memory_key?: string;
+  memory_type?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
 }
 
 export interface KnowledgeCorrectionsCloseInput {

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -19,6 +19,7 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
+from server.memory.api.models_common import version_number
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -171,13 +172,11 @@ class CorrectionPlanTarget(BaseModel):
     are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`."""
 
     memory_id: str = Field(default="", max_length=36, description="revise: the row's id.")
-    version: int = Field(
+    version: int | str = Field(
         default=0,
         description="revise: the version the row was read at; an integer or its decimal"
         " text, which is exact for a JavaScript caller.",
     )
-    # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
-    version_text: str = ""
     content_sha256: str = Field(
         default="",
         max_length=64,
@@ -189,20 +188,30 @@ class CorrectionPlanTarget(BaseModel):
     user_id: str = Field(default="-", max_length=256)
     session_id: str = Field(default="-", max_length=256)
 
-    @field_validator("version", mode="before")
-    @classmethod
-    def _decimal(cls, v: object) -> object:
-        return int(v) if isinstance(v, str) and v.isascii() and v.isdigit() else v
-
     @field_validator("version")
     @classmethod
-    def _in_range(cls, v: int) -> int:
-        if not 0 <= v < 2**64:
-            raise ValueError("`version` is a version number")
-        return v
+    def _decimal(cls, v: int | str) -> int:
+        return version_number(v)
+
+
+class CorrectionPlanTargetServed(BaseModel):
+    """The row a stored plan item changes, as the server read it at submission: the
+    row's id, version and hash for a `revise`, each empty or 0 for an `add`, and the
+    key, type and identity of the row either one writes."""
+
+    memory_id: str = ""
+    version: int = 0
+    # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
+    version_text: str = ""
+    content_sha256: str = ""
+    memory_key: str = ""
+    memory_type: str = "semantic"
+    agent: str = "-"
+    user_id: str = "-"
+    session_id: str = "-"
 
     @model_validator(mode="after")
-    def _version_text(self) -> CorrectionPlanTarget:
+    def _version_text(self) -> CorrectionPlanTargetServed:
         self.version_text = str(self.version)
         return self
 
@@ -241,7 +250,7 @@ class CorrectionPlanItem(BaseModel):
         description="References to what supports the change; only a report you can read"
         " supports an item that has no quote found in its cited revision. " + _INPUTS_HELP,
     )
-    resolves: list[str] = Field(
+    resolves: list[Annotated[str, Field(max_length=MAX_REPORT_ID_CHARS)]] = Field(
         default_factory=list,
         max_length=MAX_ITEM_REFS,
         description="Ids of the reports the change resolves: each among the correction's"
@@ -310,7 +319,7 @@ class CorrectionPlanItemServed(BaseModel):
 
     item: str
     action: CorrectionPlanActionWire
-    target: CorrectionPlanTarget
+    target: CorrectionPlanTargetServed
     proposed: dict[str, Any] | list[Any] | str | int | float | bool
     existing: CorrectionPlanExisting | None = Field(
         default=None,

@@ -86,9 +86,14 @@ def build(
     return references
 
 
+def oversized(keys: Iterable[str]) -> bool:
+    """Whether cited keys alone are past what a row stores."""
+    return sum(len(key.encode("utf-8", "surrogatepass")) for key in set(keys)) > MAX_STORED_BYTES
+
+
 def refuse_oversized(keys: Iterable[str]) -> None:
     """Refuse cited keys that alone are past what a row stores, before any read."""
-    if sum(len(key.encode("utf-8", "surrogatepass")) for key in set(keys)) > MAX_STORED_BYTES:
+    if oversized(keys):
         raise _too_large()
 
 
@@ -124,10 +129,16 @@ def parse(grounding: str, evidence: object, namespace: str) -> list[dict[str, An
         return []
     if not isinstance(stored, dict) or set(stored) != {"citations"}:
         return []
-    listed = stored["citations"]
-    if not isinstance(listed, list) or not 1 <= len(listed) <= MAX_REFERENCES:
+    return listed(stored["citations"], namespace)
+
+
+def listed(held: object, namespace: str) -> list[dict[str, Any]]:
+    """The references of `held`, the decoded list a row in `namespace` stores; empty
+    when it is not a list of 1 to `MAX_REFERENCES` references, or holds more tokens
+    than one quote check takes. Never raises, and holds no size: its caller does."""
+    if not isinstance(held, list) or not 1 <= len(held) <= MAX_REFERENCES:
         return []
-    references = [_reference(item, namespace) for item in listed]
+    references = [_reference(item, namespace) for item in held]
     if any(r is None for r in references):
         return []
     kept = [r for r in references if r is not None]

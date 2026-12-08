@@ -269,7 +269,10 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `target_changed`, and a proposal that awaits review 409 `target_not_served`. An `add`
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
    value is what the row holds is 422 `no_change`. A definition, a procedure and a key
-   under `definition/` are 422 `type_not_supported`: each has its own review path.
+   under `definition/` are 422 `type_not_supported`: each has its own review path. A
+   value that reads as a credential, a card or identity number or a stated PIN, and a
+   `revise` of a row whose sensitivity is `high`, are 422 `sensitive_text`: a plan's
+   value is served on each read of the correction with no audit of a sensitive read.
 2. **Shared documents.** An item whose target is in the namespace-wide scope (`user_id`
    and `session_id` both `-`) is read by every reader of the namespace, so it cites only
    the namespace's own shared documents. A citation of another namespace's document, or
@@ -292,13 +295,12 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `report_not_resolved_by_plan`.
 6. **The write.** Each item is judged by a dry run of the `memory.set` it would become. A
    `revise` writes under the row's identity, key and type with the row's own tags,
-   entities, confidence, pin and validity, on the condition that the row still holds the
-   named content; an `add` writes only where the key holds no row. A refusal of the
-   write (the blacklist, a lock, the sensitivity gate, a value over the limit) refuses
-   the plan with the write's own status and code. A text another key already states is
-   409 `already_stated` with that key, and a pinned row that holds or is close to the
-   value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and a namespace's review
-   rule is not consulted by it.
+   entities, confidence, `char_limit`, pin and validity, on the condition that the row
+   still holds the named content; an `add` writes only where the key holds no row. A
+   refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
+   refuses the plan with the write's own status and code. A text another key already
+   states is 409 `already_stated` with that key, and a pinned row that holds or is close
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing.
 
 A run, a reflection, a gap, a memory and a document among the `supports` are recorded
 and never suffice: each is a hypothesis about what is wrong, not evidence of what is
@@ -340,7 +342,8 @@ never stored.
 | `affects`                         | a list of one `{kind: "memory", memory_id, memory_key, version_text}`; the id and version are empty for an `add`                                  |
 
 A citation entry is `{namespace, key, version, verdict, reason, passage, quote_spans}`.
-One quote check answers every stored token of the plan. `found` means the quoted words
+One quote check answers every stored token of the plan; the close that stores a plan
+answers from the check it made at submission. `found` means the quoted words
 are in the cited text, on whole words; it does not mean they support the change. A
 document edited since reads `unchecked` with `superseded`. `passage` is the document's
 text from up to 240 characters before the quote to up to 240 after it, cut back to a
@@ -349,11 +352,13 @@ quote's `[start, end]` in code points of it. Both are set only on a `found` entr
 passage is cut from the text that verdict was reached on. A missed quote reads
 `not_in_cited_revision`.
 
-A document is named only when the reader's check read it: the verdict is `found` or
-`not_in_cited_revision`, or `unchecked` as `superseded` or `too_large`. Otherwise
-`namespace`, `key` and `version` are `null`, so a reader who cannot read a cited document
-gets a verdict and a reason and no address, revision or hash. No entry carries a token or
-a hash.
+A document is named only when the reader's check read it: every kept token of that
+revision reads `found`, `not_in_cited_revision`, or `unchecked` as `superseded` or
+`too_large`. Otherwise `namespace`, `key` and `version` are `null`, so a reader who
+cannot read a cited document gets a verdict and a reason and no address, revision or
+hash. A revision none of whose quotes was found kept no token: no check reads it for the
+reader, and its missed quotes name no document to anyone. No entry carries a token or a
+hash.
 
 A correction opened on a report about a document ends with a plan that resolves nothing,
 or with `no_correction_needed` and the document named as a gap in a stage: a plan
@@ -567,8 +572,8 @@ one report. `show` prints the correction with each input's kind, reference and r
 a stage, who cancelled it, and each review call with the reason for one that is not
 offered. For a plan it prints each item's name, action, target key and version and who
 reads the row, a unified diff of the row's content now and the proposed content, one
-line a citation with its verdict (and "a document you cannot read" where the document is
-withheld), the supporting and conflicting references and the reports it resolves, then
+line a citation with its verdict (and "a document not named to you" where the document
+is withheld), the supporting and conflicting references and the reports it resolves, then
 the plan's state and `Plan hash:`. A passage is printed only with `--json`. A stage's line holds its position and name, its outcome, how many references it
 read and how many are gaps, how many external sources it names, its cost with who
 measured it (`$0.42 reported`) and its reason. `cancel`

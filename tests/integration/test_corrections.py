@@ -2177,6 +2177,68 @@ async def test_a_blacklisted_value_refuses_the_plan_and_stores_nothing(team: _Te
     await _still_open(team, cid)
 
 
+async def test_a_value_that_reads_as_a_credential_and_a_revise_of_a_high_row_are_refused(
+    team: _Team,
+) -> None:
+    """Fails when a plan stores a value that reads as a credential, or judges the write
+    over a row its writer declared `high` at the level of the proposed text."""
+    ann = team.token("ann", "writer")
+    cid, fact, document = await _on_a_fact(team, ann)
+    # The shape of a credential with a nonce body, never a real one.
+    key = "sk-" + "proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    add = {"item": "price", "action": "add", "target": {"agent": "cli", "memory_key": "ops/key"}}
+    private = {"agent": "cli", "memory_key": "pricing/staff"}
+    await team.call(ann, "memory.set", **private, value="Staff pay $9 a month.", sensitivity="high")
+    declared = await team.call(ann, "memory.get", **private)
+    assert declared["sensitivity"] == "high"
+    for item in (
+        _revise(fact, value=f"The plan key is {key}."),
+        {**add, "value": {"note": f"The plan key is {key}."}},
+        _revise(declared),
+    ):
+        refused = await _submit(team, ann, cid, [{**item, "citations": [_cite(document)]}])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "sensitive_text"), refused.text
+        assert refused.json()["detail"]["item"] == "price"
+    await _still_open(team, cid)
+
+
+async def test_a_value_over_the_rows_char_limit_refuses_the_plan(team: _Team) -> None:
+    """Fails when a revise of a capped row passes with a value over the cap: the write
+    an acceptance makes carries the row's `char_limit`."""
+    ann = team.token("ann", "writer")
+    document = await _handbook(team, ann)
+    key = {"agent": "cli", "memory_key": "pricing/capped"}
+    await team.call(ann, "memory.set", **key, value="The plan is $10 a month.", char_limit=40)
+    fact = await team.call(ann, "memory.get", **key)
+    cid = await _opened(team, ann, [f"memory:{fact['memory_id']}"])
+    long = "The plan is $12 a month for every seat, billed each year."
+    refused = await _submit(
+        team, ann, cid, [_revise(fact, value=long, citations=[_cite(document)])]
+    )
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"]) == (422, "CHAR_LIMIT_EXCEEDED"), refused.text
+    assert detail["item"] == "price"
+    await _still_open(team, cid)
+    within = await _submit(team, ann, cid, [_revise(fact, citations=[_cite(document)])])
+    assert within.status_code == 200, within.text
+
+
+async def test_an_add_of_a_definition_is_refused_with_the_items_name(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid, _, document = await _on_a_fact(team, ann)
+    for target in (
+        {"memory_key": "terms/seat", "memory_type": "definition"},
+        {"memory_key": "definition/seat"},
+    ):
+        add = {"item": "term", "action": "add", "target": {"agent": "cli", **target}}
+        refused = await _submit(
+            team, ann, cid, [{**add, "value": "A seat is a user.", "citations": [_cite(document)]}]
+        )
+        assert _refused(refused) == (422, "VALIDATION_FAILED", "type_not_supported"), refused.text
+        assert refused.json()["detail"]["item"] == "term"
+    await _still_open(team, cid)
+
+
 async def test_a_plan_over_a_pinned_row_passes_the_dry_run(team: _Team) -> None:
     """Fails when the row's pin makes the dry run refuse: the write an acceptance makes
     carries the pin."""
@@ -2452,9 +2514,22 @@ async def test_erasing_a_filer_or_a_target_user_a_plan_names_removes_the_correct
     assert set(await _heads(org, NS)) == {untouched}
 
 
+async def _document_reads(request_id: str) -> list[str]:
+    """The statements one request ran on the documents table."""
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
+    logged = await get_client().query_all(
+        "SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND event_date >= yesterday() AND has(tables, 'loom.documents')"
+        " AND position(log_comment, {rid:String}) > 0",
+        params={"rid": request_id},
+    )
+    return [str(r["query"]) for r in logged]
+
+
 async def test_get_of_a_ten_item_plan_makes_one_check_call(team: _Team) -> None:
-    """Fails when a get of a plan of 10 items and 50 citations in 4 namespaces issues a
-    second check call, or reads the text of one document twice."""
+    """Fails when a get of a plan of 10 items and 50 citations in 4 namespaces, or the
+    close that submits it, issues a second check call or reads the text of one document
+    twice."""
     spaces = [team.ns, *(f"wide{n}-{team.tag}" for n in range(3))]
     wide = str(
         team.mint(
@@ -2506,14 +2581,10 @@ async def test_get_of_a_ten_item_plan_makes_one_check_call(team: _Team) -> None:
     served = got.json()["correction"]["plan"]
     assert [item["verdict_counts"] for item in served] == [{**NO_COUNTS, "found": 5}] * 10
     assert all(c["passage"] for item in served for c in item["citations"])
-    await get_client().execute("SYSTEM FLUSH LOGS query_log")
-    logged = await get_client().query_all(
-        "SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
-        " AND event_date >= yesterday() AND has(tables, 'loom.documents')"
-        " AND position(log_comment, {rid:String}) > 0",
-        params={"rid": got.headers["X-Request-Id"]},
-    )
-    statements = [str(r["query"]) for r in logged]
-    # One check: per namespace, one read of the documents' heads and one of their text.
-    assert len(statements) == 2 * len(spaces), statements
-    assert sum("content.size" in s for s in statements) == len(spaces)
+    # The close answers from the check it made: what it serves is what a get serves.
+    assert submitted.json()["correction"]["plan"] == served
+    for answer in (submitted, got):
+        statements = await _document_reads(answer.headers["X-Request-Id"])
+        # One check: per namespace, one read of the documents' heads and one of their text.
+        assert len(statements) == 2 * len(spaces), statements
+        assert sum("content.size" in s for s in statements) == len(spaces)

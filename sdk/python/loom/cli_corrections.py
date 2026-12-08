@@ -32,10 +32,11 @@ For a correction that ends in a change plan, `show` then prints each change: its
 its action, the key and version it changes and who reads that row; a unified diff of the
 row's content now and the proposed content (a string as it is, any other value as JSON
 with sorted keys); one line a citation, `<key>@<revision>  <verdict>` with the reason in
-brackets, as your token checks it now ("a document you cannot read" where the document
-is withheld); the citations by verdict; the supporting and conflicting references and
-the reports the change resolves. The plan's state and `Plan hash:` follow: the hash is
-what a reviewer approves. The text around a quote is printed only with `--json`.
+brackets, as your token checks it now ("a document not named to you" where the
+document is withheld); the citations by verdict; the supporting and conflicting
+references and the reports the change resolves. The plan's state and `Plan hash:`
+follow: the hash is what a reviewer approves. The text around a quote is printed only
+with `--json`.
 
 `cancel` ends an open correction with `--reason`, which is stored with it; on a
 correction whose plan awaits review or is applied in part it rejects the plan and prints
@@ -228,7 +229,7 @@ def _content(value: Any) -> list[str]:
 def _citation_line(citation: Mapping[str, Any]) -> str:
     """`<key>@<revision>  <verdict>`, the reason in brackets; no key where the document
     is withheld."""
-    where = "a document you cannot read"
+    where = "a document not named to you"
     if citation.get("key"):
         where = f"{_line(citation['key'])}@{_line(citation.get('version', '-'))}"
     reason = f" [{_line(citation['reason'])}]" if citation.get("reason") else ""

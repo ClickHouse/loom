@@ -26261,24 +26261,24 @@ pub enum CorrectionPlanItemServedAction {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct CorrectionPlanTarget {
-    #[serde(default = "default_correction_plan_target_memory_id")]
+pub struct CorrectionPlanTargetServed {
+    #[serde(default = "default_correction_plan_target_served_memory_id")]
     pub memory_id: String,
-    #[serde(default = "default_correction_plan_target_version")]
+    #[serde(default = "default_correction_plan_target_served_version")]
     pub version: Integer,
-    #[serde(default = "default_correction_plan_target_version_text")]
+    #[serde(default = "default_correction_plan_target_served_version_text")]
     pub version_text: String,
-    #[serde(default = "default_correction_plan_target_content_sha256")]
+    #[serde(default = "default_correction_plan_target_served_content_sha256")]
     pub content_sha256: String,
-    #[serde(default = "default_correction_plan_target_memory_key")]
+    #[serde(default = "default_correction_plan_target_served_memory_key")]
     pub memory_key: String,
-    #[serde(default = "default_correction_plan_target_memory_type")]
+    #[serde(default = "default_correction_plan_target_served_memory_type")]
     pub memory_type: String,
-    #[serde(default = "default_correction_plan_target_agent")]
+    #[serde(default = "default_correction_plan_target_served_agent")]
     pub agent: String,
-    #[serde(default = "default_correction_plan_target_user_id")]
+    #[serde(default = "default_correction_plan_target_served_user_id")]
     pub user_id: String,
-    #[serde(default = "default_correction_plan_target_session_id")]
+    #[serde(default = "default_correction_plan_target_served_session_id")]
     pub session_id: String,
 }
 
@@ -26381,7 +26381,7 @@ pub struct CorrectionPlanAffected {
 pub struct CorrectionPlanItemServed {
     pub item: String,
     pub action: CorrectionPlanItemServedAction,
-    pub target: CorrectionPlanTarget,
+    pub target: CorrectionPlanTargetServed,
     pub proposed: Value,
     #[serde(default = "default_correction_plan_item_served_existing")]
     pub existing: Option<CorrectionPlanExisting>,
@@ -26918,9 +26918,30 @@ pub enum CorrectionPlanItemAction {
     Add,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CorrectionPlanTargetVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for CorrectionPlanTargetVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for CorrectionPlanTargetVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
+pub struct CorrectionPlanTarget {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -26932,13 +26953,7 @@ pub struct KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub version: Option<Integer>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub version_text: Option<String>,
+    pub version: Option<CorrectionPlanTargetVersion>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -26976,17 +26991,16 @@ pub struct KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
     )]
     pub session_id: Option<String>,
 }
-impl Default for KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
+impl Default for CorrectionPlanTarget {
     fn default() -> Self {
         Self::new()
     }
 }
-impl KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
+impl CorrectionPlanTarget {
     pub fn new() -> Self {
         Self {
             memory_id: None,
             version: None,
-            version_text: None,
             content_sha256: None,
             memory_key: None,
             memory_type: None,
@@ -26999,12 +27013,8 @@ impl KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
         self.memory_id = Some(memory_id.into());
         self
     }
-    pub fn version(mut self, version: impl Into<Integer>) -> Self {
-        self.version = Some(version.into());
-        self
-    }
-    pub fn version_text(mut self, version_text: impl Into<String>) -> Self {
-        self.version_text = Some(version_text.into());
+    pub fn version(mut self, version: CorrectionPlanTargetVersion) -> Self {
+        self.version = Some(version);
         self
     }
     pub fn content_sha256(mut self, content_sha256: impl Into<String>) -> Self {
@@ -27038,7 +27048,7 @@ impl KnowledgeCorrectionsCloseInputCorrectionPlanTarget {
 pub struct CorrectionPlanItem {
     pub item: String,
     pub action: CorrectionPlanItemAction,
-    pub target: KnowledgeCorrectionsCloseInputCorrectionPlanTarget,
+    pub target: CorrectionPlanTarget,
     pub value: Value,
     #[serde(
         default,
@@ -27069,7 +27079,7 @@ impl CorrectionPlanItem {
     pub fn new(
         item: impl Into<String>,
         action: CorrectionPlanItemAction,
-        target: KnowledgeCorrectionsCloseInputCorrectionPlanTarget,
+        target: CorrectionPlanTarget,
         value: impl Into<Value>,
     ) -> Self {
         Self {
@@ -75069,31 +75079,31 @@ fn default_correction_reason() -> String {
 fn default_correction_decided_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_correction_plan_target_memory_id() -> String {
+fn default_correction_plan_target_served_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_correction_plan_target_version() -> Integer {
+fn default_correction_plan_target_served_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_correction_plan_target_version_text() -> String {
+fn default_correction_plan_target_served_version_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_correction_plan_target_content_sha256() -> String {
+fn default_correction_plan_target_served_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_correction_plan_target_memory_key() -> String {
+fn default_correction_plan_target_served_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_correction_plan_target_memory_type() -> String {
+fn default_correction_plan_target_served_memory_type() -> String {
     serde_json::from_str("\"semantic\"").expect("schema default")
 }
-fn default_correction_plan_target_agent() -> String {
+fn default_correction_plan_target_served_agent() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
 }
-fn default_correction_plan_target_user_id() -> String {
+fn default_correction_plan_target_served_user_id() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
 }
-fn default_correction_plan_target_session_id() -> String {
+fn default_correction_plan_target_served_session_id() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
 }
 fn default_correction_plan_existing_value() -> Value {
