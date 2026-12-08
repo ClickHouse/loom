@@ -1213,22 +1213,11 @@ def test_the_canary_names_why_it_did_not_read(
     assert asyncio.run(app._probe()) == expected
 
 
-def test_a_refused_canary_login_logs_clickhouses_error_line(
+def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management(
     monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
-    monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
-    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
-    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
-    asyncio.run(app.reprobe())
-    assert app.analysis_state()[1].startswith(_REFUSED_LOGIN_PROBLEM)
-    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
-
-
-def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management(
-    monkeypatch: pytest.MonkeyPatch, ready: None
-) -> None:
-    # The write the refused login's text names never comes from this server: an admin's does.
+    # The write the refused login's text names never comes from this server: an admin's
+    # does. /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
@@ -1238,11 +1227,13 @@ def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management
         f"{_REFUSED_LOGIN_PROBLEM}; LOOM_CH_USER cannot manage access entities, so this "
         "server never writes the analyst user",
         "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): "
-        "the next probe writes the analyst user, and later builds keep it current. Or run "
-        "`loom ch-setup --apply-analyst-sql` with existing access-management credentials "
-        "now, and again after each upgrade and each change to the insights.query caps: no "
-        "finding says when a newer build's grants or caps are missing.",
+        "the next probe writes the analyst user, and later builds keep it current. Or, in a "
+        "server's environment, run `loom ch-setup --apply-analyst-sql` with existing "
+        "access-management credentials now, and again after each upgrade and each change to "
+        "the insights.query caps: no finding says when a build grants new columns or changes "
+        "a policy, or when the caps change.",
     )
+    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
 
 
 def test_a_finding_no_write_repairs_keeps_its_text_without_access_management(

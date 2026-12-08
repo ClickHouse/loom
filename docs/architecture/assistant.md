@@ -471,13 +471,14 @@ that writes the entities itself writes them again under the lease after a check 
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
 passed since the row's stored time, as `loom doctor` does, since a server still applying
-a rotation looks the same), a grant outside the allowlist. Elsewhere the finding adds
-that the server never writes the analyst user, and its fix names an admin's two ways:
-give `LOOM_CH_USER` access management, so the next probe writes the analyst user and
-later builds keep it current, or run `loom ch-setup --apply-analyst-sql` now and again
-after each upgrade and each change to the `insights.query` caps. The probe passes on an
-older build's entities, so no finding says when a newer build's grants or caps are
-missing. A policy Loom did not write, which a write cannot remove, is
+a rotation looks the same), a grant outside the allowlist. On a server whose
+`LOOM_CH_USER` cannot manage access entities, such a finding adds that the server never
+writes the analyst user, and its fix names an admin's two ways: give `LOOM_CH_USER`
+access management, so the next probe writes the analyst user and later builds keep it
+current, or run `loom ch-setup --apply-analyst-sql` in a server's environment now and
+again after each upgrade and each change to the `insights.query` caps. No finding says
+when a build grants new columns on a table already granted or changes a policy, or when
+the caps change. A policy Loom did not write, which a write cannot remove, is
 left to an admin: `loom doctor` reports it, and the server log names it where Loom's
 user can list policies, or the table that admits rows in the reserved scope where it
 cannot. The canary shows only that its own policy has the key; a single table's policy
