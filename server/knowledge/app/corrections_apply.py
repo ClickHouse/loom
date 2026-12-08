@@ -124,8 +124,8 @@ async def _head(row: dict[str, Any], item: dict[str, Any]) -> MemoryGetOutput | 
 
 def _own_write(correction_id: str, item: dict[str, Any], head: MemoryGetOutput) -> bool:
     """Whether `head` is the row this plan published for `item`: it carries the item's
-    trace and the hash of the item's value. A later version of the row keeps the trace
-    and holds another hash."""
+    trace and the hash of the item's value. A version that keeps the row's text keeps the
+    trace; the hash holds the match to the plan's own text."""
     return (
         item["value"] is not None
         and head.source_trace == correction_trace(correction_id, item["item"])

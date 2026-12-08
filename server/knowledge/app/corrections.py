@@ -324,7 +324,8 @@ async def not_independent(row: dict[str, Any], reviewers: set[str], person: str 
     """Why the reviewer whose subjects are `reviewers` and whose person is `person` is
     not independent of the plan on `row`, '' when they are: `actor` for the one who
     prepared it, `filer` when an item that kept no citation token rests on a report they
-    filed. A report that cannot be read names no other filer, so it refuses too."""
+    filed. A report that cannot be read may be the reviewer's own, so an item that rests
+    on one refuses too, whoever filed its other reports."""
     if not independent(reviewers, {subject_of(row["opened_by"])}):
         return "actor"
     namespace = row["namespace"]
@@ -341,8 +342,9 @@ async def not_independent(row: dict[str, Any], reviewers: set[str], person: str 
     )
     mine = reviewers | ({person.casefold()} if person else set())
     for ids in rests:
-        filers = {str(reports[ident]["reporter"]) for ident in ids if ident in reports}
-        if not independent(mine, filers):
+        if any(ident not in reports for ident in ids):
+            return "filer"
+        if not independent(mine, {str(reports[ident]["reporter"]) for ident in ids}):
             return "filer"
     return ""
 

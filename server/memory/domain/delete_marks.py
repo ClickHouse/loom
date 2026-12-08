@@ -13,8 +13,9 @@ holds another text, a copy of the row in another namespace and a restored row dr
 (`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
 An accepted correction plan stamps each row it publishes with the correction and the
-plan item (`correction:<correction_id>:<item>`). A later version of the row keeps it as
-it keeps any trace, so a reader of the trace also compares the content hash.
+plan item (`correction:<correction_id>:<item>`). The row keeps it and drops it as it
+does a copy rule's (`copied_trace`): only an accept says a plan published a row's text.
+A reader of the trace also compares the content hash.
 
 No caller may write any of the three prefixes.
 """
@@ -75,8 +76,8 @@ def carried_trace(trace: str | None) -> str:
 
 
 def copied_trace(trace: str | None) -> str:
-    """A row's `source_trace` as a row no rule's run wrote carries it: a copy of the row
-    in another namespace, a revision that holds another text, a restored row. Neither
-    marker, so none of them claims the rule."""
+    """A row's `source_trace` as a row no rule's run and no accepted plan wrote carries
+    it: a copy of the row in another namespace, a revision that holds another text, a
+    restored row. None of the markers, so none of them claims the rule or the plan."""
     trace = carried_trace(trace)
-    return "" if trace.startswith(COPY_RULE_TRACE) else trace
+    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE)) else trace

@@ -481,8 +481,9 @@ its `outcomes`. The call is audited.
 
 Nothing is published twice. A reply lost after an item's write, a process that stopped
 between a write and its outcome, and a second accept all reach the resume read, which
-finds the item's row by its trace and content hash. A later version of a published row
-keeps the trace and holds another hash, so only the plan's own text matches. An accept
+finds the item's row by its trace and content hash. A version that keeps the published
+text keeps the trace. A revision that holds another text, a copy of the row and a
+restored row carry no correction trace, so only the plan's own write matches. An accept
 whose work passes the claim's share of its lifetime is cut off and answers 503
 `OVERLOADED`; the stored outcomes stay and the same call goes on from the resume read.
 An erasure that reaches a person the correction names refuses the outcome write, as it
@@ -496,7 +497,9 @@ of the correction stores the item with no value and `redacted: true`, and emptie
 stage's `reason`, the closing `reason` and `decision_reason`, since each may quote the
 text. `plan_sha256` keeps naming what was approved. `knowledge.corrections.get` then
 serves `proposed: null` and `redacted: true` for the item. A redaction that cannot take
-the correction's claim answers 503 `OVERLOADED`; send it again.
+the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
+row still serves the same text, the redaction of an older version leaves the plan, as it
+leaves a private draft of that text; redacting the head removes it.
 
 ## Listing
 

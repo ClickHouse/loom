@@ -401,3 +401,44 @@ def test_a_redacted_item_keeps_its_place_and_loses_its_value() -> None:
     assert (blank[0]["value"], blank[0]["redacted"]) == (None, True)
     assert blank[1] == rules.stored_items(plan)[1]
     assert rules.item_named(plan, "refund") == blank[1] and rules.item_named(plan, "x") is None
+
+
+def test_only_a_version_that_keeps_the_text_carries_the_correction_trace() -> None:
+    """Fails when a copy, a restored row or a revision with another text keeps the trace
+    of an accepted plan: its redaction would then blank the plan's item."""
+    from server.memory.domain import delete_marks
+
+    trace = delete_marks.correction_trace("c1", "price")
+    assert delete_marks.correction_of(trace) == ("c1", "price")
+    assert delete_marks.carried_trace(trace) == trace
+    assert delete_marks.copied_trace(trace) == ""
+    assert delete_marks.copied_trace("session:42") == "session:42"
+    with pytest.raises(ValueError, match="correction:"):
+        delete_marks.caller_trace(trace)
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        ({"r1": "bo", "r2": "cy"}, ""),
+        ({"r1": "ann", "r2": "cy"}, "filer"),
+        # The report that is gone may be the reviewer's own.
+        ({"r2": "cy"}, "filer"),
+        ({}, "filer"),
+    ],
+)
+def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_reviewer(
+    read: dict[str, str], answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the filer of a report that is gone accepts a plan because the item's
+    other report names someone else."""
+    from server.knowledge.app import corrections, report_refs
+
+    async def readable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+        return {ident: {"reporter": reporter} for ident, reporter in read.items()}
+
+    monkeypatch.setattr(report_refs, "readable_reports", readable)
+    item = _stored(_item(supports=["report:r1", "report:r2"]))
+    row = {"org": "acme", "namespace": "kb", "opened_by": "human:host"}
+    row["plan"] = rules.canonical([item])
+    assert asyncio.run(corrections.not_independent(row, {"ann"}, "ann")) == answer
