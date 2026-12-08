@@ -1237,8 +1237,9 @@ text sent with its lines, without the code it pastes.
 A variable outranks its option. Codex and a hand-wired client have no install option
 and set the variable.
 
-A prompt that reads as a bug report (twelve words or more, or the vocabulary of a failure)
-also gets the lines of two memory rows of the checkout's repository: the test cost line
+A prompt that reads as a bug report (twelve words or more, or the vocabulary of a failure,
+and no named question, slash command or prompt that `loom-prompt-pack.mjs` skips) also
+gets the lines of two memory rows of the checkout's repository: the test cost line
 ([what a whole run costs](#what-a-whole-run-costs)) and the command conventions lines
 ([command conventions](#command-conventions)). A script of their own reads the rows by key
 (`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code

@@ -16,9 +16,9 @@
 // (`noteRuns`).
 // hooks/loom-prompt-rows.mjs reads that one memory row by its key at a bug
 // report and prints a line for at most two of its pairs, under the test cost
-// line (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
-// hands the row with the session's counts to the flusher (`flagsPost`) and
-// removes the session's state (`endFlags`).
+// line or first where there is none (`flagsLine`). At the session's end
+// hooks/loom-session-memory.mjs hands the row with the session's counts to
+// the flusher (`flagsPost`) and removes the session's state (`endFlags`).
 //
 // The reader refuses a shape it does not know: a missed convention costs
 // nothing, and a wrong line is read by every later session.

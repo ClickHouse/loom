@@ -558,11 +558,12 @@ starts neither lookup.
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever the two rows above say. A bug report gets no test cost or command conventions line either.                                                                                                                                                       |
 
 A prompt that reads as a bug report (twelve words or more, or the vocabulary
-of a failure) also gets the repository's test cost line and command
-conventions lines (**What a whole run costs** and **Command conventions**,
-above). Their script reads the two rows from memory by key, sends no prompt
-text and needs no code index: `prompt_pack` off and `mode=memory` keep the
-lines, and `prompt_context` off removes them.
+of a failure, and no named question, slash command or prompt that
+`loom-prompt-pack.mjs` skips) also gets the repository's test cost line and
+command conventions lines (**What a whole run costs** and
+**Command conventions**, above). Their script reads the two rows from memory
+by key, sends no prompt text and needs no code index: `prompt_pack` off and
+`mode=memory` keep the lines, and `prompt_context` off removes them.
 
 - **At the default, `auto`, a prompt goes only to the index of the checkout's
   own repository.** That is the repository at the checkout's `origin` remote,
