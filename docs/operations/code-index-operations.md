@@ -408,8 +408,10 @@ Then:
   report whose answer the pick model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks. `--prefix src/auth/ --top-pct 100` describes one area whole: the
-  files under the prefix ranked within it, then those without a file summary yet. `--limit N`
+  the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
+  files under that directory ranked within it, then those without a file summary yet.
+  The prefix is a directory, with or without the trailing slash: `src/authorship.py`
+  is not under `src/auth`. `--limit N`
   starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
   call in flight, and the next one, at the cost of the dearest description so far, and

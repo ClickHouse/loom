@@ -606,7 +606,9 @@ async def _describe(args: argparse.Namespace) -> int:
         )
         return 2
 
-    prefix = str(getattr(args, "prefix", "") or "")
+    # a directory, ending on a path boundary: `src/auth` must not select `src/authorship.py`
+    area = str(getattr(args, "prefix", "") or "").strip().rstrip("/")
+    prefix = f"{area}/" if area else ""
     ranked = await repo.top_summaries(
         org, ns, embedder.model_name, module_prefix=prefix, limit=100000
     )
