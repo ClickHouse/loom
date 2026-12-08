@@ -29,6 +29,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  needsNamespace,
   reachableNamespaces,
 } from "./lib/namespace";
 import {
@@ -718,7 +719,7 @@ export default function App() {
   );
 }
 
-function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
+export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
@@ -733,6 +734,9 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
   if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
     return <MemoryScopeMissing view={view} />;
   }
+  // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
+  // each of its ops requires a namespace, and a blank one is refused.
+  if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
   switch (view) {
     case "memories":
       return <Recent />;

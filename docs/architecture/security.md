@@ -16,7 +16,7 @@ omitted one on both transports (`gates.with_resolved_org`, before validation): t
 gate checks the caller's role across the org for a call that names no namespace, so
 the handler must not run on that literal namespace, which no claim or grant names.
 An operation that requires a namespace answers `VALIDATION_FAILED` naming it, and one
-where it is optional runs without one.
+where it is optional is an omitted one.
 
 ## Threat model
 

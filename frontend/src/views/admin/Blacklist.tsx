@@ -31,8 +31,6 @@ import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { Chip, ListTime, LoadingSkeleton, PageHeader, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 
-/** With no namespace to name: who manages the patterns. */
-export const PRIVACY_FILTERS_MANAGED_BY_ADMIN = "Refusal patterns are managed by an admin of this namespace.";
 /** A viewer who may list but not add. */
 export const PRIVACY_FILTERS_READ_ONLY =
   "You can see the patterns here but not change them: a writer adds patterns and deletes a namespace pattern's stored matches; an admin removes patterns.";
@@ -227,13 +225,11 @@ export function PrivacyFilters({
   };
 
   // A role that cannot list them reads nothing, and the note says why: still loading, the
-  // server's to decide, or the role it needs. With no namespace there is nothing to name.
+  // server's to decide, or the role it needs. Neither page mounts it with no namespace.
   if (!canList) {
     return (
       <p role="note" className="text-sm text-text-muted max-w-2xl leading-relaxed">
-        {identity.namespace
-          ? callReason("blacklist.list", roleRead, whoami, identity.namespace)
-          : PRIVACY_FILTERS_MANAGED_BY_ADMIN}
+        {callReason("blacklist.list", roleRead, whoami, identity.namespace)}
       </p>
     );
   }

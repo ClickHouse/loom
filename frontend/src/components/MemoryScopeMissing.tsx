@@ -11,7 +11,8 @@ import { PageHeader } from "./ui";
  * The page a memory view renders when the picked namespace is not a memory
  * namespace: a code index or a tracker namespace (reference data), or nothing at all. The
  * view itself never mounts, so no memory.* read is made against a namespace that holds no
- * memories — the dashboard makes no request the token cannot make.
+ * memories — the dashboard makes no request the token cannot make. A view that reads only
+ * the picked namespace (`needsNamespace`) renders it when nothing is picked.
  *
  * Every memory view keeps its own H1 text here, so the page is still the
  * page the sidebar named; the ScopeBadge under it says which namespace is
@@ -26,6 +27,12 @@ const VIEW_TITLE: Partial<Record<View, string>> = {
   sharing: "Flow",
   sessions: "Conversations",
   runs: "Runs",
+  skills: "Skills",
+  graph: "Graph",
+  "admin:review_queue": "Review queue",
+  "admin:guardrails": "Guardrails",
+  "admin:policies": "Policies",
+  "admin:suites": "Regression suites",
 };
 
 export function MemoryScopeMissing({ view }: { view: View }) {

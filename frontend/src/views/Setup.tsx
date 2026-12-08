@@ -13,7 +13,7 @@ import { ScopeBadge } from "../components/ScopeBadge";
 import { Alert, PageHeader, TabTrigger, Unavailable } from "../components/ui";
 import { Modal } from "../components/ui/Modal";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
-import { callReason } from "../lib/callReason";
+import { NO_NAMESPACE_PICKED, callReason } from "../lib/callReason";
 import { isMemoryNamespace } from "../lib/namespace";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { TokensSection } from "./Tokens";
@@ -144,9 +144,12 @@ export function Setup() {
           <TabTrigger value="tokens" icon="key">
             {TAB_LABELS.tokens}
           </TabTrigger>
-          <TabTrigger value="memory" icon="light-bulb">
-            {TAB_LABELS.memory}
-          </TabTrigger>
+          {/* Memory's filters, import and webhooks are the picked namespace's. */}
+          {!!namespace && (
+            <TabTrigger value="memory" icon="light-bulb">
+              {TAB_LABELS.memory}
+            </TabTrigger>
+          )}
           {!!memoryNamespace && (
             <TabTrigger value="structure" icon="table">
               {TAB_LABELS.structure}
@@ -161,9 +164,7 @@ export function Setup() {
         <Tabs.Content value="tokens">
           <TokensSection tokens={tokens} reloadTokens={loadTokens} formOpen={formOpen} onFormOpenChange={setFormOpen} />
         </Tabs.Content>
-        <Tabs.Content value="memory">
-          <MemoryTab />
-        </Tabs.Content>
+        <Tabs.Content value="memory">{namespace ? <MemoryTab /> : <p>{NO_NAMESPACE_PICKED}</p>}</Tabs.Content>
         <Tabs.Content value="structure">
           {/* Keyed by scope: another namespace starts with no rows, draft or dialog of this one. */}
           {!memoryNamespace ? (

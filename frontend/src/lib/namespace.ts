@@ -116,6 +116,21 @@ export function needsMemoryNamespace(view: View): boolean {
   return MEMORY_VIEWS.has(view);
 }
 
+/** Views that read only the picked namespace, of any kind: every op they open with requires
+ *  one, so with no namespace picked they have nothing to ask. */
+const PICKED_NAMESPACE_VIEWS: ReadonlySet<View> = new Set<View>([
+  "skills",
+  "graph",
+  "admin:review_queue",
+  "admin:guardrails",
+  "admin:policies",
+  "admin:suites",
+]);
+
+export function needsNamespace(view: View): boolean {
+  return PICKED_NAMESPACE_VIEWS.has(view);
+}
+
 /** The set the picker may switch into: real claims plus the membership rows. */
 export function reachableNamespaces(claims: readonly string[], mine: readonly MyNamespaceEntry[]): Set<string> {
   const allowed = new Set(claims.filter((ns) => ns !== WILDCARD_NAMESPACE && ns !== ""));
