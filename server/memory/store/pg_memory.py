@@ -1081,7 +1081,9 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
         settings.pg_delivery_max_attempts,
     ]
     if scope is not None:
-        where += " AND org = $4 AND namespace = $5"
+        # `lease_until < now()` already leaves parked rows out, but only the spelled-out
+        # predicate lets the planner read the namespace through memory_deliveries_owed.
+        where += f" AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
     rows = await pg.fetch(

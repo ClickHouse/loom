@@ -10,6 +10,10 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+# Tries before the boot fails on a table lock held past `lock_timeout`; a migration file
+# (`pg_migrate._apply`) and the predicate print share it.
+LOCK_ATTEMPTS = 5
+
 _ID = r"[a-z_][a-z0-9_]{0,62}"
 # A column may name the C collation; the catalog check asks C of every text column.
 _COLUMN = rf'{_ID}(?:\s+COLLATE\s+"C")?'
@@ -114,8 +118,7 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
 
     if index.predicate is None:
         return None
-    attempts = 5  # tries before the boot fails on a table lock held past `lock_timeout`
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, LOCK_ATTEMPTS + 1):
         transaction = conn.transaction()
         await transaction.start()
         try:
@@ -132,13 +135,13 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
             )
             return printed
         except asyncpg.exceptions.LockNotAvailableError:
-            if attempt == attempts:
+            if attempt == LOCK_ATTEMPTS:
                 raise
             log.warning("online-index %s waited too long for a lock; retrying", index.qualified)
         finally:
             await transaction.rollback()
         await sleep(attempt)
-    raise AssertionError("unreachable: the last attempt returns or raises")
+    raise AssertionError
 
 
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:

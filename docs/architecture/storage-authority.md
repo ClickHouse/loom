@@ -624,13 +624,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Barrier.** A search captures, for each namespace it reads, the namespace's current
   generation, and retrieves once every revision through it is published. Usually none is
   pending, since a flush follows each write at once, or at the publication's pace on a busy
-  process ([publication](#publication)), and the barrier is one query. It reads
-  `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the deliveries
-  still owed and not parked, and stops at a listed namespace's first one owing a searched
-  target, so settled and parked rows never slow it, and for a listed namespace neither does
-  a long backlog owing a searched target. Owed rows that owe only other targets are still
-  read: the index leaves `targets` out, so clearing a target stays a heap-only update. When
-  a revision is pending, the search publishes what a stopped writer left, within
+  process ([publication](#publication)), and the barrier is one query. The barrier query
+  reads `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the
+  deliveries still owed and not parked, so settled and parked rows are not read. It stops at
+  a listed namespace's first delivery owing a searched target. Owed rows that owe only other
+  targets are still read: the index leaves `targets` out, so clearing a target stays a
+  heap-only update. When a revision is pending, the search publishes what a stopped writer
+  left, claiming its namespace's due deliveries through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
   `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
   Writes committed after the capture do not move the barrier: it promises coverage through

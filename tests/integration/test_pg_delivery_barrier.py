@@ -186,6 +186,22 @@ async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
+async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    conn, _ = seeded
+    # The claim a search's wait runs on its namespace; rolled back, so the leases it may
+    # take once the owed rows' 30 seconds run out stay off the other tests' rows.
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"))
+    finally:
+        await transaction.rollback()
+    assert all((c.org, c.namespace) == (ORG, "a") for c in claims), claims
+    await _read_through_the_index(conn, sent)
+
+
 def _deliveries_read(plan: Any) -> float:
     """The memory_deliveries rows a plan read, kept or filtered out, and the entries a
     bitmap scan of one of its indexes collected, over all its loops."""
