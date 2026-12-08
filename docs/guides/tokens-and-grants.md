@@ -344,9 +344,10 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   before `*` when it is a memory namespace it may write (a collection there is a 422);
   otherwise it follows the namespace the person works in on the dashboard, as their own
   sign-in does, except that a collection picked there is skipped for the next memory
-  namespace it may write, and a platform admin's pick of a namespace no claim or grant
-  names is not saved server-side ([dashboard limits](../features/dashboard.md#limits)). A
-  list token saves where the mint recorded it, in the token itself: `saves_to`, a memory
+  namespace it may write, and a platform admin's pick of a namespace no claim or active
+  grant names is not saved server-side
+  ([dashboard limits](../features/dashboard.md#limits)). A list token saves where the mint
+  recorded it, in the token itself: `saves_to`, a memory
   namespace of the list it may write (anything else, such as a repository, a collection or
   a namespace it only reads, is a 422 naming it), else the first such namespace in the
   list's order, else nowhere by default: a call names where it saves (with no write role
