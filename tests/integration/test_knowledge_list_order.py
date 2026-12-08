@@ -21,10 +21,9 @@ OTHER = "docs-b"
 async def _post(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> httpx.Response:
     """The answer to `op`, sent again after a rate limit: these tests are about the order
     of a listing, not the pace of the calls."""
-    answer: httpx.Response = await past_rate_limit(
+    return await past_rate_limit(
         lambda: c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
     )
-    return answer
 
 
 async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str, Any]:

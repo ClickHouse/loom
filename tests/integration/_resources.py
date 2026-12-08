@@ -23,6 +23,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+import httpx
 import pytest
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
@@ -34,17 +35,17 @@ _LATE_FLUSH_S = 6.0
 _MUTATION_WAIT_S = 120.0
 
 
-async def past_rate_limit(send: Callable[[], Awaitable[Any]], tries: int = 20) -> Any:
-    """The answer to `send()`, an HTTP response. A call the namespace's rate limit
-    refuses (429) waits the time the refusal names and is sent again, at most `tries`
-    times: for a test about something other than the pace of its calls. Any other
-    answer, a last 429 included, is returned as it came."""
-    for _ in range(tries):
+async def past_rate_limit(send: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
+    """The answer to `send()`. A call the namespace's rate limit refuses (429) waits the
+    time the refusal names and is sent again, twenty sends in all: for a test about
+    something other than the pace of its calls. Any other answer, a twentieth 429
+    included, is returned as it came."""
+    for _ in range(19):
         r = await send()
         if r.status_code != 429:
-            break
+            return r
         await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
-    return r
+    return await send()
 
 
 def unique_org(label: str) -> str:
