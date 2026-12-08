@@ -145,6 +145,13 @@ describe("writing the address", () => {
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=proposals");
   });
 
+  // Fails if a correction opened in one namespace is read by id in the next one.
+  it("a switch drops the open correction", () => {
+    at("/admin/review_queue?namespace=team&tab=corrections&correction=cor-1");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
+  });
+
   // Fails if a suite opened in one namespace is read by name in the next one.
   it("a switch drops the open regression suite", () => {
     at("/admin/suites?namespace=team&suite=finance");
