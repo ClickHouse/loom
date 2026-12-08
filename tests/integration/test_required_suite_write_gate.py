@@ -104,7 +104,10 @@ def _landed(queue: _Queue) -> None:
 
 
 async def _retire(org: str, key: str) -> None:
-    """Tombstone `key` as an expiry does, so `memory.restore` can serve it again."""
+    """Tombstone `key` as an expiry does, so `memory.restore` can serve it again.
+
+    A test awaits this on the loop the tests share: the store client belongs to the
+    loop that connected it, and an earlier test may have left it connected there."""
     if pg.enabled():
         await pg.open_pool()
     try:
@@ -160,13 +163,13 @@ def test_set_update_and_update_by_id_are_refused_then_written_after_results(
     _serves(queue, third)
 
 
-def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
+async def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     """Fails when a restore of a retired key serves text the suite never checked: the
     text was written and retired before the suite was required. The retirement is the
     restorable kind; an explicit delete refuses its value for good."""
     assert _set(queue, KEY, TEXT).status_code == 200
     _serves(queue, TEXT)
-    asyncio.run(_retire(queue.org, KEY))
+    await _retire(queue.org, KEY)
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
     queue.publish(required=True)
 
@@ -186,7 +189,7 @@ def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     [TEXT, {"window": "Tue and Thu", "owner": None}],
     ids=["text", "object_with_a_null_field"],
 )
-def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
+async def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
     queue: _Queue, value: Any
 ) -> None:
     """Fails when the refusal of a restore of a retired `high` row serves the hash to a
@@ -206,7 +209,7 @@ def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
     before = wait_until(_found, max_wait=15, description="the written row to be served")
     if isinstance(value, str):
         assert before["content_sha256"] == sha256_value(value)
-    asyncio.run(_retire(queue.org, KEY))
+    await _retire(queue.org, KEY)
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
     queue.publish(required=True)
 

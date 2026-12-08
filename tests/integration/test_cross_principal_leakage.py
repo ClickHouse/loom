@@ -2410,11 +2410,15 @@ def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
     def _checks(r: httpx.Response) -> dict[str, Any]:
         return {p["memory_key"]: p["citation_check"] for p in r.json()["proposals"]}
 
+    def _both_checked() -> dict[str, Any] | None:
+        # A proposal can be listed before its text is read back, and its check is
+        # absent until then.
+        checks = _checks(_listed(erin))
+        return checks if len(checks) == 2 and all(checks.values()) else None
+
     # Positive control: the writer, who reads V, is named the document that is there.
     own = wait_until(
-        lambda: _checks(_listed(erin)) if len(_listed(erin).json()["proposals"]) == 2 else None,
-        max_wait=15,
-        description="both proposals to be listed",
+        _both_checked, max_wait=15, description="both proposals to be listed with their checks"
     )
     assert own["cites_kept"]["verdict_counts"]["found"] == 1
     assert [d["key"] for d in own["cites_kept"]["documents"]] == [uris["cites_kept"]]
