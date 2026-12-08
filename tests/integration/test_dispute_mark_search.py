@@ -2,9 +2,10 @@
 that another definition of its name disagrees with reads `unresolved` and carries the
 other claim, whose revision the read's receipt names, as does the receipt of a context
 pack that lists the hit's guidance; a search that serves no definition carries no mark;
-a mark statement past its deadline is ended by ClickHouse; and at the ceiling of a
-namespace's definitions, fifty searches at once each read the dispute or `unknown`,
-never `none`, with statements inside the bytes the read measured."""
+a second claim written after a search is in the next search's mark; a mark statement
+past its deadline is ended by ClickHouse; and at the ceiling of a namespace's
+definitions, fifty searches at once each read the dispute or `unknown`, never `none`,
+with statements inside the bytes the read measured and no read of the names."""
 
 from __future__ import annotations
 
@@ -37,11 +38,15 @@ PLAIN_QUERY = "when does the on-call shift start"
 BODY_CHARS = 4096
 SEARCHES = 50
 AT_ONCE = (1, 2, 5, SEARCHES)
-# The locate reads every definition's value for its names, about 2.1 MiB here; the rest
-# of the bound is neighbouring rows in the granules.
-LOCATE_BYTES = 3 * 1024 * 1024
-# The head read is bounded by the stored text of the definitions that share a name.
+# The names read takes every definition's value for its names, about 2.1 MiB here; the
+# rest of the bound is neighbouring rows in the granules.
+NAMES_BYTES = 3 * 1024 * 1024
+# The located heads are key columns alone, about 34 KiB here; the head read is bounded
+# by the stored text of the definitions that share a name.
 HEADS_BYTES = 512 * 1024
+STAGES = ("located", "names", "heads", "exceptions")
+# The names are read once by each server process, before its first mark.
+NAMES_READS = 8
 
 
 async def _call(caller: Any, op: str, *, request_id: str = "", **body: Any) -> dict[str, Any]:
@@ -97,17 +102,19 @@ def _filled(value: dict[str, Any], seed: str) -> dict[str, Any]:
 
 def _mark_statements(ch_client: Any, tag: str) -> list[tuple[str, str, int, int]]:
     """The statements of the searches tagged `tag` that are a dispute mark's, each as
-    its stage, how it ended, the bytes it read and its milliseconds. The locate and the
-    allowed-pair read are told by their text and table; the head read is the other
-    statement a search runs under the mark's deadline."""
+    its stage, how it ended, the bytes it read and its milliseconds. The located heads,
+    the names read and the allowed-pair read are told by their text and table; the head
+    read is the other statement a search runs under the mark's deadline."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
-        "SELECT multiIf(position(query, 'written_aliases') > 0, 'locate',"
+        "SELECT multiIf(position(query, 'written_aliases') > 0, 'names',"
+        " position(query, 'SELECT memory_key, memory_id, version') > 0, 'located',"
         " has(tables, 'loom.conflict_allowlist'), 'exceptions', 'heads') AS stage,"
         " toString(type), read_bytes, query_duration_ms FROM system.query_log"
         " WHERE event_time > now() - INTERVAL 30 MINUTE AND type != 'QueryStart'"
         " AND position(log_comment, {tag:String}) > 0"
         " AND (position(query, 'written_aliases') > 0"
+        " OR position(query, 'SELECT memory_key, memory_id, version') > 0"
         " OR has(tables, 'loom.conflict_allowlist')"
         " OR toFloat64OrZero(Settings['max_execution_time']) BETWEEN 0.000001 AND 0.2)"
         " ORDER BY stage, query_duration_ms",
@@ -152,7 +159,7 @@ def _marks(outs: list[dict[str, Any]], finance: dict[str, Any]) -> list[str]:
 def _measured(label: str, took: list[float], marks: list[str], ran: list[Any]) -> str:
     """One line of what a round of searches measured, for the run's output."""
     stages = []
-    for stage in ("locate", "heads", "exceptions"):
+    for stage in STAGES:
         ms = [float(t) for s, kind, _, t in ran if s == stage and kind == "QueryFinish"]
         stages.append(f"{stage} n={len(ms)} p95 {_at(ms, 0.95):.0f} ms p99 {_at(ms, 0.99):.0f} ms")
     return (
@@ -270,6 +277,41 @@ async def test_a_pack_notes_the_other_claim_of_a_mark_it_lists_as_served(
         assert (plain["version"], plain["content_sha256"]) in [(int(v), str(h)) for v, h in noted]
 
 
+async def test_a_second_claim_written_after_a_search_is_in_the_next_searchs_mark(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A search's mark keeps the names of the namespace's definitions while its heads do
+    not change. A promoted definition is searched until its mark reads `none`, a second
+    definition of its name is written, and the search is repeated. Fails when a search
+    after the second write reads `none` (the names kept by the first answered it), or
+    when none reads `unresolved` with the second claim at the revision written."""
+    lead, reader, _, _ = _agents(control_plane_url, mint_test_token, "dispute-reuse")
+    async with lead as admin, reader as bot:
+        plain = await _define(admin, PLAIN_KEY, THIRTY)
+        approved = {"memory_key": PLAIN_KEY, "approved_sha256": plain["content_sha256"]}
+        await _call(admin, "memory.promote", agent="-", **approved)
+        seen: list[str] = []
+
+        async def marked(want: str) -> dict[str, Any] | None:
+            guidance = (await _governed_hit(bot) or {}).get("use_guidance") or {}
+            seen.append(guidance.get("dispute", ""))
+            return guidance if seen[-1] == want else None
+
+        await eventually(lambda: marked("none"), description="the lone definition reads none")
+        finance = await _define(admin, FINANCE_KEY, NINETY)
+        seen.clear()
+        guidance = await eventually(
+            lambda: marked("unresolved"), description="the mark carries the second claim"
+        )
+        assert "none" not in seen, seen
+        (other,) = guidance["definition_dispute"]["others"]
+        assert (other["memory_key"], other["version"], other["content_sha256"]) == (
+            FINANCE_KEY,
+            finance["version"],
+            finance["content_sha256"],
+        )
+
+
 async def test_under_the_postgres_authority_a_trailing_claim_is_served_at_its_head_or_incomplete(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -331,7 +373,7 @@ async def test_a_mark_statement_past_the_deadline_ends_with_a_timeout(
             " WHERE sleepEachRow(1) = 0 SETTINGS max_block_size = 1"
         )
 
-    monkeypatch.setattr(disputes, "definition_claims", slow)
+    monkeypatch.setattr(disputes, "definition_heads", slow)
     started = time.monotonic()
     failure: Exception | None = None
     try:
@@ -381,7 +423,8 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
     then two and five at once, then all at once. Fails when a mark reads `none`, when
     one that reads `unknown` is not named in `degraded`, when one that reads
     `unresolved` does not carry the other claim, when a mark statement reads more than
-    it measured at this size, or when a search that serves no definition runs a mark
+    it measured at this size, when the searches read the definitions' names more often
+    than once a server process, or when a search that serves no definition runs a mark
     statement. With `-s` the run prints how many marks read `unknown` and the time of
     each stage."""
     from server.settings import settings
@@ -424,7 +467,7 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
         rounds = {n: await searches(f"at{n}", QUERY, n) for n in AT_ONCE}
         plain_took, plain = await searches("plain", PLAIN_QUERY, SEARCHES)
 
-        served = 0
+        served = names_reads = 0
         for n, (took, outs) in rounds.items():
             label = "one at a time" if n == 1 else f"{n} at once"
             marks = _marks(outs, finance)
@@ -432,9 +475,13 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             ran = _mark_statements(ch_client, f"{tag}-at{n}-")
             print("\n" + _measured(label, took, marks, ran))
             for stage, kind, read, _ in ran:
-                bound = LOCATE_BYTES if stage == "locate" else HEADS_BYTES
+                bound = NAMES_BYTES if stage == "names" else HEADS_BYTES
                 assert read <= bound, (label, stage, kind, read)
+            names_reads += sum(1 for stage, *_ in ran if stage == "names")
         assert served, "a search served the governed definition"
+        # No definition changed since the first mark: the heads are located at every
+        # mark and the names are the ones each process kept.
+        assert names_reads <= NAMES_READS, names_reads
 
         # A search that serves no definition reads no mark: no locate and no pair read.
         for out in plain:

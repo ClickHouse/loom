@@ -826,7 +826,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.curation import fetch_timeline
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
-    from server.memory.store.definition_claims import definition_claims
+    from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
     f = c["filters"]
@@ -928,7 +928,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.resolve_conflict_floor(ORG, NS, "preference")
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
-    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
+    await definition_heads(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, ch=ch)
+    located = [("00000000-0000-0000-0000-000000000001", 1)]
+    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, heads=located, names_max=16384, ch=ch)
     await definition_exceptions(ORG, NS, ["definition/arr", "definition/revenue"], ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)

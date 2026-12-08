@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -69,8 +70,8 @@ def _claims(*pairs: tuple[str, Any]) -> list[Claim]:
 
 
 def _located(head: MemoryRow) -> dict[str, Any]:
-    """`head` as the locate reads it: its names alone, withheld for a `high` row and for
-    names past the per-definition bound."""
+    """`head` as the locate reads it: its key, id and version, and its names alone,
+    withheld for a `high` row and for names past the per-definition bound."""
     value = head.value if isinstance(head.value, dict) else {}
     term = value["term"] if isinstance(value.get("term"), str) else ""
     aliases_raw = json.dumps(value["aliases"]) if "aliases" in value else ""
@@ -78,6 +79,8 @@ def _located(head: MemoryRow) -> dict[str, Any]:
         term = aliases_raw = ""
     return {
         "memory_key": head.memory_key,
+        "memory_id": head.memory_id,
+        "version": head.version,
         "value_len": len(json.dumps(head.value)),
         "expires_at": head.expires_at,
         "valid_to": head.valid_to,
@@ -89,24 +92,34 @@ def _located(head: MemoryRow) -> dict[str, Any]:
 
 @pytest.fixture
 def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A namespace's heads by key. The locate answers from them unless `located` holds
-    the rows it read (a head rewritten between the two statements); `asked` is each head
+    """A namespace's heads by key. The locate's two statements (`located`, the heads on
+    key columns, and `names`, their names) answer from them unless `located` holds the
+    rows it read (a head rewritten before the claims are read); `asked` is each head
     read's keys and `order` the calls in the order they ran. `allowlist` holds the
     namespace's live allowed pairs and `excepted` the keys each exception read named."""
     state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
     state.update(allowlist=[], excepted=[])
 
-    async def locate(
-        org: str, ns: str, *, scope: Any, limit: int, names_max: int
+    def rows() -> list[dict[str, Any]]:
+        found = state["located"]
+        if found is None:
+            found = [_located(h) for h in state["heads"].values() if h.status == "active"]
+        return sorted(found, key=lambda r: r["memory_key"])
+
+    async def located(org: str, ns: str, *, scope: Any, limit: int) -> list[dict[str, Any]]:
+        assert (org, ns, scope) == ("o", "n", WHOLE_NAMESPACE)
+        assert core_ch.sequential_reads_var.get(), "the located heads read sequentially"
+        state["order"].append("located")
+        state["limit"] = limit
+        return [{k: r[k] for k in ("memory_key", "memory_id", "version")} for r in rows()[:limit]]
+
+    async def names(
+        org: str, ns: str, *, scope: Any, heads: list[tuple[str, int]], names_max: int
     ) -> list[dict[str, Any]]:
         assert (org, ns, scope, names_max) == ("o", "n", WHOLE_NAMESPACE, ON_LOOP_CHARS)
-        assert core_ch.sequential_reads_var.get(), "the locate reads sequentially"
-        state["order"].append("locate")
-        state["limit"] = limit
-        rows = state["located"]
-        if rows is None:
-            rows = [_located(h) for h in state["heads"].values() if h.status == "active"]
-        return sorted(rows, key=lambda r: r["memory_key"])[:limit]
+        assert core_ch.sequential_reads_var.get(), "the names read sequentially"
+        state["order"].append("names")
+        return [r for r in rows() if (str(r["memory_id"]), int(r["version"])) in heads]
 
     async def heads(
         identity: Any, keys: list[str], *, scope: Any, strong: bool, exclude_high_sensitivity: bool
@@ -140,7 +153,9 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             r for r in state["allowlist"] if r["memory_key_a"] in held and r["memory_key_b"] in held
         ]
 
-    monkeypatch.setattr(disputes, "definition_claims", locate)
+    monkeypatch.setattr(disputes, "definition_heads", located)
+    monkeypatch.setattr(disputes, "definition_claims", names)
+    monkeypatch.setattr(disputes, "_kept", OrderedDict())
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes.pg_validation, "admit", admit)
@@ -355,8 +370,15 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
         row("definition/fact", {"term": "ARR"}, memory_type="fact"),
         row("note/arr", {"term": "ARR"}),
     )
+    heads = await definition_claims.definition_heads(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=10, ch=ch
+    )
+    pairs = [(str(h["memory_id"]), int(h["version"])) for h in heads]
+    # The live namespace-wide definitions alone, each at its head, and no part of a value.
+    assert [set(h) for h in heads] == [{"memory_key", "memory_id", "version"}] * 3
+    assert pairs == [(_id(f"definition/{k}"), 1) for k in ("a", "high", "long")]
     rows = await definition_claims.definition_claims(
-        "o", "n", scope=WHOLE_NAMESPACE, limit=10, names_max=40, ch=ch
+        "o", "n", scope=WHOLE_NAMESPACE, heads=pairs, names_max=40, ch=ch
     )
     assert [(r["memory_key"], r["term"], r["aliases_raw"]) for r in rows] == [
         ("definition/a", "ARR", '["run rate"]'),
@@ -364,10 +386,20 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
         ("definition/long", "", ""),
     ]
     assert int(rows[0]["value_len"]) > 9000
-    capped = await definition_claims.definition_claims(
-        "o", "n", scope=WHOLE_NAMESPACE, limit=2, names_max=40, ch=ch
+    capped = await definition_claims.definition_heads(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=2, ch=ch
     )
-    assert [r["memory_key"] for r in capped] == ["definition/a", "definition/high"]
+    assert [h["memory_key"] for h in capped] == ["definition/a", "definition/high"]
+    # The names are read for the pairs asked, and never from a row that is not a
+    # namespace-wide definition, whatever pair names it.
+    one = await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, heads=pairs[:1], names_max=40, ch=ch
+    )
+    assert [r["memory_key"] for r in one] == ["definition/a"]
+    others = [(_id("definition/agent"), 1), (_id("note/arr"), 1)]
+    assert not await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, heads=others, names_max=40, ch=ch
+    )
 
 
 # ---- the bounds
@@ -707,7 +739,7 @@ async def test_an_allowed_pair_reads_allowed_until_either_text_changes(
         "reason": "finance counts a longer window",
         "current": True,
     }
-    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
+    assert namespace["order"] == ["barrier", "located", "names", "heads", "exceptions"]
     assert namespace["excepted"] == [["definition/a", "definition/b"]]
 
     for key, value in (("definition/a", THIRTY), ("definition/b", NINETY)):
@@ -884,7 +916,7 @@ async def test_a_claims_hash_is_the_one_promotion_checks(
 async def test_the_read_waits_at_the_authority_barrier(namespace: dict[str, Any]) -> None:
     _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
     await _read()
-    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
+    assert namespace["order"] == ["barrier", "located", "names", "heads", "exceptions"]
     assert not core_ch.sequential_reads_var.get()
 
 
@@ -951,10 +983,33 @@ async def test_another_task_runs_once_per_loop_bound_of_located_names(
     assert seen[5] > seen[4], "the row that passes the bound waits a turn"
 
 
+async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
+    namespace: dict[str, Any],
+) -> None:
+    """A search's mark keeps the names it located while the heads do not change. Fails
+    when `memory.definitions.disputes` answers from them or leaves its own behind: its
+    two locate statements run at every call, so a write followed at once by the read
+    is compared."""
+    _put(namespace, ("definition/a", THIRTY))
+    with core_ch.own_write_reads():
+        kept = await disputes._locate_once("o", "n", NOW, 1.0)  # as a search's mark locates
+    assert set(kept.held) == {"definition/a"} and len(disputes._kept) == 1
+    assert (await _read()).disputes == []
+    _put(namespace, ("definition/b", NINETY))
+    assert _shape(await _read()) == [(["active user"], ["definition/a", "definition/b"])]
+    assert namespace["order"].count("names") == 3, "one for the mark, one for each read"
+    [entry] = disputes._kept.values()
+    assert entry.located.groups == [], "the entry is as the mark left it"
+
+
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: three reads and no write."""
+    """The store functions themselves, on a recording client: four reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
+    ch.on(
+        "SELECT memory_key, memory_id, version\n",
+        [{"memory_key": h.memory_key, "memory_id": h.memory_id, "version": 1} for h in heads],
+    )
     ch.on("written_term", [_located(h) for h in heads])
     ch.on(
         "memory_key IN",
@@ -965,8 +1020,10 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    # The locate, the heads and the allowed pairs of the dispute's keys.
-    assert [s.kind for s in ch.calls] == ["query_all", "query_all", "query_all"]
+    # The located heads, their names, the claims and the allowed pairs of the
+    # dispute's keys.
+    assert [s.kind for s in ch.calls] == ["query_all"] * 4
+    assert ch.calls[1].params["heads"] == [(str(h.memory_id), 1) for h in heads]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
     allowed = ch.calls[-1]
     assert "FROM loom.conflict_allowlist FINAL" in allowed.sql

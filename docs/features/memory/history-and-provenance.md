@@ -72,11 +72,21 @@ comparison failed or took longer than 0.2 seconds. The response's `degraded` the
 `dispute_mark_unread`. A hit served with another body than its guidance was built on
 carries no `use_guidance`.
 
-The comparison reads the names of every definition saved for the whole namespace, up to
-`memory_shared_definitions_max` of them, then the definitions that share a name with the
-hit. Searches of one namespace that run at once in one server process share the first
-read. On a server too busy to finish the comparison in its 0.2 seconds the hit reads
-`unknown`, never `none`.
+The comparison locates the definitions saved for the whole namespace, up to
+`memory_shared_definitions_max` of them, by key, id and version at every search: about
+34 KiB at 500 definitions of 4 KB. A server process keeps the names it read for them,
+and reads them again only for a namespace one of whose definitions was written since:
+about 2.1 MiB at that size. Where ClickHouse is the memory authority it keeps the
+definitions it compared the same way; under the
+[Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
+at every search. A process keeps these for 256 namespaces, in memory only, so a restart
+or another process reads them once. The pairs recorded as applying together are read at
+every search. Searches of one namespace that run at once in one server process share
+the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
+reads `unknown`, never `none`.
+`pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
+and at one, two, five and fifty searches at once, how many hits read `unknown` and the
+time of each statement.
 
 The object travels with the search's hit. `memory.ask` returns the hits in `results`,
 `search.query` returns them in its memory section, and `context.pack` lists the guidance
