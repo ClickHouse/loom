@@ -787,8 +787,9 @@ table's migration, or no heartbeat has been read, `knowledge.corrections.open`,
 `knowledge.corrections.checkpoint`, `knowledge.corrections.close`,
 `knowledge.corrections.cancel` and `knowledge.corrections.apply` answer 503 `OVERLOADED`
 with `retry_after_s: 30`. Before a rollback, delete the table's rows, and delete again
-once the older build serves alone and the send bound has passed (`send_bound_s` in
-`server/core/rmt_carry.py`, 80 s by default): an erasure the older build completes
+once every process of this build has exited and the send bound has passed since the last
+one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default): an erasure
+the older build completes
 leaves the erased user's or namespace's rows in the table
 ([rolling upgrades](rolling-upgrades.md#the-rules)).
 

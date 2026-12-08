@@ -248,17 +248,22 @@ still asked one of its questions, counted again from the stored misses.
 An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`,
 so neither may gain rows while such a replica serves. While any live replica's schema is
 below the migration that adds them, or no heartbeat in `loom.instances` can be read, no
-miss is recorded, the worker writes nothing and `knowledge.gaps.list` answers 503
+miss is recorded, a `knowledge_gaps` worker pass that starts writes nothing and
+`knowledge.gaps.list` answers 503
 (`every_replica_erases_gaps` in `server/knowledge/app/gaps.py`), as `namespace.guide_set`
 does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 `knowledge_gaps_enabled` on only once every replica runs this build.
 
 Before a rollback to an older build, the operator turns `knowledge_gaps_enabled` off and
 deletes the rows of `loom.search_misses` and `loom.knowledge_gaps`, and runs the same
-delete once more when the older build serves alone and the send bound has passed
-(`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default), for what this build
-wrote in between: a miss passes the gate when it is recorded and is inserted later,
-with no second check.
+delete again once every process of this build has exited and the send bound has passed
+since the last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by
+default), for what this build wrote in between. Both writers check the gate once and
+insert later: a miss passes it when it is recorded and is inserted after the answer, as
+late as the shutdown drain, and the worker checks it when a pass starts and inserts each
+namespace's build as it goes. With `LOOM_CH_TIMEOUT_WRITE_S` at zero neither insert has
+a bound, so the operator also checks `system.processes` on every ClickHouse replica that
+none is left.
 
 ## Invariants
 

@@ -748,9 +748,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge_gaps` worker writes nothing and `knowledge.gaps.list` answers 503, as
     `namespace.guide_set` does under rule 24. The operator turns
     `LOOM_KNOWLEDGE_GAPS_ENABLED` on only once every replica runs N. Before a rollback,
-    turn it off and delete both tables' rows, then delete again once N-1 serves alone
-    and the send bound (`rmt_carry.send_bound_s`) has passed
-    ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
+    turn it off and delete both tables' rows, then delete again once every N process
+    has exited and the send bound (`rmt_carry.send_bound_s`) has passed since the last
+    one exited ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
     not.
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
@@ -1187,8 +1187,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
     `read_receipts_enabled` off with `loom settings set` and truncate the table, then
-    truncate it again once N-1 serves alone and the send bound
-    (`rmt_carry.send_bound_s`) has passed
+    truncate it again once every N process has exited and the send bound
+    (`rmt_carry.send_bound_s`) has passed since the last one exited
     ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
@@ -1725,8 +1725,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
      `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
      `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
-     again once N-1 serves alone and the send bound (`rmt_carry.send_bound_s`) has
-     passed ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
      `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
      does not.
 
@@ -2132,9 +2133,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `knowledge.corrections.apply`, the `knowledge.corrections.*` ops that write the
      table, answer 503, as knowledge reports do under rule 101; N-1 serves no
      `knowledge.corrections.*` op. Before a rollback, delete the table's rows, then delete
-     again once N-1 serves alone and the send bound (`rmt_carry.send_bound_s`) has
-     passed: an erasure N-1 completes leaves the erased user's or namespace's rows in the
-     table
+     again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited: an erasure N-1
+     completes leaves the erased user's or namespace's rows in the table
      ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
      checks the refusal; the mixed-version gate does not.
 
