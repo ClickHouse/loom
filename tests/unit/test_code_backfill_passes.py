@@ -183,11 +183,12 @@ async def test_retirement_tombstones_each_live_file_the_listing_lacks(
 
     async def tombstone_file(
         repo: Any, org: str, ns: str, *, path: str, embedding_model: str
-    ) -> None:
+    ) -> Any:
         assert isinstance(repo, Repo) and (org, ns) == ("o", "n")
         if path == "src/failing.py":
             raise ConnectionError("down")
         tombstoned.append((path, embedding_model))
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
     run: Any = SimpleNamespace(repo=Repo(), org="o", ns="n", head="c" * 40, model_name="m")
