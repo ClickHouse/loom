@@ -427,11 +427,16 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
+        order: Literal["ingested", "recent"] = "ingested",
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
         Returns {"rows": [...], "next_cursor": str | None}; each row names its
-        namespace. Walk pages by threading next_cursor back in. `namespaces`
+        namespace. Walk pages by threading next_cursor back in, with the same
+        `order`: the default lists newest first by write time, and
+        `order="recent"` by the document's date (the one `since` compares). A
+        server that does not know `order` names it in the answer's `ignored_args`
+        and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
@@ -457,6 +462,8 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if fields:
             payload["fields"] = list(fields)
+        if order != "ingested":
+            payload["order"] = order
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

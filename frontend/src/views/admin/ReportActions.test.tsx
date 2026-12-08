@@ -1,7 +1,8 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { getKnowledge } from "../../api/knowledge";
 import {
   addEvidence,
   getReport,
@@ -13,6 +14,7 @@ import {
 import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ReportDrawer } from "./ReportDrawer";
@@ -28,6 +30,11 @@ vi.mock("../../api/reports", () => ({
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
+  getMemory: vi.fn(),
+}));
+vi.mock("../../api/knowledge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/knowledge")>()),
+  getKnowledge: vi.fn(),
 }));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -48,7 +55,9 @@ const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
 const WRITING = "Wait for the change that is being made.";
 const RUN_PREFIX = "Enter the id with or without the run: prefix.";
 const GAP_PREFIX = "Enter the id with or without the gap: prefix.";
-const MAINTAINER = ["Take", "Release", "Ask for evidence", "Dismiss", "Reopen", "Link a related report"];
+const MAINTAINER = ["Take", "Release", "Ask for evidence", "Resolve", "Dismiss", "Reopen", "Link a related report"];
+/** The version `memory.get` serves for the reported row: newer than the reported one. */
+const SERVED = "1765000600000000457";
 
 const person: WhoAmI = {
   authenticated: true,
@@ -149,7 +158,17 @@ async function openInTab(): Promise<HTMLElement> {
 
 beforeEach(() => {
   resetNamespaceRoleCache();
-  for (const call of [listReports, getReport, updateReport, addEvidence, toast]) vi.mocked(call).mockReset();
+  for (const call of [listReports, getReport, updateReport, addEvidence, toast, getMemory, getKnowledge])
+    vi.mocked(call).mockReset();
+  // The row a report of these tests is about, as `memory.get` answers it.
+  vi.mocked(getMemory).mockResolvedValue({
+    found: true,
+    version: Number(SERVED),
+    version_text: SERVED,
+    agent: "support",
+    user_id: "u-7",
+    session_id: "s-1",
+  } as MemoryDetail);
   for (const spy of [onClose, onOpen, onChanged]) spy.mockReset();
   held = { "rep-1": report("rep-1"), "rep-2": report("rep-2", { problem: "The same, on another page." }) };
   vi.mocked(listReports).mockImplementation(async () => ({ reports: Object.values(held) }));
@@ -205,11 +224,12 @@ describe("acting on an opened report", () => {
   });
 
   // Fails when Take is offered on a taken report, Release on an open one, Reopen on an open
-  // one, or Dismiss on a resolved one.
+  // one, Dismiss or Resolve on a resolved or dismissed one, or when Resolve is missing from
+  // an open, taken or waiting one.
   it.each<[ReportState, string[]]>([
-    ["open", ["Take", "Ask for evidence", "Dismiss", "Link a related report"]],
-    ["taken", ["Release", "Ask for evidence", "Dismiss", "Link a related report"]],
-    ["needs_evidence", ["Take", "Ask for evidence", "Dismiss", "Link a related report"]],
+    ["open", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
+    ["taken", ["Release", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
+    ["needs_evidence", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
     ["resolved", ["Reopen", "Link a related report"]],
     ["dismissed", ["Reopen", "Link a related report"]],
   ])("offers each state its own actions: %s", async (state, controls) => {
@@ -217,7 +237,8 @@ describe("acting on an opened report", () => {
   });
 
   // Fails when a state this build has no rule for is offered Take, Release, Ask for
-  // evidence, Dismiss, Reopen or Add evidence, or loses the link the server allows in any state.
+  // evidence, Resolve, Dismiss, Reopen or Add evidence, or loses the link the server allows
+  // in any state.
   it("offers a state it does not know only the link", async () => {
     const dialog = await open({ state: "escalated" as ReportState, filed_by_me: true });
     expect(offered(dialog)).toEqual(["Link a related report"]);
@@ -404,7 +425,7 @@ describe("acting on an opened report", () => {
   it("shows the maintainer controls as unavailable below administrator", async () => {
     act(() => useStore.setState({ myNamespaces: [member("writer")] }));
     const dialog = await open({ state: "open", filed_by_me: true });
-    expect(offered(dialog)).toEqual(["Take", "Ask for evidence", "Dismiss", "Link a related report"]);
+    expect(offered(dialog)).toEqual(["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]);
     for (const name of offered(dialog)) {
       const control = button(dialog, name ?? "");
       expect(control).toHaveAttribute("aria-disabled", "true");
@@ -413,6 +434,9 @@ describe("acting on an opened report", () => {
     }
     expect(updateReport).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole("textbox")).toBeNull();
+    // Resolve opened no dialog, and read nothing of the item.
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(getMemory).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole("button", { name: "Add evidence" })).toBeNull();
     cleanup();
 
@@ -546,11 +570,12 @@ describe("acting on an opened report", () => {
     await userEvent.click(take);
     expect(updateReport).toHaveBeenCalledTimes(1);
     expect(take).toHaveAttribute("aria-busy", "true");
-    for (const name of ["Ask for evidence", "Dismiss", "Link a related report"]) {
+    for (const name of ["Ask for evidence", "Resolve", "Dismiss", "Link a related report"]) {
       expect(button(dialog, name)).toHaveAttribute("aria-disabled", "true");
       await userEvent.click(button(dialog, name));
     }
     expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
     await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 5 }));
     await waitFor(() => expect(offered(dialog)).toContain("Release"));
@@ -886,5 +911,178 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "rep-2"));
     expect(await screen.findByText("The same, on another page.")).toBeVisible();
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+});
+
+describe("resolving an opened report", () => {
+  const resolveDialog = () => screen.findByRole("dialog", { name: "Resolve this report" });
+
+  // Fails when the resolve does not name the served revision and the version on screen,
+  // when the report or the list behind it is not read again exactly once, when nothing
+  // says what happened, or when the keyboard is left on nothing once Resolve has left.
+  it("resolves with the served revision and reads the report and the list again", async () => {
+    const dialog = await openInTab();
+    await userEvent.click(button(dialog, "Resolve"));
+    const resolve = await resolveDialog();
+    await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
+    expect(vi.mocked(getMemory).mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      [{ ...SCOPE, agent: "support", user_id: "u-7", session_id: "s-1" }, "refund-window"],
+    ]);
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "resolved", version: 5, resolution_revision: SERVED };
+      return { report_id: "rep-1", state: "resolved", version: 5 };
+    });
+    await userEvent.click(button(resolve, "Resolve"));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(vi.mocked(updateReport).mock.calls).toEqual([
+      [SCOPE, "rep-1", { action: "resolve", resolution_revision: SERVED, expected_version: 4 }],
+    ]);
+    expect(vi.mocked(toast).mock.calls).toEqual([["Resolved", "ok"]]);
+    expect(getReport).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus());
+  });
+
+  // Fails when Cancel or Escape sends anything, reads the report again, closes the report
+  // under the resolve dialog, or leaves the keyboard off the button that opened the dialog.
+  it("returns the focus to Resolve when its dialog is cancelled", async () => {
+    const dialog = await open();
+    await userEvent.click(button(dialog, "Resolve"));
+    await userEvent.click(button(await resolveDialog(), "Cancel"));
+    await waitFor(() => expect(button(dialog, "Resolve")).toHaveFocus());
+
+    await userEvent.keyboard("{Enter}");
+    await resolveDialog();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(button(dialog, "Resolve")).toHaveFocus());
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(updateReport).not.toHaveBeenCalled();
+    expect(getReport).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the button can be pressed for an item no revision of which can be read, or
+  // does not say why.
+  it("cannot resolve when the item is gone", async () => {
+    const dialog = await open({ target_readable: false, target_agent: "", target_user_id: "", target_session_id: "" });
+    const control = button(dialog, "Resolve");
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).not.toBeDisabled();
+    expect(control).toHaveAccessibleDescription(TARGET_UNREADABLE);
+    await userEvent.click(control);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(getMemory).not.toHaveBeenCalled();
+    // The other acts are still the maintainer's.
+    expect(button(dialog, "Dismiss")).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails when a memory report served without its row's identity can be resolved, which
+  // would read whichever row holds the key, or when its sentence says the item is gone.
+  it("cannot resolve a memory report whose row the server does not name", async () => {
+    const dialog = await open({ target_agent: undefined, target_user_id: undefined, target_session_id: undefined });
+    const control = button(dialog, "Resolve");
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(TARGET_ROW_UNSERVED);
+    expect(TARGET_ROW_UNSERVED).not.toContain("gone");
+    await userEvent.click(control);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(getMemory).not.toHaveBeenCalled();
+    cleanup();
+
+    // A document and a report with no target name no row: they are resolved.
+    const document = await open({ target_kind: "document", target_key: "handbook/refunds.md", target_agent: "" });
+    expect(button(document, "Resolve")).not.toHaveAttribute("aria-disabled");
+    cleanup();
+    const missing = await open({ kind: "missing", target_kind: "", target_key: "", target_agent: "" });
+    expect(button(missing, "Resolve")).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails when Resolve is hidden from a caller below administrator or can be pressed.
+  it("shows Resolve as unavailable below administrator", async () => {
+    act(() => useStore.setState({ myNamespaces: [member("writer")] }));
+    const dialog = await open();
+    const control = button(dialog, "Resolve");
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(control);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+  });
+
+  // Fails when a report another person changed is written over, when its dialog closes
+  // though the report still offers Resolve, or when the next press names the old version.
+  it("keeps the resolve dialog over a report that changed and still offers it", async () => {
+    const dialog = await open({ kind: "missing", target_kind: "", target_key: "", target_agent: "" });
+    await userEvent.click(button(dialog, "Resolve"));
+    const resolve = await resolveDialog();
+    await userEvent.type(within(resolve).getByRole("textbox", { name: "Key" }), "policy/refunds");
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5, assignee: "li@example.com" };
+      throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
+    });
+    await userEvent.click(button(resolve, "Resolve"));
+    await waitFor(() => expect(within(resolve).getByRole("alert")).toHaveTextContent(CHANGED_ELSEWHERE));
+    expect(getReport).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(within(resolve).getByRole("textbox", { name: "Key" })).toHaveValue("policy/refunds");
+
+    await userEvent.click(button(resolve, "Resolve"));
+    await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(updateReport).mock.calls[1][2]).toEqual({
+      action: "resolve",
+      resolution_kind: "shared",
+      resolution_key: "policy/refunds",
+      expected_version: 5,
+    });
+  });
+
+  // Fails when the resolve dialog stays over a report another person closed, when nothing
+  // says that the report changed, or when the keyboard is left on nothing.
+  it("closes the resolve dialog over a report that stopped offering it", async () => {
+    const dialog = await open();
+    await userEvent.click(button(dialog, "Resolve"));
+    const resolve = await resolveDialog();
+    await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      held["rep-1"] = { ...held["rep-1"], state: "dismissed", version: 5, reason: "Not a problem." };
+      throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
+    });
+    await userEvent.click(button(resolve, "Resolve"));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus());
+  });
+
+  // Fails when a report that went away under a resolve leaves either dialog open on it.
+  it("shows that a report is gone after a resolve that did not find it", async () => {
+    const dialog = await openInTab();
+    await userEvent.click(button(dialog, "Resolve"));
+    const resolve = await resolveDialog();
+    await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
+    vi.mocked(updateReport).mockImplementationOnce(async () => {
+      delete held["rep-1"];
+      throw refused(404, "RESOURCE_NOT_FOUND", "report 'rep-1' was not found");
+    });
+    await userEvent.click(button(resolve, "Resolve"));
+    expect(await screen.findByText("This report does not exist, or it is not yours.")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when the Resolve button, or the dialog it opens over the report, has a control
+  // axe cannot name.
+  it("has no accessibility violation with the resolve dialog open", async () => {
+    const dialog = await open({ target_readable: false });
+    expect(await axeViolations(dialog)).toEqual([]);
+    cleanup();
+    const readable = await open();
+    await userEvent.click(button(readable, "Resolve"));
+    const resolve = await resolveDialog();
+    await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
+    expect(await axeViolations(resolve)).toEqual([]);
   });
 });

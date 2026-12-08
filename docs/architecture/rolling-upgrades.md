@@ -2115,8 +2115,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
-     been read, `knowledge.corrections.open` answers 503, as knowledge reports do under
-     rule 101; N-1 serves no `knowledge.corrections.*` op. Before a rollback, delete the
+     been read, `knowledge.corrections.open` and `knowledge.corrections.cancel`, the ops
+     that write the table, answer 503, as knowledge reports do under rule 101; N-1 serves
+     no `knowledge.corrections.*` op. Before a rollback, delete the
      table's rows, then delete again after the first N-1 replica serves, or accept no
      erasure request until N serves again: an erasure N-1 completes leaves the table
      ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
@@ -2170,7 +2171,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      insert a row link and then delete it, and checks that the link enters and then
      leaves the projection.
 
-125. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
+125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
+     `order: "recent"` with the documents newest first by the `dated_at` column of rule
+     106, which N's schema holds before N serves, and issues for that order a cursor
+     whose scope names it. The default order keeps both of its cursor forms, so a list in
+     the default order continues on either build. N-1 does not know the field: it lists
+     by write time, as it does without it, and names `order` in `ignored_args`. Sent a
+     cursor N issued for `order: "recent"`, N-1 answers 422, never a page: that cursor is
+     neither of the two forms it reads. Sent `order: "recent"` with a cursor of the
+     default order, from either build, N answers 422 `CURSOR_ORDER_CHANGED`. A client
+     that lists by date during a rollout reads `ignored_args` on each answer and starts
+     again without a cursor when an answer names `order` or a page is refused. The
+     dashboard's Library does both: its sort goes back to **Latest upload**, and a
+     **Load more** that is refused reads the list again from the top. The change adds no
+     column and no stored shape, no gate holds the rollout, and after a rollback N-1
+     ignores the field again. `tests/unit/test_knowledge_list_order.py` checks N's side
+     and that the two forms N-1 reads refuse a cursor by date; the mixed-version gate
+     does not check this rule.
+
+126. **A list of memory at another time** (`known_as_of`, `stated_dates_only` and
      `cursor` on `memory.list`, and `as_of` there; no migration and no setting): N
      answers such a request from `loom.memory_versions`, which both builds fill, and
      stores nothing: the cursor holds the whole state of a list, so any replica of N

@@ -335,6 +335,11 @@ module ClickHouse
       CODE = "CURSOR_NEEDS_ORDER_RECENT"
     end
 
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    class CursorOrderChanged < Error
+      CODE = "CURSOR_ORDER_CHANGED"
+    end
+
     # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor.
     class CursorVersionUnknown < Error
       CODE = "CURSOR_VERSION_UNKNOWN"
@@ -1090,7 +1095,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (217 codes); a code not
+    # The Error subclass for each server code (218 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1159,6 +1164,7 @@ module ClickHouse
       "CURSOR_FILTERS_CHANGED" => CursorFiltersChanged,
       "CURSOR_INVALID" => CursorInvalid,
       "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
+      "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,

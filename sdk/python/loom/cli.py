@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history`:
+copy-rule | proposals | history | corrections`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -35,6 +35,11 @@ prints one whole with the hash of that read, and `loom proposals accept` and
 `loom history get <memory_key>` reads what a key held at another time and prints what
 the answer covers (`loom history --help`).
 
+`loom corrections list` prints a namespace's corrections with the interrupted ones
+marked, `loom corrections show` prints one with its inputs and the review calls the
+caller may make, and `loom corrections cancel` ends an open one with a reason
+(`loom corrections --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -58,6 +63,7 @@ import httpx
 
 from loom import (
     cli_copy_rule,
+    cli_corrections,
     cli_curator,
     cli_history,
     cli_proposals,
@@ -81,6 +87,7 @@ COMMANDS = (
     "copy-rule",
     "proposals",
     "history",
+    "corrections",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -433,6 +440,8 @@ def run(args: argparse.Namespace) -> int:
             return cli_proposals.run(args, _server(args))
         elif args.cmd == "history":
             return cli_history.run(args, _server(args))
+        elif args.cmd == "corrections":
+            return cli_corrections.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -516,6 +525,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     cli_copy_rule.add_parser(sub)
     cli_proposals.add_parser(sub)
     cli_history.add_parser(sub)
+    cli_corrections.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)

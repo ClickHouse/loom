@@ -22,6 +22,7 @@ from server.code.app import citations as citations_app
 from server.code.app import symbol_context
 from server.code.app.common import repo_relative
 from server.code.app.index import review_brief, sql_names
+from server.code.app.search import definitions
 from server.code.domain import facets
 from server.code.domain.index import citations, query_trim
 from server.identity.app import scim_groups
@@ -104,6 +105,17 @@ def _forget(s: str) -> object:
 
 def _pytest_ids(s: str) -> object:
     return list(retrieval_calibration._PYTEST_ID_RE.finditer(s))
+
+
+def _nested_lists(s: str) -> object:
+    return definitions._untemplated(s + ">" * s.count("<"))
+
+
+def _constructor(s: str) -> object:
+    rows = [("class", s + "Quota"), ("function", s + "Quota::Quota")]
+    return definitions._nouns(
+        [{"path": "q.h", "name": "Quota", "qualified_name": q, "kind": k} for k, q in rows]
+    )
 
 
 def _test_identifiers(s: str) -> object:
@@ -245,6 +257,8 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("bisect.report_text unpaired markers", bisect.report_text, "", "<!-- a -->"),
     ("bisect.report_text unpaired start markers", bisect.report_text, "", "<!-- a:start -->"),
     ("forget_requests.forget_sentences", _forget, "", "forget that I like jazz. "),
+    ("definitions._untemplated nested lists", _nested_lists, "", "Q<"),
+    ("definitions._nouns namespaces", _constructor, "", "a::"),
 ]
 
 

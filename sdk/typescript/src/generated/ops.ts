@@ -3988,10 +3988,12 @@ export interface KnowledgeCitationsCheckOutput {
   note: string;
 }
 
-export interface KnowledgeCorrectionsGetInput {
+export interface KnowledgeCorrectionsCancelInput {
   org: string;
   namespace: string;
   correction_id: string;
+  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason: string;
 }
 
 export interface Correction {
@@ -4007,6 +4009,8 @@ export interface Correction {
   state: "open" | "closed" | "cancelled";
   result?: string;
   reason?: string;
+  /** The person who cancelled the correction, or the cancelling token's own subject when no person stands behind it; '-' with no token, empty while nobody has. */
+  decided_by?: string;
   cost_usd?: number;
   limits: CorrectionLimits;
   inputs?: CorrectionInput[];
@@ -4042,9 +4046,63 @@ export interface CorrectionInput {
   sha256?: string;
 }
 
+export interface KnowledgeCorrectionsCancelOutput {
+  correction: Correction;
+}
+
+export interface KnowledgeCorrectionsGetInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+}
+
 export interface KnowledgeCorrectionsGetOutput {
   found: boolean;
   correction?: Correction | null;
+}
+
+export interface KnowledgeCorrectionsListInput {
+  org: string;
+  namespace: string;
+  /** Only corrections in one of these states; empty means any. */
+  states?: Array<"open" | "closed" | "cancelled"> | null;
+  /** Only corrections whose change plan is in one of these states; empty means any. */
+  plan_states?: Array<"awaiting_review" | "partly_applied" | "applied" | "rejected" | "stale"> | null;
+  /** true: only open corrections with no write for longer than their max_idle_s. false: only the others. Omitted: both. */
+  interrupted?: boolean | null;
+  /** Only corrections opened on this knowledge report. */
+  report_id?: string;
+  /** Rows in one page. */
+  limit?: number;
+  /** The next_cursor of the page before, for the same org and namespace. */
+  cursor?: string;
+}
+
+export interface CorrectionListItem {
+  correction_id: string;
+  version: number;
+  state: "open" | "closed" | "cancelled";
+  result?: string;
+  /** The state of the correction's change plan; empty with no plan. */
+  plan_state?: string;
+  /** Changes in the plan; 0 with no plan. */
+  plan_items?: number;
+  /** Changes of the plan that are applied. */
+  applied_items?: number;
+  opened_by: string;
+  report_ids?: string[];
+  attempt: number;
+  cost_usd?: number;
+  /** True when the correction is open and has had no write for longer than its max_idle_s, by the store's clock. */
+  interrupted?: boolean;
+  opened_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface KnowledgeCorrectionsListOutput {
+  items?: CorrectionListItem[];
+  /** Pass as `cursor` for the next page; empty on the last page. */
+  next_cursor?: string;
 }
 
 export interface KnowledgeCorrectionsOpenInput {
@@ -4586,6 +4644,7 @@ export interface KnowledgeListInput {
   until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
+  order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
@@ -13019,7 +13078,9 @@ export type OpName =
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
   | "knowledge.citations.check"
+  | "knowledge.corrections.cancel"
   | "knowledge.corrections.get"
+  | "knowledge.corrections.list"
   | "knowledge.corrections.open"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
@@ -13455,7 +13516,9 @@ export interface OpMap {
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
+  "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
   "knowledge.corrections.get": { input: KnowledgeCorrectionsGetInput; output: KnowledgeCorrectionsGetOutput };
+  "knowledge.corrections.list": { input: KnowledgeCorrectionsListInput; output: KnowledgeCorrectionsListOutput };
   "knowledge.corrections.open": { input: KnowledgeCorrectionsOpenInput; output: KnowledgeCorrectionsOpenOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
@@ -13891,7 +13954,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.corrections.get", group: "knowledge", method: "correctionsGet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
+  { name: "knowledge.corrections.list", group: "knowledge", method: "correctionsList", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "knowledge.corrections.open", group: "knowledge", method: "correctionsOpen", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -14191,4 +14256,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 433;
+export const GENERATED_OP_COUNT = 435;

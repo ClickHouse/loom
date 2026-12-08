@@ -286,6 +286,98 @@ describe("one problem report", () => {
     }
   });
 
+  // Fails when a memory reference opens without its agent, under a user or a session, or
+  // without `exact`, which would open another holder of the key; when a shared reference
+  // opens under one agent; or when a document opens as a memory.
+  it.each<[string, Partial<ReportDetail>, string, unknown[] | null]>([
+    [
+      "a memory row",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "docs-bot" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "docs-bot", userId: "-", sessionId: "-", namespace: "team", exact: true }],
+    ],
+    [
+      "a memory row under no agent",
+      { resolution_kind: "memory", resolution_key: "policy/refunds", resolution_agent: "-" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "-", userId: "-", sessionId: "-", namespace: "team", exact: true }],
+    ],
+    [
+      "the shared copy",
+      { resolution_kind: "shared", resolution_key: "policy/refunds" },
+      "policy/refunds",
+      ["policy/refunds", { agent: "*", namespace: "team" }],
+    ],
+    [
+      "a document",
+      { resolution_kind: "document", resolution_key: "handbook/refunds.md", resolution_revision: "4" },
+      "handbook/refunds.md",
+      null,
+    ],
+  ])("links the item a resolved report names: %s", async (_case, over, key, inspected) => {
+    const inspect = vi.fn();
+    const openDocument = vi.fn();
+    const held = useStore.getState();
+    useStore.setState({ inspect, openDocument });
+    try {
+      const dialog = await open({
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_revision: "1765000000000000456",
+        ...over,
+      });
+      const link = within(dialog).getByRole("button", { name: key });
+      expect(under(dialog, "Resolved with")).toContainElement(link);
+      // What opens for a shared reference is the memory at the key, which the link says to
+      // the keyboard too.
+      act(() => link.focus());
+      if (over.resolution_kind === "shared")
+        expect(await screen.findByRole("tooltip")).toHaveTextContent("Open the memory at this key");
+      else expect(screen.queryByRole("tooltip")).toBeNull();
+      await userEvent.click(link);
+      expect(inspect.mock.calls).toEqual(inspected ? [inspected] : []);
+      expect(openDocument.mock.calls).toEqual(inspected ? [] : [[key]]);
+    } finally {
+      useStore.setState({ inspect: held.inspect, openDocument: held.openDocument });
+    }
+  });
+
+  // Fails when a resolution that names no reference, a revision of the reported item or
+  // words stored by an earlier resolve, is drawn as a link, or loses what was stored.
+  it.each<[string, Partial<ReportDetail>, string]>([
+    ["the revision of a document", { ...DOCUMENT, state: "resolved", resolution_revision: "4" }, "Revision 4"],
+    [
+      "words, with no target",
+      {
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_revision: "Added the runbook.",
+      },
+      "Added the runbook.",
+    ],
+    [
+      "a reference of a kind this build does not know",
+      {
+        state: "resolved",
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        resolution_kind: "skill" as ReportDetail["resolution_kind"],
+        resolution_key: "refund-playbook",
+      },
+      "refund-playbook",
+    ],
+  ])("shows an earlier resolution as before: %s", async (_case, over, words) => {
+    const dialog = await open(over);
+    const shown = under(dialog, "Resolved with") as HTMLElement;
+    expect(shown).toHaveTextContent(words);
+    expect(within(shown).queryByRole("button")).toBeNull();
+  });
+
   // Fails when the dialog stays over the memory drawer, the report leaves the address, or a
   // write from the drawer leaves the report as it was read before.
   it("closes while the memory is inspected and opens again after", async () => {

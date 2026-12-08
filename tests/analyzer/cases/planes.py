@@ -661,6 +661,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
     )
+    # The list by the documents' dates: its first page, and a later one.
+    await D.list_with_chunk_counts(
+        ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
+    )
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1163,6 +1167,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
+    await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -3725,6 +3725,7 @@ type Correction struct {
 	State         string             `json:"state"`
 	Result        *string            `json:"result,omitempty"`
 	Reason        *string            `json:"reason,omitempty"`
+	DecidedBy     *string            `json:"decided_by,omitempty"`
 	CostUsd       *float64           `json:"cost_usd,omitempty"`
 	Limits        CorrectionLimits   `json:"limits"`
 	Inputs        *[]CorrectionInput `json:"inputs,omitempty"`
@@ -3750,6 +3751,24 @@ type CorrectionLimits struct {
 	MaxRefs   *int64   `json:"max_refs,omitempty"`
 	MaxUsd    *float64 `json:"max_usd,omitempty"`
 	MaxIdleS  *int64   `json:"max_idle_s,omitempty"`
+}
+
+// CorrectionListItem is a model used by Loom operations.
+type CorrectionListItem struct {
+	CorrectionID string    `json:"correction_id"`
+	Version      int64     `json:"version"`
+	State        string    `json:"state"`
+	Result       *string   `json:"result,omitempty"`
+	PlanState    *string   `json:"plan_state,omitempty"`
+	PlanItems    *int64    `json:"plan_items,omitempty"`
+	AppliedItems *int64    `json:"applied_items,omitempty"`
+	OpenedBy     string    `json:"opened_by"`
+	ReportIds    *[]string `json:"report_ids,omitempty"`
+	Attempt      int64     `json:"attempt"`
+	CostUsd      *float64  `json:"cost_usd,omitempty"`
+	Interrupted  *bool     `json:"interrupted,omitempty"`
+	OpenedAt     string    `json:"opened_at"`
+	UpdatedAt    string    `json:"updated_at"`
 }
 
 // CostAgentSummaryInput is the request to cost.agent_summary.
@@ -5608,6 +5627,23 @@ type KnowledgeCitationsCheckOutput struct {
 	Note          string             `json:"note"`
 }
 
+// KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelInput struct {
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	CorrectionID string `json:"correction_id"`
+	Reason       string `json:"reason"`
+}
+
+// KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Correction  Correction         `json:"correction"`
+}
+
 // KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
 type KnowledgeCorrectionsGetInput struct {
 	Org          string `json:"org"`
@@ -5623,6 +5659,28 @@ type KnowledgeCorrectionsGetOutput struct {
 	Degraded    *[]string            `json:"degraded,omitempty"`
 	Found       bool                 `json:"found"`
 	Correction  Optional[Correction] `json:"correction,omitempty"`
+}
+
+// KnowledgeCorrectionsListInput is the request to knowledge.corrections.list.
+type KnowledgeCorrectionsListInput struct {
+	Org         string             `json:"org"`
+	Namespace   string             `json:"namespace"`
+	States      Optional[[]string] `json:"states,omitempty"`
+	PlanStates  Optional[[]string] `json:"plan_states,omitempty"`
+	Interrupted Optional[bool]     `json:"interrupted,omitempty"`
+	ReportID    *string            `json:"report_id,omitempty"`
+	Limit       *int64             `json:"limit,omitempty"`
+	Cursor      *string            `json:"cursor,omitempty"`
+}
+
+// KnowledgeCorrectionsListOutput is the response from knowledge.corrections.list.
+type KnowledgeCorrectionsListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Items       *[]CorrectionListItem `json:"items,omitempty"`
+	NextCursor  *string               `json:"next_cursor,omitempty"`
 }
 
 // KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
@@ -6006,6 +6064,7 @@ type KnowledgeListInput struct {
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
+	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
 	Fields            Optional[[]string] `json:"fields,omitempty"`

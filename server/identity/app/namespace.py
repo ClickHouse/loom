@@ -796,30 +796,39 @@ def _guide_shown(
     return row.get("visibility") == "public" or standing[0] == "member"
 
 
+# `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
+# row that is not public or asks for approval.
+_APPROVAL_SQL = (
+    "(toString(n.join_policy) = 'approval' OR (toString(n.join_policy) = 'inherit' "
+    "AND NOT (toString(n.visibility) = 'public' AND NOT n.requires_approval)))"
+)
+
+
 async def handle_namespace_browse(
     input: NamespaceBrowseInput,
 ) -> NamespaceBrowseOutput:
     """List the namespaces of an org a person may join — the directory users
     page through.
 
-    Discoverable rows are `visibility = public` plus every standard code
-    namespace (a code index is joined, not inherited, so it must be findable even where an
-    operator left the row private). A `closed` row is omitted unless `include_closed`; a
-    restricted row is never listed (its existence is part of what is kept). Each row
-    carries the resolved join policy and the caller's standing on
-    it, so a client can render Join / Request / Pending without a second
-    call. Member counts come from a LEFT JOIN against `namespace_grants
-    FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    Discoverable rows are `visibility = public` plus every standard code namespace (a code
+    index is joined, not inherited, so it must be findable even where an operator left the
+    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
+    listed (its existence is part of what is kept), except a restricted repository whose
+    rule resolves to approval, which a person may find and ask for. Each row carries the
+    resolved join policy and the caller's standing on it, so a client can render Join /
+    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
         "n.active = true",
         "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
-        # Restricted rows stay out of the directory, except a restricted *repository* whose
-        # rule is approval, so a person can find it and ask — its contents stay behind the
-        # grant.
+        # A restricted row stays out of the directory, as the join answers a stranger there,
+        # except a restricted *repository* whose rule resolves to approval
+        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # contents stay behind the grant.
         "(toString(n.classification) != 'restricted' "
-        "OR (ifNull(n.kind, 'memory') = 'code' AND toString(n.join_policy) = 'approval'))",
+        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
     ]
 
     # A collection is never joined (its grants open it), so it is not in the directory.

@@ -516,18 +516,33 @@ test("the stored claim and the prompt's line, byte for byte", () => {
   assert.deepEqual(parseClaim(REPO, claim(REPO, whole)), whole);
 
   const lead = `Test cost in this repository (measured in earlier sessions): a whole run of ${FILE} collects about `;
-  const slow = ", longer than the default 120 s timeout of a shell call";
   const check = " Check a change with -k selections of the cases it affects.";
-  // Over the default timeout of a shell call, with and without a time for a filtered run.
+  const needs = (ms, limit) => ` A whole run needs a shell call timeout of about ${ms} ms, more than ${limit}.`;
+  const byDefault = needs(210000, "the default 120000 ms");
+  const line = (seconds, closing) => `${lead}8000 cases and takes about ${seconds} s.${check}${closing}`;
+  // The timeout a whole run needs closes the line, after the -k sentences, with and
+  // without a time for a filtered run.
   assert.equal(
     renderCost({ ...whole, filtered: 2 }),
-    `${lead}8000 cases and takes about 140 s${slow}. A run filtered with -k takes about 2 s.${check}`,
+    `${lead}8000 cases and takes about 140 s. A run filtered with -k takes about 2 s.${check}${byDefault}`,
   );
-  assert.equal(renderCost(whole), `${lead}8000 cases and takes about 140 s${slow}.${check}`);
-  // At the timeout or under it, no clause.
+  assert.equal(renderCost(whole), line(140, byDefault));
+  // The timeout is one and a half times the run, rounded up to a multiple of ten
+  // seconds. It is named where it is over the default, against the longest a call
+  // can ask for where it is over that too.
+  const longest = needs(610000, "the longest a call can ask for, 600000 ms");
+  assert.equal(renderCost({ ...whole, seconds: 80 }), line(80, ""));
+  assert.equal(renderCost({ ...whole, seconds: 81 }), line(81, needs(130000, "the default 120000 ms")));
+  assert.equal(renderCost({ ...whole, seconds: 400 }), line(400, needs(600000, "the default 120000 ms")));
+  assert.equal(renderCost({ ...whole, seconds: 401 }), line(401, longest));
   assert.equal(
-    renderCost({ path: FILE, tests: 900, seconds: 120, filtered: 1 }),
-    `${lead}900 cases and takes about 120 s. A run filtered with -k takes about 1 s.${check}`,
+    renderCost({ ...whole, seconds: 401, filtered: 2 }),
+    `${lead}8000 cases and takes about 401 s. A run filtered with -k takes about 2 s.${check}${longest}`,
+  );
+  // At 80 s or under, no sentence.
+  assert.equal(
+    renderCost({ path: FILE, tests: 900, seconds: 80, filtered: 1 }),
+    `${lead}900 cases and takes about 80 s. A run filtered with -k takes about 1 s.${check}`,
   );
   assert.equal(renderCost({ path: FILE, tests: 900, seconds: 75 }), `${lead}900 cases and takes about 75 s.${check}`);
 });

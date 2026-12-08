@@ -507,14 +507,16 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server invitation and notice emails go through: `smtps://user:password@host:465`,
-    # or `smtp://` on 587 with STARTTLS. Empty: no email, and the inviter passes the link on.
+    # The mail server Loom's emails go through (invitations, notices, and join requests to a
+    # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
+    # Empty: no email; the inviter passes the link on, and a join request waits in the dashboard.
     smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
-    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII
-    # address (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
+    # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
-    # Seconds one email's whole send may take, at most 30; past it the email is reported not
-    # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.
+    # Seconds one email's whole send may take, from when it is queued, at most 30; past it the
+    # email is reported not sent (an invitation's link is shown to pass on, a join request
+    # waits in the dashboard), inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
     # opens it.
@@ -1746,8 +1748,10 @@ class CodeSettings(BaseModel):
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
     # first 512 cleaned words embed, a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes, and the functions_first
-    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
+    # tests or docs only among the first 16 lexemes, the functions_first kind
+    # prior ranks functions first, and a name that a report with a pasted block
+    # writes without an owner places no class, struct or Java record and no
+    # member function named after one). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Search an issue body (a question past code_search_query_max_tokens) by its
     # prose, without the code blocks, indented code and form lines it pastes, when
@@ -6808,9 +6812,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
-    # opener the inputs' reads.
+    # opener the inputs' reads; a list is one FINAL read of a page of the namespace's key
+    # range with no JSON column; a cancel is two point reads, the claim and one insert.
     "knowledge.corrections.open": 400,
     "knowledge.corrections.get": 150,
+    "knowledge.corrections.list": 200,
+    "knowledge.corrections.cancel": 300,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -7343,6 +7350,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
+    # "mail": the request read its admins' mail limits and sent any email they allowed, a
+    # mail server's round trip. grants.invite's figure, not a measured p99.
+    "namespace.join": {"mail": 3000},
     "session.brief_save": {
         "model": 90000,
     },
