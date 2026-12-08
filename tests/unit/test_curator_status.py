@@ -307,10 +307,13 @@ def _draft(
     }
 
 
-def _found(passage: str, start: int, end: int, *, actor: str = "human:dana") -> Passage:
-    """A `found` answer of the quote check with the text around its quote, read from a
-    row `actor` wrote."""
+def _found(
+    passage: str, start: int, end: int, *, actor: str = "human:dana", revision: int = 3
+) -> Passage:
+    """A `found` answer of the quote check with the text around its quote, read from
+    the row of `revision` that `actor` wrote."""
     answer = CitationAnswer(verdict="found", recheck=_token(0, end - start), text_sha256="d" * 64)
+    answer._doc_revision = revision
     answer._doc_actor, answer._doc_source_class = actor, "human"
     answer._doc_ingested_at = datetime.fromtimestamp(NOW - DAY, UTC)
     return Passage(answer, passage, [[start, end]])
@@ -2643,7 +2646,8 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
 async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `passage`, a span or the document's writer is filled for a verdict
     other than `found`: a reader who may not read the document, or whose check of one
-    quote was not made, is shown no text of it."""
+    quote was not made, is shown no text of it. Fails also when the writer of another
+    revision that holds the same text is served as the writer of the cited one."""
     _store(monkeypatch)
     text = "The refund window for annual plans is thirty days."
     unreadable = CitationAnswer(verdict="unchecked", reason="unreadable")
@@ -2652,6 +2656,7 @@ async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.Monke
     rows = [_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)]
     rows.append(_draft(4, tokens=(_token(4, 13), _token(38, 11))))
     rows.append(_draft(5))
+    rows.append(_draft(6, tokens=(_token(4, 13),)))
     checked = _draft_reads(
         monkeypatch,
         rows=rows,
@@ -2662,13 +2667,15 @@ async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.Monke
             "kb://doc-3.md": [Passage(gone, text, [[4, 17]])],
             # One quote stands and the other was not compared.
             "kb://doc-4.md": [_found(text, 4, 17), Passage(superseded, "", [])],
+            # The same text, written again as revision 4 since the draft cited 3.
+            "kb://doc-6.md": [_found(text, 4, 17, actor="human:erin", revision=4)],
         },
     )
     out = (await _status(sections=["drafts"])).drafts
     assert out is not None and out.unavailable == ""
     # A draft with no token is not checked at all.
-    assert checked == [f"kb://doc-{n}.md" for n in (1, 2, 3, 4)]
-    found, *others = out.items
+    assert checked == [f"kb://doc-{n}.md" for n in (1, 2, 3, 4, 6)]
+    found, *others, rewritten = out.items
     assert found.evidence.model_dump() == {
         "verdict": "found",
         "reason": "",
@@ -2690,6 +2697,11 @@ async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.Monke
     assert [item.source_actor for item in others] == ["", "", "human:dana", ""]
     for item in others:
         assert text not in item.model_dump_json()
+    # The quotes stand in the text another revision holds: the passage is shown, and
+    # that revision's writer and time are not served beside the cited revision.
+    assert rewritten.evidence == found.evidence and rewritten.revision == 3
+    assert (rewritten.source_actor, rewritten.source_class) == ("", "")
+    assert rewritten.source_ingested_at is None
 
 
 def test_quotes_of_one_document_are_marked_in_one_passage() -> None:

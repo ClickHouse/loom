@@ -326,7 +326,8 @@ async def test_the_drafts_section_shows_the_quote_in_its_passage(
 ) -> None:
     """Fails when a span does not select the quoted text, when the revision differs
     from the draft's pointer, when the hash is not the one `learnings.list` serves,
-    when the writer is not the document row's, or when a viewer is answered."""
+    when the writer is not the document row's, when a viewer is answered, or when
+    the writer of a later revision is served as the writer of the cited one."""
     team, _, _ = await _drafted(org, monkeypatch)
     people = _people(org, team)
     listed = await _ok(org, people["alice"], "learnings.list", namespace=team)
@@ -353,11 +354,15 @@ async def test_the_drafts_section_shows_the_quote_in_its_passage(
     assert evidence["passage"][start:end] == QUOTE
     assert evidence["passage"] == ANSWERS
     # Who wrote the cited revision, as the document's row holds it.
-    actor, source_class, ingested_at = ch_client.query(
-        "SELECT actor, source_class, ingested_at FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
-        parameters={"org": org.org, "ns": team, "uri": DOC},
-    ).result_rows[0]
+    live = (
+        "SELECT actor, source_class, ingested_at, revision FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    )
+    scope = {"org": org.org, "ns": team, "uri": DOC}
+    ((actor, source_class, ingested_at, revision),) = ch_client.query(
+        live, parameters=scope
+    ).result_rows
+    assert revision == pointer["version"]
     assert actor and (draft["source_actor"], draft["source_class"]) == (actor, source_class)
     assert draft["source_ingested_at"] == ingested_at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -381,6 +386,18 @@ async def test_the_drafts_section_shows_the_quote_in_its_passage(
     refused = await _post(org, people["vik"], "curator.status", namespace=team, sections=["drafts"])
     assert refused.status_code in (403, 404), refused.text
     assert VALUE not in refused.text and QUOTE not in refused.text
+
+    # The same words written again, spaced differently, are a later revision that the
+    # pointer's hash still names: the quote stands in it, and its writer and time are
+    # not served beside the revision the draft cites.
+    await _document(org, team, DOC, ANSWERS.replace(" ", "  "))
+    ((*_, rewritten_as),) = ch_client.query(live, parameters=scope).result_rows
+    assert rewritten_as > pointer["version"]
+    again = await _ok(org, people["alice"], "curator.status", namespace=team, sections=["drafts"])
+    (rewritten,) = again["drafts"]["items"]
+    assert rewritten["evidence"] == evidence and rewritten["revision"] == pointer["version"]
+    assert (rewritten["source_actor"], rewritten["source_class"]) == ("", "")
+    assert rewritten["source_ingested_at"] is None
 
 
 async def test_a_changed_document_is_reported_as_superseded(

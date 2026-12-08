@@ -62,8 +62,12 @@ function Evidence({ evidence }: { evidence: CuratorDraftEvidence }) {
       <Alert
         role="status"
         state="danger"
-        title="The evidence is gone"
-        text="The quoted text is no longer in the document this draft cites. Reject the draft."
+        text={
+          <>
+            <strong>The evidence is gone.</strong> The quoted text is no longer in the document this draft cites. Reject
+            the draft.
+          </>
+        }
       />
     );
   if (evidence.reason === "superseded")
@@ -71,16 +75,24 @@ function Evidence({ evidence }: { evidence: CuratorDraftEvidence }) {
       <Alert
         role="status"
         state="warning"
-        title="The document changed since the draft"
-        text="The quotes were read from an earlier revision, so they could not be checked against the document as it is now."
+        text={
+          <>
+            <strong>The document changed since the draft.</strong> The quotes were read from an earlier text, so they
+            could not be checked against the document as it is now.
+          </>
+        }
       />
     );
   return (
     <Alert
       role="status"
       state="warning"
-      title="The evidence could not be checked"
-      text={evidence.reason ? `Reason: ${evidence.reason}` : "The check gave no reason."}
+      text={
+        <>
+          <strong>The evidence could not be checked.</strong>{" "}
+          {evidence.reason ? `Reason: ${evidence.reason}` : "The check gave no reason."}
+        </>
+      }
     />
   );
 }

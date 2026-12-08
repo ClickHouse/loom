@@ -2939,25 +2939,34 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
       { verdict: "not_in_cited_revision", reason: "" },
       { verdict: "unchecked", reason: "missing" },
     ]) {
-      await open(drafted({ evidence, source_actor: "", source_ingested_at: null }));
+      const { container } = await open(drafted({ evidence, source_actor: "", source_ingested_at: null }));
       await userEvent.click(await opener());
-      expect(await screen.findByText("The evidence is gone", {}, WAIT)).toBeInTheDocument();
+      // The lead-in is strong text in the alert, not a heading inside the list's row.
+      const lead = await screen.findByText("The evidence is gone.", {}, WAIT);
+      expect(lead.tagName).toBe("STRONG");
       expect(screen.getByText(gone)).toBeInTheDocument();
+      expect(within(must(lead.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading")).toBeNull();
       expect(screen.queryByText("Quote found in the document")).toBeNull();
       expect(document.querySelector("mark")).toBeNull();
+      if (evidence.reason === "missing") expect(await axeViolations(container)).toEqual([]);
       cleanup();
     }
 
     await open(drafted({ evidence: { verdict: "unchecked", reason: "superseded" } }));
     await userEvent.click(await opener());
-    expect(await screen.findByText("The document changed since the draft", {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText("The evidence is gone")).toBeNull();
+    const changed = await screen.findByText("The document changed since the draft.", {}, WAIT);
+    expect(
+      within(must(changed.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading"),
+    ).toBeNull();
+    expect(screen.queryByText("The evidence is gone.")).toBeNull();
     cleanup();
 
     // Any other reason is said in the server's word, and the review says it was not checked.
     await open(drafted({ evidence: { verdict: "unchecked", reason: "too_large" } }));
     await userEvent.click(await opener());
-    expect(await screen.findByText("The evidence could not be checked", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText("Reason: too_large")).toBeInTheDocument();
-  }, 20_000);
+    const unchecked = await screen.findByText("The evidence could not be checked.", {}, WAIT);
+    const alert = must(unchecked.closest<HTMLElement>('[role="status"]'), "the alert");
+    expect(within(alert).queryByRole("heading")).toBeNull();
+    expect(within(alert).getByText("Reason: too_large")).toBeInTheDocument();
+  }, 30_000);
 });

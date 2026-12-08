@@ -172,7 +172,7 @@ The curator's [drafted answers](#drafted-answers) that wait for review, each bes
 | `content_sha256`                                     | The hash of the drafted answer the section read: the one `learnings.list` serves for it and `learnings.review` takes as `approved_sha256`. The section does not hold the answer.                                                                                    |
 | `question`, `question_state`                         | The question the draft answers and `current`, while `knowledge.gaps.list` still shows it. Otherwise `null` and `expired`: the gap left the latest build, capture is off in the namespace, or the gaps are off.                                                      |
 | `source_uri`, `revision`, `run_id`                   | The document the draft cites, the revision the curator read and the pass that drafted it, from the candidate's pointer.                                                                                                                                             |
-| `source_actor`, `source_class`, `source_ingested_at` | Who wrote the cited revision, as what class of source, and when. Filled only when the check compared the document's text: empty for an `unchecked` draft.                                                                                                           |
+| `source_actor`, `source_class`, `source_ingested_at` | Who wrote the cited revision, as what class of source, and when. Filled only when the check compared the text of that revision: empty for an `unchecked` draft, and for one whose document holds the same text in a later revision.                                 |
 | `evidence`                                           | `verdict` and `reason` of [the citation check](../features/knowledge.md#checking-a-quote) on the draft's quotes, and, when every quote is `found`, `passage`, the text around the quotes, and `quote_spans`, the start and end of each quote in it, in code points. |
 
 The section makes these reads:
@@ -183,13 +183,13 @@ The section makes these reads:
 
 **The evidence is computed on the call and never stored.** It states the document as it is at the call and as the caller may read it:
 
-| `verdict`               | `reason`                                    | Meaning                                                                                                           |
-| ----------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `found`                 |                                             | Every quote stands in the revision the draft cites. `passage` and `quote_spans` are filled.                       |
-| `not_in_cited_revision` |                                             | A quote is not in that revision.                                                                                  |
-| `unchecked`             | `superseded`                                | The document has a newer revision than the one the draft cites.                                                   |
-| `unchecked`             | `missing`                                   | The namespace holds no live document at that address, or the draft stores no quote to check.                      |
-| `unchecked`             | Another reason of the check, as it gives it | The check could not compare the text, for example a document over its size bound or a check past its time budget. |
+| `verdict`               | `reason`                                    | Meaning                                                                                                                 |
+| ----------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `found`                 |                                             | Every quote stands in the revision the draft cites. `passage` and `quote_spans` are filled.                             |
+| `not_in_cited_revision` |                                             | A quote is not in that revision.                                                                                        |
+| `unchecked`             | `superseded`                                | The document's text changed since the draft was written. A newer revision that holds the same text still reads `found`. |
+| `unchecked`             | `missing`                                   | The namespace holds no live document at that address, or the draft stores no quote to check.                            |
+| `unchecked`             | Another reason of the check, as it gives it | The check could not compare the text, for example a document over the check's size bound (`too_large`).                 |
 
 A draft with several quotes reads the worst of their answers, so one quote that is gone makes the draft `not_in_cited_revision`. The passage is cut from the document's text in the form the check compares, 240 characters around each quote. Excerpts that overlap are joined into one, and excerpts apart are separated by an empty line.
 

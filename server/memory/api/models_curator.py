@@ -291,7 +291,8 @@ class CuratorDraft(BaseModel):
     revision: int = 0
     # Who wrote the cited revision, the class of its content and when it was written,
     # in UTC to the millisecond; "" and null unless the check compared that revision's
-    # text.
+    # text. A later revision that holds the same text is compared too, and its writer
+    # is not served here.
     source_actor: str = ""
     source_class: str = ""
     source_ingested_at: str | None = None

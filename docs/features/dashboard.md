@@ -1137,15 +1137,17 @@ with the badge **Curator draft** and, under its key, the question it answers. Th
 opens the review in the row, and `/admin/review_queue?tab=learnings&candidate=<id>`
 opens one draft's review. The review shows the question, the drafted answer, the passage
 of the cited document with each quote marked under **Quote found in the document**, and
-the document, its revision, who wrote it and when. All of it is plain text: nothing in a
-question, an answer or a passage is drawn as markup or as a link. A question the
-namespace no longer keeps reads "The question is no longer kept". The
+the document, its revision, who wrote it and when. The writer and the time are shown
+only when the check compared the cited revision, not a later one that holds the same
+text. All of it is plain text: nothing in a question, an answer or a passage is drawn as
+markup or as a link. A question the namespace no longer keeps reads "The question is no
+longer kept". The
 [evidence is checked](../architecture/curator.md#drafts) when the review is read:
 
 - A quote that is no longer in the cited document, or a document that is gone, reads
   **The evidence is gone** and says to reject the draft.
-- A document with a newer revision than the one the draft cites reads **The document
-  changed since the draft**.
+- A document whose text changed since the draft reads **The document changed since the
+  draft**.
 - Any other check that could not run reads **The evidence could not be checked**, with
   the server's reason.
 

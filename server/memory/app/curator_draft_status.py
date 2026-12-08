@@ -84,13 +84,23 @@ async def _draft(
     org: str, namespace: str, row: dict[str, Any], questions: Mapping[str, str]
 ) -> CuratorDraft:
     """One draft as the section lists it. The question is served only while it is
-    kept; the document's writer only beside a text the check compared."""
+    kept; the document's writer only when the check compared the text of the revision
+    the draft cites. The pointer's hash names the text, so the check also compares a
+    later revision that holds the same text: that revision's writer is not the cited
+    one's, and is not served."""
     pointer = curator_draft_review.pointer(row) or {}
     checks = await _checked(org, namespace, pointer)
-    compared = next((c.answer for c in checks if c.answer.verdict != "unchecked"), None)
-    written_at = compared._doc_ingested_at if compared is not None else None
     question = questions.get(str(row["source_resource_id"]))
     version = pointer.get("version")
+    compared = next(
+        (
+            c.answer
+            for c in checks
+            if c.answer.verdict != "unchecked" and c.answer._doc_revision == version
+        ),
+        None,
+    )
+    written_at = compared._doc_ingested_at if compared is not None else None
     return CuratorDraft(
         candidate_id=str(row["candidate_id"]),
         memory_key=str(row["memory_key"]),

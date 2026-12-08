@@ -331,7 +331,10 @@ async def _compared(
                     if answer.verdict == "found":
                         answer._doc_sha256 = row.content_sha256
                     if answer.verdict != "unchecked":
-                        # The row is the cited text: its writer is the text's.
+                        # The row holds the cited text. Its writer wrote the cited
+                        # revision only when the row is that revision: a hash names
+                        # the text, whichever revision holds it.
+                        answer._doc_revision = row.revision
                         answer._doc_actor = row.actor
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at
