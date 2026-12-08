@@ -205,14 +205,16 @@ source (a path, document id or URL). The values are in
 `valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`as_of` on `memory.get`, `memory.search` and `memory.ask` replays one of two axes:
+`as_of` on `memory.search` and `memory.ask` replays one of two axes:
 
 | `as_of_basis`          | Returns                                                                                                                      |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `valid_time` (default) | What was true then: `valid_at`, else the event date the row carries, else `created_at`, at or before `as_of`.                |
 | `knowledge_time`       | What Loom knew then: `created_at` at or before `as_of`, and not retired (`invalid_at`) or deleted (`tombstoned_at`) by then. |
 
-`memory.timeline` orders by `coalesce(valid_at, created_at)`.
+`memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
+`memory.get_by_id` and `memory.bulk_get` answer `as_of` and `known_as_of` from the
+key's version history, with a verdict ([past-time reads](./past-time-reads.md)).
 
 ## Tags, entities and files
 
@@ -465,7 +467,10 @@ number of the listed rows: its plan shows each row's key, proposer and preview, 
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
 at most 20: its plan reads each text whole, shows it with format and bidirectional
 control characters drawn as code points, says which proposals land in Conflicts, leaves
-out a text it could not read, and sends the hash of each read. A `high` row and a key
+out a text it could not read, and sends the hash of each read. Each plan shows, beside
+each key, the hash its decision sends: the first 12 digits, with the whole hash in a
+tooltip and behind a copy control. A row with no hash is left out of the call and says
+why. A `high` row and a key
 that more than one listed proposal holds have no checkbox and are decided from their own
 review. The result counts the proposals decided and gives one line for each one left
 pending, worded from its `code`, or with its `reason` sentence when the dashboard does

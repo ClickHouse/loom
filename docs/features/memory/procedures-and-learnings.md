@@ -31,6 +31,11 @@ branches they take when a check fails or needs human review.
 Start with the [worked procedure example](#example) to register a procedure, find it by
 situation, and report one execution.
 
+To inspect a saved procedure in the dashboard, select its namespace in **Memories**
+and open the procedure by its key. The drawer shows when to use it, its steps or
+workflow, and the run outcomes Loom has summarized. Open **Stored value** to see
+the full procedure record.
+
 ## Procedures
 
 A procedure is a directed graph: nodes are steps or tool calls, edges are the allowed

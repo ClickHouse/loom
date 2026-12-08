@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -197,6 +198,74 @@ async def test_pipeline_records_a_budget_miss_once_per_call(
         )
         rows = [(r["stage"], r["reason"], r["n"]) for r in drops._peek_for_tests()]
         assert rows == ([("extract.truncate", truncation, 1)] if expected else []), truncation
+
+
+@pytest.mark.asyncio
+async def test_pipeline_records_the_verifier_drops_by_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The facts the durability verifier removes are counted in the ledger under stage
+    extract.verify, one row per reason. The reason is the class of the drop alone: the
+    model's own words for a non-durable fact reach no column, and neither does the key
+    of a removed fact."""
+    from server.memory.app import pipeline as mp
+    from server.memory.app.pipeline_state import WorkflowState
+    from tests.unit.test_durability_verifier import _Scripted
+
+    why = "a status snapshot: stale by tomorrow"
+    answer = {
+        "verdicts": [
+            {"i": 0, "keep": False, "why": why},
+            *({"i": i, "keep": True} for i in (1, 2, 3)),
+            {"i": 4, "keep": False, "why": why},
+        ],
+        "same_claim": [{"members": [1, 2], "best": 2}],
+        "stored": [{"i": 3, "s": 0}],
+    }
+
+    async def _near(state, facts):
+        stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
+        return [[], [], [], [stored], []]
+
+    reinforced: list[str] = []
+
+    async def _reinforce(state, memory_ids):
+        reinforced.extend(memory_ids)
+
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
+    monkeypatch.setattr(mp, "_stored_neighbours", _near)
+    monkeypatch.setattr(mp, "_reinforce_restated", _reinforce)
+    state = await mp._step_verify_durable(
+        WorkflowState(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[],
+            extra_tags=["source:claude-code"],
+            extracted_facts=[
+                {"key": "k0", "value": "The build is green right now."},
+                {"key": "k1", "value": "A claim."},
+                {"key": "k2", "value": "A long, complete claim."},
+                {"key": "k3", "value": "The list has a new entry."},
+                {"key": "k4", "value": "The tests pass at the moment."},
+            ],
+        ),
+        {},
+    )
+    rows = [
+        (r["org"], r["namespace"], r["stage"], r["reason"], r["item"], r["n"])
+        for r in drops._peek_for_tests()
+    ]
+    assert rows == [
+        ("o", "n", "extract.verify", "non_durable", "", 2),
+        ("o", "n", "extract.verify", "same_claim", "", 1),
+        ("o", "n", "extract.verify", "already_stored", "", 1),
+    ]
+    # Beside the rows, the step's own results: `k2` alone goes on to the write, four facts
+    # are counted as skipped, and the id of the stored memory that `k3` restated is passed
+    # on for reinforcement.
+    assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 4
+    assert reinforced == ["m1"]
 
 
 @pytest.mark.asyncio

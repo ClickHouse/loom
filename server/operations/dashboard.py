@@ -107,6 +107,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
+            "knowledge.corrections.open",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -255,21 +256,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.reports.evidence": (
-            "the reporter, an agent or client, adds evidence to its own report when a "
-            "maintainer asks for it"
+        "knowledge.corrections.cancel": (
+            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
+            "the CLI; no dashboard page calls it until the Review queue shows corrections"
         ),
-        "knowledge.reports.get": (
-            "maintainers read a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+        "knowledge.corrections.get": (
+            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
+            "dashboard page calls it until the Review queue shows corrections"
         ),
-        "knowledge.reports.list": (
-            "maintainers read the queue through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
-        ),
-        "knowledge.reports.update": (
-            "maintainers act on a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+        "knowledge.corrections.list": (
+            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
+            "the CLI; no dashboard page calls it until the Review queue shows corrections"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

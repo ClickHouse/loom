@@ -836,6 +836,18 @@ type CopyRuleConditions = wire.CopyRuleConditions
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
 
+// Correction is a model used by Loom operations.
+type Correction = wire.Correction
+
+// CorrectionInput is a model used by Loom operations.
+type CorrectionInput = wire.CorrectionInput
+
+// CorrectionLimits is a model used by Loom operations.
+type CorrectionLimits = wire.CorrectionLimits
+
+// CorrectionListItem is a model used by Loom operations.
+type CorrectionListItem = wire.CorrectionListItem
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -865,6 +877,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
+
+// Coverage is a model used by Loom operations.
+type Coverage = wire.Coverage
 
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
@@ -1109,6 +1124,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// Gap is a model used by Loom operations.
+type Gap = wire.Gap
+
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
 
@@ -1304,6 +1322,9 @@ type InventorySection = wire.InventorySection
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
 
+// KindCoverage is a model used by Loom operations.
+type KindCoverage = wire.KindCoverage
+
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
 
@@ -1339,6 +1360,30 @@ type KnowledgeCitationsCheckInput = wire.KnowledgeCitationsCheckInput
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
 type KnowledgeCitationsCheckOutput = wire.KnowledgeCitationsCheckOutput
+
+// KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelInput = wire.KnowledgeCorrectionsCancelInput
+
+// KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelOutput = wire.KnowledgeCorrectionsCancelOutput
+
+// KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
+type KnowledgeCorrectionsGetInput = wire.KnowledgeCorrectionsGetInput
+
+// KnowledgeCorrectionsGetOutput is the response from knowledge.corrections.get.
+type KnowledgeCorrectionsGetOutput = wire.KnowledgeCorrectionsGetOutput
+
+// KnowledgeCorrectionsListInput is the request to knowledge.corrections.list.
+type KnowledgeCorrectionsListInput = wire.KnowledgeCorrectionsListInput
+
+// KnowledgeCorrectionsListOutput is the response from knowledge.corrections.list.
+type KnowledgeCorrectionsListOutput = wire.KnowledgeCorrectionsListOutput
+
+// KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
+type KnowledgeCorrectionsOpenInput = wire.KnowledgeCorrectionsOpenInput
+
+// KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
+type KnowledgeCorrectionsOpenOutput = wire.KnowledgeCorrectionsOpenOutput
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput = wire.KnowledgeDatasetApproveInput
@@ -1438,6 +1483,12 @@ type KnowledgeListInput = wire.KnowledgeListInput
 
 // KnowledgeListOutput is the response from knowledge.list.
 type KnowledgeListOutput = wire.KnowledgeListOutput
+
+// KnowledgeLiveHit is a model used by Loom operations.
+type KnowledgeLiveHit = wire.KnowledgeLiveHit
+
+// KnowledgeLiveResults is a model used by Loom operations.
+type KnowledgeLiveResults = wire.KnowledgeLiveResults
 
 // KnowledgeMoveInput is the request to knowledge.move.
 type KnowledgeMoveInput = wire.KnowledgeMoveInput
@@ -1840,6 +1891,12 @@ type LiveSearchHit = wire.LiveSearchHit
 
 // LiveSearchResults is a model used by Loom operations.
 type LiveSearchResults = wire.LiveSearchResults
+
+// LiveSourceOutcome is a model used by Loom operations.
+type LiveSourceOutcome = wire.LiveSourceOutcome
+
+// LiveSourceRef is a model used by Loom operations.
+type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
@@ -2849,6 +2906,9 @@ type PolicySetInput = wire.PolicySetInput
 // PolicySetOutput is the response from policy.set.
 type PolicySetOutput = wire.PolicySetOutput
 
+// Precision is a model used by Loom operations.
+type Precision = wire.Precision
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -3694,6 +3754,9 @@ type UserNamespaceGrant = wire.UserNamespaceGrant
 
 // UserSummary is a model used by Loom operations.
 type UserSummary = wire.UserSummary
+
+// ValidBasis is a model used by Loom operations.
+type ValidBasis = wire.ValidBasis
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
@@ -6074,6 +6137,58 @@ func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitati
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeCitationsCheckOutput](s.client, ctx, "knowledge.citations.check", in)
+}
+
+// CorrectionsCancel calls knowledge.corrections.cancel.
+func (s KnowledgeService) CorrectionsCancel(ctx context.Context, in KnowledgeCorrectionsCancelInput) (*KnowledgeCorrectionsCancelOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCancelOutput](s.client, ctx, "knowledge.corrections.cancel", in)
+}
+
+// CorrectionsGet calls knowledge.corrections.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CorrectionsGet(ctx context.Context, correctionID string, opts ...Option[KnowledgeCorrectionsGetInput]) (*KnowledgeCorrectionsGetOutput, error) {
+	in := applyOptions(opts)
+	in.CorrectionID = correctionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsGetOutput](s.client, ctx, "knowledge.corrections.get", in)
+}
+
+// CorrectionsList calls knowledge.corrections.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CorrectionsList(ctx context.Context, opts ...Option[KnowledgeCorrectionsListInput]) (*KnowledgeCorrectionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsListOutput](s.client, ctx, "knowledge.corrections.list", in)
+}
+
+// CorrectionsOpen calls knowledge.corrections.open.
+func (s KnowledgeService) CorrectionsOpen(ctx context.Context, in KnowledgeCorrectionsOpenInput) (*KnowledgeCorrectionsOpenOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsOpenOutput](s.client, ctx, "knowledge.corrections.open", in)
 }
 
 // DatasetApprove calls knowledge.dataset_approve.
@@ -10204,6 +10319,10 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.bulk_add":                 {idempotent: true, readOnly: false},
 	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
 	"knowledge.citations.check":          {idempotent: true, readOnly: true},
+	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
+	"knowledge.corrections.get":          {idempotent: true, readOnly: false},
+	"knowledge.corrections.list":         {idempotent: true, readOnly: false},
+	"knowledge.corrections.open":         {idempotent: true, readOnly: false},
 	"knowledge.dataset_approve":          {idempotent: false, readOnly: false},
 	"knowledge.dataset_get":              {idempotent: true, readOnly: true},
 	"knowledge.dedup_list":               {idempotent: true, readOnly: false},
@@ -10496,4 +10615,12 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.render":              {idempotent: true, readOnly: true},
 	"working_memory.replace":             {idempotent: true, readOnly: false},
 	"working_memory.set":                 {idempotent: true, readOnly: false},
+}
+
+// Operations whose answer carries the coverage block: the request fields that ask
+// for another time, and the answer field that holds the block.
+var pastTimeOperations = map[string]pastTimeOperation{
+	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
+	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

@@ -58,6 +58,7 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
 import { DiffView } from "./DiffView";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
@@ -78,6 +79,7 @@ import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
+import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import { MenuTrigger } from "./ui/Menu";
@@ -437,6 +439,9 @@ export function MemoryInspector({
   }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  // The History section reads the key at the times its control holds in the address.
+  const [pastTime, setPastTime] = usePastTime();
+  const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
   useEffect(() => {
     const k = memoryKey;
     const mine = inspection.current;
@@ -1169,7 +1174,7 @@ export function MemoryInspector({
         >
           <header className="flex items-center justify-between px-6 py-5 border-b border-border shrink-0 gap-3">
             <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-              {detail?.pinned && <Icon name="star" size="sm" color="var(--color-warn)" aria-hidden="true" />}
+              {detail?.pinned && <Icon name="star" size="sm" aria-hidden="true" />}
               <Dialog.Title asChild>
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>
@@ -1238,6 +1243,11 @@ export function MemoryInspector({
                         </Button>
                       </div>
                     </div>
+                  ) : detail.memory_type === "procedural" ? (
+                    <ProcedureValue
+                      value={detail.value}
+                      stored={<EncodedAwareValue raw={formatValue(detail.value)} />}
+                    />
                   ) : (
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
@@ -1555,7 +1565,16 @@ export function MemoryInspector({
                   onToggle={toggleSection}
                   count={history && history.length > 1 ? `${history.length} versions` : undefined}
                 >
-                  {!done.has("history") || history === null ? (
+                  <div className="mb-3">
+                    <PastTimeControl
+                      time={pastTime}
+                      onChange={setPastTime}
+                      coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                    />
+                  </div>
+                  {timeChosen(pastTime) ? (
+                    <PastTimeAnswer read={pastRead} />
+                  ) : !done.has("history") || history === null ? (
                     <LoadingSkeleton label="Loading history">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
@@ -1674,7 +1693,7 @@ export function MemoryInspector({
                     <div className="space-y-2 pl-2 border-l border-border">
                       {lineage.map((s, i) => (
                         <div key={i} className="text-xs -ml-[5px] pl-3 relative">
-                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-accent" />
+                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-border-strong" />
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-medium text-text">{s.step}</span>
                             <span className="text-text-muted">{s.actor}</span>

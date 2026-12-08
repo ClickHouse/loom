@@ -258,6 +258,7 @@ impl Client {
                     metadata: Some(Box::new(metadata)),
                 }
             };
+            let response_started = tokio::time::Instant::now();
             let sent = if stream_limit.is_some() {
                 tokio::time::timeout(
                     remaining(self.timeout, deadline),
@@ -281,26 +282,36 @@ impl Client {
                 });
             }
             let bytes = if let Some(limit) = stream_limit {
-                let mut bytes = Vec::new();
-                loop {
-                    let chunk =
-                        tokio::time::timeout(remaining(self.timeout, deadline), response.chunk())
-                            .await
-                            .map_err(|_| CallFailure {
-                                error: Error::Timeout,
-                                metadata: Some(Box::new(metadata.clone())),
-                            })?
-                            .map_err(|error| transport(error, metadata.clone()))?;
-                    let Some(chunk) = chunk else { break };
-                    if chunk.len() > limit.saturating_sub(bytes.len()) {
-                        return Err(CallFailure {
-                            error: Error::Stream(crate::AssistantStreamError::BodyLimit),
-                            metadata: Some(Box::new(metadata)),
-                        });
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                bytes
+                // Headers and the entire error body share one response budget.
+                tokio::time::timeout(
+                    remaining(
+                        self.timeout.saturating_sub(response_started.elapsed()),
+                        deadline,
+                    ),
+                    async {
+                        let mut bytes = Vec::new();
+                        loop {
+                            let chunk = response
+                                .chunk()
+                                .await
+                                .map_err(|error| transport(error, metadata.clone()))?;
+                            let Some(chunk) = chunk else { break };
+                            if chunk.len() > limit.saturating_sub(bytes.len()) {
+                                return Err(CallFailure {
+                                    error: Error::Stream(crate::AssistantStreamError::BodyLimit),
+                                    metadata: Some(Box::new(metadata.clone())),
+                                });
+                            }
+                            bytes.extend_from_slice(&chunk);
+                        }
+                        Ok(bytes)
+                    },
+                )
+                .await
+                .map_err(|_| CallFailure {
+                    error: Error::Timeout,
+                    metadata: Some(Box::new(metadata.clone())),
+                })??
             } else {
                 response
                     .bytes()

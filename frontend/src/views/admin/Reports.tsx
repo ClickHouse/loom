@@ -1,0 +1,343 @@
+import { useEffect, useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
+import { Table } from "@clickhouse/click-ui/Table";
+import { listReports, type ReportKind, type ReportList, type ReportRow, type ReportState } from "../../api/reports";
+import { NameBadge } from "../../components/AgentBadge";
+import { TableSkeleton } from "../../components/Skeleton";
+import { Chip, SectionHeading } from "../../components/ui";
+import { ListState } from "../../components/ui/ListState";
+import { ListTime } from "../../components/ui/ListTime";
+import { ListToolbar } from "../../components/ui/ListToolbar";
+import { callReason, needsLine } from "../../lib/callReason";
+import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
+import { useAbortableEffect } from "../../lib/hooks";
+import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { focusViewHeading } from "../../lib/place";
+import {
+  KIND_LABEL,
+  kindLabel,
+  noItemWords,
+  OPEN_STATES,
+  STATE_LABEL,
+  stateLabel,
+  stateTone,
+} from "../../lib/reportWords";
+import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { useOpReason } from "../../lib/useOpReason";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
+import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
+import { ReportDrawer } from "./ReportDrawer";
+
+/** The most reports one read lists, which is the most the server answers. */
+const LISTED = 200;
+
+const HEADERS = [
+  { label: "Kind" },
+  { label: "State" },
+  { label: "Item" },
+  { label: "Reporter" },
+  { label: "Assignee" },
+  { label: "Changed" },
+];
+
+// One empty list for every render before the first answer.
+const NONE: ReportRow[] = [];
+const STATES = Object.keys(STATE_LABEL) as ReportState[];
+const KINDS = Object.keys(KIND_LABEL) as ReportKind[];
+const STARTING_STATES: ReportState[] = [...OPEN_STATES];
+
+const ROWS = { key: (r: ReportRow) => r.report_id, rows: openButtonRows };
+
+const NOBODY = <span className="text-text-muted">—</span>;
+const UPGRADE = "This filter is not available until the upgrade finishes";
+
+/** What the address names: the report that is open and the item whose reports are listed. */
+const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") });
+
+/**
+ * Reports: the problem reports filed about the namespace's knowledge, as the server lists
+ * them. A namespace administrator reads every report; anyone else reads the reports they
+ * filed. Each row is a report's kind, its state, the item it is about, who filed it, who
+ * took it and when it last changed, and opens the report, which holds the acts on it.
+ *
+ * The server filters, orders and cuts the list and decides whose reports the caller reads:
+ * the panel draws the rows it answers, in its order, and never adds, removes or compares
+ * one. The caller's role only chooses words and whether "Assigned to me" is offered. It
+ * reads when the tab opens, for a role that reaches the list, when a filter changes, on
+ * Retry, after an act on the open report and after a refused act that may mean the report
+ * changed elsewhere. The open report and the item filter are the address's (`report`,
+ * `key`); the other filters last as long as the panel.
+ */
+export function ReportsPanel() {
+  const identity = useIdentity();
+  const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
+  const whoami = useStore((s) => s.whoami);
+  const navSeq = useStore((s) => s.navSeq);
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const listReason = useOpReason("knowledge.reports.list", identity.namespace);
+  // Acting on a report takes an administrator, who also reads every report. Three cases:
+  // an administrator; a caller known to be below one, who reads the reports they filed; and
+  // a caller whose role the server decides, who is told nothing about whose reports these are.
+  const administers = callReason("knowledge.reports.update", roleRead, whoami, identity.namespace) === null;
+  const reporterOnly = needsLine("knowledge.reports.update", roleRead, whoami, identity.namespace) !== null;
+
+  const [states, setStates] = useState<ReportState[]>(STARTING_STATES);
+  const [kinds, setKinds] = useState<ReportKind[]>([]);
+  const [mine, setMine] = useState(false);
+  // Says why "Assigned to me" went off by itself; the next filter change clears it.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [address, setAddress] = useState(readAddress);
+  // The report the address names was not found: a notice stands above the rows, no dialog.
+  const [missing, setMissing] = useState(false);
+  const [list, setList] = useState<ReportList | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const assigned = mine && administers;
+  // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
+  const asked = `${states.join()}/${kinds.join()}/${assigned}/${address.key ?? ""}/${reload}`;
+  const [answered, setAnswered] = useState<string | null>(null);
+  const scope = { org: identity.org, namespace: identity.namespace };
+
+  // A link, Back and Forward change the address without remounting the panel.
+  useEffect(() => {
+    const sync = () => setAddress(readAddress());
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, [navSeq]);
+
+  useAbortableEffect(
+    (signal, live) => {
+      setError(null);
+      if (listReason) {
+        // What is held may be another role's answer.
+        setList(null);
+        return;
+      }
+      listReports(scope, {
+        states,
+        kinds,
+        targetKey: address.key ?? undefined,
+        assignedToMe: assigned,
+        limit: LISTED,
+        signal,
+      })
+        .then((r) => {
+          if (!live()) return;
+          // A server a release behind names the filter among the inputs it ignored and lists
+          // every report: the chip goes off, and the read that starts brings the rows.
+          if (assigned && r.ignored_args?.includes("assigned_to_me")) {
+            setNotice(UPGRADE);
+            setMine(false);
+            return;
+          }
+          setList(r);
+          setAnswered(asked);
+        })
+        .catch((e: unknown) => {
+          if (!live()) return;
+          // The filter may be what was refused: the server resolves the caller's person only
+          // for it. The chip goes off with the server's words, and the read that starts
+          // answers for the queue without it.
+          if (assigned && e instanceof ApiError && e.status === 403) {
+            setNotice(errorLine(e, { read: true }));
+            setMine(false);
+            return;
+          }
+          setError(e);
+          setAnswered(asked);
+        });
+    },
+    [identity.org, identity.namespace, asked, listReason],
+  );
+
+  const reports = list?.reports ?? NONE;
+  const { shown, list: box, moreLabel, showMore } = useShowMore<ReportRow, HTMLDivElement>(reports, MORE_SHOWN, ROWS);
+  // The rows are one tab stop, as every row list (lib/useRowNav); a report's dialog or the
+  // memory drawer over them owns the keys while it is open. A report that was not found
+  // opens no dialog.
+  const nav = useRowNav({
+    enabled: !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
+  });
+
+  if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
+  // The server's refusal of the queue itself, in its words: asking again would be refused
+  // again.
+  if (error instanceof ApiError && error.status === 403)
+    return <p className="m-0 text-sm text-text-muted">{errorLine(error, { read: true })}</p>;
+
+  const openReport = (id: string | null) => {
+    setViewParam("report", id);
+    setAddress((a) => ({ ...a, report: id }));
+  };
+  const dropKey = () => {
+    setViewParam("key", null);
+    setAddress((a) => ({ ...a, key: null }));
+  };
+  // Each filter the person changes clears the notice; the chip going off by itself does not.
+  const filter = (change: () => void) => {
+    setNotice(null);
+    change();
+  };
+  const toggle =
+    <T,>(value: T) =>
+    (on: T[]) =>
+      on.includes(value) ? on.filter((v) => v !== value) : [...on, value];
+  const starting =
+    states.length === STARTING_STATES.length &&
+    STARTING_STATES.every((s) => states.includes(s)) &&
+    kinds.length === 0 &&
+    !assigned &&
+    address.key === null;
+  // "None" is said only of an answer to the filters in force.
+  const reading = list === null || (answered !== asked && reports.length === 0);
+
+  return (
+    <div className="space-y-3">
+      <ReportDrawer
+        org={identity.org}
+        namespace={identity.namespace}
+        reportId={address.report}
+        onClose={() => openReport(null)}
+        onOpen={openReport}
+        onMissing={setMissing}
+        onChanged={() => setReload((n) => n + 1)}
+      />
+      {reporterOnly && <SectionHeading label="Reports you filed" level={2} />}
+      <ListToolbar label="Report filters" search={false}>
+        {/* The filters scroll sideways in their own box, so the bar keeps its one row at any
+            width; its 4 px padding (outside the bar's layout, by the negative margin) is the
+            focus ring's room. */}
+        <div className="-m-1 flex min-w-0 items-center gap-4 overflow-x-auto p-1">
+          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+          <span role="group" aria-label="State" className="flex shrink-0 items-center gap-2">
+            {STATES.map((state) => (
+              <Chip
+                key={state}
+                label={stateLabel(state)}
+                selected={states.includes(state)}
+                onClick={() => filter(() => setStates(toggle(state)))}
+              />
+            ))}
+          </span>
+          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+          <span role="group" aria-label="Kind" className="flex shrink-0 items-center gap-2">
+            {KINDS.map((kind) => (
+              <Chip
+                key={kind}
+                label={kindLabel(kind)}
+                selected={kinds.includes(kind)}
+                onClick={() => filter(() => setKinds(toggle(kind)))}
+              />
+            ))}
+          </span>
+          {administers && (
+            <Chip
+              label="Assigned to me"
+              selected={mine}
+              onClick={() => filter(() => setMine((v) => !v))}
+              className="shrink-0"
+            />
+          )}
+          {address.key !== null && (
+            <span className="flex max-w-80 shrink-0">
+              <Chip
+                label={address.key}
+                mono
+                onRemove={() => {
+                  filter(dropKey);
+                  // The button pressed leaves with its chip.
+                  focusViewHeading();
+                }}
+                removeLabel="Remove the item filter"
+              />
+            </span>
+          )}
+          {/* Mounted empty, so the line is announced when the chip goes off. */}
+          <span role="status" className="shrink-0 whitespace-nowrap text-xs text-text-muted">
+            {notice}
+          </span>
+        </div>
+      </ListToolbar>
+      {error ? (
+        <ListState kind="error" things="reports" error={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : reading ? (
+        <TableSkeleton label="Loading reports" />
+      ) : reports.length === 0 && starting ? (
+        <ListState
+          kind="empty"
+          icon="flag"
+          title="No open reports"
+          description="A person files a report when a review on the Stewardship tab asks for a correction; an agent or a client files one through the API."
+        />
+      ) : reports.length === 0 ? (
+        <ListState
+          kind="filtered"
+          things="reports"
+          onClear={() =>
+            filter(() => {
+              setStates(STARTING_STATES);
+              setKinds([]);
+              setMine(false);
+              dropKey();
+            })
+          }
+        />
+      ) : (
+        <>
+          <div ref={nav}>
+            <div ref={box}>
+              <Table
+                aria-label="Reports"
+                aria-busy={answered !== asked || undefined}
+                size="sm"
+                headers={HEADERS}
+                rows={shown.map((r) => ({
+                  id: r.report_id,
+                  items: [
+                    { label: kindLabel(r.kind) },
+                    { label: <Badge text={stateLabel(r.state)} state={stateTone(r.state)} size="sm" /> },
+                    {
+                      label: (
+                        <Link
+                          component="button"
+                          type="button"
+                          data-row-open=""
+                          data-key={r.report_id}
+                          data-focus-key={`report:${r.report_id}`}
+                          size="sm"
+                          weight={noItemWords(r) === null ? "mono" : undefined}
+                          className="min-w-0 max-w-full break-all text-left"
+                          onClick={() => openReport(r.report_id)}
+                        >
+                          {noItemWords(r) ?? r.target_key}
+                        </Link>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    { label: r.reporter ? <NameBadge name={r.reporter} quiet /> : NOBODY },
+                    { label: r.assignee ? <NameBadge name={r.assignee} quiet /> : NOBODY },
+                    { label: <ListTime time={r.updated_at} quiet /> },
+                  ],
+                }))}
+              />
+            </div>
+          </div>
+          {moreLabel && (
+            <Button type="secondary" htmlType="button" onClick={showMore}>
+              {moreLabel}
+            </Button>
+          )}
+          {list?.truncated === true && (
+            <p className="m-0 text-xs text-text-muted">
+              Showing the {LISTED} changed most recently; narrow the filters to see the rest
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

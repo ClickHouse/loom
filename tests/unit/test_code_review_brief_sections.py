@@ -2561,6 +2561,7 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
     ) -> tuple[Any, bool, list[Any]]:
         run, seen = _mirror(_SHIFT_DIFF, moved)
         monkeypatch.setattr(gitrepo, "run", run)
+        monkeypatch.setattr(gitrepo, "blob_ids_at", _gone_since)
         repo = _HeadlessRepo() if headless else _ShiftRepo()
         common: dict[str, Any] = {
             "git_dir": "/mirror",
@@ -2597,6 +2598,293 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
         (verdict, stored, seen), _ = await build(None, rows_at="m" * 40)
         assert (verdict, stored) == (("covered_no_gaps", []), True)
         assert not [a for a in seen if "--name-only" in a]
+
+
+async def _gone_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+    """The mirror's read of the files at the merge commit and the head (`shas`, in that
+    order), when the head no longer holds them."""
+    merge, *later = shas
+    return {merge: {p: "a" * 40 for p in paths}, **{sha: {} for sha in later}}
+
+
+async def _held_since(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+    """The mirror's read of the files at the merge commit and the head, when both hold them
+    all."""
+    return {sha: {p: "b" * 40 for p in paths} for sha in shas}
+
+
+class _MovedShiftRepo(_ShiftRepo):
+    """`_ShiftRepo` at a head with five lines inserted after the merge commit's line 11,
+    inside the class and above `g` and `k`."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            _fn("c-shift", _SHIFT, "DB::Shift", 11, 35, "scip", "class"),
+            _fn("s-g", _SHIFT, "DB::Shift::g", 17, 21),
+            _fn("s-k", _SHIFT, "DB::Shift::k", 26, 29, signature="(int step)"),
+            _fn("s-t", _SHIFT_TEST, "test_shift.test::test_k", 1, 3),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("since", "placed"),
+    [
+        # five lines inserted after the merge commit's line 11
+        (["@@ -11,0 +12,5 @@"], True),
+        # and one more inside the PR's ten added lines: that hunk is not placed
+        (["@@ -4,0 +5 @@", "@@ -11,0 +13,5 @@"], False),
+        # the PR's changed line rewritten since
+        (["@@ -11,0 +12,5 @@", "@@ -23 +28 @@"], False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_merged_brief_places_its_lines_at_a_head_that_moved_them(
+    monkeypatch: pytest.MonkeyPatch, since: list[str], placed: bool
+) -> None:
+    """A merged PR's file that changed between the merge commit and the head the rows are at
+    has its diff's lines placed at the head when the head changed none of the PR's lines and
+    inserted none between them: the change lands on `k` five lines lower, and the brief
+    settles. When one cannot be placed the file stays drifted."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
+    monkeypatch.setattr(gitrepo, "run", run)
+
+    async def headers(*a: Any, **kw: Any) -> tuple[list[str], bool]:
+        return since, False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
+    repo = _MovedShiftRepo()
+    payload = await review_brief_build.build_for_merge(
+        repo,
+        ORG,
+        NS,
+        git_dir="/mirror",
+        pr_number=7,
+        title="t",
+        merge_sha="m" * 40,
+        parent_sha=PARENT,
+        changed_paths=[_SHIFT],
+        call=_WiringCalls(covered=True, repo=repo),
+    )
+    sym = payload["sections"]["symbols"]
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    # the test gate reads the placed diff too: its list is cut only while the file drifts
+    first = payload["sections"]["tests"]["rows"][0]
+    assert first["kind"] == "run_first" and first.get("cut", False) is not placed
+    if placed:
+        assert [r["qualified_name"] for r in sym["rows"]] == ["DB::Shift::k"]
+        assert verdict == ("covered_no_gaps", [])
+    else:
+        assert verdict[0] == "unsettled" and "symbols:drifted:1" in verdict[1]
+
+
+@pytest.mark.parametrize("fails", ["blob_ids_at", "file_hunk_headers"])
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_lines_since_the_merge_keeps_the_brief_unstored(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """A read of a drifted file's change since the merge that fails (a timeout, a mirror git
+    cannot read) places nothing and may succeed later: the file stays drifted, the symbols
+    section names the failed read, and the brief is served unstored."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT])
+    monkeypatch.setattr(gitrepo, "run", run)
+
+    async def headers(*a: Any, **kw: Any) -> tuple[list[str], bool]:
+        return ["@@ -11,0 +12,5 @@"], False
+
+    async def timeout(*a: Any, **kw: Any) -> Any:
+        raise gitrepo.GitError("git timed out")
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
+    monkeypatch.setattr(gitrepo, fails, timeout)
+    repo = _MovedShiftRepo()
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/mirror",
+            pr_number=7,
+            title="t",
+            merge_sha="m" * 40,
+            parent_sha=PARENT,
+            changed_paths=[_SHIFT],
+            call=_WiringCalls(covered=True, repo=repo),
+        )
+        notes = degradations.current()
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    assert "symbols:drifted:1" in verdict[1] and payload["stored"] is False
+    assert "symbols:git_diff_since:GitError" in verdict[1]
+    bad = caller_text(gitrepo.GitError("git timed out"))
+    assert f"git_mirror: since_unread ({bad})" in notes
+
+
+# "both": both commits hold it, and its change is cut at the hunk cap
+@pytest.mark.parametrize("held_at", ["merge", "head", "both"])
+@pytest.mark.asyncio
+async def test_a_drifted_file_is_placed_only_when_both_commits_hold_it_and_its_change_fits(
+    monkeypatch: pytest.MonkeyPatch, held_at: str
+) -> None:
+    """A file one of the two commits holds no file at (the head deleted it, or the PR
+    deleted it and the head added it back) has no change to place by, nor does one whose
+    change has more hunks than are read: it stays drifted, and the brief is stored, as a
+    later build reads the same. Only a source file is read: a drifted doc spends no read."""
+    from server.code.app.index import gitrepo
+
+    run, _ = _mirror(_SHIFT_DIFF, [_SHIFT, "docs/shift.md"])
+    monkeypatch.setattr(gitrepo, "run", run)
+    read: list[str] = []
+
+    async def headers(git_dir: str, a: str, path: str, *rest: Any, **kw: Any) -> Any:
+        read.append(path)
+        return ["@@ -11,0 +12,5 @@"], held_at == "both"
+
+    async def held(git_dir: str, shas: list[str], paths: set[str]) -> dict[str, Any]:
+        at = {"merge": shas[:1], "head": shas[1:], "both": shas}[held_at]
+        return {sha: {p: "b" * 40 for p in paths} if sha in at else {} for sha in shas}
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", held)
+    repo = _MovedShiftRepo()
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            repo,
+            ORG,
+            NS,
+            git_dir="/mirror",
+            pr_number=7,
+            title="t",
+            merge_sha="m" * 40,
+            parent_sha=PARENT,
+            changed_paths=[_SHIFT, "docs/shift.md"],
+            call=_WiringCalls(covered=True, repo=repo),
+        )
+    verdict = rb.brief_verdict({**payload["sections"], "rationale": {"verdict": "none"}})
+    assert "symbols:drifted:1" in verdict[1] and payload.get("stored", True)
+    assert read == ([_SHIFT] if held_at == "both" else [])
+
+
+@pytest.mark.asyncio
+async def test_the_lines_since_the_merge_are_read_for_at_most_fifty_source_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of a PR's drifted source files the first fifty are read; the rest stay drifted
+    unread. One read that fails while the others run places no file and is named."""
+    from server.code.app.index import gitrepo
+
+    paths = tuple(f"src/f{i:02}.cpp" for i in range(51))
+    read: list[str] = []
+    fails = ""
+
+    async def headers(git_dir: str, a: str, path: str, *rest: Any, **kw: Any) -> Any:
+        read.append(path)
+        if path == fails:
+            raise gitrepo.GitError("git timed out")
+        return [], False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", headers)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", _held_since)
+    since, failed = await review_brief_build._hunks_since("/m", "m" * 40, "h" * 40, paths)
+    assert sorted(since) == sorted(read) == list(paths[:50]) and failed == ""
+    fails = paths[3]
+    with degradations.unit():
+        since, failed = await review_brief_build._hunks_since("/m", "m" * 40, "h" * 40, paths)
+    assert since == {} and failed == "git_diff_since:GitError"
+
+
+class _MovedGetFooRepo(_WiringRepo):
+    """`_GetFooRepo` at a head with three lines inserted after the file's line 2."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            {**f, "start_line": f["start_line"] + 3, "end_line": f["end_line"] + 3}
+            for f in await _GetFooRepo().functions_for_paths()
+        ]
+
+
+@pytest.mark.parametrize("runs_placed", [True, False])
+@pytest.mark.asyncio
+async def test_a_placed_merged_diff_folds_the_wiring_it_adds_at_the_head(
+    monkeypatch: pytest.MonkeyPatch, runs_placed: bool
+) -> None:
+    """A PR adds `getFoo`'s registration; three lines were inserted above it since. Placed
+    at the head, the added lines hold the registration there and it folds; with the added
+    runs left at the merge commit's lines it would keep its row."""
+    from server.code.domain.lines_since import Hunk
+
+    lines = _GET_FOO_TEXT.splitlines()[19:23]
+    diff = _file_diff(_GET_FOO, "@@ -19,0 +20,4 @@\n" + "".join(f"+{ln}\n" for ln in lines))
+    if not runs_placed:
+        monkeypatch.setattr(review_brief_build, "placed_runs", lambda runs, since: runs)
+    repo = _MovedGetFooRepo()
+    inp = dataclasses.replace(
+        _inputs(),
+        diff=diff,
+        changed_paths=[_GET_FOO],
+        hunks_since_merge={_GET_FOO: [Hunk(2, 0, 3, 3)]},
+    )
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(covered=True, repo=repo),
+        repo=repo,
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    sym = payload["sections"]["symbols"]
+    if runs_placed:
+        assert sym["rows"] == [] and sym["collapsed"] == {"registration": 1}
+    else:
+        assert [r["qualified_name"] for r in sym["rows"]] == ["DB::REGISTER_FUNCTION"]
+
+
+def test_placed_old_side_moves_whole_files_only() -> None:
+    """A file's hunks move together or not at all; a file with no hunks since passes
+    unchanged, as does one with no entry in `since`. A file of `since` no header names (git
+    quotes a path with a quote or a backslash) is not placed."""
+    from server.code.domain.lines_since import Hunk
+
+    diff = (
+        "--- a/a.py\n+++ b/a.py\n@@ -3,2 +3 @@ f\n-x\n-y\n+z\n"
+        "@@ -20 +19,0 @@\n-w\n"
+        "--- a/b.py\n+++ b/b.py\n@@ -5 +5 @@\n-p\n+q\n"
+        "--- a/c.py\n+++ b/c.py\n@@ -9 +9 @@\n-r\n+s\n"
+    )
+    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4)], "b.py": []})
+    lines = out.split("\n")
+    assert unplaced == set()
+    assert lines[2] == "@@ -7,2 +3 @@ f" and lines[6] == "@@ -24 +19,0 @@"
+    assert lines[10] == "@@ -5 +5 @@" and lines[15] == "@@ -9 +9 @@"
+    # line 20 rewritten since: neither of a.py's hunks moves
+    out, unplaced = rb.placed_old_side(diff, {"a.py": [Hunk(1, 0, 2, 4), Hunk(20, 1, 24, 1)]})
+    assert unplaced == {"a.py"} and out == diff
+    quoted = diff + '--- "a/d\\"e.py"\n+++ "b/d\\"e.py"\n@@ -2 +2 @@\n-t\n+u\n'
+    out, unplaced = rb.placed_old_side(quoted, {'d"e.py': [Hunk(1, 0, 2, 4)]})
+    assert unplaced == {'d"e.py'} and out == quoted
+
+
+def test_lines_a_hunk_adds_at_its_edges_are_held_by_the_line_beside_them() -> None:
+    """Lines a merged PR removed after a hunk's last old line, or before its first (in its
+    reversed diff, lines it adds there), sit between that line and the one beside it: a
+    later insertion there leaves the file unplaced, one further away places it."""
+    from server.code.domain.lines_since import Hunk
+
+    diff = "--- a/e.py\n+++ b/e.py\n@@ -8,2 +8,4 @@\n x\n y\n+r1\n+r2\n"
+    out, unplaced = rb.placed_old_side(diff, {"e.py": [Hunk(9, 0, 10, 3)]})
+    assert unplaced == {"e.py"} and out == diff
+    out, unplaced = rb.placed_old_side(diff, {"e.py": [Hunk(20, 0, 21, 3)]})
+    assert unplaced == set() and out == diff
+    out, unplaced = rb.placed_old_side(diff, {"e.py": [Hunk(1, 0, 2, 3)]})
+    assert unplaced == set() and out.split("\n")[2] == "@@ -11,2 +8,4 @@"
+    head = "--- a/e.py\n+++ b/e.py\n@@ -8,2 +8,4 @@\n+r1\n+r2\n x\n y\n"
+    out, unplaced = rb.placed_old_side(head, {"e.py": [Hunk(7, 0, 8, 3)]})
+    assert unplaced == {"e.py"} and out == head
+    out, unplaced = rb.placed_old_side(head, {"e.py": [Hunk(5, 0, 6, 3)]})
+    assert unplaced == set() and out.split("\n")[2] == "@@ -11,2 +8,4 @@"
 
 
 @pytest.mark.asyncio

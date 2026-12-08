@@ -249,15 +249,19 @@ Each op declares `required_role`.
   unverified and never confer a role, and self-signup refuses a listed handle as a name, so
   a handle promotes only an account that existed before it was listed. An OAuth refresh
   re-derives the role and never promotes.
-  An OIDC sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
-  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
-  group at the provider decides who administers the platform. A refresh keeps a role so
-  conferred only while the ID token the provider issues with it verifies, names the same
-  email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
-  ID token is checked without a nonce, since it answers Loom's own back-channel token request.
-  While discovery or the provider's keys cannot be fetched the refresh answers 503 and puts
-  its token back, so an outage ends no role; a key the cache lacks is fetched at once
-  (`oidc.signing_key`), so a key rotation ends none either.
+  An OIDC sign-in whose verified ID token, completed from UserInfo where it lacks the claim
+  (the OIDC and OAuth paragraph of [identity modes](#identity-modes)), lists
+  `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its `groups` claim gets the role too
+  (`oidc.in_platform_admin_group`): whoever manages that group at the provider decides who
+  administers the platform. A refresh keeps a role so conferred only while the ID token the
+  provider issues with it verifies and, completed from UserInfo as at sign-in, names the
+  same verified email and still lists the group (`_still_in_admin_group` in
+  `server/auth/oauth.py`); that ID token is checked without a nonce, since it answers
+  Loom's own back-channel token request.
+  While discovery or the provider's keys cannot be fetched, or its UserInfo endpoint is
+  unreachable or answers a 5xx or 429, the refresh answers 503 and puts its token back, so
+  an outage ends no role; a key the cache lacks is fetched at once (`oidc.signing_key`), so
+  a key rotation ends none either.
   A bot registered `--platform-admin` gets it in every machine token, as a flat token over
   every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
   namespace, tells no agents apart and, as a trust, matches every claim exactly.
@@ -679,11 +683,19 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
-emails and nonce-bound id_tokens (a refresh's ID token, from Loom's own token request,
-is checked without one), sends PKCE to the provider, and refuses a callback whose
-`iss` names another issuer (RFC 9207). With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
-is the only way in: password sign-in and self-signup are refused, since a local password
-would bypass the provider's MFA and outlive a deactivation there.
+emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
+checked without one) and the UserInfo reply for the ID token's `sub`, sends PKCE to the
+provider, and refuses a callback whose `iss` names another issuer (RFC 9207). An ID
+token that lacks `email_verified`, or `groups` while a platform-admin group is set, is
+completed from the issuer's UserInfo endpoint with the access token issued beside it
+(`oidc.with_userinfo`): the reply counts only for the ID token's `sub` (OpenID Connect
+Core 5.3.2). Where the ID token has no `email_verified`, UserInfo's `email` and
+`email_verified` replace its address together, so that verification applies only to the
+address UserInfo names; `groups` is filled only where the token has none. An ID token's
+own `email_verified` or `groups` is never overridden. With
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider is the only way in: password sign-in and
+self-signup are refused, since a local password would bypass the provider's MFA and
+outlive a deactivation there.
 
 A verified email reaches a password account only once the account is linked to it
 (`loom.sso_links`, `server/auth/sso_links.py`). Self-signup never verified the email it was
@@ -1125,23 +1137,23 @@ downloads everything else, PDF and SVG included.
 class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
 refuses, none is decremented.
 
-| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                 |
-| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                          |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                               |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                            |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                             |
-| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), and the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results` |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                   |
-| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                 |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                   |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                              |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                |
-| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                          |
-| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                            |
-| `default`                   | Everything else                                                                                                                                                                                                                               |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                         |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                              |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                           |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                            |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                  |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                  |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                             |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                               |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                               |
+| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                         |
+| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                           |
+| `default`                   | Everything else                                                                                                                                                                                                                                                                                                              |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a

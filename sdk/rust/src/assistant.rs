@@ -233,11 +233,13 @@ impl Assistant<'_> {
             .namespace
             .as_deref()
             .unwrap_or(self.client.namespace());
-        headers.insert(
-            "x-loom-namespace",
-            HeaderValue::from_str(namespace)
-                .map_err(|_| Error::Input("namespace is not a valid HTTP header".into()))?,
-        );
+        if !namespace.is_empty() {
+            headers.insert(
+                "x-loom-namespace",
+                HeaderValue::from_str(namespace)
+                    .map_err(|_| Error::Input("namespace is not a valid HTTP header".into()))?,
+            );
+        }
         let mut messages = options.history.clone();
         messages.push(AssistantMessage::user(question));
         let request = RouteRequest::post("/v1/assistant/chat/completions")

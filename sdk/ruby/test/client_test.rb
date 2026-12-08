@@ -57,6 +57,37 @@ class ClientTest < LoomTest
     assert_empty out.tags
   end
 
+  def test_client_raises_when_coverage_missing
+    # An older build serves today's row and names the field in ignored_args.
+    respond_json(200, { found: true, value: "today's text", ignored_args: %w[known_as_of] })
+
+    error = assert_raises(Loom::PastTimeNotAnswered) do
+      client.call("memory.get", { memory_key: "deploy_window", known_as_of: "2030-01-01T00:00:00Z" })
+    end
+
+    assert_equal %w[known_as_of], error.fields
+    assert_equal "PAST_TIME_NOT_ANSWERED", error.code
+    assert error.retryable?
+    assert_includes error.message, "coverage"
+  end
+
+  def test_an_answer_with_coverage_is_returned
+    respond_json(200, { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } })
+
+    out = client.call("memory.get", { memory_key: "deploy_window", version: 7 })
+
+    assert_equal "no_recorded_assertion", out["verdict"]
+  end
+
+  def test_op_without_coverage_does_not_raise
+    respond_json(200, { found: true })
+    assert client.call("memory.get", { memory_key: "deploy_window", known_as_of: nil })["found"]
+
+    # an op whose answer has no coverage block keeps its as_of
+    respond_json(200, { results: [] })
+    assert_empty client.call("memory.search", { query: "q", as_of: "2030-01-01T00:00:00Z" })["results"]
+  end
+
   def test_search_posts_the_query_and_maps_the_hits_in_order
     respond_json(200, { results: [
                     { memory_key: "a", memory_type: "semantic", content_excerpt: "first", similarity: 0.91, version: 1 },
@@ -126,5 +157,78 @@ class ClientTest < LoomTest
     client.get("k")
 
     refute sent.headers.key?("authorization")
+  end
+
+  RUN_HEADER = "x-loom-run-id"
+  # Ids that label a call, and the label each sends.
+  SENDABLE_RUN_IDS = { " run-1 " => "run-1", "\trun-1\r\n" => "run-1",
+                       "run 1 ~ {a=b}" => "run 1 ~ {a=b}" }.freeze
+  # Ids that cannot be a header value: the call is made without a label.
+  UNSENDABLE_RUN_IDS = ["", "   ", "rün", "a\nb", "a\tb", "a\x7fb", nil].freeze
+
+  def test_with_run_sends_the_run_header
+    SENDABLE_RUN_IDS.each do |id, label|
+      respond_json(200, { found: false })
+
+      # Through an op group, so every generated op of the bound client is covered.
+      client.with_run(id).memory.get(memory_key: "deploy_window")
+
+      assert_equal label, sent.headers[RUN_HEADER], id.inspect
+      # The label is a header only: a body run_id would filter a recall read.
+      assert_equal({ "org" => "dev", "namespace" => "local", "agent" => "assistant",
+                     "memory_key" => "deploy_window" }, sent_body)
+    end
+  end
+
+  def test_with_run_labels_the_memory_shorthands
+    respond_json(200, { results: [] })
+
+    client.with_run("run-1").search("deploy window")
+
+    assert_equal "run-1", sent.headers[RUN_HEADER]
+    refute sent_body.key?("run_id")
+  end
+
+  def test_with_run_leaves_the_parent_unlabelled
+    parent = client
+    parent.memory # the parent's cached group must not serve the bound client, nor the reverse
+    bound = parent.with_run("run-1")
+
+    respond_json(200, { found: false })
+    bound.memory.get(memory_key: "k")
+
+    assert_equal "run-1", sent.headers[RUN_HEADER]
+
+    [-> { parent.memory.get(memory_key: "k") }, -> { parent.get("k") }].each do |call|
+      respond_json(200, { found: false })
+      call.call
+
+      refute sent.headers.key?(RUN_HEADER)
+    end
+    assert_equal 3, @server.requests.size
+  end
+
+  def test_an_unsendable_run_id_sends_no_header
+    UNSENDABLE_RUN_IDS.each do |id|
+      respond_json(200, { found: false })
+
+      # From a labelled client: the id given replaces its label.
+      out = client.with_run("run-1").with_run(id).memory.get(memory_key: "k")
+
+      assert_equal({ "found" => false }, out, id.inspect)
+      refute sent.headers.key?(RUN_HEADER), id.inspect
+    end
+  end
+
+  def test_with_run_labels_every_attempt_of_a_retried_call
+    busy = { detail: { code: "STORE_UNAVAILABLE", message: "busy", category: "dependency", retryable: true } }
+    respond_json(503, busy)
+    respond_json(502, busy)
+    respond_json(200, { found: false })
+    retrying = client(retry_policy: { max_attempts: 3, backoff_jitter: 0 }, sleeper: ->(_seconds) {})
+
+    retrying.with_run("run-1").memory.get(memory_key: "k")
+
+    assert_equal %w[run-1 run-1 run-1], @server.requests.map { |r| r.headers[RUN_HEADER] }
   end
 end

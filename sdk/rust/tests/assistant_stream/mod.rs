@@ -32,6 +32,7 @@ async fn cancel_pending_next(stream: &mut clickhouse_loom::AssistantStream) {
 
 enum Action {
     Bytes(Vec<u8>),
+    Finish,
     Close,
 }
 
@@ -48,6 +49,14 @@ struct Peer {
 
 impl Peer {
     fn new() -> Self {
+        Self::with_status(200)
+    }
+
+    fn with_status(status: u16) -> Self {
+        Self::with_header_delay(status, Duration::ZERO)
+    }
+
+    fn with_header_delay(status: u16, header_delay: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -77,7 +86,8 @@ impl Peer {
                 .set_write_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let request = read_request(&mut socket);
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-Request-Id: served-id\r\n\r\n").unwrap();
+            thread::sleep(header_delay);
+            socket.write_all(format!("HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-Request-Id: served-id\r\n\r\n").as_bytes()).unwrap();
             let _ = request_tx.send(request);
             while let Ok(action) = receive.recv_timeout(Duration::from_secs(5)) {
                 match action {
@@ -91,6 +101,10 @@ impl Peer {
                         {
                             break;
                         }
+                    }
+                    Action::Finish => {
+                        let _ = socket.write_all(b"0\r\n\r\n");
+                        break;
                     }
                     Action::Close => break,
                 }
@@ -140,6 +154,111 @@ impl Peer {
                 .unwrap()
                 .unwrap()
         );
+    }
+}
+
+#[tokio::test]
+async fn empty_client_namespace_uses_token_default_and_rejects_blank_override() {
+    for namespace in ["", "ns"] {
+        let server = Server::new(vec![sse(&format!("{}data: [DONE]\n\n", delta("ok")))]);
+        let client = Client::builder("org", namespace, "bot")
+            .base_url(&server.url)
+            .api_key("token")
+            .build()
+            .unwrap();
+        assert_eq!(client.assistant().ask("q").await.unwrap().text, "ok");
+        let request = server.request().await;
+        assert_eq!(
+            request.headers.get("x-loom-namespace").map(String::as_str),
+            (!namespace.is_empty()).then_some(namespace)
+        );
+        for blank in ["", " "] {
+            assert!(matches!(
+                client
+                    .assistant()
+                    .stream_with_options("q", AssistantOptions::default().namespace(blank))
+                    .await,
+                Err(CallFailure {
+                    error: Error::Input(_),
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_body_chunks_share_one_timeout_budget() {
+    for total_timeout in [None, Some(Duration::from_millis(80))] {
+        let mut peer = Peer::with_status(503);
+        let client = Client::builder("org", "ns", "bot")
+            .base_url(&peer.url)
+            .api_key("token")
+            .timeout(Duration::from_millis(150))
+            .build()
+            .unwrap();
+        let mut options = AssistantOptions::default();
+        options.total_timeout = total_timeout;
+        let reader =
+            tokio::spawn(async move { client.assistant().ask_with_options("q", options).await });
+        peer.request.take().unwrap().await.unwrap();
+        // Each chunk arrives within the client timeout; the whole body does not.
+        for _ in 0..6 {
+            let _ = peer.commands.send(Action::Bytes(b" ".to_vec()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = peer.commands.send(Action::Bytes(b"{}".to_vec()));
+        let _ = peer.commands.send(Action::Finish);
+        let failure = reader.await.unwrap().unwrap_err();
+        assert!(matches!(failure.error, Error::Timeout), "{failure:?}");
+        let metadata = failure.metadata.unwrap();
+        assert_eq!(metadata.status, Some(503));
+        assert_eq!(metadata.request_id, "served-id");
+        assert!(peer.closed.take().unwrap().await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn error_body_deadline_includes_headers_and_honors_shorter_total_timeout() {
+    for (header_delay, total_timeout, upper_bound) in [
+        (
+            Duration::from_millis(600),
+            None,
+            Duration::from_millis(1300),
+        ),
+        (
+            Duration::ZERO,
+            Some(Duration::from_millis(150)),
+            Duration::from_millis(400),
+        ),
+    ] {
+        let mut peer = Peer::with_header_delay(503, header_delay);
+        let client = Client::builder("org", "ns", "bot")
+            .base_url(&peer.url)
+            .api_key("token")
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let mut options = AssistantOptions::default();
+        options.total_timeout = total_timeout;
+        let reader = tokio::spawn(async move {
+            let started = Instant::now();
+            let result = client.assistant().ask_with_options("q", options).await;
+            (started.elapsed(), result)
+        });
+        peer.request.take().unwrap().await.unwrap();
+        for _ in 0..12 {
+            let _ = peer.commands.send(Action::Bytes(b" ".to_vec()));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = peer.commands.send(Action::Bytes(b"{}".to_vec()));
+        let _ = peer.commands.send(Action::Finish);
+        let (elapsed, result) = reader.await.unwrap();
+        let failure = result.unwrap_err();
+        assert!(matches!(failure.error, Error::Timeout), "{failure:?}");
+        assert!(elapsed < upper_bound, "response took {elapsed:?}");
+        assert_eq!(failure.metadata.unwrap().status, Some(503));
+        assert!(peer.closed.take().unwrap().await.unwrap());
     }
 }
 
@@ -805,6 +924,29 @@ async fn unknown_objects_and_support_are_additive() {
 #[cfg(feature = "blocking")]
 mod blocking_tests {
     use super::*;
+
+    #[test]
+    fn error_body_chunks_share_one_timeout_budget() {
+        let mut peer = Peer::with_status(503);
+        let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+            .base_url(&peer.url)
+            .api_key("token")
+            .timeout(Duration::from_millis(150))
+            .build()
+            .unwrap();
+        let reader = thread::spawn(move || client.assistant().ask("q"));
+        peer.request.take().unwrap().blocking_recv().unwrap();
+        for _ in 0..6 {
+            let _ = peer.commands.send(Action::Bytes(b" ".to_vec()));
+            thread::park_timeout(Duration::from_millis(50));
+        }
+        let _ = peer.commands.send(Action::Bytes(b"{}".to_vec()));
+        let _ = peer.commands.send(Action::Finish);
+        let failure = reader.join().unwrap().unwrap_err();
+        assert!(matches!(failure.error, Error::Timeout), "{failure:?}");
+        assert_eq!(failure.metadata.unwrap().status, Some(503));
+        assert!(peer.closed.take().unwrap().blocking_recv().unwrap());
+    }
 
     #[test]
     fn unfinished_last_owner_drop_before_and_after_text_is_bounded() {

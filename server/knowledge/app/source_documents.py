@@ -11,10 +11,11 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.knowledge.app import source_search
 from server.knowledge.app.source_access import Admitted, ReadPlan
-from server.knowledge.app.source_search import Hydrated, _chunk_key
+from server.knowledge.app.source_search import Hydrated
 from server.knowledge.store import source_access as evidence
 from server.knowledge.store import source_documents as store
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.source_candidates import chunk_key
 from server.observability import degradations
 
 
@@ -191,14 +192,14 @@ async def chunks(plan: ReadPlan, document: CheckedDocument, *, model: str) -> li
             refreshed = await source_search.recheck(
                 plan, {"semantic": [item.admitted for item in retained.values()]}
             )
-            proof = {_chunk_key(item.candidate): item for item in refreshed.get("semantic", [])}
+            proof = {chunk_key(item.candidate): item for item in refreshed.get("semantic", [])}
             if await refresh(plan, document) is None:
                 return None
             return [
-                Hydrated(proof[_chunk_key(item.admitted.candidate)], item.row)
+                Hydrated(proof[chunk_key(item.admitted.candidate)], item.row)
                 for _idx, item in sorted(retained.items())
-                if _chunk_key(item.admitted.candidate) in proof
-                and plan.current(proof[_chunk_key(item.admitted.candidate)])
+                if chunk_key(item.admitted.candidate) in proof
+                and plan.current(proof[chunk_key(item.admitted.candidate)])
             ]
     except Exception:  # noqa: BLE001 — conditional chunk failure invalidates the entire document
         plan.failed = True

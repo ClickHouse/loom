@@ -32,6 +32,7 @@ from server.memory.api.models_admin import (
 from server.memory.app import blacklist_guard
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
+from server.memory.app.triple_projections import link_carried_facts
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.proposal_review import pending_review
@@ -711,7 +712,19 @@ async def _write_canonical(
         raise _HeldSince(canonical_key) from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
+    if _canonical_member(cluster, canonical_key) is not None:
+        await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
+
+
+async def _link_carried(ch: Any, input: MemoryConsolidateInput, memory_id: str) -> None:
+    """The summary took a merged row's key, so that row holds a new value: the facts it
+    carries from the value it replaced are linked to the summary's. Fail-open: without
+    the link the row still holds them by the link at the replaced value."""
+    try:
+        await link_carried_facts(input, [memory_id], ch=ch)
+    except Exception as e:  # noqa: BLE001 — a projection; the summary stands
+        log.warning("consolidate: carried facts not linked: %s", error_summary(e))
 
 
 def _canonical_embedding_row(

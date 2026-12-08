@@ -281,12 +281,16 @@ record: the run and its usage counters.
 
 ## What a prompt gets
 
-Two lookups can answer a prompt before the model reads it. Each sends the
-first 2,000 characters of the prompt, secrets redacted, to the server and
-adds what comes back to the request; the code pointers' search also sends a
-prompt of more lines or characters with its lines, to 20,000 characters. Three install options decide which run;
-a variable of the same meaning outranks its option, and a wiring with no
-install option (Codex, a hand-wired client) sets the variable.
+Two lookups can answer a prompt before the model reads it. Memory recall
+sends the first 2,000 characters of the prompt and the code pointers'
+search the first 2,000 characters of its search text (the request on one
+line, without the heading lines of a filled-in form and the sentences that
+only instruct the agent), secrets redacted, to the server, and each adds
+what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters.
+Three install options decide which run; a variable of the same meaning
+outranks its option, and a wiring with no install option (Codex, a
+hand-wired client) sets the variable.
 
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -858,16 +862,19 @@ in.
   is no prompt: it starts no search and no recall.
   A request of more lines or characters goes beside the query with its
   lines, headings included, redacted the same way and cut at 20,000
-  characters (`report`): the index reads the definitions a request names from that text, the innermost
-  frames of a pasted Python traceback, which are printed last and one to a
-  line, and the names spelled as code. A server that does not know the field
-  reads the query alone and names the field in `ignored_args`. Under either
-  gate each unit of the answer is held to the
-  place test on its own, and only the units that pass, the answer's places to
-  edit, are sent, one pointer per place, because the model re-reads the
-  pointers on every later request: a unit that is not a place is not carried
-  by one that is, and an answer with no place sends nothing (`places` in
-  lib/prompt-pack.mjs). In
+  characters (`report`): the index reads the definitions a request names
+  from that text, the innermost frames of a pasted Python traceback, which
+  are printed last and one to a line, and the names spelled as code, except
+  a class, struct or Java record, or a member function named after one, that
+  a long request with a pasted block writes without an owner
+  ([what a prompt gets](../../../docs/features/integrations/claude-code.md#what-a-prompt-gets)).
+  A server that does not know the field reads the query alone and names the
+  field in `ignored_args`. Under either gate each unit of the answer is held
+  to the place test on its own, and only the units that pass, the answer's
+  places to edit, are sent, one pointer per place, because the model
+  re-reads the pointers on every later request: a unit that is not a place
+  is not carried by one that is, and an answer with no place sends nothing
+  (`places` in lib/prompt-pack.mjs). In
   Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
   is a place when it is a definition (a function or method, a class, a named
   symbol); the file's leading comments and imports and its module-level code
@@ -976,12 +983,20 @@ in.
   an earlier session stored what a whole run of a slow test file costs in
   the repository (**loom-test-report**, below, **The cost of a run**):
   `Test cost in this repository (measured in earlier sessions): a whole run
-of <path> collects about <N> cases and takes about <S> s, longer than the
-default 120 s timeout of a shell call. A run filtered with -k takes about
-<s> s. Check a change with -k selections of the cases it affects.` The
-  clause about the timeout is printed for a run over 120 s, the default of
-  a shell call under Claude Code, and the middle sentence where a filtered
-  run was measured (`renderCost` in lib/test-cost.mjs). The hook reads the
+of <path> collects about <N> cases and takes about <S> s. A run filtered
+with -k takes about <s> s. Check a change with -k selections of the cases
+it affects. A whole run needs a shell call timeout of about <T> ms, more
+than the default 120000 ms.` The sentence on a filtered run is printed
+  where one was measured. `<T>` is one and a half times the run's seconds,
+  rounded up to a multiple of ten seconds and given in milliseconds. The
+  half is there because pytest's seconds leave out the interpreter's
+  start, and a busy machine runs slower. The last sentence is printed
+  where that timeout is over 120 s, the default of a shell call under
+  Claude Code (a run over 80 s). Where the timeout is over 600 s, the
+  longest a call can ask for by default (a run over 400 s), the sentence
+  names that limit and ends
+  `more than the longest a call can ask for, 600000 ms` in place of the
+  default (`renderCost` in lib/test-cost.mjs). The hook reads the
   row by its key with one `memory.get`, sent beside the search and inside
   its bound, and never waits for it past the search's answer: an answer
   that has not come by then, an error and a miss print nothing, and the

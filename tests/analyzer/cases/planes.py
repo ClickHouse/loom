@@ -661,6 +661,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
     )
+    # The list by the documents' dates: its first page, and a later one.
+    await D.list_with_chunk_counts(
+        ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
+    )
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1163,6 +1167,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
+    await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1305,6 +1310,14 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
+
+
+async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace's open reports: the count by kind, then the targets they are about."""
+    from server.knowledge.store import reports as store
+
+    await store.open_counts(ORG, NS, ch=ch)
+    await store.open_on_targets(ORG, NS, 20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1463,6 +1476,33 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The order statement of a knowledge.search ordered by date, bare and narrowed by
+    every tag, by the time Loom wrote the chunk and by the document's date; on a later
+    page, after its cursor's position, with the read of the documents answered before."""
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=15,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        recent=True,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
+    )
+    await recent_page(query, ch=ch)
+    if c["paged"]:
+        await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1557,6 +1597,14 @@ def cases() -> list[Case]:
     out.append(
         Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
     )
+    out.append(
+        Case(
+            "knowledge_search.recent_leg",
+            "server.knowledge.store.source_candidates",
+            _recent_search_leg,
+            {"filtered": (False, True), "paged": (False, True)},
+        )
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
@@ -1601,6 +1649,16 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case(
+            "report_counts",
+            "server.knowledge.store.reports",
+            _report_reads,
+            {},
+            # The count is an aggregate that unpacks exactly one row.
+            rows=lambda sql, params: [{}],
+        )
+    )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
         Case(

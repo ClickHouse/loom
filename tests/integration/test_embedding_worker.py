@@ -131,7 +131,7 @@ async def test_stub_inserted_directly_gets_embedded(
     assert _embedding_dim(ch_client, ns, "pending_k") > 0
 
 
-async def _seed_memory_row(ns: str, key: str, value: str, **over: str) -> None:
+async def _seed_memory_row(ns: str, key: str, value: str, /, **over: Any) -> None:
     """The memory row an async-mode memory.set writes beside its stub: the worker
     fills only stubs whose head may keep a vector, and a stub with no head is an
     orphan. `over` replaces columns of the row."""
@@ -386,6 +386,16 @@ def _queued_by_the_writer(ch_client: Any, org: str, ns: str) -> list[dict[str, A
     return stubs
 
 
+def _excerpt_of(head: dict[str, Any]) -> str:
+    """The `content_excerpt` `memory.set` stores for a memory row: its value clipped,
+    with its key."""
+    from server.memory.domain.embed_text import embedding_texts
+    from server.memory.store.rows import parse_memory_value
+
+    raw = head["value"]
+    return embedding_texts(head["memory_type"], parse_memory_value(raw), raw, head["memory_key"])[0]
+
+
 async def _one_pass_embeds(
     ch_client: Any, org: str, ns: str, keys: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -493,6 +503,70 @@ async def test_a_restored_namespace_is_queued_by_its_restore(
     await _one_pass_embeds(ch_client, org, target, ["deploy", "pager"], caplog)
 
 
+# The newest row of each key, read without FINAL: no merge has to have run.
+_SEARCH_DOCUMENTS = """
+SELECT memory_key, memory_type, content_excerpt, content_excerpt_lemma, embedding_model,
+       embedding_dim, embedding, memory_key_embedding_dim, memory_key_embedding,
+       tombstoned_at
+FROM loom.memory_embeddings
+WHERE org = {org:String} AND namespace = {ns:String}
+ORDER BY memory_key, version DESC
+LIMIT 1 BY memory_key
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_restored_memory_is_filled_as_memory_set_wrote_it(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The worker fills a restored memory's stub with the texts and vectors `memory.set`
+    stored for the source: the clipped `value (#key)` excerpt and its lemmas, the vector
+    of that text (a procedure's situation, not its JSON) and the key-axis vector. A fill
+    of the stub's own field, the whole stored value, differs on every one of them, so
+    search ranks the restored row unlike the row it was restored from."""
+    from server.memory.domain.excerpt import EXCERPT_LIMIT
+    from tests.integration.test_copy_rule_preview import ok
+
+    org, tag = unique_org("embwk-texts"), uuid.uuid4().hex[:6]
+    source, target = f"src-{tag}", f"copy-{tag}"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+    procedure = {
+        "situation": f"a deploy of service {tag} fails its health check",
+        "name": "roll_back_deploy",
+        "steps": ["stop the rollout", "restore the last release"],
+    }
+    long_text = " ".join(f"step {n} of the {tag} runbook drains one more node" for n in range(80))
+    assert len(long_text) > 2 * EXCERPT_LIMIT
+    facts: list[tuple[str, str, Any]] = [
+        ("deploy_window", "semantic", f"deploys of {tag} go out on tuesdays"),
+        ("drain_runbook", "semantic", long_text),
+        ("roll_back_deploy", "procedural", procedure),
+    ]
+    for key, memory_type, value in facts:
+        row = {"namespace": source, "agent": "a", "memory_key": key, "value": value}
+        ok(control_plane_url, token, "memory.set", {"org": org, "memory_type": memory_type, **row})
+    snapshot = ok(control_plane_url, token, "namespace.snapshot", {"org": org, "namespace": source})
+    restore = {"org": org, "target_namespace": target, "payload": snapshot}
+    assert ok(control_plane_url, token, "namespace.restore", restore)["restored"] is True
+    keys = sorted(key for key, _, _ in facts)
+    assert [s["memory_key"] for s in _queued_by_the_writer(ch_client, org, target)] == keys
+
+    result = await run_pass(EmbeddingWorkerConfig(org_filter=org, namespace_filter=target))
+
+    assert sorted(row["memory_key"] for row in result.embedded) == keys, result
+    written = _rows(ch_client, _SEARCH_DOCUMENTS, org, source)
+    filled = _rows(ch_client, _SEARCH_DOCUMENTS, org, target)
+    assert [row["memory_key"] for row in written] == keys
+    for by_set, by_fill in zip(written, filled, strict=True):
+        assert by_fill == by_set, by_fill["memory_key"]
+        assert by_fill["tombstoned_at"] is None
+        assert by_fill["embedding_dim"] == by_fill["memory_key_embedding_dim"] > 0
+        assert by_fill["content_excerpt"].endswith(f" (#{by_fill['memory_key']})")
+    by_key = {row["memory_key"]: row for row in filled}
+    assert len(by_key["drain_runbook"]["content_excerpt"]) == EXCERPT_LIMIT
+    assert by_key["roll_back_deploy"]["content_excerpt"].startswith(procedure["situation"])
+
+
 async def _copy(source: str, target: str, key: str) -> None:
     from server.memory.api.models_lifecycle import MemoryCopyToInput
     from server.memory.app import copy_ops
@@ -577,7 +651,8 @@ async def test_a_failed_stub_write_does_not_fail_the_copy(
     ch_client: Any, signed_in: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The copy is stored before its stub is written: a stub that fails leaves the op's
-    answer as it is, and the worker's orphan scan queues and embeds the row."""
+    answer as it is, and the worker's orphan scan queues and embeds the row once it is
+    older than the grace."""
     from server.memory import store as memory_repo
 
     tag = uuid.uuid4().hex[:6]
@@ -594,17 +669,134 @@ async def test_a_failed_stub_write_does_not_fail_the_copy(
 
     assert [h["memory_key"] for h in _rows(ch_client, _HEADS, ORG, target)] == ["runbook"]
     assert _rows(ch_client, _VECTORS, ORG, target) == []
-    result = await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=target))
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=target)
+    assert (await run_pass(cfg)).reconciled == []  # inside the grace: perhaps in flight
+    assert _rows(ch_client, _VECTORS, ORG, target) == []
+    _a_grace_later(monkeypatch)
+    result = await run_pass(cfg)
     assert result.reconciled == [{"namespace": target, "memory_key": "runbook"}]
     vectors = _rows(ch_client, _VECTORS, ORG, target)
     assert [(v["memory_key"], v["embedding_dim"] > 0) for v in vectors] == [("runbook", True)]
 
 
+async def _stub_write_down(*_: Any, **__: Any) -> None:
+    raise RuntimeError("the embeddings insert is down")
+
+
+def _tombstones(ch_client: Any, ns: str) -> int:
+    """How many embedding rows of the namespace are tombstones, of any version."""
+    counted = ch_client.query(
+        "SELECT count() FROM loom.memory_embeddings"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NOT NULL",
+        parameters={"org": ORG, "ns": ns},
+    ).result_rows
+    return int(counted[0][0])
+
+
+@pytest.mark.asyncio
+async def test_a_copy_over_a_vector_of_other_text_is_repaired(
+    ch_client: Any, signed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy lands on a key that holds the vector of its earlier text, and its stub
+    write fails. The key holds a live embedding row, so a join on the identity alone
+    never returns it and search serves the key by the earlier text's vector and excerpt.
+    The windowed pass queues it once its head is older than the grace and fills it in
+    the same pass: the live embedding row carries the head's excerpt and hash. Inside
+    the grace the head may be a write between its two inserts and is left alone, and the
+    full scan, which joins on the identity, does not return it."""
+    from server.memory import store as memory_repo
+    from server.memory.workers import embedding as worker
+
+    tag = uuid.uuid4().hex[:6]
+    source, target = f"emb-src-{tag}", f"emb-dst-{tag}"
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=target)
+    signed_in(source, target)
+    await _seed_memory_row(source, "runbook", "restart the ingest pods one at a time")
+    await _copy(source, target, "runbook")
+    assert (await run_pass(cfg)).embedded_count == 1
+    earlier = _rows(ch_client, _VECTORS, ORG, target)
+    assert [(v["memory_key"], v["embedding_dim"] > 0) for v in earlier] == [("runbook", True)]
+
+    await _seed_memory_row(source, "runbook", "drain the ingest queue before a restart")
+    with monkeypatch.context() as broken:
+        broken.setattr(memory_repo, "queue_for_embedding", _stub_write_down)
+        await _copy(source, target, "runbook")
+    (head,) = _rows(ch_client, _HEADS, ORG, target)
+    assert "drain the ingest queue" in head["value"]
+    assert head["content_sha256"] != earlier[0]["content_sha256"]
+    assert _rows(ch_client, _VECTORS, ORG, target) == earlier
+
+    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+    assert (await run_pass(cfg)).reconciled == []  # inside the grace: perhaps in flight
+    _a_grace_later(monkeypatch)
+    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: None)
+    assert (await run_pass(cfg)).reconciled == []  # the full scan joins on the identity
+    assert _rows(ch_client, _VECTORS, ORG, target) == earlier
+
+    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+    result = await run_pass(cfg)
+
+    repaired = [{"namespace": target, "memory_key": "runbook"}]
+    assert (result.reconciled, result.embedded) == (repaired, repaired)
+    (vector,) = _rows(ch_client, _VECTORS, ORG, target)
+    assert (vector["embedding_dim"] > 0, vector["embedding_model"]) == (True, _model())
+    assert vector["version"] == head["version"] + 1  # the stub at the head's version
+    served = [c for c in _MIRRORED if c not in ("version", "value")]
+    assert {c: vector[c] for c in served} == {c: head[c] for c in served}
+    assert vector["value"] == _excerpt_of(head)  # the head's text as memory.set stores it
+    assert _tombstones(ch_client, target) == 0
+    again = await run_pass(cfg)
+    assert (again.reconciled, again.embedded) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_stale_vector_under_a_row_that_is_not_embedded_gets_no_stub(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repair queues a stub and retires nothing. A `high` head, a head of a type
+    with no vector and a head with an empty value, each over a live vector of the key's
+    earlier text, get no stub: one would be a live embedding row of a memory that has
+    none. The vector under them is its writer's to retire: the pass tombstones no row.
+    The memory beside them whose vector mirrors its text is not returned either."""
+    from server.core.ch import get_client
+    from server.memory import store as memory_repo
+    from server.memory.workers import embedding as worker
+
+    ns = f"emb-unserved-{uuid.uuid4().hex[:6]}"
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns)
+    keys = ["current", "emptied", "secret", "stale", "step"]
+    for key in keys:
+        await _seed_memory_row(ns, key, f"the first text of {key}")
+    identities = [(ORG, ns, "w", "-", "-", key) for key in keys]
+    await memory_repo.queue_for_embedding(identities, embedding_model=_model(), ch=get_client())
+    assert (await run_pass(cfg)).embedded_count == len(keys)
+    earlier = {v["memory_key"]: v for v in _rows(ch_client, _VECTORS, ORG, ns)}
+
+    await _seed_memory_row(ns, "stale", "the text a failed stub write left unembedded")
+    await _seed_memory_row(ns, "secret", "the vault token rotates weekly", sensitivity="high")
+    await _seed_memory_row(ns, "step", "ran the migration", memory_type="episodic")
+    await _seed_memory_row(ns, "emptied", "", value="")
+    _a_grace_later(monkeypatch)
+    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+
+    result = await run_pass(cfg)
+
+    assert result.reconciled == [{"namespace": ns, "memory_key": "stale"}]
+    vectors = {v["memory_key"]: v for v in _rows(ch_client, _VECTORS, ORG, ns)}
+    assert sorted(vectors) == keys
+    assert {k: v for k, v in vectors.items() if k != "stale"} == {
+        k: v for k, v in earlier.items() if k != "stale"
+    }
+    assert "failed stub write" in vectors["stale"]["value"]
+    assert vectors["stale"]["embedding_dim"] > 0
+    assert _tombstones(ch_client, ns) == 0
+
+
 @pytest.mark.asyncio
 async def test_copies_racing_the_worker_end_embedded_once(ch_client: Any, signed_in: Any) -> None:
-    """100 copies while the worker passes run. A pass may find a copy before its stub and
-    repair it, or fill the stub while the writer still writes it: either way each copy
-    ends with one live vector, and none is left queued or doubled."""
+    """100 copies while the worker passes run. A pass may fill a stub while its writer
+    still writes it: each copy ends with one live vector, and none is left queued or
+    doubled."""
     tag = uuid.uuid4().hex[:6]
     source, target = f"emb-src-{tag}", f"emb-dst-{tag}"
     keys = [f"fact/{n:03d}" for n in range(100)]
@@ -642,3 +834,226 @@ async def test_copies_racing_the_worker_end_embedded_once(ch_client: Any, signed
     assert [v["memory_key"] for v in vectors] == keys, "a copy has no vector, or two"
     assert {v["embedding_model"] for v in vectors} == {_model()}
     assert [v["memory_key"] for v in vectors if v["embedding_dim"] == 0] == []
+
+
+# ------------------------------------------------ the orphan scan leaves a write in flight
+
+_NS_PER_S = 1_000_000_000
+# Each identity's live embedding row, with the resolver's mark as a Unix time.
+_SESSION_VECTORS = """
+SELECT memory_key, session_id, embedding_dim, memory_key_embedding, version,
+       toUnixTimestamp(conflict_checked_at) AS mark
+FROM loom.memory_embeddings FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+ORDER BY memory_key, session_id
+SETTINGS select_sequential_consistency = 1
+"""
+_OWED = 1  # `OWED_MARK` as a Unix time
+
+
+def _a_grace_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Moves the orphan scan's clock past the grace: every head stored so far is old
+    enough to be an orphan."""
+    import time
+
+    from server.memory.store import sweeps
+
+    ahead = (settings.orphan_vector_reconcile_grace_seconds + 1) * _NS_PER_S
+    monkeypatch.setattr(sweeps, "next_version", lambda: time.time_ns() + ahead)
+
+
+@pytest.fixture
+def judged_across_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The conflict resolver on, under a policy that owes a judgement to a write whose
+    key another session of its user holds."""
+    from server.memory.app import conflicts
+
+    async def policy(org: str, namespace: str, ch: Any = None) -> str:
+        return "auto_reinforce"
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
+
+
+async def _bulk_set(ns: str, session: str, facts: dict[str, str]) -> None:
+    """memory.bulk_set of `{key: value}` by one user in `session`."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app.bulk_set import handle_memory_bulk_set
+
+    entries = [{"memory_key": k, "value": v, "memory_type": "semantic"} for k, v in facts.items()]
+    await handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org=ORG, namespace=ns, agent="w", user_id="u1", session_id=session, entries=entries
+        )
+    )
+
+
+def _unlike_any_other() -> str:
+    """A value with no close peer: a judgement is owed for the shared key alone."""
+    return f"{uuid.uuid4().hex} {uuid.uuid4().hex}"
+
+
+async def _owed(ns: str) -> list[tuple[str, str]]:
+    """The (memory_key, session_id) of the rows of `ns` in the conflict resolver's queue."""
+    from server.core.ch import get_client
+    from server.memory.store import conflict_resolver as queue
+    from tests.integration.test_conflict_resolver_ch import _OnlyOrgs
+
+    rows = await queue.owed_rows(limit=1000, ch=_OnlyOrgs(get_client(), [ORG]))
+    return sorted((r["memory_key"], r["session_id"]) for r in rows if r["namespace"] == ns)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [None, 900])
+async def test_an_orphan_older_than_the_grace_is_stubbed_and_embedded(
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    window: int | None,
+) -> None:
+    """A write that lost its embedding insert is repaired once its head is older than the
+    grace, by the full scan and by the windowed one. The same pass leaves a head younger
+    than the grace with no embedding row, also where an older version of its key is past
+    the grace: its writer may be between its two inserts."""
+    from server.memory import store as memory_repo
+    from server.memory.workers import embedding as worker
+
+    ns = f"emb-grace-{uuid.uuid4().hex[:6]}"
+    grace = settings.orphan_vector_reconcile_grace_seconds
+    old = memory_repo.next_version() - (grace + 5) * _NS_PER_S
+    await _seed_memory_row(ns, "lost", "the stub of this write was never stored", version=old)
+    await _seed_memory_row(ns, "rewritten", "the first text of the key", version=old)
+    await _seed_memory_row(ns, "rewritten", "the text its writer is storing")
+    await _seed_memory_row(ns, "young", "a write between its two inserts")
+    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: window)
+
+    with caplog.at_level(logging.WARNING, logger="server.memory.workers.embedding"):
+        result = await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns))
+
+    assert result.reconciled == [{"namespace": ns, "memory_key": "lost"}]
+    assert "reconciled 1 memories that had NO embedding row" in caplog.text
+    vectors = _rows(ch_client, _VECTORS, ORG, ns)
+    assert [(v["memory_key"], v["embedding_dim"] > 0) for v in vectors] == [("lost", True)]
+    assert vectors[0]["version"] == old + 1  # the stub at the head's version, its fill above
+
+
+@pytest.mark.asyncio
+async def test_a_revision_written_during_a_pass_keeps_its_mark(
+    ch_client: Any,
+    judged_across_sessions: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A user's second session rewrites a key the first holds. The write's embedding row
+    carries the resolver's mark, which queues the judgement that retires the first value.
+    A worker pass between the write's memory insert and its embedding insert leaves the
+    head alone: a stub for it would be filled one version above the writer's row, from
+    columns that hold no mark and no key vector, and the pair would never be judged."""
+    from server.memory import store as memory_repo
+    from server.memory.app import after_write
+
+    ns = f"emb-revise-{uuid.uuid4().hex[:6]}"
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns)
+    await _bulk_set(ns, "s1", {"office": f"the office is in Paris {_unlike_any_other()}"})
+    await after_write.drain()
+    stored = memory_repo.insert_embedding_rows
+    written: list[dict[str, Any]] = []
+    between: list[Any] = []
+
+    async def a_pass_first(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        if not written:  # the revision's embedding insert: its memory row is stored
+            written.extend(dict(r) for r in rows)
+            between.append(await run_pass(cfg))
+        return await stored(rows, **kw)
+
+    with caplog.at_level(logging.WARNING, logger="server.memory.workers.embedding"):
+        with monkeypatch.context() as racing:
+            racing.setattr(memory_repo, "insert_embedding_rows", a_pass_first)
+            await _bulk_set(ns, "s2", {"office": f"the office moved to Rome {_unlike_any_other()}"})
+        await after_write.drain()
+        after = await run_pass(cfg)
+
+    assert [(r["memory_key"], r["session_id"]) for r in written] == [("office", "s2")]
+    assert between[0].reconciled == [] and after.reconciled == []
+    assert "NO embedding row" not in caplog.text
+    heads = {h["session_id"]: h for h in _rows(ch_client, _SESSION_VECTORS, ORG, ns)}
+    head = heads["s2"]
+    assert (head["embedding_dim"] > 0, head["version"]) == (True, written[0]["version"])
+    key_vector = [float(x) for x in written[0]["memory_key_embedding"]]
+    assert any(key_vector)
+    assert [float(x) for x in head["memory_key_embedding"]] == pytest.approx(key_vector, abs=0.01)
+    assert (heads["s1"]["mark"], head["mark"]) == (None, _OWED)
+    assert await _owed(ns) == [("office", "s2")]
+
+
+class _StoppedEmbedder:
+    """The deployment's embedder, answering no call."""
+
+    def __init__(self) -> None:
+        from server.embedding import get_embedder
+
+        real = get_embedder()
+        self.model_name, self.dim = real.model_name, real.dim
+
+    async def embed(self, text: str) -> list[float]:
+        raise RuntimeError("the embedding provider is stopped")
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        raise RuntimeError("the embedding provider is stopped")
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_embeds", [True, False])
+async def test_revisions_racing_the_worker_are_all_owed(
+    ch_client: Any,
+    judged_across_sessions: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    worker_embeds: bool,
+) -> None:
+    """200 revisions of 50 keys, eight writes at a time, while worker passes run with no
+    pause. No pass takes a write in flight for an orphan: none logs a repair, every
+    revision keeps its writer's vector and the resolver's mark, and all 200 are in the
+    resolver's queue. With the worker's embedder stopped for the length of the loop, a
+    stub would stay unfilled over its writer's vector: no head is left without one."""
+    from server.memory.app import after_write
+    from server.memory.workers import embedding as worker
+
+    ns = f"emb-race-{uuid.uuid4().hex[:6]}"
+    keys = [f"fact/{n:02d}" for n in range(50)]
+    sessions = [f"s{n}" for n in range(1, 5)]
+    cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns)
+    await _bulk_set(ns, "s0", {key: _unlike_any_other() for key in keys})
+    await after_write.drain()
+    if not worker_embeds:
+        monkeypatch.setattr(worker, "get_embedder", _StoppedEmbedder)
+    writing = asyncio.Semaphore(8)
+    done = asyncio.Event()
+    repaired: list[dict[str, str]] = []
+
+    async def revise(session: str, key: str) -> None:
+        async with writing:
+            await _bulk_set(ns, session, {key: _unlike_any_other()})
+
+    async def passes() -> None:
+        while not done.is_set():
+            repaired.extend((await run_pass(cfg)).reconciled)
+
+    with caplog.at_level(logging.WARNING, logger="server.memory.workers.embedding"):
+        looping = asyncio.create_task(passes())
+        try:
+            await asyncio.gather(*(revise(s, key) for s in sessions for key in keys))
+        finally:
+            done.set()
+            await looping
+    await after_write.drain()
+
+    assert repaired == [] and "NO embedding row" not in caplog.text
+    vectors = _rows(ch_client, _SESSION_VECTORS, ORG, ns)
+    assert len(vectors) == 250
+    assert [v for v in vectors if v["embedding_dim"] == 0] == []
+    revisions = [(key, session) for key in keys for session in sessions]
+    marked = [(v["memory_key"], v["session_id"]) for v in vectors if v["mark"] == _OWED]
+    assert marked == revisions
+    assert await _owed(ns) == revisions

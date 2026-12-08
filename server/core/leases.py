@@ -76,6 +76,19 @@ LOCK_RELEASE = (
     f"ALTER TABLE {LOCK_TABLE} DELETE "
     f"WHERE name = {{name:String}} AND holder = {{me:String}} {_STRICT}"
 )
+# A wave of names one holder takes together: a strict multi-row insert lands every key
+# or none, so the wave is taken only when no key is held.
+LOCK_ANY_HELD = f"SELECT name FROM {LOCK_TABLE} WHERE name IN {{names:Array(String)}} LIMIT 1"
+LOCK_INSERT_WAVE = (
+    f"INSERT INTO {LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, build_commit) "
+    f"{_STRICT}, async_insert = 0 "
+    "SELECT arrayJoin({names:Array(String)}), {me:String}, now64(3), now64(3), "
+    "{ttl:UInt32}, {commit:String}"
+)
+LOCK_RELEASE_WAVE = (
+    f"ALTER TABLE {LOCK_TABLE} DELETE "
+    f"WHERE name IN {{names:Array(String)}} AND holder = {{me:String}} {_STRICT}"
+)
 
 
 class LeaseBusy(Exception):
@@ -143,6 +156,9 @@ class Lease:
         # Whether a statement that may have written my key was sent.
         self._sent = False
         self._renewer: asyncio.Task[None] | None = None
+        # The leases taken with this one in one insert (`take_free`): releasing any of
+        # them releases them all, in one statement.
+        self.wave: list[Lease] | None = None
 
     @property
     def held(self) -> bool:
@@ -175,6 +191,9 @@ class Lease:
         """Give the lease up; never raises (an unreleased lease expires by its TTL)."""
         if self._renewer is not None:
             self._renewer.cancel()
+        if self.wave is not None:
+            await release_wave(self.wave)  # the first of the wave releases it all
+            return
         if not self._sent:
             return
         try:
@@ -359,6 +378,63 @@ async def take(
     if renew:
         lease.keep_renewed()
     return lease
+
+
+async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[Lease] | None:
+    """The leases on `names`, taken together by one holder in one insert, or None when
+    any is held: the caller takes those one by one. Never renewed, as a claim; the first
+    `release` of one releases them all. Raises LeaseUnavailable when the store cannot
+    answer."""
+    client = _client(ch)
+    holder = default_holder()
+    wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
+    try:
+        if await client.query_one(LOCK_ANY_HELD, {"names": names}) is not None:
+            return None
+        sent = time.monotonic()
+        for lease in wave:
+            lease._sent = True
+        try:
+            params = {"names": names, "me": holder, "ttl": math.ceil(ttl_s), "commit": ""}
+            await client.execute(LOCK_INSERT_WAVE, params=params)
+        except Exception as e:
+            if not key_exists(e):
+                raise
+            # A retry of an insert that landed reads as taken too: delete what is ours
+            await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+            return None
+    except BaseException as e:
+        # A failed insert may have landed; caller cancellation waits for this release.
+        await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+        if isinstance(e, Exception):
+            raise LeaseUnavailable("the lease store did not answer", operation=names[0]) from e
+        raise
+    for lease in wave:
+        lease._renewed = sent
+        lease.wave = wave
+    return wave
+
+
+async def release_wave(wave: list[Lease]) -> None:
+    """Release the leases one holder took together, in one statement; never raises (an
+    unreleased lease expires by its TTL). A lease left to expire is not deleted."""
+    sent = [lease for lease in wave if lease._sent]
+    if not sent:
+        return
+    for lease in sent:  # the wave's other releases, running beside this one, send nothing
+        lease._sent = False
+    try:
+        await sent[0].ch.execute(
+            LOCK_RELEASE_WAVE,
+            params={"names": [lease.name for lease in sent], "me": sent[0].holder},
+        )
+    except Exception as e:  # noqa: BLE001 — the leases expire by their TTL
+        log.warning(
+            "leases %s and %d more: release failed (%s); they expire by their TTL",
+            log_value(sent[0].name),
+            len(sent) - 1,
+            log_value(e),
+        )
 
 
 @asynccontextmanager

@@ -49,8 +49,9 @@ own (`loom.cli`; `python -m loom …` with only the SDK installed), so `loom`
 needs `pip install clickhouse-loom` for them. `loom login [--server URL]
 [--profile NAME] [--no-browser] [--org ORG [--wait S]]` signs in with a one-time code,
 with `--org` at that org's [cell](../architecture/cells.md), as the router's lookup names it;
-`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace]` reaches
-any operation or route with that session, and `loom token create|list|revoke`
+`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID]` reaches
+any operation or route with that session (`--run-id` labels an op call with a
+[run](../features/runs.md#what-is-listed)), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
 
@@ -391,6 +392,8 @@ python scripts/codegen/docs_reference.py
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched… |  |
 | `loom copy-rule` | Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`). |  |
 | `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
+| `loom history` | Read what a memory key held at another time, with what the answer covers (`loom history --help`). |  |
+| `loom corrections` | List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

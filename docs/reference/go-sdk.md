@@ -111,3 +111,27 @@ Both fields are needed to disable ordinary retries and automatic 429 waiting. Pr
 A timeout does not tell you whether a write took effect. To recover across separate calls, supply and reuse a key with `loom.WithIdempotencyKey(ctx, key)` on an operation covered by the [HTTP idempotency contract](http-api.md#idempotency). When a call with an automatically generated key returns `*loom.Error` after an uncertain write result, that error has `Retryable: false`: another call would generate a different key and might repeat the write. Context cancellation and deadline errors wrap `context.Canceled` or `context.DeadlineExceeded` and have no SDK retry metadata. `Retryable` describes whether another call can recover; it does not mean the SDK has more attempts left.
 
 The client also exposes grouped methods for the operation registry, such as `client.Context.Pack` and `client.Code.Repos`. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for method signatures, request types, and tests.
+
+## Label calls with a run
+
+`client.WithRun(runID)` returns a client that sends the `X-Loom-Run-Id` header on every call it makes, each attempt of a retried call included. Loom lists each labelled read under the [run](../features/runs.md#what-a-run-read). The header adds nothing to a request body, so it does not filter a read: a `run_id` in the body of `memory.search` returns only the run's own rows.
+
+The returned client shares the original client's HTTP client, settings, and pacing state. The original client stays unlabelled, so two runs in one process each use their own bound client.
+
+```go
+run, err := client.Run.Begin(ctx, "triage issue 1234")
+if err != nil {
+	log.Fatal(err)
+}
+labelled := client.WithRun(run.RunID)
+hits, err := labelled.Search(ctx, "deploy window", nil)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(len(hits.Results))
+if _, err := labelled.Run.Complete(ctx, loom.RunCompleteInput{RunID: run.RunID, Status: "completed"}); err != nil {
+	log.Fatal(err)
+}
+```
+
+`WithRun` trims the id with `strings.TrimSpace`. An id that is then empty, or that contains a character outside printable ASCII (U+0020 to U+007E), cannot be a header value: the returned client sends no header and its calls run unlabelled. A label never fails the call it is on.

@@ -1,14 +1,24 @@
-"""Deployment privacy state; an absent row needs a fresh ordered Keeper proof."""
+"""Deployment privacy state; an absent row needs a fresh ordered Keeper proof.
+
+Requests that wait at the same time share one proof. A request joins the group whose
+proof has not started, and a proof starts when it takes one of the client's proof slots:
+every statement of the proof that answers a request is sent after that request arrived.
+Nothing is kept: the answer goes to the requests that waited for it and to no later one.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import logging
 import uuid
+from collections.abc import Callable
+from functools import partial
 from time import monotonic
 from typing import Any
 
-from server.core.ch import CHClient, get_client, query_tag
+from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
 from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
 from server.core.ch_names import database, qualify
 from server.core.errors import OverloadedError
@@ -45,6 +55,10 @@ _NONCE = (
 )
 
 
+_PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
+_PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
+
+
 class LatchUnavailable(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Session protection state could not be confirmed")
@@ -76,25 +90,103 @@ def _refusal(error: Exception) -> LatchUnavailable:
     return LatchUnavailable()
 
 
+def _outcome(refusal: LatchUnavailable) -> str:
+    return "unreadable" if isinstance(refusal, LatchUnreadable) else "unavailable"
+
+
 class _ProofProgress:
     def __init__(self, stage: str) -> None:
         self.stage = stage
         self.started: float | None = None
         self.changed: float | None = None
         self.completed: dict[str, int] = {}
-        self.enter(stage)
+        # Seconds per histogram stage. A proof begins by waiting for its session's slot.
+        self.seconds: dict[str, float] = {}
+        self.timed = "gate_wait"
+        self.split: float | None = None
+        self.enter(stage, self.timed)
 
-    def enter(self, stage: str) -> None:
+    def enter(self, stage: str, timed: str = "statements") -> None:
+        """What follows is `stage` in a refusal's log line and `timed` in the histogram;
+        entering the stage it is in changes only what the time counts as."""
         try:
             now = monotonic()
-            if self.started is None:
-                self.started = now
+            if self.started is None or self.split is None:
+                self.started = self.changed = now
             else:
-                self.completed[self.stage] = max(0, round((now - self.started) * 1000))
-            self.changed = now
+                spent = self.seconds.get(self.timed, 0.0) + max(0.0, now - self.split)
+                self.seconds[self.timed] = spent
+                if stage != self.stage:
+                    self.completed[self.stage] = max(0, round((now - self.started) * 1000))
+                    self.changed = now
+            self.split = now
         except Exception:  # noqa: BLE001 — timing must not change the privacy decision
             pass
-        self.stage = stage
+        self.stage, self.timed = stage, timed
+
+    def session(self, prefix: str = "") -> Callable[[str], None]:
+        """The report a coordination session makes as each part of its entry begins.
+        With a `prefix` each part is a stage of its own; without one the stage keeps
+        its name."""
+
+        def entering(part: str) -> None:
+            timed = "gate_wait" if part == "gate" else "channel_open"
+            self.enter(prefix + part if prefix else self.stage, timed)
+
+        return entering
+
+
+_PROOF_SECONDS: Any = None
+_PROOF_MEMBERS: Any = None
+_RECORD_FAILED = False
+
+
+def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) -> None:
+    """One `loom.knowledge.session_proof.duration` observation for each stage the proof
+    reached and one `loom.knowledge.session_proof.members` observation, made after its
+    decision and outside its deadline. Never raises."""
+    global _PROOF_SECONDS, _PROOF_MEMBERS, _RECORD_FAILED
+    try:
+        progress.enter(progress.stage, progress.timed)
+        if _PROOF_MEMBERS is None:
+            from opentelemetry import metrics as _metrics
+
+            _PROOF_MEMBERS = _metrics.get_meter("loom.knowledge").create_histogram(
+                name="loom.knowledge.session_proof.members",
+                description="Requests one session-protection proof answered, by outcome "
+                "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
+                unit="{request}",
+                # The default boundaries start at 0 and 5: a proof for one request and a
+                # proof for four would share a bucket. A bound is inclusive, so 0 has
+                # one of its own: a proof that answered nobody is not counted with a
+                # proof that answered one request.
+                explicit_bucket_boundaries_advisory=_PROOF_MEMBERS_BOUNDS,
+            )
+        if _PROOF_SECONDS is None:
+            from opentelemetry import metrics as _metrics
+
+            _PROOF_SECONDS = _metrics.get_meter("loom.knowledge").create_histogram(
+                name="loom.knowledge.session_proof.duration",
+                description="Time one session-protection proof spent in each stage "
+                "(gate_wait|channel_open|statements), by outcome "
+                "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
+                unit="s",
+                # The default boundaries are sized for milliseconds: every proof inside
+                # its 5-second deadline would fall into the first bucket.
+                explicit_bucket_boundaries_advisory=_PROOF_SECONDS_BOUNDS,
+            )
+        for stage, seconds in progress.seconds.items():
+            _PROOF_SECONDS.record(
+                seconds, attributes={"stage": stage, "outcome": outcome, "proof": proof}
+            )
+        _PROOF_MEMBERS.record(members, attributes={"outcome": outcome, "proof": proof})
+    except Exception as error:  # noqa: BLE001 — a metric must not change an admission
+        if not _RECORD_FAILED:
+            _RECORD_FAILED = True
+            with contextlib.suppress(Exception):
+                log.warning(
+                    "Session protection proof timing was not recorded: %s", type(error).__name__
+                )
 
 
 def _log_unavailable(
@@ -177,21 +269,170 @@ async def _confirm(ch: CHClient, backend: uuid.UUID, params: dict[str, Any]) -> 
         raise LatchUnavailable()
 
 
+class _Group:
+    """The requests one proof answers, kept in the client's `proof_waiting` until that
+    proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
+    `lost` for a proof task that ended without one."""
+
+    def __init__(self) -> None:
+        self.answer: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self.members = 0
+        self.task: asyncio.Task[None] | None = None
+
+
 async def enabled(*, ch: CHClient | None = None) -> bool:
     """Never cache an absence; only a confirmed synchronous write orders that read."""
-    ch = ch or get_client()
+    return await _member(ch or get_client(), "enabled") == "set"
+
+
+async def ensure(*, ch: CHClient | None = None) -> None:
+    """Set the real positive state; a racing identical insert is confirmed afresh."""
+    await _member(ch or get_client(), "ensure")
+
+
+async def _member(ch: CHClient, proof: str) -> str:
+    """One request's answer, `absent` or `set`, from a proof that started after the
+    request arrived. A proof that reached no decision, or distrusted what it read, is
+    followed by one more for a request with time left; a set latch is final."""
+    if ch.coordination_refused():
+        # The proof's task carries none of this caller's context, so the caller answers
+        # for it: an analyst identity or an open coordination session runs no proof.
+        _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
+        raise LatchUnavailable()
+    # A proof logs its own refusal without a request id, and none when its task is lost:
+    # a request refused while it waited logs once, in its own context.
+    waited = _ProofProgress(proof + ".wait")
+    deadline: asyncio.Timeout | None = None
+    try:
+        # not a setting: a request's wait and its proof share the fixed security deadline.
+        async with asyncio.timeout(5) as deadline:
+            outcome = await _answer(ch, proof)
+            if outcome in ("unreadable", "unavailable"):
+                outcome = await _answer(ch, proof)
+    except TimeoutError as error:
+        _log_unavailable(waited, error, deadline)
+        raise LatchUnreadable() from None
+    if outcome == "lost":
+        waited.enter(proof + ".lost")
+        _log_unavailable(waited, LatchUnreadable(), deadline)
+    if outcome in ("unreadable", "lost"):
+        raise LatchUnreadable()
+    if outcome == "unavailable":
+        raise LatchUnavailable()
+    return outcome
+
+
+async def _answer(ch: CHClient, proof: str) -> str:
+    """Join the group whose proof has not started, starting one where none waits, and
+    wait for its outcome. A request that stops waiting leaves the proof to the others."""
+    group = _waiting(ch, proof)
+    group.members += 1
+    try:
+        # Shielded: a request that is cancelled must not cancel the answer of the others.
+        return await asyncio.shield(group.answer)
+    finally:
+        group.members -= 1
+        if not group.members and ch.proof_waiting.get(proof) is group and group.task:
+            # Nobody waits for a proof that has not started: it never runs.
+            del ch.proof_waiting[proof]
+            group.task.cancel()
+
+
+def _waiting(ch: CHClient, proof: str) -> _Group:
+    """The group whose proof has not started; where none waits, a new one with its task."""
+    waiting = ch.proof_waiting.get(proof)
+    if isinstance(waiting, _Group):
+        return waiting
+    group = _Group()
+    ch.proof_waiting[proof] = group
+    # An empty context: no request's traffic class, quota key, best-effort claim, query
+    # tag or cancellation reaches the proof.
+    task = asyncio.create_task(_prove(ch, proof, group), context=contextvars.Context())
+    group.task = task
+    ch.proof_tasks.add(task)
+    task.add_done_callback(partial(_ended, ch, proof, group))
+    return group
+
+
+def _ended(ch: CHClient, proof: str, group: _Group, task: asyncio.Task[None]) -> None:
+    """A proof task that ended without an outcome, cancelled or failed, refuses every
+    request that waited for it."""
+    ch.proof_tasks.discard(task)
+    if ch.proof_waiting.get(proof) is group:
+        del ch.proof_waiting[proof]
+    if not group.answer.done():
+        group.answer.set_result("lost")
+    if not task.cancelled() and (error := task.exception()) is not None:
+        with contextlib.suppress(Exception):
+            log.warning("Session protection proof was lost: %s", type(error).__name__)
+
+
+async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
+    """One proof for every request in `group`, in a task of its own."""
+
+    def begun() -> None:
+        # From here the proof's statements are sent: a request that arrives now waits
+        # for the next proof.
+        if ch.proof_waiting.get(proof) is group:
+            del ch.proof_waiting[proof]
+
+    first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
+    progress = _ProofProgress(first)
+    try:
+        if proof == "enabled":
+            outcome = "set" if await _enabled(ch, progress, begun) else "absent"
+        else:
+            await _ensure(ch, progress, begun)
+            outcome = "set"
+    except LatchUnavailable as refusal:
+        outcome = _outcome(refusal)
+    # Closed before it answers: a group that holds an answer is never joined.
+    begun()
+    members = group.members
+    group.answer.set_result(outcome)
+    _record(proof, outcome, progress, members)
+
+
+def _starting(
+    entering: Callable[[str], None], deadline: asyncio.Timeout, begun: Callable[[], None]
+) -> Callable[[str], None]:
+    """A session's stage report that starts the proof as its first session leaves the
+    gate with a slot: no request joins it from there (`begun`), and its deadline runs.
+    The wait for a slot is bounded by each waiting request's own deadline."""
+
+    def report(part: str) -> None:
+        if part != "gate" and deadline.when() is None:
+            begun()
+            # not a setting: the privacy proof must end within its fixed security deadline.
+            deadline.reschedule(asyncio.get_running_loop().time() + 5)
+        entering(part)
+
+    return report
+
+
+def _started(deadline: asyncio.Timeout) -> None:
+    """Refuses a proof whose session was entered without reporting that it took a slot:
+    it has no deadline, and a request may have joined it after its first statement."""
+    if deadline.when() is None:
+        raise LatchUnavailable()
+
+
+async def _enabled(ch: CHClient, progress: _ProofProgress, begun: Callable[[], None]) -> bool:
     params = {
         "name": "knowledge_mirror_admission:" + uuid.uuid4().hex,
         "me": uuid.uuid4().hex,
         "ttl": 30,
     }
     sent = False
-    progress = _ProofProgress("enabled.coordination")
+    entering = progress.session("enabled.")
     deadline: asyncio.Timeout | None = None
     with query_tag("knowledge.mirror.latch"):
         try:
-            # not a setting: the privacy proof must end within its fixed security deadline.
-            async with asyncio.timeout(5) as deadline, ch.coordination_session():
+            async with (
+                asyncio.timeout(None) as deadline,
+                ch.coordination_session(stage=_starting(entering, deadline, begun)),
+            ):
+                _started(deadline)
                 progress.enter("enabled.engines")
                 backend = await _engines(ch)
                 progress.enter("enabled.latch")
@@ -237,16 +478,14 @@ async def enabled(*, ch: CHClient | None = None) -> bool:
                     pass
 
 
-async def ensure(*, ch: CHClient | None = None) -> None:
-    """Set the real positive state; a racing identical insert is confirmed afresh."""
-    ch = ch or get_client()
-    progress = _ProofProgress("ensure.coordination_before")
+async def _ensure(ch: CHClient, progress: _ProofProgress, begun: Callable[[], None]) -> None:
     deadline: asyncio.Timeout | None = None
     with query_tag("knowledge.mirror.latch_set"):
         try:
-            # not a setting: positive confirmation shares the fixed privacy-proof deadline.
-            async with asyncio.timeout(5) as deadline:
-                async with ch.coordination_session():
+            async with asyncio.timeout(None) as deadline:
+                starting = _starting(progress.session(), deadline, begun)
+                async with ch.coordination_session(stage=starting):
+                    _started(deadline)
                     progress.enter("ensure.engines_before")
                     backend = await _engines(ch)
                     progress.enter("ensure.close_before")
@@ -257,7 +496,7 @@ async def ensure(*, ch: CHClient | None = None) -> None:
                     if not key_exists(error):
                         raise
                 progress.enter("ensure.coordination_after")
-                async with ch.coordination_session():
+                async with ch.coordination_session(stage=starting):
                     progress.enter("ensure.engines_after")
                     backend = await _engines(ch)
                     progress.enter("ensure.latch_after")

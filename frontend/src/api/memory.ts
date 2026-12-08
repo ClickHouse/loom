@@ -115,10 +115,14 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean } & RequestOpts = {},
+  opts: { include_recall_breakdown?: boolean; known_as_of?: string; as_of?: string } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
+  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
+  // row from a server that does not read the fields, which answers without `coverage`.
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 

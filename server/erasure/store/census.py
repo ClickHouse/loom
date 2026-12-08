@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -57,7 +58,7 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_HISTORY,
@@ -379,6 +380,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_reports.delete",
         sequential=True,
     ),
+    # A correction holds references with revisions and hashes, and names the people it
+    # rests on; the user scope also counts the corrections the user decided, until the
+    # step clears their name from them.
+    Substrate(
+        "loom.corrections",
+        "1",
+        CORRECTION_PERSON,
+        "corrections.delete",
+        "corrections.delete",
+        sequential=True,
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None
@@ -503,7 +515,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # they wrote (`user_id`); an original shared with another writer's document
     # stays, so originals are counted by namespace only.
     Substrate(
-        "loom.chunks", LIVE_CHUNK_SQL, UID, "chunks.supersede", "chunks.supersede", final=False
+        "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
     ),
     Substrate(
         "loom.documents",
