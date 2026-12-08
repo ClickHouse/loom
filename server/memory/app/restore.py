@@ -16,7 +16,7 @@ from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, ChecksRequiredError, LoomServerError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -123,6 +123,11 @@ async def _insert_restore(
             policy=policy,
             on_commit=on_commit,
         )
+    except ChecksRequiredError as e:
+        # The key holds no live row to read the hash of a `high` row from: its history
+        # serves the version this restore brings back.
+        e.mark_hash_read(e.DELETED_ROW_READ)
+        raise
     except _DocumentFailed as failed:  # it carries its cause's summary
         outcome = "is left owed" if owes_document else "failed"
         log.warning(

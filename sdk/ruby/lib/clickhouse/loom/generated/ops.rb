@@ -342,7 +342,7 @@ module ClickHouse
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals].freeze, %w[org namespace].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -2713,7 +2713,7 @@ module ClickHouse
         end
 
         # `namespace.worklist` (viewer, read-only, experimental).
-        # The live memories of one namespace that wait for a person's decision, by kind,
+        # List what waits for a person's decision in one namespace, by kind.
         # Required: org, namespace.
         def worklist(body = nil, request_options: nil, **fields)
           call_op("namespace.worklist", body, fields, request_options)

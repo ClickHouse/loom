@@ -3950,11 +3950,17 @@ type WorkingMemorySetInput = wire.WorkingMemorySetInput
 // WorkingMemorySetOutput is the response from working_memory.set.
 type WorkingMemorySetOutput = wire.WorkingMemorySetOutput
 
+// WorklistEntry is a model used by Loom operations.
+type WorklistEntry = wire.WorklistEntry
+
 // WorklistItem is a model used by Loom operations.
 type WorklistItem = wire.WorklistItem
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind = wire.WorklistKind
+
+// WorklistNotListed is a model used by Loom operations.
+type WorklistNotListed = wire.WorklistNotListed
 
 // Client calls Loom operations as one org, namespace and agent.
 // Construct it with New. It is safe for concurrent use.

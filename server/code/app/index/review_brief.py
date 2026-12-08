@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
 # builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
 # briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
-# as `DRIFT_PLACED` and `HISTORY_NAMED` do. The previous release answers a brief of this
+# as `DRIFT_PLACED` and `HISTORY_RANKED` do. The previous release answers a brief of this
 # version by its own rules, so a new cause ships its reading there first (rolling-upgrades
 # rule 103).
 PAYLOAD_VERSION = 6
@@ -786,10 +786,14 @@ DRIFTED = "drifted"
 # Set on every merged brief this build makes; a drifted brief of this version without it is
 # built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
-# Set on every merged brief this build makes; a brief of this version whose history verdict
-# is `regressions` without it is built again on read (`_outdated`). Raising PAYLOAD_VERSION
-# deletes it and that clause.
+# Written so a build before HISTORY_RANKED, which rebuilds a `regressions` brief of this
+# version without `history_named`, serves this build's briefs as stored. No later build
+# reads it: the release after this one deletes the write and the constant.
 HISTORY_NAMED = "history_named"
+# Set on every merged brief this build makes; a `regressions` or `not_read` history without
+# it is built again on read (`_outdated`), to read hubs last and rank its rows
+# (`review_brief_build.build_brief`). Raising PAYLOAD_VERSION deletes it and that clause.
+HISTORY_RANKED = "history_ranked"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1320,6 +1324,7 @@ __all__ = [
     "FAILED",
     "GATE_ROWS",
     "HISTORY_NAMED",
+    "HISTORY_RANKED",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",

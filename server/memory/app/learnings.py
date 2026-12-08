@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_learnings import (
@@ -398,7 +398,12 @@ async def _promote(
             # a pinned conflict, a text a deletion refuses or another row states) bubbles
             # up and the candidate stays pending.
             await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
-        except (HTTPException, PreconditionFailedError, ValidationError) as refusal:
+        except (
+            HTTPException,
+            PreconditionFailedError,
+            ValidationError,
+            ChecksRequiredError,
+        ) as refusal:
             # No insert is on its way: the org's writer fence is released now. Only a
             # write of unknown outcome leaves it to expire.
             if uncertain is not None and curator_draft_review.outcome_known(refusal):

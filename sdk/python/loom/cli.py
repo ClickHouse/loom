@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections`:
+copy-rule | proposals | history | corrections | worklist`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -40,6 +40,9 @@ marked, `loom corrections show` prints one with its inputs and the review calls 
 caller may make, and `loom corrections cancel` ends an open one with a reason
 (`loom corrections --help`).
 
+`loom worklist` prints what waits for a person's decision in a namespace, by kind, and
+with `--kind` one kind's rows (`loom worklist --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -68,6 +71,7 @@ from loom import (
     cli_history,
     cli_proposals,
     cli_skill,
+    cli_worklist,
     credentials,
 )
 from loom.errors import BackendUnavailable, LoomError
@@ -88,6 +92,7 @@ COMMANDS = (
     "proposals",
     "history",
     "corrections",
+    "worklist",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -442,6 +447,8 @@ def run(args: argparse.Namespace) -> int:
             return cli_history.run(args, _server(args))
         elif args.cmd == "corrections":
             return cli_corrections.run(args, _server(args))
+        elif args.cmd == "worklist":
+            return cli_worklist.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -520,12 +527,16 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     _token_parser(sub)
     _connect_parser(sub)
     _pointers_parser(sub)
-    cli_curator.add_parser(sub)
-    cli_skill.add_parser(sub)
-    cli_copy_rule.add_parser(sub)
-    cli_proposals.add_parser(sub)
-    cli_history.add_parser(sub)
-    cli_corrections.add_parser(sub)
+    for command in (
+        cli_curator,
+        cli_skill,
+        cli_copy_rule,
+        cli_proposals,
+        cli_history,
+        cli_corrections,
+        cli_worklist,
+    ):
+        command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)
