@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 444
+      OP_COUNT = 445
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -158,6 +158,7 @@ module ClickHouse
         "knowledge.bulk_add" => OpSpec.new("knowledge.bulk_add", "knowledge", "bulk_add", true, false, "writer", "stable", %w[org namespace entries agent session_id source_class replace].freeze, %w[org namespace entries].freeze),
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations].freeze, %w[org namespace citations].freeze),
+        "knowledge.corrections.apply" => OpSpec.new("knowledge.corrections.apply", "knowledge", "corrections_apply", true, false, "admin", "experimental", %w[org namespace correction_id approved_sha256].freeze, %w[org namespace correction_id approved_sha256].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[org namespace correction_id reason].freeze, %w[org namespace correction_id reason].freeze),
         "knowledge.corrections.checkpoint" => OpSpec.new("knowledge.corrections.checkpoint", "knowledge", "corrections_checkpoint", true, false, "writer", "experimental", %w[org namespace correction_id stage outcome reason inspected external outputs cost].freeze, %w[org namespace correction_id stage outcome].freeze),
         "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason plan].freeze, %w[org namespace correction_id result reason].freeze),
@@ -1464,6 +1465,13 @@ module ClickHouse
         # Required: org, namespace, citations.
         def citations_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.citations.check", body, fields, request_options)
+        end
+
+        # `knowledge.corrections.apply` (admin, writes, Idempotency-Key, experimental).
+        # Accept a change plan by its hash: each item is published as your own memory write,
+        # Required: org, namespace, correction_id, approved_sha256.
+        def corrections_apply(body = nil, request_options: nil, **fields)
+          call_op("knowledge.corrections.apply", body, fields, request_options)
         end
 
         # `knowledge.corrections.cancel` (writer, writes, Idempotency-Key, experimental).

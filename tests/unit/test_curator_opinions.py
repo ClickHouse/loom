@@ -985,5 +985,10 @@ def test_the_scope_sentence_is_on_every_surface_that_sets_the_mode() -> None:
         assert sent in control, sent
     # The modes the command takes are the ones the op accepts.
     assert cli_curator.MODES == ("off", "findings", "assist")
-    assert codes.STATUS_SECTIONS == (*codes.SECTIONS, codes.OPINIONS, codes.BUDGET)
+    assert codes.STATUS_SECTIONS == (
+        *codes.SECTIONS,
+        codes.OPINIONS,
+        codes.BUDGET,
+        codes.STEWARDSHIP,
+    )
     assert str(codes.OPINION_TEXT_MAX) == "2000"

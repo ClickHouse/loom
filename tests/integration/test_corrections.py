@@ -182,12 +182,13 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "stages": [],
         "interrupted": False,
         "actions": ["cancel"],
-        "action_reasons": {},
+        "action_reasons": {"apply": "state"},
         "plan": [],
         "plan_sha256": "",
         "plan_state": "",
         "plan_items": 0,
         "applied_items": 0,
+        "outcomes": [],
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }
@@ -760,7 +761,7 @@ async def test_a_cancelled_correction_takes_no_further_write_and_the_next_open_i
     ref = await _run_ref(team, ann)
     cid = await _opened(team, ann, [ref])
     before = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
-    assert (before["actions"], before["action_reasons"]) == (["cancel"], {})
+    assert (before["actions"], before["action_reasons"]) == (["cancel"], {"apply": "state"})
     first = (await _heads(team.org, team.ns))[cid]
     got = await _cancel(team, ann, cid, f"  {WORDS}\n")
     assert got.status_code == 200, got.text
@@ -772,7 +773,7 @@ async def test_a_cancelled_correction_takes_no_further_write_and_the_next_open_i
         "reason": WORDS,
         "decided_by": team.name("ann"),
         "actions": [],
-        "action_reasons": {"cancel": "state"},
+        "action_reasons": {"cancel": "state", "apply": "state"},
         "updated_at": cancelled["updated_at"],
     }
     read = await team.call(ann, "knowledge.corrections.get", correction_id=cid)
@@ -822,7 +823,10 @@ async def test_a_cancel_on_a_closed_correction_is_refused_with_its_state(team: _
     head = (await _heads(team.org, team.ns))[cid]
     assert (head["version"], head["state"], head["reason"]) == (2, "closed", "")
     closed = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
-    assert (closed["actions"], closed["action_reasons"]) == ([], {"cancel": "state"})
+    assert (closed["actions"], closed["action_reasons"]) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
 
 
 async def test_a_stranger_cancels_into_not_found(team: _Team) -> None:
@@ -1286,7 +1290,10 @@ async def test_spend_past_the_limit_closes_the_correction_as_budget_exhausted(
     assert closed["reason"] == (
         "Reported spend is above the limit of this correction; open the next attempt with a limit."
     )
-    assert (closed["actions"], closed["action_reasons"]) == ([], {"cancel": "state"})
+    assert (closed["actions"], closed["action_reasons"]) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
     row = (await _heads(team.org, team.ns))[cid]
     assert (row["version"], row["state"], row["result"], row["cost_usd"]) == (
         3,

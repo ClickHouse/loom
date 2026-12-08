@@ -1467,6 +1467,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def corrections_apply(
+        self, body: _ops.KnowledgeCorrectionsApplyBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsApplyOutput:
+        """`knowledge.corrections.apply`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsApplyOutput",
+            await self._agent.call("knowledge.corrections.apply", body, **options),
+        )
+
     async def corrections_cancel(
         self, body: _ops.KnowledgeCorrectionsCancelBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsCancelOutput:

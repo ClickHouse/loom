@@ -19,8 +19,20 @@ from server.memory.domain.stewardship import STATES
 # not a setting: a posted brief keeps the list it was posted with, whatever the value
 MAX_ACCOUNTS = 20
 # For each `waiting` key that alone causes a post, the count at or above which it does.
-# A key without an entry is shown in the brief and causes nothing.
-TRIGGERS: dict[str, int] = {}
+# A key without an entry is shown in the brief and causes nothing: `proposals_pending`
+# has none, since a queue in daily use always holds some. The oldest pending proposal
+# causes a post once it has waited the days a review is due in.
+# not a setting: a posted brief keeps the counts it was posted with, whatever the values
+TRIGGERS: dict[str, int] = {"proposals_oldest_days": 14, "reports_open": 1, "drafts_pending": 1}
+# The `waiting` keys the objective has words for, one and many, in the order it lists
+# them. A key without an entry is written as its count and its name.
+WAITING_WORDS: dict[str, tuple[str, str]] = {
+    "proposals_pending": ("pending proposal", "pending proposals"),
+    "reports_open": ("open report", "open reports"),
+    "drafts_pending": ("draft to review", "drafts to review"),
+}
+# The key the proposals clause states in brackets; it has no clause of its own.
+OLDEST_PROPOSAL = "proposals_oldest_days"
 # The states that wait for a person, in the order the brief counts them.
 WAITING_STATES: tuple[str, ...] = tuple(s for s in STATES if s != "current")
 # Each state as the objective words it: the dashboard's label, in lower case
@@ -63,7 +75,8 @@ def objective(
     namespace: str, by_state: Mapping[str, int], nobody_to_act: int, waiting: Mapping[str, int]
 ) -> str:
     """One sentence: a clause for each count above zero, the states first, then the
-    items nobody can act on, then the `waiting` keys."""
+    items nobody can act on, then the `waiting` keys: those of `WAITING_WORDS` in its
+    order, then every other key by name, as its count and its name."""
     clauses = [
         f"{by_state[state]} {STATE_WORDS[state]}"
         for state in WAITING_STATES
@@ -71,8 +84,24 @@ def objective(
     ]
     if nobody_to_act > 0:
         clauses.append(f"{nobody_to_act} with nobody to act")
-    clauses += [f"{n} {key.replace('_', ' ')}" for key, n in sorted(waiting.items()) if n > 0]
+    for key, (one, many) in WAITING_WORDS.items():
+        n = waiting.get(key, 0)
+        if n > 0:
+            clauses.append(f"{n} {one if n == 1 else many}" + _oldest(key, waiting))
+    clauses += [
+        f"{n} {key.replace('_', ' ')}"
+        for key, n in sorted(waiting.items())
+        if n > 0 and key not in WAITING_WORDS and key != OLDEST_PROPOSAL
+    ]
     return f"Waiting in {namespace}: {', '.join(clauses)}."
+
+
+def _oldest(key: str, waiting: Mapping[str, int]) -> str:
+    """What the proposals clause adds: the days the oldest has waited, when any."""
+    days = waiting.get(OLDEST_PROPOSAL, 0)
+    if key != "proposals_pending" or days <= 0:
+        return ""
+    return f" (oldest {days} {'day' if days == 1 else 'days'})"
 
 
 def brief(

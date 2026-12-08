@@ -941,6 +941,10 @@
               "body",
               "options"
             ],
+            "corrections_apply": [
+              "body",
+              "options"
+            ],
             "corrections_cancel": [
               "body",
               "options"

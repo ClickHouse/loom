@@ -186,6 +186,7 @@ OpName = Literal[
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
     "knowledge.corrections.close",
@@ -633,6 +634,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
     "knowledge.corrections.close",
@@ -2685,6 +2687,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "knowledge.corrections.apply": OpSpec(
+        "knowledge.corrections.apply",
+        "KnowledgeCorrectionsApplyInput",
+        "KnowledgeCorrectionsApplyBody",
+        "KnowledgeCorrectionsApplyOutput",
+        True,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
     ),
     "knowledge.corrections.cancel": OpSpec(
         "knowledge.corrections.cancel",
@@ -10771,7 +10785,17 @@ class CuratorStatusInput(TypedDict, total=False):
     namespace: Required[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10785,7 +10809,17 @@ class CuratorStatusBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10810,6 +10844,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     unpin: NotRequired[Optional["CuratorFindings"]]
     opinions: NotRequired[Optional["CuratorOpinions"]]
     budget: NotRequired[Optional["CuratorBudget"]]
+    stewardship: NotRequired[Optional["CuratorStewardship"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10934,6 +10969,26 @@ class CuratorBudget(TypedDict, total=False):
     curator_cap_usd: NotRequired[float]
     curator_spent_24h_usd: NotRequired[float]
     unavailable: NotRequired[str]
+
+
+class CuratorStewardship(TypedDict, total=False):
+    "The namespace's items under stewardship in counts, and where its weekly reminder"
+
+    by_state: NotRequired[dict[str, int]]
+    nobody_to_act: NotRequired[int]
+    reminder_inbox: NotRequired[str]
+    inbox_ok: NotRequired[bool]
+    last_reminder: NotRequired[Optional["CuratorLastReminder"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorLastReminder(TypedDict, total=False):
+    "The newest weekly reminder task of the namespace in its reminder inbox."
+
+    task_id: Required[str]
+    week: Required[str]
+    status: Required[str]
+    created_at: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -12383,26 +12438,27 @@ class CitationAnswer(TypedDict, total=False):
     text_sha256: NotRequired[str]
 
 
-class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
-    "End an open correction, or reject the change plan of a closed one, with a reason."
+class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
+    "Accept a change plan by its hash: each item is published as your own memory write,"
 
     org: Required[str]
     namespace: Required[str]
     correction_id: Required[str]
-    reason: Required[str]
+    approved_sha256: Required[str]
 
 
-class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
-    "End an open correction, or reject the change plan of a closed one, with a reason."
+class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
+    "Accept a change plan by its hash: each item is published as your own memory write,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     correction_id: Required[str]
-    reason: Required[str]
+    approved_sha256: Required[str]
 
 
-class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
+class KnowledgeCorrectionsApplyOutput(TypedDict, total=False):
     correction: Required["Correction"]
+    outcomes: NotRequired[list["CorrectionOutcome"]]
 
 
 class Correction(TypedDict, total=False):
@@ -12424,6 +12480,7 @@ class Correction(TypedDict, total=False):
     plan_state: NotRequired[str]
     plan_items: NotRequired[int]
     applied_items: NotRequired[int]
+    outcomes: NotRequired[list["CorrectionOutcome"]]
     cost_usd: NotRequired[float]
     limits: Required["CorrectionLimits"]
     inputs: NotRequired[list["CorrectionInput"]]
@@ -12441,7 +12498,8 @@ class CorrectionPlanItemServed(TypedDict, total=False):
     item: Required[str]
     action: Required[Literal["revise", "add"]]
     target: Required["CorrectionPlanTargetServed"]
-    proposed: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    proposed: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    redacted: NotRequired[bool]
     existing: NotRequired[Optional["CorrectionPlanExisting"]]
     target_changed: NotRequired[Optional[bool]]
     citations: NotRequired[list["CorrectionPlanCitation"]]
@@ -12503,6 +12561,19 @@ class CorrectionPlanAffected(TypedDict, total=False):
     version_text: NotRequired[str]
 
 
+class CorrectionOutcome(TypedDict, total=False):
+    "What an accept did with one item of the plan."
+
+    item: Required[str]
+    state: Required[Literal["applied", "refused", "stale"]]
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    content_sha256: NotRequired[str]
+    code: NotRequired[str]
+    reason: NotRequired[str]
+
+
 class CorrectionLimits(TypedDict, total=False):
     max_stages: NotRequired[int]
     max_refs: NotRequired[int]
@@ -12557,6 +12628,28 @@ class CorrectionStoredCost(TypedDict, total=False):
     output_tokens: NotRequired[int]
     model: NotRequired[str]
     source: Required[Literal["reported", "metered"]]
+
+
+class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
+    "End an open correction, or reject the change plan of a closed one, with a reason."
+
+    org: Required[str]
+    namespace: Required[str]
+    correction_id: Required[str]
+    reason: Required[str]
+
+
+class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
+    "End an open correction, or reject the change plan of a closed one, with a reason."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    correction_id: Required[str]
+    reason: Required[str]
+
+
+class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
+    correction: Required["Correction"]
 
 
 class KnowledgeCorrectionsCheckpointInput(TypedDict, total=False):

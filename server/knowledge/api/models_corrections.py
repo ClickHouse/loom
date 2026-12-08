@@ -320,7 +320,16 @@ class CorrectionPlanItemServed(BaseModel):
     item: str
     action: CorrectionPlanActionWire
     target: CorrectionPlanTargetServed
-    proposed: dict[str, Any] | list[Any] | str | int | float | bool
+    proposed: dict[str, Any] | list[Any] | str | int | float | bool | None = Field(
+        default=None,
+        description="The item's value; null once a redaction of the version it published"
+        " removed it.",
+    )
+    redacted: bool = Field(
+        default=False,
+        description="True when the version this item published was redacted: the plan"
+        " no longer holds its value.",
+    )
     existing: CorrectionPlanExisting | None = Field(
         default=None,
         description="The row a revise changes, as it is now; null for an add and when you"
@@ -347,6 +356,33 @@ class CorrectionPlanItemServed(BaseModel):
     affects: list[CorrectionPlanAffected] = Field(default_factory=list)
 
 
+class CorrectionOutcome(BaseModel):
+    """What an accept did with one item of the plan."""
+
+    item: str
+    state: Literal["applied", "refused", "stale"] = Field(
+        description="applied: the item is published as the row below. refused: the write"
+        " was refused with `code`; a repeat of the accept tries it again. stale: the"
+        " item's target or a document it cites changed since the plan was written."
+    )
+    memory_id: str = Field(default="", description="applied: the published row's id.")
+    version: int = Field(default=0, description="applied: the published version.")
+    # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
+    version_text: str = ""
+    content_sha256: str = Field(default="", description="applied: the published content's hash.")
+    code: str = Field(default="", description="refused: the error code of the write.")
+    reason: str = Field(
+        default="",
+        description="refused: the write's reason code when it has one. stale:"
+        " target_changed, key_holds_row, or the quote check's reason.",
+    )
+
+    @model_validator(mode="after")
+    def _version_text(self) -> CorrectionOutcome:
+        self.version_text = str(self.version)
+        return self
+
+
 class Correction(BaseModel):
     correction_id: str
     version: int
@@ -367,9 +403,9 @@ class Correction(BaseModel):
     reason: str = ""
     decided_by: str = Field(
         default="",
-        description="The person who cancelled the correction or rejected its plan, or that"
-        " token's own subject when no person stands behind it; '-' with no token, empty"
-        " while nobody has.",
+        description="The person who cancelled the correction, or accepted or rejected its"
+        " plan, or that token's own subject when no person stands behind it; '-' with no"
+        " token, empty while nobody has.",
     )
     plan: list[CorrectionPlanItemServed] = Field(
         default_factory=list,
@@ -384,6 +420,11 @@ class Correction(BaseModel):
     )
     plan_items: int = Field(default=0, description="Changes in the plan; 0 with no plan.")
     applied_items: int = Field(default=0, description="Changes of the plan that are applied.")
+    outcomes: list[CorrectionOutcome] = Field(
+        default_factory=list,
+        description="What an accept did with each item it reached; empty while nobody"
+        " accepted the plan.",
+    )
     cost_usd: float = Field(default=0, description="The sum of the stages' cost.usd.")
     limits: CorrectionLimits
     inputs: list[CorrectionInput] = Field(default_factory=list)
@@ -609,3 +650,29 @@ class KnowledgeCorrectionsCloseInput(BaseModel):
 
 class KnowledgeCorrectionsCloseOutput(BaseModel):
     correction: Correction
+
+
+class KnowledgeCorrectionsApplyInput(BaseModel):
+    """Accept a change plan by its hash: each item is published as your own memory write,
+    under the target row's identity, with the correction as its trace. You administer the
+    namespace, sign in under your own name, did not prepare the plan and did not file a
+    report an item rests on alone. The plan awaits review or is applied in part, and
+    `approved_sha256` is its `plan_sha256`. A plan whose target or cited document changed
+    since it was written is stored `stale` and refused; an item the write refuses is
+    recorded and the rest are published. A repeat publishes nothing twice."""
+
+    org: str
+    namespace: str
+    correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
+    approved_sha256: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        max_length=64,
+        description="The plan_sha256 knowledge.corrections.get served with the plan you read.",
+    )
+
+
+class KnowledgeCorrectionsApplyOutput(BaseModel):
+    correction: Correction
+    outcomes: list[CorrectionOutcome] = Field(
+        default_factory=list, description="Each item's outcome, as the correction holds it."
+    )
