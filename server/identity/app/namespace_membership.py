@@ -47,9 +47,9 @@ async def handle_namespace_join(
     granted at once beside it. A closed namespace refuses the join, and to a caller with no
     grant or request there it answers as an absent name does. One restricted by its
     directory row, or a repository by its entry, also answers a caller with no grant or
-    request there as an absent name does, unless it is a repository whose rule resolves to
-    `approval`. A collection and a repository `writer` join are refused. A new request
-    emails the namespace's admins (`invites.tell_admins`).
+    request there as an absent name does, unless it is a repository (a `code` directory row)
+    whose rule resolves to `approval`. A collection and a repository `writer` join are
+    refused. A new request emails the namespace's admins (`invites.tell_admins`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.

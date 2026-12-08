@@ -460,8 +460,8 @@ be admitted at once on an open namespace) and decides as below:
 A restricted namespace (by its directory row, or a repository by its entry) admits nobody
 at once: unless its rule is `closed`, a join for more than a caller holds there waits for
 an admin, as on `approval`, and to a caller with no grant or request there it answers as
-for an absent name, except a repository whose rule resolves to `approval`, which takes
-their request.
+for an absent name, except a repository (a `code` directory row) whose rule resolves to
+`approval`, which takes their request.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
