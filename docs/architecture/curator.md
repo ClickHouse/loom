@@ -345,7 +345,7 @@ For each due namespace the tick:
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
-7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again and runs the namespace's three reports.
+7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again, runs the namespace's three reports and reads the mode once more: a mode set to `off` before the reports or while they ran ends the pass as `mode_changed`.
 8. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
 9. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
 10. In `assist` mode, and when the walk left the outcome `ok`, runs [the draft step](#the-draft-step).

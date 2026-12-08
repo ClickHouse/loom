@@ -299,7 +299,13 @@ async def _findings(org: str, namespace: str, began: float) -> tuple[str, _Found
         return codes.OUTCOME_OK, None
     if not await gates.mode_on(org, namespace):
         return codes.OUTCOME_MODE_CHANGED, None
-    return codes.OUTCOME_OK, (naive_utc_now(), await finding_counts.reports(org, namespace))
+    started = naive_utc_now()
+    counted = await finding_counts.reports(org, namespace)
+    # The reports take up to REPORT_SECONDS, and no later pass replaces the day's row of
+    # a namespace whose mode is `off`.
+    if not await gates.mode_on(org, namespace):
+        return codes.OUTCOME_MODE_CHANGED, None
+    return codes.OUTCOME_OK, (started, counted)
 
 
 async def _store_counts(org: str, namespace: str, started_s: int, found: _Found | None) -> bool:

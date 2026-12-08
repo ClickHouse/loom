@@ -150,6 +150,8 @@ class _World:
         self.report_s = 0.0
         # In order: (report, namespace) of each report a pass started.
         self.reported: list[tuple[str, str]] = []
+        # Called when a report starts, with its namespace.
+        self.in_report: Any = lambda namespace: None
         # What each worklist read was given: (caller, kinds, window_days, limit).
         self.worklist_reads: list[tuple[Any, ...]] = []
         # The namespaces each read barrier was opened for.
@@ -176,6 +178,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def report(name: str, namespace: str, answer: Any) -> Any:
         w.reported.append((name, namespace))
+        w.in_report(namespace)
         started = w.clock.t
         await asyncio.sleep(0)  # the other reports of the pass start before this one ends
         if w.reports.get(name) == "hang":
@@ -1028,6 +1031,22 @@ async def test_a_mode_turned_off_before_the_reports_runs_none_and_stores_no_row(
     # Every section was counted: the mode was read again before the reports.
     assert row["metadata"]["counts"] == COUNTS
     assert (world.reported, world.stored) == ([], [])
+    assert row["metadata"]["findings_stored"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_mode_turned_off_while_the_reports_ran_stores_no_row(world: _World) -> None:
+    """The reports take up to ten seconds, and a namespace whose mode is `off` has no
+    later pass: a row stored after the admin turned the curator off would stay the
+    day's counts."""
+    world.modes = {"team": "findings"}
+    world.in_report = lambda namespace: world.modes.update({namespace: "off"})
+    await worker.run_pass()
+    (row,) = world.ledger.passes("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "mode_changed")
+    # All three ran: the mode was `findings` when they started.
+    assert sorted(name for name, _ in world.reported) == ["audit", "validate", "worklist"]
+    assert world.stored == []
     assert row["metadata"]["findings_stored"] is False
 
 
