@@ -2,33 +2,29 @@
 
 For every kind of token (flat human, scoped, flat service account that
 inherits, delegated service account with named or `*` claims, delegated
-human), random claims (`*` included), write claims, roles up to platform
-admin, the token's org (its own, `*`, another), grants for the subject and
-the creator (the person's under a spelling in another case), restricted
-flags, the restricted kill switch, an unreadable directory, a saved pick, an
-active or disabled creator and the owner of the person's personal namespace:
-the default an unaddressed call lands in is the first candidate
-`authz.check_authorized` lets the token WRITE, else the first it may READ,
-else "" when it may read none of them. The candidates, in order: a delegated
-token's claim named before `*` (where it was made to save), the saved pick and
-the claims (the home's own first), then the home's live grants ranked and the
-fallback (the personal namespace, or a delegated token's reach).
+human, end user), random claims (`*` included), write claims, roles up to
+platform admin, the token's org (its own, `*`, another), grants for the subject
+and the creator (the person's under a spelling in another case), a collection
+with one below it and the end user's personal collection, restricted flags, the
+restricted kill switch, an unreadable directory, a saved pick, an active or
+disabled creator and the owner of the person's personal namespace: the default
+an unaddressed call lands in is the first candidate `authz.check_authorized`
+lets the token WRITE, else the first it may READ, else "" when it may read none
+of them. The candidates, in order: a delegated token's claim named before `*`
+(where it was made to save), the saved pick and the claims (the home's own
+first), then the home's live grants ranked and the fallback (the personal
+namespace, or a delegated token's reach). With no default, the readable list is
+exactly the named claims the gate lets it read. Both sides run against the same
+fakes.
 
-For a token with no creator, what is the person's own comes from the world, not
-from the gate: a claim is live unless its subject's grant row there has gone; a
-role of their own is the subject's live grant, else the live grant of the
-creator a service account reads through, or admin on the personal namespace
-being given to them. Its saved pick is a candidate only while a live claim or a
-role of their own names it, and only its live claims are candidates. With the
-platform admin role, the gate's yes counts only where that own reach covers the
-role too: a role of their own at it, or a claim with no grant row of its subject
-there that covers it, at a role the token holds itself. With no default, the
-readable list is exactly the named claims the gate lets it read. Both sides run
-against the same fakes."""
+Platform reach decides no default: a token with no creator gets the default the
+same token gets with `platform_admin` lowered to `admin`, and the gate the model
+asks for it is that token's."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import random
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +35,7 @@ from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import derive_personal_slug, personal_candidates
+from server.core.principals import personal_name
 from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 
@@ -49,11 +46,14 @@ CODE = {
     "code-private": ("standard", False),
     "code-secret": ("restricted", False),
 }
-PERSON, BOT, OTHER = "carol", "sa:bot", "dave"
+PERSON, BOT, OTHER, END_USER = "carol", "sa:bot", "dave", "user:erin"
 SLUG = derive_personal_slug(PERSON)
 # The name provisioning takes when someone else owns SLUG.
 FALLBACK = personal_candidates(PERSON)[1]
-NAMESPACES = ("carol", "team", "docs", "secret", "board", "qa-plane", SLUG, *CODE)
+# A collection, one below it (its grants inherit down), and the end user's own.
+TREE = {"col-team": "", "col-sub": "col-team"}
+MINE = personal_name(ORG, END_USER)
+NAMESPACES = ("carol", "team", "docs", "secret", "board", "qa-plane", SLUG, *CODE, *TREE, MINE)
 CASES = 5000
 SEED = 119
 KINDS = (
@@ -63,6 +63,7 @@ KINDS = (
     "delegated named",
     "delegated *",
     "delegated human",
+    "end user",
 )
 _ROLES = (Role.VIEWER, Role.WRITER, Role.ADMIN, Role.ORG_ADMIN, Role.PLATFORM_ADMIN)
 _ROLE_NAMES = {1: "viewer", 2: "writer", 3: "admin"}
@@ -123,6 +124,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.auth.delegation as delegation
     import server.auth.personal_namespace as personal_namespace
     import server.auth.service_accounts as service_accounts
+    import server.auth.sharing as sharing
     import server.code.domain.index.repos as repos
     import server.core.ch as chmod
     import server.core.grant_cache as grant_cache
@@ -156,7 +158,10 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         return [subject]
 
     async def _saved(org: str, subject: str, *, ch: Any = None) -> str:
-        return WORLD.saved if subject == PERSON else ""
+        return WORLD.saved if subject in (PERSON, END_USER) else ""
+
+    async def _tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent=dict(TREE))
 
     async def _ranked(org: str, subs: list[str], *, ch: Any = None) -> list[dict[str, str]]:
         return _ranked_rows(subs)
@@ -176,6 +181,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         return _CodeEntry(namespace, *CODE[namespace])
 
     monkeypatch.setattr(repos, "config_entry", _code_entry)
+    monkeypatch.setattr(sharing, "load_tree", _tree)
     monkeypatch.setattr(grant_cache, "_read", _read)
     monkeypatch.setattr(authz, "grant_role_for", _grant_role_for)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
@@ -197,7 +203,7 @@ def _random_world(rng: random.Random) -> World:
     # The person's grants are sometimes written under a spelling in another case.
     spelling = rng.choice((PERSON, PERSON, PERSON.capitalize()))
     grants = {}
-    for subject in (spelling, BOT):
+    for subject in (spelling, BOT, END_USER):
         for ns in NAMESPACES:
             rank = rng.choice((None, None, 0, 1, 2, 3))
             if rank is not None:
@@ -241,6 +247,8 @@ def _random_token(rng: random.Random, kind: str) -> AuthInfo:
     }
     if kind in ("flat human", "scoped", "delegated human"):
         token.update(subject=PERSON, is_service_account=False)
+    if kind == "end user":
+        token.update(subject=END_USER, is_service_account=False)
     if kind == "scoped":
         token["roles"] = ()
         token["ns_roles"] = tuple((ns, rng.choice(("viewer", "writer", "admin"))) for ns in named)
@@ -265,9 +273,11 @@ def _provisioned(token: AuthInfo) -> str:
     live = any(r > 0 for (s, _ns), r in WORLD.grants.items() if _same(s, token.subject))
     if token.is_service_account or token.org != ORG or live:
         return ""
-    if not WORLD.owner:  # unowned, but a live grant there puts it in use: the fallback
-        return FALLBACK if _in_use_by_grant(SLUG) else SLUG
-    return FALLBACK if WORLD.owner == OTHER and token.subject == PERSON else ""
+    first, fallback = personal_candidates(token.subject)[:2]
+    owner = WORLD.owner if first == SLUG else ""  # the world's owner owns only SLUG
+    if not owner:  # unowned, but a live grant there puts it in use: the fallback
+        return fallback if _in_use_by_grant(first) else first
+    return fallback if owner == OTHER and token.subject == PERSON else ""
 
 
 def _in_use_by_grant(namespace: str) -> bool:
@@ -295,62 +305,13 @@ def _claims(token: AuthInfo) -> list[str]:
     return list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
 
 
-_RANK = {Role.VIEWER: 1, Role.WRITER: 2}
-
-
-def _person_role(token: AuthInfo, namespace: str) -> int:
-    """The rank of the role the person behind a token with no creator holds on
-    `namespace` of their own: the subject's live grant, else the live grant of the
-    creator it reads through; 0 for none. Platform reach is no role of theirs."""
-    own = _rank(token.subject, namespace) or 0
-    if not own and token.subject == BOT and WORLD.inherits:
-        own = _rank(PERSON, namespace) or 0
-    return own
-
-
-def _live_claims(token: AuthInfo) -> list[str]:
-    """The token's claims of ORG; for a token with no creator, those the person still
-    holds: no grant row of its subject there that has gone, or a role of their own
-    there (the creator's grant a service account reads through, the personal
-    namespace being given to them)."""
-    return [
-        ns
-        for ns in _claims(token)
-        if token.creator
-        or _rank(token.subject, ns) != 0
-        or _person_role(token, ns)
-        or ns == _provisioned(token)
-    ]
-
-
-def _own_reach(token: AuthInfo, namespace: str, role: Role) -> bool:
-    """For a token with the platform admin role and no creator, whether the person's
-    own authority reaches `namespace` at `role`: a role of their own there at `role`
-    or above, or a claim covering it (a write within its write set) with no grant
-    row of its subject there, at a role the token holds itself. True for any other
-    token, which nothing but its claims and grants admits."""
-    if token.creator or not token.has_role(Role.PLATFORM_ADMIN):
-        return True
-    if _person_role(token, namespace) >= _RANK[role]:
-        return True
-    covers = token.can_write if role >= Role.WRITER else token.can_access
-    if not covers(ORG, namespace):
-        return False
-    if namespace in _claims(token) and _rank(token.subject, namespace) is not None:
-        return False  # capped at a grant, which `_person_role` has judged
-    if token.ns_roles:
-        scoped = token.effective_role(ORG, namespace)
-        return scoped is not None and scoped >= role
-    return token.has_role(role)
-
-
 def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     """The names a default may come from, in order, as two passes: (the
     minted home, the saved pick and the claims, the ranked grants and the fallback)."""
     from server.identity.app.caller_home import is_memory_home
 
     home = token.creator or token.subject
-    named = _live_claims(token)
+    named = _claims(token)
     subjects = [home]
     if not token.creator and token.subject == BOT and WORLD.inherits:
         subjects.append(PERSON)
@@ -360,10 +321,7 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
         fallback = named + (reach if "*" in token.namespaces else [])
     else:
         fallback = [_provisioned(token) or derive_personal_slug(token.subject)]
-    # What is the person's own: live claims, a role of their own, the personal namespace
-    # being given to them (the gate counts it as an admin grant).
-    own = {*named, *(ns for ns in NAMESPACES if _person_role(token, ns)), _provisioned(token)}
-    saved = WORLD.saved if home == PERSON and (token.creator or WORLD.saved in own) else ""
+    saved = WORLD.saved if home in (PERSON, END_USER) else ""
     star_home = "*" in token.namespaces and token.namespaces[0] != "*"
     # The home a delegated `*` token was minted with is read off its claim as sent.
     minted = token.namespaces[0] if token.creator and star_home else ""
@@ -378,7 +336,14 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
 
 async def _first(token: AuthInfo, names: list[str], role: Role) -> str:
     for ns in names:
-        if _own_reach(token, ns, role) and await _admits(token, role, ns):
+        # A collection is shared reading: a delegated token never saves there unasked,
+        # and reads from one only while it may not write it.
+        shared = bool(token.creator) and ns.startswith("col-")
+        if shared and role is Role.WRITER:
+            continue
+        if await _admits(token, role, ns):
+            if shared and await _admits(token, Role.WRITER, ns):
+                continue
             return ns
     return ""
 
@@ -389,6 +354,11 @@ async def _expected_default(token: AuthInfo, early: list[str], late: list[str]) 
         or await _first(token, late, Role.WRITER)
         or await _first(token, list(dict.fromkeys(early + late)), Role.VIEWER)
     )
+
+
+def _without_platform_admin(token: AuthInfo) -> AuthInfo:
+    roles = (Role.ADMIN if r is Role.PLATFORM_ADMIN else r for r in token.roles)
+    return dataclasses.replace(token, roles=tuple(dict.fromkeys(roles)))
 
 
 async def _resolve_violation(token: AuthInfo) -> str:
@@ -408,6 +378,9 @@ async def _resolve_violation(token: AuthInfo) -> str:
         return ""
     subjects = [token.subject, *([PERSON] if token.subject == BOT and WORLD.inherits else [])]
     reach = [*_claims(token), *(str(r["namespace"]) for r in _ranked_rows(subjects))]
+    # The search fan-out lists a personal collection for its owner alone; the gate also
+    # admits a platform admin to one by name (`sharing.check`).
+    reach = [ns for ns in reach if ns != MINE or token.subject == END_USER]
     missed = [
         ns
         for ns in dict.fromkeys(reach)
@@ -425,8 +398,13 @@ async def _violation(token: AuthInfo) -> str:
         return problem
     early, late = _candidates(token)
     default, readable = await default_and_readable(token, ORG)
+    own = token if token.creator else _without_platform_admin(token)
+    if own is not token:
+        lowered, _ = await default_and_readable(own, ORG)
+        if default != lowered:
+            return f"default {default!r}, with platform_admin lowered to admin {lowered!r}"
     _provision(token)
-    expected = await _expected_default(token, early, late)
+    expected = await _expected_default(own, early, late)
     if default != expected:
         return f"default {default!r}, the gate's first is {expected!r} of {early} + {late}"
     if default:

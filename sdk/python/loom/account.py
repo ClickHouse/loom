@@ -69,8 +69,9 @@ class AccountClient:
 
     async def set_default_namespace(self, namespace: str) -> dict[str, Any]:
         """Save the namespace your calls that name none use (MCP sessions, `loom login`,
-        a `*` token). It is stored as given and steers them only while a live claim of
-        the calling token or a live grant of yours names it."""
+        a `*` token). It is stored as given and steers a call only where the token
+        making the call reaches it by its claims and your grants, never by platform
+        reach."""
         return await self._post("/v1/me/set-default-namespace", {"namespace": namespace})
 
     async def sharing_summary(self) -> dict[str, Any]:

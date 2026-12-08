@@ -852,9 +852,12 @@ def _member() -> AuthInfo:
         ("member", ("alice",), {"team": 2}, "team"),
         ("platform_admin", ("alice",), {"team": 2}, "team"),
         ("platform_admin", ("alice", "team"), {}, "team"),
+        # A `*` claim is capped by no grant, so it lets the token write the pick.
+        ("platform_admin", ("*",), {"team": 1}, "team"),
+        ("member", ("*",), {}, "team"),
     ],
 )
-def test_a_saved_pick_is_the_default_only_while_a_live_claim_or_grant_names_it(
+def test_a_saved_pick_is_the_default_only_where_a_claim_or_grant_lets_the_token_write(
     _inputs,
     monkeypatch: pytest.MonkeyPatch,
     who: str,
@@ -922,6 +925,98 @@ def test_a_service_account_keeps_a_pick_its_creator_holds_a_grant_on(
     )
     assert asyncio.run(home.default_namespace(token, "o")) == default
     assert asked == ["sa:ci"]
+
+
+@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
+    _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
+) -> None:
+    import server.auth.authz as authz
+    import server.auth.service_accounts as service_accounts
+    from server.core import grant_cache
+    from server.operations.base import rank_role
+
+    async def _inheriting(org: str, subject: str, **_: Any) -> str | None:
+        return "carol" if subject == "sa:ci" else None
+
+    async def _role_for(org: str, namespace: str, subject: str) -> Role | None:
+        return rank_role((await grant_cache.grant_map(org, subject)).rank(namespace) or 0)
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
+    monkeypatch.setattr(authz, "grant_role_for", _role_for)
+    _grants(monkeypatch, {"team": 0}, others={"carol": {"team": 2}})
+    _inputs["kinds"].update({"team": "memory"})
+    token = AuthInfo(
+        subject="sa:ci", org="o", namespaces=("team",), roles=(role,), is_service_account=True
+    )
+    assert asyncio.run(home.default_namespace(token, "o")) == "team"
+
+
+def _collections(monkeypatch: pytest.MonkeyPatch, groups: dict[str, list[str]]) -> None:
+    """The org holds three root collections, and `groups` (member: its groups)."""
+    from server.auth import sharing
+
+    async def _tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent=dict.fromkeys(("col-handbook", "col-x", "col-eng"), ""))
+
+    async def _groups(org: str) -> dict[str, list[str]]:
+        return groups
+
+    monkeypatch.setattr(sharing, "load_tree", _tree)
+    monkeypatch.setattr(sharing, "_load_groups", _groups)
+
+
+@pytest.mark.parametrize(
+    ("who", "claims", "ranks", "saved", "default"),
+    [
+        # A viewer share; a `*` claim reaches no collection.
+        ("platform_admin", ("alice", "*"), {"col-handbook": 1}, "col-handbook", "alice"),
+        # A claim reaches none either, with no grant row there.
+        ("platform_admin", ("col-x", "alice"), {}, "col-x", "alice"),
+        # A writer share of their own, or through a group.
+        ("platform_admin", ("alice",), {"col-handbook": 2}, "col-handbook", "col-handbook"),
+        ("member", ("alice",), {}, "col-eng", "col-eng"),
+    ],
+)
+def test_a_collection_is_the_default_only_where_a_share_of_the_persons_lets_them_write(
+    _inputs,
+    monkeypatch: pytest.MonkeyPatch,
+    who: str,
+    claims: tuple[str, ...],
+    ranks: dict[str, int],
+    saved: str,
+    default: str,
+) -> None:
+    """The gate lets a platform admin into every collection; their default takes one
+    only where their shares let them write, as anyone's does."""
+    import dataclasses
+
+    _collections(monkeypatch, {"writer@example.com": ["group:eng"]})
+    _grants(monkeypatch, ranks, others={"group:eng": {"col-eng": 2}, "everyone": {}})
+    _inputs["saved"] = saved
+    token = _platform_admin() if who == "platform_admin" else _member()
+    token = dataclasses.replace(token, namespaces=claims)
+    assert asyncio.run(home.default_namespace(token, "o")) == default
+
+
+@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+def test_a_service_account_reaches_no_collection_through_its_creator(
+    _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
+) -> None:
+    import server.auth.service_accounts as service_accounts
+
+    async def _inheriting(org: str, subject: str, **_: Any) -> str | None:
+        return "carol" if subject == "sa:ci" else None
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
+    _collections(monkeypatch, {})
+    _grants(monkeypatch, {}, others={"carol": {"col-handbook": 2}})
+    _inputs["kinds"].update({"ci": "memory"})
+    _inputs["saved"] = "col-handbook"
+    token = AuthInfo(
+        subject="sa:ci", org="o", namespaces=("ci",), roles=(role,), is_service_account=True
+    )
+    assert asyncio.run(home.default_namespace(token, "o")) == "ci"
 
 
 def test_an_end_users_saved_personal_collection_stays_their_default(

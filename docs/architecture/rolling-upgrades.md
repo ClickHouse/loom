@@ -2314,23 +2314,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_corrections.py` checks the plan; the mixed-version gate
      does not check this rule.
 
-131. **A default only the person's own claims and grants decide** (`loom.user_state`;
-     no migration): for a token with no creator, N passes over a saved pick that no
-     live claim of the token or live grant of the person names
-     (`caller_home._saved_pick`), and a claim whose grant was revoked; for one with
-     the platform admin role it asks each candidate the person's own authority too,
-     so platform reach decides no step (`caller_home._gate_view`). N-1 takes what the
-     gate admits. While both builds serve, the same call that names no namespace can
-     land in different namespaces on N-1 and N for:
-     - a platform admin's pick of a namespace they hold no grant on, or whose grant
-       was revoked, and a namespace where they hold only a viewer grant, which N-1
-       defaults their writes to and N only their reads;
-     - a member's non-delegated `*` token whose pick only the `*` reaches;
-     - a pick reached only through a collection shared with a group, with everyone,
-       or on a parent collection.
+131. **A default platform reach decides no step of** (no migration): for a token with no
+     creator, N asks the gate for every candidate of the default without platform reach
+     (`authz.CachedGate.admits_without_platform_reach`, the same token with
+     `platform_admin` lowered to `admin`), where N-1 asks the whole gate. Only a token
+     that holds the platform admin role gets another answer, so while both builds serve,
+     the same call from such a token that names no namespace can land in different
+     namespaces on N-1 and N for:
+     - a saved pick, a claim, a ranked grant or the personal namespace that no claim or
+       grant of theirs lets them write: one they hold no grant on and the token does not
+       claim, one whose grant was revoked (a claim of it too, which N-1 admits by
+       platform reach), and one where they hold only a viewer grant, which N-1 defaults
+       their writes to and N only their reads. A `*` claim names no namespace, so no
+       grant caps it, and under one both builds write there;
+     - a collection where no share of theirs (direct, through a group, to everyone or on
+       a collection above) reaches the role, which N-1 admits a platform admin to.
 
-     Nothing is written differently, so a rollback leaves nothing to repair, and on
-     N-1 these defaults come back. `tests/unit/test_mcp_default_namespace.py` and
+     N-1 also answers such a token's default with a 503 when the repository registry
+     cannot be read for a candidate only platform reach admits; N does not read it for
+     the default. Every other token lands where it does on N-1. Nothing is written
+     differently, so a rollback leaves nothing to repair, and on N-1 these defaults come
+     back. `tests/unit/test_mcp_default_namespace.py` and
      `tests/unit/test_default_namespace_gate_property.py` check N's side; the
      mixed-version gate does not check this rule.
 

@@ -20,6 +20,7 @@ capping it (`_platform_covers`).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
@@ -991,6 +992,7 @@ class CachedGate:
         self.provisioned = provisioned
         self._maps: dict[str, GrantMap] = {}
         self._inherited: str | None | _Unknown = _UNKNOWN_GRANT
+        self._without_platform = _without_platform_admin(auth)
 
     async def grants(self, subject: str | None = None) -> GrantMap:
         """The grant map of `subject` (the token's own by default)."""
@@ -1002,6 +1004,18 @@ class CachedGate:
         return self._maps[subject]
 
     async def admits(self, namespace: str, required_role: Role) -> bool:
+        return await self._admits(self.auth, namespace, required_role)
+
+    async def admits_without_platform_reach(self, namespace: str, required_role: Role) -> bool:
+        """`admits` with platform reach removed: what the token's claims and the grants
+        of the person behind it admit, as the gate admits the same token with the
+        `platform_admin` role lowered to `admin`. On a collection that is the role its
+        grants give (`sharing.roles`), which counts no claim and no creator; elsewhere
+        no claim or grant reaching it leaves it refused, the repository registry unread.
+        The answer of `admits` for a token that does not hold the role."""
+        return await self._admits(self._without_platform, namespace, required_role)
+
+    async def _admits(self, auth: AuthInfo, namespace: str, required_role: Role) -> bool:
         known: Role | None
         if namespace and namespace == self.provisioned:
             known = Role.ADMIN
@@ -1015,7 +1029,7 @@ class CachedGate:
             known = await self._grant_role(namespace)
         try:
             await check_authorized(
-                self.auth,
+                auth,
                 required_role,
                 self.org,
                 namespace,
@@ -1038,6 +1052,15 @@ class CachedGate:
         if not self._inherited:
             return None
         return rank_role((await self.grants(self._inherited)).rank(namespace) or 0)
+
+
+def _without_platform_admin(auth: AuthInfo) -> AuthInfo:
+    """`auth` with the `platform_admin` role it holds lowered to `admin`, which reaches
+    only what its claims and grants do; `auth` itself when it holds no such role."""
+    if not auth.has_role(Role.PLATFORM_ADMIN):
+        return auth
+    lowered = (Role.ADMIN if r is Role.PLATFORM_ADMIN else r for r in auth.roles)
+    return dataclasses.replace(auth, roles=tuple(dict.fromkeys(lowered)))
 
 
 def scope_flags(op: Operation) -> dict[str, bool]:
