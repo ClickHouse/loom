@@ -97,9 +97,7 @@ def test_step_is_in_the_default_pipeline_before_dedup_and_write() -> None:
     assert "skipped_recall_echo" in inspect.getsource(mp._step_drop_recall_echoes)
 
 
-def test_a_fact_that_rewrites_the_key_its_value_names_passes_the_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_fact_that_rewrites_the_key_its_value_names_passes_the_step() -> None:
     """The pipeline's facts carry their key under `key`: a fact that names its own key
     is the key's rewrite, and a fact that only shares that key's words is not an echo."""
     state = pipeline_state.WorkflowState(
@@ -121,4 +119,5 @@ def test_a_capture_that_sends_recalled_keys_is_told_the_field_is_ignored() -> No
 
     args = {"org": "o", "namespace": "n", "messages": [], "recalled_keys": ["coffee_type"]}
     block = ignored_block(OPERATIONS_BY_NAME["memory.set_from_messages"], args)
-    assert block["ignored_args"] == ["recalled_keys"]
+    # Served, not refused: no field of the op is near enough to be offered for it.
+    assert block == {"ignored_args": ["recalled_keys"]}

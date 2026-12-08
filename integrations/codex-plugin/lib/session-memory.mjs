@@ -450,4 +450,3 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
   };
 }
-

@@ -110,7 +110,6 @@ class WorkflowState:
     skipped_non_durable: int = 0
     skipped_unverified: int = 0
     skipped_session_echo: int = 0
-    # Keys the session's Loom tools served (from the caller).
     # Text the session's own Loom tool calls carried.
     session_values: list[str] = field(default_factory=list)
     # The files the client found changed in the checkout when the session ended, each
