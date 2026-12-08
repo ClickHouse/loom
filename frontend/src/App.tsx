@@ -562,8 +562,9 @@ export default function App() {
             const me = w.subject || "";
             for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, or a row platform reach added (`reachedNamespaces`), is no grant.
-              if (!row || row.role === "jwt") continue;
+              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
+              // creator's grant a client token inherits (`inherited`) are no grant of its own.
+              if (!row || row.role === "jwt" || row.inherited) continue;
               // The row's granter, which only grants.list names, on any of its pages and under any
               // of the person's spellings, as the gate matches them; unread, an approval is
               // announced without it and a grant below the request says nothing.

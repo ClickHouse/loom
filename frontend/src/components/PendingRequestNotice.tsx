@@ -79,7 +79,7 @@ export function PendingRequestNotice({
                 ? `You keep your ${uncapped ? "current" : word(entry.role)} access meanwhile.`
                 : silent
                   ? null
-                  : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
+                  : "The request itself gives no access until an admin approves it."}
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">

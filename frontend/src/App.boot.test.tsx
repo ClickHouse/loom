@@ -300,6 +300,7 @@ describe("boot order", () => {
         member("lab2", "writer"),
         member("docs2", "viewer"),
         member("tok", "jwt"),
+        { ...member("inh", "writer"), inherited: true },
       ],
       {
         lab: { role: "writer", by: "ann" },
@@ -311,8 +312,18 @@ describe("boot order", () => {
       // Approved; an elevation rejected (alice's own row stays); a grant below the role asked
       // for (an approval at a lower role, or a role an admin set before a rejection); approved
       // with its granter unread; a request rejected with no grant left; a grant below the
-      // role asked for with its granter unread; a request gone beside the token's claim alone.
-      ["lab::writer", "ops::writer", "docs::admin", "lab2::writer", "gone::viewer", "docs2::admin", "tok::viewer"],
+      // role asked for with its granter unread; a request gone beside the token's claim alone;
+      // one gone beside the creator's grant a client token inherits, which it may have lost.
+      [
+        "lab::writer",
+        "ops::writer",
+        "docs::admin",
+        "lab2::writer",
+        "gone::viewer",
+        "docs2::admin",
+        "tok::viewer",
+        "inh::writer",
+      ],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
     // An approval at a lower role and a role an admin set before a rejection read alike.
@@ -325,11 +336,13 @@ describe("boot order", () => {
     // docs2's granter is the last one read.
     await until(() => grantsRead(read, "docs2"));
     // A grant below the request whose granter is unread may be the requester's own row.
-    expect(screen.queryByText(/ on (ops|gone|docs2|tok)\b/)).toBeNull();
+    expect(screen.queryByText(/ on (ops|gone|docs2|tok|inh)\b/)).toBeNull();
     // A namespace with no row is not asked about, as grants.list would refuse the caller
-    // there, nor is one with only the token's claim: a claim has no grant row, so no granter.
+    // there, nor is one with only the token's claim or its creator's grant: neither is a grant
+    // row of its own, so neither has a granter.
     expect(grantsRead(read, "gone")).toBe(false);
     expect(grantsRead(read, "tok")).toBe(false);
+    expect(grantsRead(read, "inh")).toBe(false);
   });
 
   it("keeps a request withdrawn or filed while it reads a granter", async () => {

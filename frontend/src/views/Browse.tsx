@@ -120,6 +120,8 @@ export function Browse() {
   // when the caller is already a member but at a role below admin.
   // A Map, not an object: a namespace may be named like an Object.prototype key.
   const [myRole, setMyRole] = useState<Map<string, "viewer" | "writer" | "admin" | "jwt">>(new Map());
+  // Where a client token reads through its creator's grant (`inherited`): it has none to leave.
+  const [inherited, setInherited] = useState<Set<string>>(new Set());
   const [mineRows, setMineRows] = useState<MyNamespaceEntry[] | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   // Namespaces I can invite to (admin, active), memory ones and code / tracker ones apart.
@@ -180,6 +182,7 @@ export function Browse() {
         setMine(new Set(mineResult.map((r) => r.namespace)));
         // Roles held only: a request's own row holds none until it is approved.
         setMyRole(new Map(mineResult.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
+        setInherited(new Set(mineResult.filter((r) => r.inherited).map((r) => r.namespace)));
         setPending(new Set(mineResult.filter((r) => r.pending_role || r.status === "pending").map((r) => r.namespace)));
         // Excludes pending-admin requests — until approved I can't act.
         setAdminNs(mineResult.filter((r) => r.role === "admin" && r.status === "active"));
@@ -195,6 +198,7 @@ export function Browse() {
     setMineRows(null);
     setMine(new Set());
     setMyRole(new Map());
+    setInherited(new Set());
     setPending(new Set());
     setAdminNs([]);
   }, [identity.org]);
@@ -431,12 +435,13 @@ export function Browse() {
         members={r.member_count}
         standing={standingOf(r.namespace)}
         role={myRole.get(r.namespace)}
+        inherited={inherited.has(r.namespace)}
         entry={r}
         joining={joining === r.namespace}
         actions={rowActions}
       />
     ));
-  }, [shown, mine, pending, myRole, joining, rowActions]);
+  }, [shown, mine, pending, myRole, inherited, joining, rowActions]);
 
   return (
     <PageContainer>
@@ -779,6 +784,7 @@ const SpaceRow = memo(function SpaceRow({
   members,
   standing,
   role,
+  inherited = false,
   entry,
   joining = false,
   actions,
@@ -792,6 +798,8 @@ const SpaceRow = memo(function SpaceRow({
   members?: number;
   standing: SpaceStanding;
   role?: string;
+  /** The role is the creator's grant a client token reads through, not one of its own. */
+  inherited?: boolean;
   /** The browse row the join dialog opens on; a managed row has none (it is never joined). */
   entry?: BrowseEntry;
   joining?: boolean;
@@ -824,8 +832,9 @@ const SpaceRow = memo(function SpaceRow({
           .then(() => toast(`Copied ${namespace}`, "ok"))
           .catch(() => toast("Couldn't copy the name", "error")),
     },
-    // A token's claim is no grant to leave: the token names the namespace.
-    ...(member && role !== "jwt"
+    // A token's claim is no grant to leave: the token names the namespace. Nor is its
+    // creator's grant, which namespace.leave does not drop.
+    ...(member && role !== "jwt" && !inherited
       ? [{ label: "Leave", icon: "cross" as const, danger: true, onSelect: () => actions.leave(namespace) }]
       : []),
   ];

@@ -424,9 +424,12 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     },
   );
 
-  it("offers no Leave where the caller's access is the token's claim", async () => {
+  it.each<[string, Partial<MyNamespaceEntry>]>([
+    ["the token's claim", { role: "jwt" }],
+    ["the creator's grant a client token inherits", { role: "writer", inherited: true }],
+  ])("offers no Leave where the caller's access is %s", async (_label, row) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
-    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
+    listMine.mockResolvedValue([{ ...entry("active"), ...row }]);
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
