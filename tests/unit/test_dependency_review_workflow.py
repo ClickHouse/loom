@@ -181,6 +181,8 @@ class DependencyReviewTests(unittest.TestCase):
     def test_missing_snapshot_requires_a_complete_diff(self):
         with self.assertRaisesRegex(POLICY.ReviewError, "Too many changed files"):
             review(missing_head([]), comparison(["docs/example.md"] * 300))
+        with self.assertRaisesRegex(POLICY.ReviewError, "Cannot verify"):
+            review(missing_head([]), Response({}))
 
     def test_missing_snapshot_refuses_modified_build_inputs(self):
         for path in (
