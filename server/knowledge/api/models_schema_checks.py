@@ -43,15 +43,15 @@ class SchemaCheckSetInput(BaseModel):
     # The agent of the memory row, part of its address; not read for a document, which
     # is one row whatever agent the call carries.
     agent: str = "-"
-    # The `content_sha256` served with the content that was read: memory.get's for a
-    # memory, knowledge.get's for a document. Other live content answers 409 with the
-    # current hash and writes nothing. Required with a non-empty `objects`.
+    # The `content_sha256` served with the content that was read (memory.get's for a
+    # memory, knowledge.get's for a document), required with a non-empty `objects`.
+    # Other live content answers 409 with the current hash and writes nothing.
     if_match_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     # The name of a source registered for the namespace with knowledge.query_history.add,
-    # of either form. Required with a non-empty `objects`.
+    # of either form; required with a non-empty `objects`.
     source: str = Field(default="", max_length=100)
     # The columns the content depends on, at most 200 in at most 20 tables, each in a
-    # database of the source. An empty list detaches the check.
+    # database of the source; an empty list detaches the check.
     objects: list[SchemaCheckObject] = Field(max_length=MAX_OBJECTS)
 
 

@@ -875,9 +875,9 @@ Attach a schema check to a shared memory or a document: the tables and columns o
 | `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
 | `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document, which is one row whatever agent the call carries. |
-| `if_match_sha256` | `str \| None` | `None` | The `content_sha256` served with the content that was read: memory.get's for a memory, knowledge.get's for a document. |
-| `source` | `str` | `''` | The name of a source registered for the namespace with knowledge.query_history.add, of either form. |
-| `objects` | `list[SchemaCheckObject]` | required | The columns the content depends on, at most 200 in at most 20 tables, each in a database of the source. |
+| `if_match_sha256` | `str \| None` | `None` | The `content_sha256` served with the content that was read (memory.get's for a memory, knowledge.get's for a document), required with a non-empty `objects`. |
+| `source` | `str` | `''` | The name of a source registered for the namespace with knowledge.query_history.add, of either form; required with a non-empty `objects`. |
+| `objects` | `list[SchemaCheckObject]` | required | The columns the content depends on, at most 200 in at most 20 tables, each in a database of the source; an empty list detaches the check. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
