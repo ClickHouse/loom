@@ -101,6 +101,144 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.apply`
+
+Accept a change plan by its hash: each item is published as your own memory write, under the target row's identity, with the correction as its trace.
+
+`POST /v1/knowledge.corrections.apply` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `approved_sha256` | `str` | required | The plan_sha256 knowledge.corrections.get served with the plan you read. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
+
+## `knowledge.corrections.cancel`
+
+End an open correction, or reject the change plan of a closed one, with a reason.
+
+`POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.checkpoint`
+
+Record one stage of an open correction you opened: what it inspected, what it read outside Loom, how it ended and what it cost.
+
+`POST /v1/knowledge.corrections.checkpoint` · MCP `loom_knowledge_corrections_checkpoint` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `stage` | `str` | required | The stage's name, unique in the correction: letters, digits, '.', '_', ':' and '-'. |
+| `outcome` | `Literal['completed', 'skipped', 'failed']` | required |  |
+| `reason` | `str` | `''` | Why, required for skipped and failed: at most 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `inspected` | `list[str]` | *(computed)* | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. document:<source URI>@<revision> names a document as read at that revision. |
+| `external` | `list[CorrectionExternalSource]` | *(computed)* | Sources you read under your own credentials; Loom does not read them. |
+| `outputs` | `list[str]` | *(computed)* | References to what the stage produced, in the form of inspected; stored as given and never read. |
+| `cost` | `CorrectionStageCost` | *(computed)* |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.close`
+
+End an open correction you opened with a result.
+
+`POST /v1/knowledge.corrections.close` · MCP `loom_knowledge_corrections_close` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted', 'awaiting_review']` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `plan` | `list[CorrectionPlanItem] \| None` | `None` | With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.get`
+
+One correction, for its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+
+`POST /v1/knowledge.corrections.get` · MCP `loom_knowledge_corrections_get` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` |  |
+| `correction` | `Correction \| None` |  |
+
+## `knowledge.corrections.list`
+
+The namespace's corrections, newest change first: all of them for an admin of the namespace, your own for anyone else.
+
+`POST /v1/knowledge.corrections.list` · MCP `loom_knowledge_corrections_list` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `states` | `list[Literal['open', 'closed', 'cancelled']] \| None` | `None` | Only corrections in one of these states; empty means any. |
+| `plan_states` | `list[Literal['awaiting_review', 'partly_applied', 'applied', 'rejected', 'stale']] \| None` | `None` | Only corrections whose change plan is in one of these states; empty means any. |
+| `interrupted` | `bool \| None` | `None` | true: only open corrections with no write for longer than their max_idle_s. false: only the others. |
+| `report_id` | `str` | `''` | Only corrections opened on this knowledge report. |
+| `limit` | `int` | `50` | Rows in one page. |
+| `cursor` | `str` | `''` | The next_cursor of the page before, for the same org and namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[CorrectionListItem]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page. |
+
+## `knowledge.corrections.open`
+
+Open a correction: the record of one investigation of doubtful shared knowledge, with the revision of each input as you read it now.
+
+`POST /v1/knowledge.corrections.open` · MCP `loom_knowledge_corrections_open` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `inputs` | `list[str]` | required | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. |
+| `limits` | `CorrectionLimits` | *(computed)* |  |
+| `run_id` | `str` | `''` | The run that investigates; '-' and the empty string both mean no run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `resumed` | `bool` | True when this answer is the correction an earlier open stored. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.
@@ -415,13 +553,14 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
+| `order` | `Literal['ingested', 'recent']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
 | `limit` | `int` | `50` | At most this many rows per page (1-500); `next_cursor` fetches the next page. |
-| `cursor` | `str \| None` | `None` | opaque keyset cursor |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order` and namespaces; one made under the other order is refused (CURSOR_ORDER_CHANGED). |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model, as memory.list's is); unset, every field. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_KnowledgeListEntry]` | Documents, newest `ingested_at` first. |
+| `rows` | `list[_KnowledgeListEntry]` | Documents, newest first by the request's `order`: by `ingested_at`, or with `order: "recent"` by the date `since` compares. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this is the last page. |
 
 ## `knowledge.move`
@@ -686,7 +825,10 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 | `report_id` | `str` | required |  |
 | `action` | `Literal['take', 'release', 'request_evidence', 'resolve', 'dismiss', 'reopen'] \| None` | `None` |  |
 | `reason` | `str` | `''` |  |
-| `resolution_revision` | `str` | `''` |  |
+| `resolution_revision` | `str` | `''` | For a report about a memory or document: the revision that corrected it. |
+| `resolution_kind` | `Literal['', 'memory', 'shared', 'document']` | `''` | For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. |
+| `resolution_key` | `str` | `''` | With resolution_kind: the memory key, or the document's source URI. |
+| `resolution_agent` | `str` | `''` | With resolution_kind memory: the agent the row is stored under. |
 | `related` | `list[str]` | *(computed)* | Report ids to link. |
 | `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
 
@@ -739,6 +881,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
@@ -757,6 +900,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
+| `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 
 ## `knowledge.source.add`

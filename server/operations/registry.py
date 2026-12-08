@@ -18,6 +18,7 @@ from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_grants as grants
+from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_policy as policy
@@ -32,6 +33,7 @@ from server.insights.api import ops_ui as ui
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
+from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
@@ -84,6 +86,7 @@ _OPERATION_MODULES = (
     knowledge_source_push,
     knowledge_gaps,
     knowledge_reports,
+    knowledge_corrections,
     knowledge_citations,
     query_history,
     help_docs,
@@ -110,6 +113,7 @@ _OPERATION_MODULES = (
     collections,
     agents,
     admin_users,
+    instance,
     model_calls,
     facts,
     profile,

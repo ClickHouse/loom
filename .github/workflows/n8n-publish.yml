@@ -91,8 +91,20 @@ jobs:
         working-directory: integrations/n8n
         run: |
           VERSION=$(node -p 'require("./package.json").version')
-          if npm view "@clickhouse/n8n-nodes-loom@$VERSION" version >/dev/null 2>&1; then
+          published() { npm view "@clickhouse/n8n-nodes-loom@$VERSION" version >/dev/null 2>&1; }
+          if published; then
             echo "Package version is already published"
             exit 0
           fi
-          npm publish --provenance --access public
+          # Another tag's run can publish this version after the check above, and the
+          # registry can lag that publish, so look again before failing.
+          if ! npm publish --provenance --access public; then
+            for _ in 1 2 3 4 5 6; do
+              sleep 10
+              if published; then
+                echo "Package version is now on the registry"
+                exit 0
+              fi
+            done
+            exit 1
+          fi

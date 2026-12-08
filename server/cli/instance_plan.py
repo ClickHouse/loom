@@ -39,7 +39,7 @@ import string
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
 from server.core.datetimes import as_aware_utc
@@ -49,7 +49,6 @@ from server.core.naming import (
     is_anonymous_user,
     is_reserved_name,
     is_sso_namespace_name,
-    named,
     slugify,
     validate_namespace_name,
 )
@@ -63,10 +62,8 @@ from server.core.principals import (
     has_aliases,
     is_reserved_subject,
 )
+from server.identity.domain.instance_map import MapFile, NsAction, NsRule, SubjectAction
 from server.identity.domain.join_policy import OPEN, effective_join_policy
-
-NsAction = Literal["create", "merge", "skip"]
-SubjectAction = Literal["claim", "map", "keep", "drop"]
 
 
 def is_email(subject: str) -> bool:
@@ -74,105 +71,6 @@ def is_email(subject: str) -> bool:
     a one-spelling subject (`sa:`, `user:`, `group:`, `agent:`, its prefix in any case) or
     `everyone`, nor an end user's `<org>/user:<id>` key, whose ids may hold an `@` too."""
     return "@" in subject and has_aliases(subject.lower()) and not is_reserved_subject(subject)
-
-
-class MapError(ValueError):
-    """The map file is malformed: the message names the entry."""
-
-
-@dataclass(frozen=True)
-class NsRule:
-    action: NsAction
-    target: str = ""
-    grants: bool = False
-
-
-@dataclass(frozen=True)
-class SubjectRule:
-    action: SubjectAction
-    target: str = ""
-
-
-@dataclass
-class MapFile:
-    orgs: dict[str, str] = field(default_factory=dict)
-    namespaces: dict[str, NsRule] = field(default_factory=dict)
-    subjects: dict[str, SubjectRule] = field(default_factory=dict)
-    sso_same_issuer: bool = False
-
-
-def _flag(where: str, v: Any) -> bool:
-    if not isinstance(v, bool):
-        raise MapError(f"{where}: expected true or false")
-    return v
-
-
-def _name(where: str, v: Any) -> str:
-    if not isinstance(v, str) or not v:
-        raise MapError(f"{where}: expected a name")
-    return v
-
-
-def _ns_rule(key: str, raw: Any) -> NsRule:
-    if raw in ("create", "skip"):
-        return NsRule(raw)
-    if isinstance(raw, dict):
-        if set(raw) - {"rename", "merge", "grants"} or ("rename" in raw) == ("merge" in raw):
-            raise MapError(f"namespaces.{key}: give one of rename or merge (and grants)")
-        if "rename" in raw:
-            if "grants" in raw:
-                raise MapError(f"namespaces.{key}: grants applies to merge only")
-            return NsRule("create", _name(f"namespaces.{key}.rename", raw["rename"]))
-        grants = _flag(f"namespaces.{key}.grants", raw.get("grants", False))
-        return NsRule("merge", _name(f"namespaces.{key}.merge", raw["merge"]), grants)
-    raise MapError(f"namespaces.{key}: expected create, skip, {{rename: …}} or {{merge: …}}")
-
-
-def _subject_rule(key: str, raw: Any) -> SubjectRule:
-    if raw in ("claim", "drop", "keep"):
-        return SubjectRule(raw)
-    if isinstance(raw, dict) and set(raw) == {"claim"}:
-        return SubjectRule("claim", _name(f"subjects.{key}.claim", raw["claim"]))
-    if isinstance(raw, str) and raw:
-        return SubjectRule("map", raw)
-    raise MapError(f"subjects.{key}: expected a target subject, claim, {{claim: …}}, keep or drop")
-
-
-def _keyed(section: str, raw: Any) -> dict[str, Any]:
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise MapError(f"{section}: expected a mapping")
-    for k in raw:
-        if not isinstance(k, str) or k.count("/") < 1 or not k.split("/", 1)[1]:
-            raise MapError(f"{section}.{k}: keys are <source org>/<name>")
-    return raw
-
-
-def parse_map(raw: Any) -> MapFile:
-    """The map file's YAML, parsed and checked (no target state needed)."""
-    if raw is None:
-        return MapFile()
-    if not isinstance(raw, dict):
-        raise MapError("the map file is a mapping with orgs, namespaces and subjects")
-    unknown = set(raw) - {"orgs", "namespaces", "subjects", "sso_same_issuer"}
-    if unknown:
-        raise MapError(f"unknown map keys: {', '.join(sorted(unknown))}")
-    orgs = raw.get("orgs") or {}
-    if not isinstance(orgs, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) and v for k, v in orgs.items()
-    ):
-        raise MapError("orgs: expected <source org>: <target org> pairs")
-    return MapFile(
-        orgs=dict(orgs),
-        namespaces={
-            k: _ns_rule(k, v) for k, v in _keyed("namespaces", raw.get("namespaces")).items()
-        },
-        subjects={
-            k: _subject_rule(k, v) for k, v in _keyed("subjects", raw.get("subjects")).items()
-        },
-        sso_same_issuer=_flag("sso_same_issuer", raw.get("sso_same_issuer", False)),
-    )
 
 
 @dataclass(frozen=True)
@@ -328,14 +226,6 @@ def _collection_only(subject: str) -> bool:
     return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
 
 
-def _org_problem(org: str) -> str | None:
-    """Why nothing may land in target org `org`: it names no org (`naming.named`). An
-    org's name is otherwise free."""
-    if named(org, wildcard=True) is None:
-        return f"{org!r} names no org: map it to another target org"
-    return None
-
-
 def legacy_name(name: str, *, account: str = "") -> str:
     """The name to propose in place of `name`, which the target refuses, for a namespace
     or an account of `NsDecision.account`'s kind: never `name`, nor what another name
@@ -376,9 +266,9 @@ class _Org:
     target_org: str
     rules: MapFile
     target: TargetOrg
-    # Lower-cased email → each "<org>/<subject>" it signs in as on the target, in
-    # any org: single sign-on refuses an email whose accounts are in two orgs.
-    signs_in: Mapping[str, list[str]]
+    # Lower-cased email → each (org, subject) it signs in as on the target, in any
+    # org: single sign-on refuses an email whose accounts are in two orgs.
+    signs_in: Mapping[str, list[tuple[str, str]]]
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
     selected: list[str]
     plan: Plan
@@ -421,11 +311,12 @@ class _Org:
 
 def _signs_in_elsewhere(o: _Org, name: str, handle: str, email: str) -> str:
     """The first target account other than this source's landing of `name` as `handle`,
-    while it is still the import's, that `email` signs in as; '' when none."""
+    while it is still the import's, that `email` signs in as; '' when none. One of another
+    org is not named: the plan names subjects of the orgs the import names only."""
     landed = f"{o.source}/{o.org}/{name}"
-    for h in o.signs_in.get(email, []):
-        if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
-            return h
+    for org, h in o.signs_in.get(email, []):
+        if (org, h) != (o.target_org, handle) or not o.target.holds(handle, landed):
+            return repr(f"{org}/{h}") if org == o.target_org else "an account of another org"
     return ""
 
 
@@ -437,7 +328,6 @@ def _still_signs_in(o: _Org, name: str) -> str:
     key = f"{o.source}/{o.org}/{name}"
     for handle, landing in sorted(o.target.landed):
         row = o.target.namespaces.get(handle) or {}
-        mine = f"{o.target_org}/{handle}"
         if (
             landing == key
             and o.target.holds(handle, key)
@@ -445,7 +335,8 @@ def _still_signs_in(o: _Org, name: str) -> str:
             # A deleted account signs nobody in (password and single sign-on read `active`).
             and bool(row.get("active", True))
             and (
-                bool(row.get("password_hash")) or any(mine in held for held in o.signs_in.values())
+                bool(row.get("password_hash"))
+                or any((o.target_org, handle) in held for held in o.signs_in.values())
             )
         ):
             return handle
@@ -496,7 +387,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     if email and (holder := _signs_in_elsewhere(o, name, handle, email)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
-            f"account {name!r}: its email already signs in as {holder!r} on the target; map "
+            f"account {name!r}: its email already signs in as {holder} on the target; map "
             "it there if it is the same person (same org only), or drop it",
             key,
             "subjects",
@@ -803,7 +694,7 @@ def plan(
     subjects_by_namespace: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
-    signs_in: Mapping[str, list[str]],
+    signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
     """The decisions for every source org in `selected` (org → exported namespaces) of
     deployment `source`. `subjects_by_namespace` is, per source org and namespace, the
@@ -832,9 +723,6 @@ def plan(
     emails: dict[str, str] = {}
     for org in sorted(selected):
         target_org = rules.orgs.get(org, org)
-        if bad := _org_problem(target_org):
-            p.problems.append(f"orgs.{org}: {bad}")
-            continue
         p.orgs[org] = target_org
         target = targets[target_org]
         # The names this import landed there and still holds; one someone registered since

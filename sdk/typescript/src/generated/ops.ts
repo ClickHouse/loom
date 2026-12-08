@@ -843,6 +843,8 @@ export interface CodeUnit {
   amp?: number;
   tested?: boolean;
   callees?: Array<Record<string, unknown>>;
+  callees_truncated?: boolean;
+  callers?: Record<string, unknown>;
   granularity?: string;
   next?: string;
   outline?: Array<Record<string, unknown>>;
@@ -2957,7 +2959,7 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget" | "stewardship">;
   limit?: number;
   memory_ids?: string[];
 }
@@ -3062,6 +3064,22 @@ export interface CuratorBudget {
   unavailable?: string;
 }
 
+export interface CuratorStewardship {
+  by_state?: Record<string, number>;
+  nobody_to_act?: number;
+  reminder_inbox?: string;
+  inbox_ok?: boolean;
+  last_reminder?: CuratorLastReminder | null;
+  unavailable?: string;
+}
+
+export interface CuratorLastReminder {
+  task_id: string;
+  week: string;
+  status: string;
+  created_at: string;
+}
+
 export interface CuratorStatusOutput {
   mode?: string;
   state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
@@ -3076,6 +3094,7 @@ export interface CuratorStatusOutput {
   unpin?: CuratorFindings | null;
   opinions?: CuratorOpinions | null;
   budget?: CuratorBudget | null;
+  stewardship?: CuratorStewardship | null;
 }
 
 export interface DecisionChainInput {
@@ -3858,6 +3877,116 @@ export interface InsightsQueryOutput {
   sql_digest?: string;
 }
 
+export interface InstanceBundleGetPartInput {
+  /** The transfer's id. */
+  transfer_id: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. */
+  seq: number;
+}
+
+export interface InstanceBundleGetPartOutput {
+  /** The transfer's id. */
+  transfer_id: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar. */
+  seq: number;
+  /** The bundle's part count. */
+  parts: number;
+  /** The part's bytes, base64. */
+  data_b64: string;
+}
+
+export interface InstanceBundlePutPartInput {
+  /** The upload to add the part to; empty with `seq` 0 starts a new upload. */
+  transfer_id?: string;
+  /** The part's number: parts 0 to `parts` - 1 make the bundle's tar, sent in order; resend one freely. */
+  seq: number;
+  /** The part's bytes, base64; 1 byte to 4 MiB before encoding. */
+  data_b64: string;
+  /** The last part: the server then checks and stores the bundle. */
+  last?: boolean;
+  /** With `last`, optional: the SHA-256 (hex) of the whole tar, checked. */
+  sha256?: string;
+}
+
+export interface Transfer {
+  /** The transfer's id. */
+  id: string;
+  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
+  kind: "export" | "upload" | "import";
+  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
+  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
+  /** The platform admin who asked; an import writes as them. */
+  requested_by: string;
+  /** The orgs the bundle carries; an import's are its bundle's. */
+  orgs: string[];
+  /** The namespaces an export selected; empty selects every one of `orgs`. */
+  namespaces: string[];
+  /** An import's bundle: the export or upload that stored it. */
+  bundle_id: string;
+  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
+  map_yaml: string;
+  /** An import that writes once its plan is `expect_plan`. */
+  apply: boolean;
+  /** The plan digest an applying import was reviewed as. */
+  expect_plan: string;
+  /** The stored bundle's part count, once stored or received. */
+  parts: number;
+  /** The stored bundle's tar size in bytes, once `ready`. */
+  size: number;
+  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
+  sha256: string;
+  /** An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. */
+  result: Record<string, unknown>;
+  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
+  error: string;
+  /** How many runs it took; the third that stops fails it. */
+  attempts: number;
+  /** When it was asked for (UTC). */
+  created_at: string; // date-time
+  /** When it last changed (UTC). */
+  updated_at: string; // date-time
+  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
+  expires_at: string; // date-time
+}
+
+export interface InstanceExportInput {
+  /** The orgs to export. */
+  orgs: string[];
+  /** Only these namespaces of `orgs` carry content; unset carries every one. */
+  namespaces?: string[] | null;
+}
+
+export interface InstanceImportInput {
+  /** The export or upload whose bundle to import. */
+  bundle_id: string;
+  /** The map file (YAML) the plan follows; empty lands every name as it is. */
+  map_yaml?: string;
+  /** Write the plan; false (the default) only plans, and the result names its digest. */
+  apply?: boolean;
+  /** The digest of the plan reviewed; an apply of another plan is refused. */
+  expect_plan?: string;
+}
+
+export interface InstanceTransferDeleteInput {
+  /** The transfer's id. */
+  transfer_id: string;
+}
+
+export interface InstanceTransferGetInput {
+  /** The transfer's id. */
+  transfer_id: string;
+}
+
+export interface InstanceTransferListInput {
+  /** At most this many; 1 to 200. */
+  limit?: number;
+}
+
+export interface InstanceTransferListOutput {
+  /** Newest first, without maps or results. */
+  transfers: Transfer[];
+}
+
 export interface KnowledgeAddInput {
   org: string;
   namespace: string;
@@ -3986,6 +4115,399 @@ export interface KnowledgeCitationsCheckOutput {
   reason_counts?: Record<string, number>;
   /** What the verdicts mean and do not mean; fixed text. */
   note: string;
+}
+
+export interface KnowledgeCorrectionsApplyInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  /** The plan_sha256 knowledge.corrections.get served with the plan you read. */
+  approved_sha256: string;
+}
+
+export interface Correction {
+  correction_id: string;
+  version: number;
+  namespace: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  opened_by: string;
+  attempt: number;
+  run_id?: string;
+  state: "open" | "closed" | "cancelled";
+  /** How a closed correction ended: no_correction_needed, evidence_unavailable, budget_exhausted or awaiting_review, with a change plan; empty while it is open or ca */
+  result?: string;
+  reason?: string;
+  /** The person who cancelled the correction, or accepted or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty */
+  decided_by?: string;
+  /** The change plan of a correction closed awaiting_review, one entry per change; empty with no plan. */
+  plan?: CorrectionPlanItemServed[];
+  /** The hash of the stored plan: what a reviewer approves. */
+  plan_sha256?: string;
+  /** The state of the change plan; empty with no plan. */
+  plan_state?: string;
+  /** Changes in the plan; 0 with no plan. */
+  plan_items?: number;
+  /** Changes of the plan that are applied. */
+  applied_items?: number;
+  /** What an accept did with each item it reached; empty while nobody accepted the plan. */
+  outcomes?: CorrectionOutcome[];
+  /** The sum of the stages' cost.usd. */
+  cost_usd?: number;
+  limits: CorrectionLimits;
+  inputs?: CorrectionInput[];
+  /** The stages the host recorded, in the order stored. */
+  stages?: CorrectionStage[];
+  /** True when the correction is open and has had no write for longer than its max_idle_s: its host stopped. Open the same inputs again to resume it. */
+  interrupted?: boolean;
+  /** The review calls you may make on this correction now, each named by its op's last word. */
+  actions?: string[];
+  /** For each review call not offered, one reason code. */
+  action_reasons?: Record<string, string>;
+  opened_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface CorrectionPlanItemServed {
+  item: string;
+  action: "revise" | "add";
+  target: CorrectionPlanTargetServed;
+  /** The item's value; null once a redaction of the version it published removed it. */
+  proposed?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  /** True when the version this item published was redacted: the plan no longer holds its value. */
+  redacted?: boolean;
+  /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
+  existing?: CorrectionPlanExisting | null;
+  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. null when you cannot tell. */
+  target_changed?: boolean | null;
+  citations?: CorrectionPlanCitation[];
+  /** The item's citations by verdict: always the three. */
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  /** What the verdicts mean and do not mean. */
+  note?: string;
+  supports?: CorrectionPlanReference[];
+  conflicting?: CorrectionPlanReference[];
+  resolves?: string[];
+  /** Who reads the row the item changes: every reader of the namespace, or one user. */
+  readers: "namespace" | "user";
+  affects?: CorrectionPlanAffected[];
+}
+
+export interface CorrectionPlanTargetServed {
+  memory_id?: string;
+  version?: number;
+  version_text?: string;
+  content_sha256?: string;
+  memory_key?: string;
+  memory_type?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+}
+
+export interface CorrectionPlanExisting {
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  version: number;
+  version_text?: string;
+  content_sha256: string;
+}
+
+export interface CorrectionPlanCitation {
+  /** The namespace of the cited document; null when you cannot be told which document it is. */
+  namespace?: string | null;
+  /** The document's address, or null. */
+  key?: string | null;
+  /** The cited revision, or null. */
+  version?: number | null;
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  reason?: string;
+  /** With `found`: the document's text around the quote, in the form quotes are compared in. Empty with any other verdict. */
+  passage?: string;
+  /** With `found`: the quote's [start, end] in code points of `passage`. */
+  quote_spans?: number[][];
+}
+
+export interface CorrectionPlanReference {
+  /** The reference as it was given; null when you cannot read the record now. */
+  ref?: string | null;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  readable: boolean;
+}
+
+export interface CorrectionPlanAffected {
+  kind?: "memory";
+  /** The row the item revises; empty for an add. */
+  memory_id?: string;
+  memory_key: string;
+  /** The version the item revises, as text; empty for an add. */
+  version_text?: string;
+}
+
+export interface CorrectionOutcome {
+  item: string;
+  /** applied: the item is published as the row below. refused: the write was refused with `code`; a repeat of the accept tries it again. stale: the item's target or  */
+  state: "applied" | "refused" | "stale";
+  /** applied: the published row's id. */
+  memory_id?: string;
+  /** applied: the published version. */
+  version?: number;
+  version_text?: string;
+  /** applied: the published content's hash. */
+  content_sha256?: string;
+  /** refused: the error code of the write. */
+  code?: string;
+  /** refused: the write's reason code when it has one. stale: target_changed, key_holds_row, or the quote check's reason. */
+  reason?: string;
+}
+
+export interface CorrectionLimits {
+  /** Stages the host may record. */
+  max_stages?: number;
+  /** References the host's stages may cite in all. */
+  max_refs?: number;
+  /** The spend in US dollars the host may report. */
+  max_usd?: number;
+  /** Seconds without a write after which an open correction reads as interrupted. */
+  max_idle_s?: number;
+}
+
+export interface CorrectionInput {
+  /** The reference as it was given; empty when you cannot read the record now. */
+  ref: string;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
+  revision?: number;
+  revision_text?: string;
+  /** The content_sha256 that was read, where the kind has one. */
+  sha256?: string;
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
+  changed_since?: boolean | null;
+}
+
+export interface CorrectionStage {
+  stage: string;
+  outcome: "completed" | "skipped" | "failed";
+  reason?: string;
+  inspected?: CorrectionInspected[];
+  external?: CorrectionExternal[];
+  /** References the host named as the stage's outputs; Loom read none of them. */
+  outputs?: string[];
+  cost: CorrectionStoredCost;
+  at: string; // date-time
+}
+
+export interface CorrectionInspected {
+  /** The reference as it was given; empty when you cannot read the record now. */
+  ref: string;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
+  revision?: number;
+  revision_text?: string;
+  /** The content_sha256 that was read, where the kind has one. */
+  sha256?: string;
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
+  changed_since?: boolean | null;
+  /** read: the host read it. missing: no run or document is there. unreadable: nothing was read for the host: the record is absent or not the host's to read, or its  */
+  state: "read" | "missing" | "unreadable";
+}
+
+export interface CorrectionExternal {
+  label: string;
+  /** The source's URL as scheme, host, port and path; empty with none. */
+  address?: string;
+  state: "read" | "unavailable" | "no_access";
+  /** Always false: Loom did not read the source. */
+  verified?: boolean;
+}
+
+export interface CorrectionStoredCost {
+  /** Spend in US dollars. */
+  usd?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  model?: string;
+  /** Who measured the cost: reported, by the host that recorded the stage, or metered, by a server job that made the model call itself. */
+  source: "reported" | "metered";
+}
+
+export interface KnowledgeCorrectionsApplyOutput {
+  correction: Correction;
+  /** Each item's outcome, as the correction holds it. */
+  outcomes?: CorrectionOutcome[];
+}
+
+export interface KnowledgeCorrectionsCancelInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason: string;
+}
+
+export interface KnowledgeCorrectionsCancelOutput {
+  correction: Correction;
+}
+
+export interface CorrectionExternalSource {
+  /** The source's name: 1 to 200 characters once trimmed, with no credential, card or identity number or PIN. */
+  label: string;
+  /** The source's URL. Its scheme, host, port and path are stored; userinfo, query and fragment are dropped. */
+  address?: string;
+  state: "read" | "unavailable" | "no_access";
+}
+
+export interface CorrectionStageCost {
+  /** Spend in US dollars. */
+  usd?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  model?: string;
+}
+
+export interface KnowledgeCorrectionsCheckpointInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  /** The stage's name, unique in the correction: letters, digits, '.', '_', ':' and '-'. */
+  stage: string;
+  outcome: "completed" | "skipped" | "failed";
+  /** Why, required for skipped and failed: at most 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason?: string;
+  /** References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. document:<source URI>@ */
+  inspected?: string[];
+  /** Sources you read under your own credentials; Loom does not read them. */
+  external?: CorrectionExternalSource[];
+  /** References to what the stage produced, in the form of inspected; stored as given and never read. */
+  outputs?: string[];
+  cost?: CorrectionStageCost;
+}
+
+export interface KnowledgeCorrectionsCheckpointOutput {
+  correction: Correction;
+}
+
+export interface CorrectionPlanItem {
+  /** The item's name, unique in the plan: letters, digits, '_', '.' and '-', starting with a letter or a digit. */
+  item: string;
+  /** revise: a new version of a memory row. add: a row under a key that holds none. */
+  action: "revise" | "add";
+  target: CorrectionPlanTarget;
+  /** The proposed content, as memory.set takes `value`. */
+  value: Record<string, unknown> | unknown[] | string | number | boolean;
+  /** The quotes the change rests on, each with `quote`, checked as knowledge.citations.check checks them. A reference to each cited revision is kept, never the quote */
+  citations?: Citation[];
+  /** References to what contradicts the change. References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> */
+  conflicting?: string[];
+  /** References to what supports the change; only a report you can read supports an item that has no quote found in its cited revision. References only, never copied */
+  supports?: string[];
+  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises. */
+  resolves?: string[];
+}
+
+export interface CorrectionPlanTarget {
+  /** revise: the row's id. */
+  memory_id?: string;
+  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
+  version?: number | string;
+  /** revise: the content_sha256 the row was read at. */
+  content_sha256?: string;
+  /** add: the key to write. */
+  memory_key?: string;
+  memory_type?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+}
+
+export interface KnowledgeCorrectionsCloseInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  result: "no_correction_needed" | "evidence_unavailable" | "budget_exhausted" | "awaiting_review";
+  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason: string;
+  /** With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. */
+  plan?: CorrectionPlanItem[] | null;
+}
+
+export interface KnowledgeCorrectionsCloseOutput {
+  correction: Correction;
+}
+
+export interface KnowledgeCorrectionsGetInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+}
+
+export interface KnowledgeCorrectionsGetOutput {
+  found: boolean;
+  correction?: Correction | null;
+}
+
+export interface KnowledgeCorrectionsListInput {
+  org: string;
+  namespace: string;
+  /** Only corrections in one of these states; empty means any. */
+  states?: Array<"open" | "closed" | "cancelled"> | null;
+  /** Only corrections whose change plan is in one of these states; empty means any. */
+  plan_states?: Array<"awaiting_review" | "partly_applied" | "applied" | "rejected" | "stale"> | null;
+  /** true: only open corrections with no write for longer than their max_idle_s. false: only the others. Omitted: both. */
+  interrupted?: boolean | null;
+  /** Only corrections opened on this knowledge report. */
+  report_id?: string;
+  /** Rows in one page. */
+  limit?: number;
+  /** The next_cursor of the page before, for the same org and namespace. */
+  cursor?: string;
+}
+
+export interface CorrectionListItem {
+  correction_id: string;
+  version: number;
+  state: "open" | "closed" | "cancelled";
+  result?: string;
+  /** The state of the correction's change plan; empty with no plan. */
+  plan_state?: string;
+  /** Changes in the plan; 0 with no plan. */
+  plan_items?: number;
+  /** Changes of the plan that are applied. */
+  applied_items?: number;
+  opened_by: string;
+  report_ids?: string[];
+  attempt: number;
+  cost_usd?: number;
+  /** True when the correction is open and has had no write for longer than its max_idle_s, by the store's clock. */
+  interrupted?: boolean;
+  opened_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface KnowledgeCorrectionsListOutput {
+  items?: CorrectionListItem[];
+  /** Pass as `cursor` for the next page; empty on the last page. */
+  next_cursor?: string;
+}
+
+export interface KnowledgeCorrectionsOpenInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. */
+  inputs: string[];
+  limits?: CorrectionLimits;
+  /** The run that investigates; '-' and the empty string both mean no run. */
+  run_id?: string;
+}
+
+export interface KnowledgeCorrectionsOpenOutput {
+  correction: Correction;
+  /** True when this answer is the correction an earlier open stored. */
+  resumed: boolean;
 }
 
 export interface KnowledgeDatasetApproveInput {
@@ -4508,6 +5030,7 @@ export interface KnowledgeListInput {
   until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
+  order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
@@ -4773,7 +5296,14 @@ export interface KnowledgeReportDetail {
   evidence?: string[];
   related?: string[];
   reason?: string;
+  /** The revision the report was resolved with: the target's, or the one the server read at the reference below. */
   resolution_revision?: string;
+  /** For a resolved report with no target: what holds the knowledge now, memory, shared or document; empty otherwise. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** That memory's key or that document's source URI. */
+  resolution_key?: string;
+  /** For kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   target_readable?: boolean;
   /** True when the person behind your token filed this report. */
   filed_by_me?: boolean;
@@ -4867,7 +5397,14 @@ export interface KnowledgeReportsUpdateInput {
   report_id: string;
   action?: "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | null;
   reason?: string;
+  /** For a report about a memory or document: the revision that corrected it. Send none with resolution_kind: the server reads that revision. */
   resolution_revision?: string;
+  /** For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  /** With resolution_kind: the memory key, or the document's source URI. */
+  resolution_key?: string;
+  /** With resolution_kind memory: the agent the row is stored under. */
+  resolution_agent?: string;
   /** Report ids to link. */
   related?: string[];
   /** Refuse when the report changed since this version. */
@@ -4915,6 +5452,7 @@ export interface KnowledgeSearchInput {
   namespaces?: string[];
   search_mode?: "hybrid" | "semantic" | "lexical";
   order?: "relevance" | "recent";
+  cursor?: string | null;
   lexical_weight?: number;
   narrow_spans?: boolean;
   collapse_sections?: boolean;
@@ -4999,6 +5537,7 @@ export interface KnowledgeSearchOutput {
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
 }
 
@@ -6717,10 +7256,26 @@ export interface MemoryBulkGetInput {
   run_id?: string;
   memory_keys: string[];
   fields?: string[];
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
+  as_of?: string | null;
+  stated_dates_only?: boolean;
 }
 
 export interface MemoryGetOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
@@ -6771,6 +7326,49 @@ export interface MemoryGetOutput {
   sensitivity?: string;
 }
 
+export interface Coverage {
+  clock: "record" | "world" | "both";
+  known_as_of: string; // date-time
+  record_defaulted: boolean;
+  as_of: string | null;
+  namespace: string;
+  complete: boolean;
+  kinds: KindCoverage[];
+  gaps: Gap[];
+  todays: string[];
+  precision: Precision;
+  retention_days: number | null;
+  valid_basis?: ValidBasis | null;
+  summary: string;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface RecallByAgent {
   agent: string;
   count: number;
@@ -6780,6 +7378,7 @@ export interface RecallByAgent {
 export interface MemoryBulkGetOutput {
   results?: Record<string, MemoryGetOutput>;
   missing?: string[];
+  coverage?: Coverage | null;
 }
 
 export interface BulkSetEntry {
@@ -7501,7 +8100,12 @@ export interface MemoryGetInput {
   memory_key: string;
   if_version?: number | null;
   include_recall_breakdown?: boolean;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  version?: number | string | null;
+  stated_dates_only?: boolean;
   fields?: string[];
   follow?: boolean;
 }
@@ -7509,12 +8113,28 @@ export interface MemoryGetInput {
 export interface MemoryGetByIdInput {
   org: string;
   memory_id: string;
+  /** Record time: answer as a read at that instant would have. */
+  known_as_of?: string | null;
+  /** World time: answer what held on that date. */
   as_of?: string | null;
+  stated_dates_only?: boolean;
   omit_high_value?: boolean;
 }
 
 export interface MemoryGetByIdOutput {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   found: boolean;
+  coverage?: Coverage | null;
+  status?: string | null;
   memory_id?: string;
   namespace?: string;
   agent?: string;
@@ -7641,6 +8261,7 @@ export interface MemoryHistoryRow {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  withheld?: "refused" | null;
 }
 
 export interface MemoryHistoryOutput {
@@ -7939,6 +8560,9 @@ export interface MemoryListInput {
   include_superseded?: boolean;
   include_proposed?: boolean;
   as_of?: string | null;
+  known_as_of?: string | null;
+  stated_dates_only?: boolean;
+  cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
   contains?: string | null;
@@ -7949,6 +8573,16 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   memory_key: string;
   memory_type: string;
   confidence: number;
@@ -7977,6 +8611,9 @@ export interface MemoryListEntry {
   content_sha256?: string;
   char_limit?: number | null;
   sensitivity?: string;
+  actor?: string;
+  source_class?: string;
+  valid_to?: string | null;
 }
 
 export interface MemoryListOutput {
@@ -7989,6 +8626,8 @@ export interface MemoryListOutput {
   unchanged?: boolean;
   hidden?: number;
   hidden_hint?: string;
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface MemoryLockInput {
@@ -8209,6 +8848,8 @@ export interface MemorySetInput {
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
   proposed?: boolean;
+  /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
+  citations?: Citation[];
 }
 
 export interface MemorySetOutput {
@@ -8270,6 +8911,25 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  citation_check?: ProposalCitationCheck | null;
+}
+
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  note?: string;
+  documents?: CitedDocument[];
+}
+
+export interface CitedDocument {
+  namespace: string;
+  key: string;
+  revision: number;
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  reason?: string;
+  missed?: number;
 }
 
 export interface MemoryProposalDecideOutput {
@@ -8312,6 +8972,7 @@ export interface MemoryProposal {
   checks?: ProposalChecks | null;
   copied_from?: string;
   copy_rule?: string;
+  citation_check?: ProposalCitationCheck | null;
 }
 
 export interface ProposalAdviceReason {
@@ -9525,6 +10186,7 @@ export interface NamespaceGetOutput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;
@@ -9696,6 +10358,7 @@ export interface NamespaceEntry {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  reminder_inbox?: string;
   conflict_threshold?: number | null;
   retention_days?: number;
   warm_days?: number;
@@ -9823,6 +10486,8 @@ export interface NamespaceRegisterInput {
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
   budget_alert_inbox?: string | null;
+  /** Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty t */
+  reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
   warm_days?: number | null;
@@ -9855,11 +10520,13 @@ export interface NamespaceRegisterCategoryInput {
   name: string;
   description?: string;
   summary?: string;
+  if_match_sha256?: string;
 }
 
 export interface NamespaceRegisterCategoryOutput {
   category_id: string;
   embedded: boolean;
+  written?: boolean | null;
 }
 
 export interface NamespaceRegisterOntologyInput {
@@ -10233,6 +10900,7 @@ export interface NamespaceWorklistInput {
   namespace: string;
   window_days?: number;
   limit?: number;
+  kinds?: string[] | null;
 }
 
 export interface WorklistKind {
@@ -10242,6 +10910,8 @@ export interface WorklistKind {
   reason: string;
   settle_op: string;
   settle_role: string;
+  listing_role?: string;
+  capped?: boolean;
 }
 
 export interface WorklistItem {
@@ -10264,6 +10934,25 @@ export interface WorklistItem {
   verified_at?: string | null;
 }
 
+export interface WorklistEntry {
+  kind: string;
+  target_kind: string;
+  target_key: string;
+  agent: string;
+  ref: string;
+  revision: number | null;
+  state: string;
+  label: string;
+  waiting_since: string; // date-time
+}
+
+export interface WorklistNotListed {
+  kind: string;
+  cause: string;
+  listing_role: string;
+  code: string;
+}
+
 export interface NamespaceWorklistOutput {
   org: string;
   namespace: string;
@@ -10271,6 +10960,9 @@ export interface NamespaceWorklistOutput {
   window_days: number;
   kinds: WorklistKind[];
   items: WorklistItem[];
+  entries?: WorklistEntry[];
+  not_listed?: WorklistNotListed[];
+  unknown_kinds?: string[];
   served_recorded: boolean;
   served_covers: string;
 }
@@ -11746,6 +12438,7 @@ export interface StewardshipCounts {
   total?: number;
   by_state?: Record<string, number>;
   by_problem?: Record<string, number>;
+  nobody_to_act?: number;
 }
 
 export interface StewardshipListOutput {
@@ -12679,6 +13372,10 @@ export interface OpSpec {
   readonly readOnly: boolean;
   /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */
   readonly clientTimeoutMs?: number;
+  /** The request fields that ask the op for another time; set where the answer carries `coverageField`. */
+  readonly timeFields?: readonly string[];
+  /** The answer field that holds the coverage block of an answer for another time. */
+  readonly coverageField?: string;
 }
 
 export type OpName =
@@ -12817,10 +13514,24 @@ export type OpName =
   | "inbox.register"
   | "insights.catalog"
   | "insights.query"
+  | "instance.bundle.get_part"
+  | "instance.bundle.put_part"
+  | "instance.export"
+  | "instance.import"
+  | "instance.transfer.delete"
+  | "instance.transfer.get"
+  | "instance.transfer.list"
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
   | "knowledge.citations.check"
+  | "knowledge.corrections.apply"
+  | "knowledge.corrections.cancel"
+  | "knowledge.corrections.checkpoint"
+  | "knowledge.corrections.close"
+  | "knowledge.corrections.get"
+  | "knowledge.corrections.list"
+  | "knowledge.corrections.open"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
   | "knowledge.dedup_list"
@@ -13251,10 +13962,24 @@ export interface OpMap {
   "inbox.register": { input: InboxRegisterInput; output: InboxRegisterOutput };
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
+  "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
+  "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
+  "instance.export": { input: InstanceExportInput; output: Transfer };
+  "instance.import": { input: InstanceImportInput; output: Transfer };
+  "instance.transfer.delete": { input: InstanceTransferDeleteInput; output: Transfer };
+  "instance.transfer.get": { input: InstanceTransferGetInput; output: Transfer };
+  "instance.transfer.list": { input: InstanceTransferListInput; output: InstanceTransferListOutput };
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
+  "knowledge.corrections.apply": { input: KnowledgeCorrectionsApplyInput; output: KnowledgeCorrectionsApplyOutput };
+  "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
+  "knowledge.corrections.checkpoint": { input: KnowledgeCorrectionsCheckpointInput; output: KnowledgeCorrectionsCheckpointOutput };
+  "knowledge.corrections.close": { input: KnowledgeCorrectionsCloseInput; output: KnowledgeCorrectionsCloseOutput };
+  "knowledge.corrections.get": { input: KnowledgeCorrectionsGetInput; output: KnowledgeCorrectionsGetOutput };
+  "knowledge.corrections.list": { input: KnowledgeCorrectionsListInput; output: KnowledgeCorrectionsListOutput };
+  "knowledge.corrections.open": { input: KnowledgeCorrectionsOpenInput; output: KnowledgeCorrectionsOpenOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
@@ -13685,10 +14410,24 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.import", group: "instance", method: "import", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
+  { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "knowledge.corrections.checkpoint", group: "knowledge", method: "correctionsCheckpoint", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.corrections.close", group: "knowledge", method: "correctionsClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.corrections.get", group: "knowledge", method: "correctionsGet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
+  { name: "knowledge.corrections.list", group: "knowledge", method: "correctionsList", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "knowledge.corrections.open", group: "knowledge", method: "correctionsOpen", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -13765,7 +14504,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.auto_retirements", group: "memory", method: "autoRetirements", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
@@ -13792,8 +14531,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true },
-  { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true },
+  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
+  { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
@@ -13803,7 +14542,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 60, audit: true, readOnly: false },
-  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.outcome", group: "memory", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -13987,4 +14726,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 431;
+export const GENERATED_OP_COUNT = 445;

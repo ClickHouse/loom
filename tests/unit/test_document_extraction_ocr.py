@@ -16,6 +16,11 @@ from pypdf import PdfReader
 from loom_extractor import extract, ocr, pdffile
 from loom_extractor import pdflayout as layout
 from tests.fixtures.office_files import GRAY_IMAGE, laid_out_pdf, rule, text_at
+from tests.fixtures.office_files import SLIDE_NS as _P
+from tests.fixtures.office_files import rels as _rels
+from tests.fixtures.office_files import slide as _slide
+from tests.fixtures.office_files import sp as _sp
+from tests.fixtures.office_files import zip_parts as _zip
 
 GRAY = GRAY_IMAGE  # a 4 by 2 black image
 
@@ -289,8 +294,6 @@ def test_a_tables_rules_are_taken_off_the_words_ocr_reads(raw: str, read: str) -
 def _deck(picture_cx: int, slides: int = 1) -> bytes:
     """A deck of `slides` slides, each titled and showing the one image
     `picture_cx` EMU wide."""
-    from tests.unit.test_document_extraction_office import _P, _rels, _slide, _sp, _zip
-
     pic = (
         '<p:pic><p:blipFill><a:blip r:embed="img"/></p:blipFill>'
         f'<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{picture_cx}" cy="3000000"/></a:xfrm></p:spPr></p:pic>'
@@ -507,8 +510,6 @@ def test_a_page_past_its_picture_bound_is_partial(
 def test_a_slide_with_a_chart_beside_a_picture_ocr_read_is_not_complete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.unit.test_document_extraction_office import _P, _rels, _slide, _zip
-
     eng = FakeEngine([])  # the picture holds no text
     monkeypatch.setattr(ocr, "engine", lambda: eng)
     pic = (
@@ -540,8 +541,6 @@ def _one_slide(shapes: str, parts: dict[str, str] | None = None, size: bool = Tr
     12192000 x 6858000 EMU unless not `size`. `parts` adds parts to the deck or
     replaces them, the slide's own relationships included; the slide names a layout
     when it is given."""
-    from tests.unit.test_document_extraction_office import _P, _rels, _slide, _zip
-
     rels = [("img", "image", "../media/image1.png")]
     if parts:
         rels.append(("lay", "slideLayout", "../slideLayouts/slideLayout1.xml"))
@@ -577,8 +576,6 @@ def _holder(ph: str, cx: int) -> str:
 
 
 def _layout(layout: str, master: str) -> dict[str, str]:
-    from tests.unit.test_document_extraction_office import _P, _rels
-
     def part(tag: str, shapes: str) -> str:
         return f"<p:{tag} {_P}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:{tag}>"
 
@@ -666,8 +663,6 @@ _UNSIZED = (
 def test_a_slides_picture_in_a_placeholder_is_sized_by_its_layout(
     engine: FakeEngine, ph: str, parts: dict[str, str] | None, read: bool
 ) -> None:
-    from tests.unit.test_document_extraction_office import _sp
-
     a = extract(_one_slide(_sp("Architecture", "title") + _pic(ph=ph), parts), "p.pptx")
     assert a.coverage.complete and len(engine.seen) == int(read)
     assert [b.attrs for b in a.blocks][1:] == ([{"ocr": True}] if read else [])
@@ -678,7 +673,6 @@ def test_layouts_and_their_master_are_read_once_however_many_pictures_sit_in_the
     engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, broken: bool
 ) -> None:
     from loom_extractor.ooxml import Package
-    from tests.unit.test_document_extraction_office import _P, _rels, _slide, _sp, _zip
 
     reads: list[str] = []
     xml = Package.xml
@@ -736,8 +730,6 @@ def test_layouts_and_their_master_are_read_once_however_many_pictures_sit_in_the
 def test_a_slide_whose_relationships_cannot_be_read_keeps_its_text_and_fails_once(
     engine: FakeEngine,
 ) -> None:
-    from tests.unit.test_document_extraction_office import _sp
-
     large = '<p:spPr><a:xfrm><a:ext cx="9000000" cy="4500000"/></a:xfrm></p:spPr>'
     deck = _one_slide(
         _sp("Architecture", "title") + _pic(large),
@@ -752,8 +744,6 @@ def test_a_slide_whose_relationships_cannot_be_read_keeps_its_text_and_fails_onc
 def test_a_grouped_picture_is_sized_on_its_slide_and_a_deck_with_no_size_has_the_default(
     engine: FakeEngine,
 ) -> None:
-    from tests.unit.test_document_extraction_office import _sp
-
     title = _sp("Architecture", "title")
     small = '<p:spPr><a:xfrm><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr>'
     # a group drawn nine times the size of its own child space
@@ -1002,8 +992,6 @@ def test_an_inline_scan_in_a_form_beside_a_spacer_still_fails_its_page(engine: F
 
 
 def test_a_slides_large_linked_picture_leaves_it_partial(engine: FakeEngine) -> None:
-    from tests.unit.test_document_extraction_office import _P, _rels, _slide, _sp, _zip
-
     pic = (
         '<p:pic><p:blipFill><a:blip r:link="img"/></p:blipFill>'
         '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="3000000"/></a:xfrm></p:spPr></p:pic>'

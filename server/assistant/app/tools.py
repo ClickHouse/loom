@@ -17,6 +17,8 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     assistant_ops,
+    cap_assistant_lists,
+    capped_list_properties,
 )
 from server.settings import settings
 
@@ -42,6 +44,7 @@ _INPUTS = frozenset(
         "include_body",
         "include_history",
         "include_examples",
+        "kinds",
     }
 )
 
@@ -83,11 +86,14 @@ class Tools:
             }
             # Present the task's useful inputs, without provider overrides or
             # secondary synthesis knobs. Validation still uses the registry model.
-            schema["properties"] = {
-                k: v
-                for k, v in schema.get("properties", {}).items()
-                if k not in hidden and k in _INPUTS
-            }
+            schema["properties"] = capped_list_properties(
+                op.name,
+                {
+                    k: v
+                    for k, v in schema.get("properties", {}).items()
+                    if k not in hidden and k in _INPUTS
+                },
+            )
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
@@ -129,6 +135,9 @@ class Tools:
             args.pop("namespace", None)
             # Code estimates four characters per token. Leave half the result for metadata.
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
+        # A list the call left out is sent as an empty one, so the receipt records it.
+        if cap_assistant_lists(op.name, args) is not None:
+            raise AssistantUpstreamError("a tool requested an input outside its bounded schema")
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {

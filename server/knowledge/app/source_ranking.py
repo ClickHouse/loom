@@ -74,11 +74,7 @@ def _newest(pool: list[ChunkHit], proofs: dict[Any, Admitted]) -> list[ChunkHit]
         proof = proofs.get(_key(hit))
         namespace = hit.namespace if proof is None else proof.namespace
         address = hit.source_uri if proof is None else hit.source_uri.rsplit("#", 1)[0]
-        return (
-            *newest_first(hit.dated_at, namespace, address),
-            hit.doc_version,
-            -hit.chunk_idx,
-        )
+        return (*newest_first(hit.dated_at, namespace, address, hit.doc_version), -hit.chunk_idx)
 
     return sorted(pool, key=key, reverse=True)
 

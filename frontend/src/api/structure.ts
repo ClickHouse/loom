@@ -185,11 +185,21 @@ export async function listCategories(id: Scope, opts: RequestOpts = {}): Promise
 }
 
 /** `embedded: false` when the embedder failed: the category is stored, but category
- *  search cannot find it until it is registered again. */
+ *  search cannot find it until it is registered again. `ifMatchSha256` is the guard:
+ *  `absent` refuses a name that is registered, a hash refuses a description other than the
+ *  one read, each with 409 `PRECONDITION_FAILED`. `written: false` when the category
+ *  already held this description. A server that predates the guard names it in
+ *  `ignored_args` and replaces the category. */
 export async function registerCategory(
   id: Scope,
   name: string,
   description: string,
-): Promise<{ category_id: string; embedded: boolean }> {
-  return post("/v1/namespace.register_category", { ...scope(id), name, description });
+  ifMatchSha256?: string,
+): Promise<{ category_id: string; embedded: boolean; written?: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_category", {
+    ...scope(id),
+    name,
+    description,
+    ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
+  });
 }

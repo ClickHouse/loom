@@ -165,8 +165,8 @@ process.
   `memory`, `working_memory`, `knowledge`, `conversations`, `profile`,
   `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`,
   `erasure`, `cost`, `audit`, `namespaces`, `procedure`, `run`, `tasks`,
-  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`. Methods map
-  to ops with Python argument names. `memory.search` and `knowledge.search`
+  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
+  Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
@@ -186,6 +186,16 @@ process.
   `False`, or `None` when the SDK cannot tell; `caps.callable()` lists every
   served op the token may call; `await bot.can_call(op)` answers for the
   Agent's namespace.
+- **Another time.** `memory.get`, `memory.get_by_id`, `memory.bulk_get` and
+  `memory.list` take `known_as_of=` (record time), `as_of=` (world time) and
+  `stated_dates_only=`; `memory.get` also takes `version=`, and `memory.list` pages by
+  `cursor=`. With a time field `get` and `get_by_id`
+  return the whole answer, never `None`: read `verdict` and `coverage`
+  ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
+  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  the time fields sent): the server that answered did not read the time field and
+  served today's state, as an older build does during a rolling upgrade. The error
+  is retryable; `Agent.call` and `Transport.post` raise it too.
 
 ### Typed shapes
 

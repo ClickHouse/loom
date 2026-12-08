@@ -274,7 +274,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ident,
         "k1",
         ch=ch,
-        as_of=as_of,
+        include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
@@ -283,7 +283,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         "00000000-0000-0000-0000-000000000001",
         org=ORG,
         ch=ch,
-        as_of=as_of,
+        include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
         namespace=NS,
@@ -294,7 +294,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pinned_only=c["as_of"],
         key_prefix="user_" if c["as_of"] else None,
         order_by=c["order_by"],
-        as_of=as_of,
         # memory.list's tag match (every tag, both sides lowercased), or memory.search's exact one.
         tag_filter=(
             TagFilter(("kind:lesson", "kind:fact"), "folded_all")
@@ -305,6 +304,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         exclude_high_sensitivity=c["as_of"],
         ch=ch,
         include_duplicates=c["as_of"],
+        include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
         scope=WHOLE_NAMESPACE,
@@ -315,7 +315,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         key_prefix="user_" if c["as_of"] else None,
         source_trace="s" if c["as_of"] else None,
         tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all") if c["as_of"] else None,
-        as_of=as_of,
         created_since=as_of,
         ch=ch,
         include_duplicates=c["as_of"],
@@ -323,6 +322,69 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+
+
+async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a read of memory at another time, whole-namespace and narrowed."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import history, past_time, refusals
+
+    scope = (
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
+    record_ns = 1_700_000_000_000_000_000
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # a list's page: the versions without their text, then the text of the ones it serves
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
+    await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
+    await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # with no key asked, the directory leg alone
+    await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
+    # the erasure ledger alone, and with the sizes leg of the probes' refusal scopes
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, [], ch=ch)
+    passage = "a removed passage of more tokens than one anchor hashes, to its end"
+    probes = [
+        refusals.read_probe((ORG, NS, user), [passage], erasure_only=erasure_only)
+        for user, erasure_only in (("u1", False), ("u1", True), ("u2", False))
+    ]
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
+    # the digest match of those probes: the candidates, then the anchors of a long text
+    await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
+    await past_time.holders_at(
+        ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
+    )
+    await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
+    await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # a list's keys: the first page of a whole namespace by its head at the record time,
+    # and a later page of one identity under a prefix, for a world time
+    head = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        memory_type="preference",
+        tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all"),
+        source_trace="s",
+        pinned_only=True,
+        conflicted_only=True,
+    )
+    listed = (
+        past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")
+        if c["narrowed"]
+        else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
+    )
+    await past_time.keys_at(
+        listed,
+        record_ns,
+        scope=scope,
+        after=ids[0] if c["narrowed"] else None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -443,10 +505,12 @@ _STUB_ROWS = rows_by_substring(
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The embedding worker's reads exclude held rows before their limits."""
+    """The embedding worker's reads exclude held rows before their limits; the heads of
+    the stubs it picked are one keyed read."""
     from server.memory import store as M
 
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
+    await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
@@ -800,6 +864,7 @@ def cases() -> list[Case]:
                 "order_by": ("created_at_desc", "created_at_asc"),
             },
         ),
+        Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,

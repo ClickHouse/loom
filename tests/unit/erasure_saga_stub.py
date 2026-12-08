@@ -17,7 +17,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import steps_memory
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
-_ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE)\b")
+_ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
 _LIGHT = re.compile(r"DELETE FROM\s+(\S+)")
 
 
@@ -47,7 +47,10 @@ class _TraceCH:
             return {"stored": 0, "elsewhere": 0}
         if "count()" not in sql:
             return None
-        done = any(f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get())
+        # A rewrite adds newer versions: the older ones still match a count bound by version.
+        done = "version <" not in sql and any(
+            f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get()
+        )
         return {"n": 0 if done else 1}
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
@@ -59,6 +62,8 @@ class _TraceCH:
             return [{"group_id": "g"}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
+        if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows
+            return [{"partition_id": "0a1b", "n": 1}]
         if "blob_path" in sql and "loom.documents" in sql:
             return [{"source_uri": "doc://a", "blob_path": "o/a/blob"}]
         return []

@@ -107,16 +107,17 @@ async def _searches(
     return answers
 
 
-def _proofs(ch_client: Any, since: Any) -> tuple[int, float]:
-    """The proofs the server ran since `since` (one barrier write each) and the seconds
-    ClickHouse spent on every statement of them."""
+def _proofs(ch_client: Any, since_us: int) -> tuple[int, float]:
+    """Count barrier writes and sum statement time since sampling began."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     row = ch_client.query(
         "SELECT countIf(query_kind = 'Insert') AS proofs, "
         "sum(query_duration_ms) / 1000 AS seconds FROM system.query_log "
-        "WHERE type = 'QueryFinish' AND event_time >= {since:DateTime} "
+        "WHERE type = 'QueryFinish' "
+        "AND event_time >= toDateTime(fromUnixTimestamp64Micro({since_us:Int64})) "
+        "AND event_time_microseconds >= fromUnixTimestamp64Micro({since_us:Int64}) "
         "AND log_comment = 'knowledge.mirror.latch' AND current_database = {db:String}",
-        parameters={"since": since, "db": database()},
+        parameters={"since_us": since_us, "db": database()},
     ).first_row
     return int(row[0]), float(row[1])
 
@@ -133,12 +134,13 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     """Fails when the session gate refuses an undeclared call at either rate, when a
     hundred calls a second run a proof each, or when more proofs run at once than the
     gate has slots: with `S` the seconds one proof takes, the proofs a second are at most
-    `PROOF_SLOTS / S`.
+    `PROOF_SLOTS / S` in each server process.
 
     Ten a second are searches over HTTP. A hundred a second are the gate's own calls in a
     child process: a hundred whole requests a second are more than one server process
     answers on a small machine, and a process that busy has no time for a proof either,
-    which is the store's limit and not the gate's."""
+    which is the store's limit and not the gate's. The child holds each Keeper statement
+    100 ms, so four slots cannot run a proof for every call."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
     probes = 0
@@ -160,15 +162,23 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         interval=0.5,
         description="an undeclared search admitted in under a second",
     )
-    since = ch_client.query("SELECT now()").first_row[0]
+    # In microseconds: from a whole second, the load would also count the proofs that
+    # finished earlier in that second, such as the warm-up's and the previous test's.
+    since_us = ch_client.query("SELECT toUnixTimestamp64Micro(now64(6))").first_row[0]
     began = time.monotonic()
     answers = await _searches(control_plane_url, token, org, 10, SECONDS)
     window = time.monotonic() - began
-    proofs, statement_seconds = _proofs(ch_client, since)
+    proofs, statement_seconds = _proofs(ch_client, since_us)
     refused = [answer for answer in answers if answer.refused_by_the_gate]
     # What one proof's statements took: above about 2.5 s a request can wait out its
     # five seconds behind two proofs, which is the store's speed and not the gate's.
     proof_seconds = round(statement_seconds / proofs, 2) if proofs else None
+    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second
+    # in each process: the gate is a process's own, and the sample counts every process.
+    async with httpx.AsyncClient(timeout=30) as client:
+        shape = (await client.get(f"{control_plane_url}/v1/health")).json()["ratelimit"]
+    processes = int(shape["replica_count"]) * int(shape["web_workers"])
+    budget = PROOF_SLOTS * processes * window
     _say(
         "ten_a_second",
         calls=len(answers),
@@ -178,18 +188,18 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         statement_seconds=round(statement_seconds, 2),
         proof_seconds=proof_seconds,
         window_seconds=round(window, 1),
+        processes=processes,
+        budget_seconds=round(budget, 1),
     )
     measured = f"{len(refused)} refused; {proofs} proofs of {proof_seconds} s each"
     assert not refused, (measured, refused[:3])
     assert [answer.status for answer in answers] == [200] * (10 * SECONDS), measured
-    # The statements of every proof together take at most `PROOF_SLOTS` seconds a second.
-    assert 1 <= proofs <= len(answers) and statement_seconds <= PROOF_SLOTS * window
+    assert 1 <= proofs <= len(answers) and statement_seconds <= budget, (measured, processes)
 
     measured = await asyncio.to_thread(_child, ch_client, "hundred_a_second")
     assert measured["calls"] == measured["admitted"] == 100 * SECONDS
     # A proof for each call would be `calls` proofs.
     assert 1 <= measured["proofs"] < measured["calls"] / 2
-    assert measured["proof_seconds"] <= PROOF_SLOTS * measured["window_seconds"]
 
 
 _SATURATING = (
@@ -317,6 +327,22 @@ def test_a_slow_keeper_refuses_and_recovers(ch_client: Any) -> None:
     assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
 
 
+def test_one_absent_proof_is_five_statements_and_two_keeper_writes(ch_client: Any) -> None:
+    """Fails when a proof sends a statement more than its five (one for a set latch,
+    three for `ensure`), when a real ClickHouse refuses one of its joined reads, when a
+    read lists the keys of a KeeperMap table instead of getting its own, or when anything
+    but the barrier and the release writes to Keeper."""
+    measured = _child(ch_client, "statements")
+    absent = measured["absent"]
+    assert [kind for kind, _, _ in absent] == ["Select", "Insert", "Select", "Alter", "Select"]
+    # The barrier and the release each write to Keeper; no read does, and none lists.
+    assert [wrote > 0 for _, _, wrote in absent] == [False, True, False, True, False]
+    assert [kind for kind, _, _ in measured["set"]] == ["Select"]
+    assert [kind for kind, _, _ in measured["ensure"]] == ["Select", "Insert", "Select"]
+    every = absent + measured["set"] + measured["ensure"]
+    assert not [lists for _, lists, _ in every if lists]
+
+
 # ---- the child ----------------------------------------------------------------------
 
 
@@ -406,6 +432,9 @@ async def _calls(client: CHClient, rate: float, seconds: float, out: list[_Call]
 
 
 async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
+    # Five held statements make a proof at least 0.5 s: four slots then run at most
+    # eight proofs a second, so calls share proofs however fast the store is.
+    relay.keeper_delay = 0.1
     proofs: list[tuple[str, int, float]] = []
     record = mirror_latch._record
 
@@ -432,13 +461,18 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
     }
     # Every call was answered by one proof, and no proof answered a call twice.
     assert sum(members for outcome, members, _ in proofs if outcome == "absent") == len(calls)
+    assert relay.delayed > 0
+    # The proofs together held at most `PROOF_SLOTS` slots for the whole window.
+    proof_seconds = sum(seconds for _, _, seconds in proofs)
+    assert proof_seconds <= PROOF_SLOTS * window, (proof_seconds, window)
     return {
         "calls": len(calls),
         "admitted": sum(call.answer == "absent" for call in calls),
         "proofs": len(proofs),
-        "proof_seconds": round(sum(seconds for _, _, seconds in proofs), 2),
+        "proof_seconds": round(proof_seconds, 2),
         "window_seconds": round(window, 1),
         "most_calls_a_proof": max(members for _, members, _ in proofs),
+        "delayed": relay.delayed,
     }
 
 
@@ -469,8 +503,9 @@ async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     if mode == "black_hole":
         relay.hole = True
     else:
-        # Six KeeperMap statements a proof: none ends inside its deadline.
-        relay.keeper_delay = 1.2
+        # Five KeeperMap statements a proof, 7.5 seconds of delay: none ends inside its
+        # deadline.
+        relay.keeper_delay = 1.5
     await asyncio.sleep(6)
     relay.hole, relay.keeper_delay = False, 0.0
     ended = time.monotonic()
@@ -497,6 +532,50 @@ async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     }
 
 
+_SENT = (
+    "SELECT toString(query_kind) AS kind, ProfileEvents['ZooKeeperList'] AS lists, "
+    "ProfileEvents['ZooKeeperCreate'] + ProfileEvents['ZooKeeperRemove'] "
+    "+ ProfileEvents['ZooKeeperSet'] + ProfileEvents['ZooKeeperMultiWrite'] AS wrote "
+    "FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+    "AND current_database = {db:String} "
+    "AND (log_comment = {tag:String} OR startsWith(log_comment, concat({tag:String}, ' '))) "
+    "AND query_start_time_microseconds >= fromUnixTimestamp64Micro({since:Int64}) "
+    "AND query_start_time_microseconds < fromUnixTimestamp64Micro({until:Int64}) "
+    "ORDER BY query_start_time_microseconds"
+)
+
+
+async def _statements(client: CHClient, relay: _Relay) -> dict[str, Any]:
+    """What one absent proof, one `ensure` and one proof of a set latch each sent, from
+    `system.query_log`: the kind of every finished statement in the order it started,
+    its Keeper list requests and its Keeper write requests."""
+
+    async def now() -> int:
+        row = await client.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS at")
+        assert row is not None
+        return int(row["at"])
+
+    marks = [await now()]
+    assert not await mirror_latch.enabled(ch=client)
+    marks.append(await now())
+    await mirror_latch.ensure(ch=client)
+    marks.append(await now())
+    assert await mirror_latch.enabled(ch=client)
+    marks.append(await now())
+    await client.execute("SYSTEM FLUSH LOGS query_log")
+    sent = {}
+    for name, tag, since, until in (
+        ("absent", "knowledge.mirror.latch", marks[0], marks[1]),
+        ("ensure", "knowledge.mirror.latch_set", marks[1], marks[2]),
+        ("set", "knowledge.mirror.latch", marks[2], marks[3]),
+    ):
+        rows = await client.query_all(
+            _SENT, {"db": database(), "tag": tag, "since": since, "until": until}
+        )
+        sent[name] = [(row["kind"], int(row["lists"]), int(row["wrote"])) for row in rows]
+    return sent
+
+
 async def _main(mode: str) -> None:
     relay = _Relay(str(settings.ch_host), int(settings.ch_port))
     settings.ch_host, settings.ch_port = "127.0.0.1", await relay.start()
@@ -510,6 +589,8 @@ async def _main(mode: str) -> None:
             measured = await _hundred_a_second(client, relay)
         elif mode == "latch_set":
             measured = await _latch_set(client, relay)
+        elif mode == "statements":
+            measured = await _statements(client, relay)
         else:
             measured = await _fault(client, relay, mode)
         print(json.dumps(measured, sort_keys=True))

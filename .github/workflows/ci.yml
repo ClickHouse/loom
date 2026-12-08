@@ -883,6 +883,7 @@ jobs:
           tests/integration/test_provider_cache_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
+          tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
           tests/integration/test_provider_large_page_live_ch.py
           tests/integration/test_provider_prefix_live_ch.py
@@ -974,6 +975,10 @@ jobs:
           LOOM_INSTANCE_LABEL: "ci:integration-auth"
           # The analysis probe cases wait on it; the test step reads the same value.
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # The assistant on its offline provider, which calls no model. It answers
+          # only where auth is on, so it is set on this server and not the parts' one.
+          LOOM_ASSISTANT_ENABLED: "true"
+          LOOM_ASSISTANT_PROVIDER: fake
         # Several web processes, as the image runs: a session's MCP calls and its
         # DELETE land on different ones.
         run: |
@@ -1029,9 +1034,13 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # This server's assistant answers with its offline provider (set where it
+          # boots), so the test that asks it a question runs.
+          LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
           tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_assistant_history.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_read_scope_isolation.py
           tests/integration/test_extraction_status_mine.py
@@ -1195,6 +1204,8 @@ jobs:
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
+          tests/integration/test_documented_pending_edit_count.py
+          tests/integration/test_required_suite_write_gate.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
@@ -1625,6 +1636,15 @@ jobs:
       - name: SDK API documentation with locked tooling
         working-directory: sdk/typescript
         run: npm run docs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.13.0"
+          package-manager-cache: false
+      # Build tools run above on the development runtime. The packed SDK, with the locked
+      # Anthropic 1.8 baseline, runs at its floor, as does the 1.11 band below.
+      - name: Distribution and packed consumers on minimum Node
+        working-directory: sdk/typescript
+        run: npm run test:dist
       # Keep the locked 1.8 baseline above and qualify the other supported band
       # against the same source, native tool runner and package exports.
       - name: Claude memory tool with Anthropic 1.11

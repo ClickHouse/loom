@@ -34,14 +34,15 @@ from server.core.errors import (
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.memory.domain import lock as _lock
+from server.memory.domain.admission import admit
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
-from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
     is_content_hash,
     later_copies,
 )
+from server.memory.store import suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     IdentityKey,
@@ -506,6 +507,20 @@ LEFT JOIN loom.memory_deliveries d
   ON d.org = c.org AND d.namespace = c.namespace AND d.seq = c.seq
 """
 
+# The exact keys whose head a publisher still owes its search document: the head's own
+# delivery, or that of a revision below it of the same memory and content, whose document
+# is built onto the head (`newer_copy`). A parked delivery is sent by nobody.
+_KEYS_OWED_DOCUMENT = f"""
+SELECT DISTINCT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
+{_EXACT_KEYS}
+JOIN loom.memory_revisions r
+  ON r.org = c.org AND r.memory_id = c.memory_id AND r.namespace = c.namespace
+ AND r.version <= c.version AND r.content_sha256 = c.content_sha256
+JOIN loom.memory_deliveries d
+  ON d.org = r.org AND d.namespace = r.namespace AND d.seq = r.seq
+WHERE d.targets & {SEARCH_DOC} <> 0 AND d.lease_until <> 'infinity'
+"""
+
 # Lock each exact head only after its six-column key has been sorted.
 # FOR UPDATE keeps the lateral probe separate from the batch's join planning.
 _LOCK_HEADS = f"""
@@ -731,6 +746,8 @@ async def commit_versions(
         for t, r in zip(per_row, stored, strict=True)
     ]
     per_scope, scopes, heads, keys = _batch_indexes(stored)
+    # Before the transaction: no row lock is held across the read of the suites.
+    required = await suite_gate.read(stored)
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
@@ -762,7 +779,7 @@ async def commit_versions(
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
-        enforce_review(stored, current)
+        admit(stored, current, suite=required)
         for k in keys:
             head = current.get(k)
             if recheck is not None:
@@ -1778,6 +1795,17 @@ async def heads_owing(
         return {}
     rows = await _read(_HEADS_OWING, *_key_arrays(keys), durable=durable)
     return {identity_key(r["row"]): (decode_row(r["row"]), int(r["owed"])) for r in rows}
+
+
+async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
+    """Which of these exact keys' heads a delivery still owes ClickHouse a search document
+    (`_KEYS_OWED_DOCUMENT`), in one read for the batch: the document is its publisher's
+    to store until that target is complete."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return set()
+    rows = await pg.fetch(_KEYS_OWED_DOCUMENT, *_key_arrays(keys))
+    return {identity_key(r) for r in rows}
 
 
 async def head_by_id(

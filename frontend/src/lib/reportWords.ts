@@ -31,6 +31,11 @@ const STATE_TONE: Record<ReportState, "neutral" | "info" | "warning"> = {
 /** The states of a report that still waits on someone. */
 export const OPEN_STATES: readonly ReportState[] = ["open", "taken", "needs_evidence"];
 
+/** Why a control of an opened report is unavailable while a write to the report runs. */
+export const WRITING = "Wait for the change that is being made.";
+/** What an opened report says after an update found it at another version. */
+export const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
+
 /** A value this build has no words for is shown as the server sends it. */
 export const kindLabel = (kind: string) => (KIND_LABEL as Record<string, string>)[kind] ?? kind;
 export const stateLabel = (state: string) => (STATE_LABEL as Record<string, string>)[state] ?? state;

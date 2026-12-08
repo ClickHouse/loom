@@ -17,6 +17,7 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
+/** Save the pick in this browser and as the person's server-side default. */
 export function setSavedNamespace(ns: string): void {
   // Auth-disabled mode serves exactly one namespace: the SPA identity is
   // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
@@ -24,10 +25,18 @@ export function setSavedNamespace(ns: string): void {
   // `loom.user_state` would silently retarget agent writes away from the dashboard. Belt
   // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
   if (isAuthDisabled()) return;
+  keepSavedNamespace(ns);
+  postDefaultNamespace(ns);
+}
+
+/** Save the pick in this browser alone (`savePick`). */
+export function keepSavedNamespace(ns: string): void {
   localStorage.setItem(KEY_NAMESPACE, ns);
-  // Persist server-side too so MCP clients pick up the same default the
-  // next time the user calls a Loom tool. Failure is non-fatal: the
-  // localStorage cache keeps the browser session working.
+}
+
+/** The person's server-side default, so MCP clients pick up the same namespace the next
+ *  time they call a Loom tool. Failure is non-fatal: the browser's pick keeps working. */
+export function postDefaultNamespace(ns: string): void {
   void post("/v1/me/set-default-namespace", { namespace: ns }).catch(() => {
     /* fail-quiet */
   });
@@ -229,6 +238,13 @@ export interface MemoryListEntry {
   // This row's status (`active`, `conflicted`, ...): another row under the same key, an
   // other agent's or user's, has its own.
   status?: string;
+  // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
+  // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
+  // and `refused` when the text matches a deletion and is not served.
+  verdict?: string;
+  recorded_at?: string | null;
+  since?: string | null;
+  withheld?: string | null;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
@@ -253,6 +269,11 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
+  // the next page while more keys follow. An answer to such a list without `coverage` is
+  // not an answer for the time asked.
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface Identity {
@@ -524,6 +545,40 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
+   *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
+   *  `pending`), the served version's times, and what the answer covers. An answer to
+   *  such a read without `coverage` is not an answer for the time asked. */
+  verdict?: string;
+  coverage?: Coverage | null;
+  recorded_at?: string | null;
+  superseded_at?: string | null;
+  /** `current` | `changed` | `deleted`: what happened to the key after the version served. */
+  since?: string | null;
+  /** `refused` when the text matches a deletion and is not served. */
+  withheld?: string | null;
+  /** Who wrote the version served. */
+  actor?: string;
+}
+
+/** One reason an answer about the past may leave something out. */
+export interface CoverageGap {
+  kind: string;
+  reason: string;
+  count?: number | null;
+}
+
+/** What an answer about the past covers (`coverage` of a read with a time field). */
+export interface Coverage {
+  clock: string;
+  known_as_of: string;
+  as_of?: string | null;
+  namespace: string;
+  /** True exactly when `gaps` is empty. */
+  complete: boolean;
+  gaps: CoverageGap[];
+  /** The block in one line. */
+  summary: string;
 }
 
 export interface CodeLink {

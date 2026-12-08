@@ -201,6 +201,8 @@ class _MemoryHistoryRow(BaseModel):
     lock_mode: str = ""
     lock_reason: str = ""
     lock_until: datetime | None = None
+    # `refused` when the revision's text matches a deletion and is not returned.
+    withheld: Literal["refused"] | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> _MemoryHistoryRow:
@@ -210,7 +212,11 @@ class _MemoryHistoryRow(BaseModel):
 
 class MemoryHistoryOutput(BaseModel):
     # Every recorded version of the key, newest first, tombstoned and redacted
-    # ones included; empty when the key was never written.
+    # ones included; empty when the key was never written. A revision's text is
+    # returned only where memory.get of that `version` would return it: a key whose
+    # head is gone or past its retention window, or that an erasure reaches, lists no
+    # version; a revision at or below one an expiry anonymized is a redaction marker;
+    # a text that matches a deletion has `withheld: "refused"` and no value.
     rows: list[_MemoryHistoryRow]
 
 
