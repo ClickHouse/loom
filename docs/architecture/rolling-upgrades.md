@@ -745,9 +745,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 48. **Knowledge gaps** (`loom.search_misses` and `loom.knowledge_gaps`, migration 95):
     N-1's erasure saga has no step for either table. So while any live replica's schema
     version is below 95, or no heartbeat has been read, no miss is recorded, a
-    `knowledge_gaps` pass that starts then writes nothing and `knowledge.gaps.list`
-    answers 503, as
-    `namespace.guide_set` does under rule 24. The operator turns
+    `knowledge_gaps` pass that starts meanwhile writes nothing and `knowledge.gaps.list`
+    answers 503, as `namespace.guide_set` does under rule 24. The operator turns
     `LOOM_KNOWLEDGE_GAPS_ENABLED` on only once every replica runs N. Before a rollback,
     turn it off and delete both tables' rows, then delete again once every N process
     has exited, the send bound (`rmt_carry.send_bound_s`) has passed since the last one
