@@ -724,11 +724,15 @@ fields let the pipeline drop it:
 
 | Field            | Limit | Content                                                                                                                         |
 | ---------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact whose key has a served key's subject words and no other is an echo.                |
+| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact that states a served key's stored value under that key's subject words is an echo. |
 | `session_values` | 100   | Text the session's Loom calls carried (values written, queries, results). Not in the MCP schema. A fact quoting one is an echo. |
 
 The Claude Code and Codex plugins send both at `SessionEnd`. A custom client should too;
 otherwise a session that asked "what do I drink?" writes the answer back as a new fact.
+The key rule reads the value: `user_coffee_type` = "User's coffee type is Espresso." after
+`coffee_type` = "espresso" was served is an echo, the same key over another value is a
+change and is written, and a key that adds a word (`user_mom_coffee_type`) is another
+attribute. Words such as `user` and `my` are not subject words.
 See [Claude Code](../integrations/claude-code.md).
 
 ## Fact quality on the read side

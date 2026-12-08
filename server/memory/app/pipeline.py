@@ -490,11 +490,15 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
     return [Segment(idx=0, start=0, end=len(state.messages), turns=0)]
 
 
-async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[str]:
-    """Which of `tokens` are live keys of the namespace: the fetched
-    neighbours first, then one bounded lookup for the rest (fail-open)."""
-    known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
-    found = {t for t in tokens if t in known}
+async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> dict[str, list[str]]:
+    """The live keys of the namespace among `tokens`, each with its stored
+    values: the fetched neighbours first, then one bounded lookup for the rest
+    (fail-open)."""
+    found: dict[str, list[str]] = {}
+    for m in state.existing_memories or []:
+        k = str(m.get("memory_key") or "")
+        if k in tokens:
+            found.setdefault(k, []).append(str(m.get("value") or ""))
     rest = sorted(t for t in tokens if t not in found)
     if not rest:
         return found
@@ -508,14 +512,16 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
         in_scope = scope_and(request_scope(), params)
         rows = await get_client().query_all(
             f"""
-            SELECT DISTINCT memory_key
+            SELECT memory_key, substring(value, 1, 600) AS value
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
+            LIMIT 256
             """,
             params=params,
         )
-        found |= {str(r.get("memory_key") or "") for r in rows or []}
+        for r in rows or []:
+            found.setdefault(str(r.get("memory_key") or ""), []).append(str(r.get("value") or ""))
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
         degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
         log.warning("recall-echo key lookup failed (non-fatal): %s", e)
@@ -533,8 +539,9 @@ async def _step_drop_recall_echoes(
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
-    # The keys the session itself named ("saved under `coffee_type`")
-    # — a paraphrased fact under a wider key is the same recall echoed.
+    # The keys the session itself named ("saved under `coffee_type`"): a fact
+    # that states the same value under the key with a generic word added is the
+    # same recall echoed.
     said: set[str] = set()
     for m in [*(state.messages or []), *(state.last_messages or [])]:
         if str(m.get("role") or "") == "assistant":
@@ -549,14 +556,14 @@ async def _step_drop_recall_echoes(
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    drop = set(recall_echoes(facts, existing, recalled_keys=existing & said))
+    drop = set(recall_echoes(facts, existing, recalled_keys=existing.keys() & said))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)
         log.info(
-            "set_from_messages: dropped %d recall echo(es) naming existing keys %s",
+            "set_from_messages: dropped %d recall echo(es) %s",
             len(drop),
-            sorted(existing)[:6],
+            [str(facts[i].get("key") or "") for i in sorted(drop)][:6],
         )
     return state
 

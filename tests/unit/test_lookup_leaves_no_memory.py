@@ -56,7 +56,7 @@ def test_recall_echoes_name_existing_keys_but_not_their_own_rewrite() -> None:
         {"key": "where_i_live", "value": "indore (was where_i_live: ujjain)"},
         {"key": "note", "value": "mentions unknown_key_here only"},
     ]
-    assert echoes.recall_echoes(facts, {"where_i_live", "fav_place"}) == [0]
+    assert echoes.recall_echoes(facts, {"where_i_live": ["ujjain"], "fav_place": []}) == [0]
 
 
 def test_step_drops_echoes_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,7 +78,7 @@ def test_step_drops_echoes_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> N
     ]
 
     async def _no_lookup(state_, tokens):  # the fetched neighbours already name the key
-        return {t for t in tokens if t == "where_i_live"}
+        return {t: ["ujjain"] for t in tokens if t == "where_i_live"}
 
     monkeypatch.setattr(mp, "_existing_keys_named", _no_lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
@@ -97,7 +97,7 @@ def test_step_is_in_the_default_pipeline_before_dedup_and_write() -> None:
     assert "skipped_recall_echo" in inspect.getsource(mp._step_drop_recall_echoes)
 
 
-def test_a_paraphrased_echo_under_a_wider_key_is_dropped_when_the_session_named_the_key() -> None:
+def test_a_restatement_under_the_named_keys_subject_words_is_dropped_and_a_change_is_kept() -> None:
     """Revision 1: the operator's exit wrote `user_coffee_type` = "User's coffee
     type is Espresso." after the reply said "saved under `coffee_type`"."""
     assert (
@@ -114,14 +114,18 @@ def test_a_paraphrased_echo_under_a_wider_key_is_dropped_when_the_session_named_
         },  # shares a word, not the subject
         {"key": "user_home_location", "value": "User lives in Indore."},
         # a key that adds a word to a served key names another attribute
-        {"key": "user_mom_coffee_type", "value": "User's mom drinks filter coffee."},
-        {"key": "coffee_type_decaf_since", "value": "Decaf since March."},
+        {"key": "user_mom_coffee_type", "value": "User's mom drinks espresso."},
+        {"key": "coffee_type_decaf_since", "value": "Espresso, decaf since March."},
+        # the same subject words over another value are a change, not an echo
+        {"key": "my_coffee_type", "value": "User switched to filter coffee."},
     ]
-    assert echoes.recall_echoes(
-        facts, {"coffee_type", "where_i_live"}, recalled_keys={"coffee_type"}
-    ) == [0]
-    assert echoes.recall_echoes(facts, {"coffee_type", "where_i_live"}) == [], (
-        "without the session naming it, a wider key is a new fact"
+    stored = {"coffee_type": ['"espresso"'], "where_i_live": ['"indore"']}
+    assert echoes.recall_echoes(facts, stored, recalled_keys={"coffee_type"}) == [0]
+    assert echoes.recall_echoes(facts, stored) == [], (
+        "without the session naming it, the key with a generic word added is a new fact"
+    )
+    assert echoes.recall_echoes(facts, {"coffee_type": []}, recalled_keys={"coffee_type"}) == [], (
+        "a key whose stored value was not read is no echo"
     )
 
 
@@ -144,15 +148,16 @@ def test_step_reads_the_keys_the_session_named(monkeypatch: pytest.MonkeyPatch) 
     state.extracted_facts = [
         {"key": "user_coffee_type", "value": "User's coffee type is Espresso."},
         {"key": "user_city", "value": "User lives in Indore."},
+        {"key": "my_coffee_type", "value": "User switched to filter coffee."},
     ]
 
     async def _lookup(state_, tokens):
         assert "coffee_type" in tokens, tokens
-        return {t for t in tokens if t == "coffee_type"}
+        return {t: ['"espresso"'] for t in tokens if t == "coffee_type"}
 
     monkeypatch.setattr(mp, "_existing_keys_named", _lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
-    assert [f["key"] for f in out.extracted_facts] == ["user_city"]
+    assert [f["key"] for f in out.extracted_facts] == ["user_city", "my_coffee_type"]
     assert out.skipped_recall_echo == 1
 
 
@@ -181,12 +186,24 @@ def test_served_keys_count_as_named_even_when_the_text_never_said_them(
 
     async def _lookup(state_, tokens):
         assert "coffee_type" in tokens
-        return {t for t in tokens if t == "coffee_type"}
+        return {t: ['"espresso"'] for t in tokens if t == "coffee_type"}
 
     monkeypatch.setattr(mp, "_existing_keys_named", _lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
     assert [f["key"] for f in out.extracted_facts] == ["user_city"]
     assert out.skipped_recall_echo == 1
+
+
+def test_the_key_lookup_returns_the_neighbours_stored_values() -> None:
+    state = pipeline_state.WorkflowState(
+        org="clickhouse", namespace="jdoe", agent="claude-code", user_id="-", session_id="s"
+    )
+    state.existing_memories = [
+        {"memory_key": "coffee_type", "value": '"espresso"', "content_sha256": "x"},
+        {"memory_key": "unnamed_key", "value": '"x"', "content_sha256": "y"},
+    ]
+    found = asyncio.run(mp._existing_keys_named(state, {"coffee_type"}))
+    assert found == {"coffee_type": ['"espresso"']}
 
 
 def test_set_from_messages_carries_recalled_keys_into_the_state() -> None:
