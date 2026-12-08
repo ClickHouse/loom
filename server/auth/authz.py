@@ -34,6 +34,7 @@ from server.auth.fail_closed import (
     marks_unverified,
     note_answered_unverified,
     note_unreadable,
+    reset,
     unreadable,
 )
 from server.core.cell import ORG_FREE
@@ -636,8 +637,8 @@ async def _check_delegated(
                 member_write
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
-                and await _grant() is None
-                and await _creator_join_admits_member(auth, org, namespace)
+                and await _for_wording(_grant()) is None
+                and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
                 raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=True))
             raise PermissionError(denied)
@@ -654,7 +655,7 @@ async def _check_delegated(
         reader = is_read or (
             member_write
             and _is_code_namespace(org, namespace)
-            and await _creator_join_admits_member(auth, org, namespace)
+            and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
         raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=reader))
     # The creator is a member already: raising their grant is the remedy.
@@ -662,6 +663,17 @@ async def _check_delegated(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
         f"which does not allow {required_role.name}. {_RAISE_GRANT}"
     )
+
+
+async def _for_wording[T](read: Awaitable[T]) -> T:
+    """A read only a refusal's wording makes: its failure leaves the refusal as verified as
+    the decision made it (`fail_closed.unreadable`)."""
+    was = unreadable()
+    try:
+        return await read
+    finally:
+        if not was:
+            reset()
 
 
 async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
