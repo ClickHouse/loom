@@ -700,10 +700,8 @@ class AuthSettings(BaseModel):
     # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule
     # change within it.
     policy_cache_ttl_seconds: int = 30
-    # Seconds before a replica recounts a namespace's live rows (a breadth fraction's
-    # denominator); the old count is served up to twice this while it recounts. A count
-    # is aged from its start, so one that takes twice this or longer makes every gated
-    # call wait for a recount.
+    # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+    # denominator); the old count is served up to twice this while the recount runs.
     policy_count_ttl_seconds: Annotated[int, LIVE] = Field(default=30, gt=0)
 
     # ---- timeouts, budgets and caches ----

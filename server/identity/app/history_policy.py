@@ -241,8 +241,7 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
         return rows
     task = _count_tasks.get(key)
     if task is None:
-        # The count serves every caller in the namespace, so no caller's request id or
-        # deadline goes with it.
+        # Shared by every caller in the namespace: no caller's context, charged to the org.
         task = detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
         _count_tasks[key] = task
         task.add_done_callback(functools.partial(_count_done, key, now))
@@ -257,7 +256,6 @@ async def _count_rows(org: str, namespace: str, ch: Any) -> int:
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
-    # The count serves every caller in the namespace, so it is charged to the org.
     set_quota_key(org_quota_key(org))
     return await live_row_count(org, namespace, ch=ch)
 

@@ -307,18 +307,25 @@ def test_the_count_runs_outside_the_callers_context(clock):
 
     class _Seen(_Counted):
         async def query_one(self, sql, params=None):
-            seen.update(quota=ch_mod.quota_key_var.get(), tag=ch_mod.current_query_tag())
+            seen.update(
+                quota=ch_mod.quota_key_var.get(),
+                tag=ch_mod.current_query_tag(),
+                timeout=ch_mod.statement_timeout_var.get(),
+            )
             return await super().query_one(sql, params)
 
     async def call():
         ch_mod.set_quota_key("acme:alice")
         ch_mod.set_query_tag("memory.search req-1")
-        return await pol._eval_leaf(
-            _FRACTION, _ctx(), _Seen([{"protected_history": 0, "n": 1}], 10), []
-        )
+        with ch_mod.statement_timeout(0.5):
+            await pol._eval_leaf(
+                _FRACTION, _ctx(), _Seen([{"protected_history": 0, "n": 1}], 10), []
+            )
+        return ch_mod.current_query_tag()
 
-    asyncio.run(call())
-    assert seen == {"quota": "acme:", "tag": "policy.namespace_rows"}
+    assert asyncio.run(call()) == "memory.search req-1"
+    # The caller's deadline stays behind: the count sees the default.
+    assert seen == {"quota": "acme:", "tag": "policy.namespace_rows", "timeout": 0.0}
 
 
 def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):

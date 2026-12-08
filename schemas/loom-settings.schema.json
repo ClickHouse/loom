@@ -6598,7 +6598,7 @@
           "default": 30,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds before a replica recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while it recounts. A count is aged from its start, so one that takes twice this or longer makes every gated call wait for a recount."
+          "description": "Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs."
         },
         "policy_max_window_seconds": {
           "default": 86400,
