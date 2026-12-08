@@ -1592,6 +1592,47 @@ def test_a_cursor_reads_back_the_record_time_and_position_of_its_request() -> No
     assert instants.clock == "world" and instants.record_defaulted
 
 
+def test_a_later_page_resolves_as_the_first_page_did() -> None:
+    """With `as_of` alone the first page reads at its own now, which is settled. A later
+    page reads that instant moments after and resolves to the same instants, so its
+    coverage is the first page's: a page that took the cursor's time for a record time
+    the request named would call it unsettled, add a `pending` gap and answer
+    `complete: false`. A record time the request names inside the settle window is
+    unsettled on every page."""
+    from server.core.cursors import encode_bound_cursor
+    from server.core.past_time import bound_time
+    from server.memory.app import past_time_list
+
+    def cursor_of(asked_with: dict[str, Any], instants: Instants) -> str:
+        return encode_bound_cursor(
+            past_time_list._cursor_scope(_list_input(**asked_with)),
+            bound_time(instants.record_ns),
+            past_time_list._sealed(KEY),
+        )
+
+    def coverage_of(instants: Instants) -> Any:
+        return past_time._coverage(
+            instants, "ns", [], history=past_time.HistoryStart(), window=None
+        )
+
+    world = {"as_of": datetime(2020, 1, 1, tzinfo=UTC)}
+    first = past_time_list.asked(_list_input(**world))
+    assert first is not None and first[0].settled
+    later = past_time_list.asked(_list_input(**world, cursor=cursor_of(world, first[0])))
+    assert later is not None and later[0] == first[0]
+    assert coverage_of(later[0]) == coverage_of(first[0])
+    assert coverage_of(later[0]).complete and coverage_of(later[0]).gaps == []
+
+    named = {"known_as_of": datetime.now(UTC) - timedelta(seconds=1)}
+    first = past_time_list.asked(_list_input(**named))
+    assert first is not None and not first[0].settled
+    later = past_time_list.asked(_list_input(**named, cursor=cursor_of(named, first[0])))
+    assert later is not None and later[0] == first[0]
+    cov = coverage_of(later[0])
+    assert (cov.complete, cov.precision.settled) == (False, False)
+    assert [g.reason for g in cov.gaps] == ["pending"]
+
+
 @pytest.mark.parametrize(
     "other",
     [
@@ -2068,6 +2109,59 @@ async def test_a_fence_over_the_namespace_ends_the_page_at_its_first_read(
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
     page = await _page(limit=5)
     assert (page.listed, page.more, page.answers, sent.named) == ((), False, {}, [6])
+
+
+@pytest.mark.parametrize(
+    "erasure", [("user_id", "bob"), ("namespace", "ns")], ids=["user", "namespace"]
+)
+async def test_an_erasure_that_lands_between_two_reads_of_a_page_fences_the_whole_page(
+    monkeypatch: pytest.MonkeyPatch, erasure: tuple[str, str]
+) -> None:
+    """A page of two runs of keys reads the ledger after each. An erasure the second
+    read holds and the first did not fences the entries the first run listed too: the
+    page is the one the same scope answers when the erasure was there from the start,
+    in its entries, its counts and whether more follow. A page that kept what it had
+    gathered would serve a key of the erased user, and under an erasure of the
+    namespace would return that key and say the list ended. A page of one run reads
+    the ledger once."""
+    held = {
+        ("a", "Bob", "-", "k1"): "live",
+        ("a", "Carol", "-", "k2"): "behind",
+        ("a", "Carol", "-", "k3"): "behind",
+        ("a", "Carol", "-", "k4"): "live",
+        ("a", "Carol", "-", "k5"): "live",
+    }
+    _stub_scope(monkeypatch, held)
+    reads: list[int] = []
+
+    def _ledger_from(landed_at: int) -> Any:
+        async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+            reads.append(1)
+            return ([erasure] if len(reads) >= landed_at else []), [[] for _ in probes]
+
+        return _ledger
+
+    def _shown(page: past_time.PastPage) -> Any:
+        gaps = [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps]
+        return page.listed, page.more, list(page.answers), gaps
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger_from(1))
+    from_the_start = _shown(await _page(limit=2))
+    assert ("a", "Bob", "-", "k1") not in from_the_start[0]
+    reads.clear()
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger_from(2))
+    between = await _page(limit=2)
+    assert _shown(between) == from_the_start
+    assert len(reads) > 2  # the page was read again under the fence its second read held
+    if erasure[0] == "namespace":
+        assert _shown(between) == ((), False, [], [])
+    else:
+        assert between.listed == (("a", "Carol", "-", "k4"), ("a", "Carol", "-", "k5"))
+    _stub_scope(monkeypatch, {key: state for key, state in held.items() if state == "live"})
+    reads.clear()
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger_from(2))
+    one_run = await _page(limit=1)
+    assert (one_run.listed, one_run.more, len(reads)) == ((("a", "Bob", "-", "k1"),), True, 1)
 
 
 async def test_the_cursor_continues_after_the_last_key_listed(

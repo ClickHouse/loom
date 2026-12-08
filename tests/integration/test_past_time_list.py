@@ -397,6 +397,27 @@ async def test_list_high_key_carries_no_value(client, me, ch_client) -> None:
     entry = out["entries"][0]
     assert (entry["sensitivity"], entry["value"], entry["content_sha256"]) == ("high", None, "")
     assert entry["entities"] == [] and "labelled later" not in str(out)
+    # The label is on the entry whatever `fields` names, so a reader that asks for the
+    # value and not the label is still told why the value is absent. These are the
+    # fields the dashboard's list at another time asks for.
+    page_fields = ["memory_key", "memory_type", "value", "agent", "user_id", "session_id"]
+    cut = await _list(
+        client, me, known_as_of=t1 + timedelta(minutes=30), fields=[*page_fields, "recorded_at"]
+    )
+    shown = cut["entries"][0]
+    assert shown.pop("recorded_at")
+    assert shown == {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": None,
+        "agent": AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "sensitivity": "high",
+        "verdict": "value",
+        "withheld": None,
+        "since": "current",
+    }
 
 
 async def test_list_refused_value_withheld(client, me) -> None:
@@ -702,6 +723,27 @@ async def test_list_settle_window_marks_pending(client, me, ch_client) -> None:
     assert {"kind": "memory", "reason": "pending", "count": None} in recent["coverage"]["gaps"]
     world = await _list(client, me, as_of=now)
     assert world["coverage"]["precision"]["settled"] is True and world["coverage"]["complete"]
+
+
+async def test_a_later_page_is_settled_as_the_first_page_was(client, me, ch_client) -> None:
+    """With `as_of` alone the first page reads at its own now, and the page after it
+    reads that instant moments later: its coverage is the first page's, complete and
+    settled. A record time the request names inside the settle window says writes may
+    still arrive on both pages."""
+    now = _now()
+    written = now - timedelta(hours=1)
+    for i in range(4):
+        _put(ch_client, me, f"k{i}", f"text {i}", written, valid_at=written)
+    pending = {"kind": "memory", "reason": "pending", "count": None}
+    for fields, settled in (({"as_of": now}, True), ({"known_as_of": now}, False)):
+        first = await _list(client, me, limit=2, **fields)
+        assert _keys(first) == ["k0", "k1"] and first["next_cursor"], fields
+        later = await _list(client, me, limit=2, cursor=first["next_cursor"], **fields)
+        assert _keys(later) == ["k2", "k3"], fields
+        assert later["coverage"] == first["coverage"], fields
+        cov = later["coverage"]
+        assert (cov["complete"], cov["precision"]["settled"]) == (settled, settled), fields
+        assert (pending in cov["gaps"]) is not settled, fields
 
 
 async def test_a_record_time_before_the_history_is_an_empty_page_with_the_gap(

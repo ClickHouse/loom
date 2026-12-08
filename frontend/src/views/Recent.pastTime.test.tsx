@@ -234,6 +234,33 @@ describe("Memories at another time", () => {
     expect(screen.queryByText("text of refused")).not.toBeInTheDocument();
   });
 
+  it("says why a high-sensitivity row shows no text, from the label every entry carries", async () => {
+    // The entry memory.list serves for a `high` key under the fields this page asks for:
+    // no value, `withheld` unset (that is a refused text), and the label, which the
+    // server puts on every entry whatever `fields` names.
+    const served = {
+      memory_key: "vault",
+      memory_type: "semantic",
+      value: null,
+      agent: "bot",
+      user_id: "-",
+      session_id: "-",
+      recorded_at: "2029-12-30T10:00:00Z",
+      sensitivity: "high",
+      verdict: "value",
+      withheld: null,
+      since: "current",
+    } as unknown as MemoryListEntry;
+    vi.mocked(listMemories).mockResolvedValue(page([served]));
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<Recent />);
+    await screen.findByText("vault");
+    const [, , opts] = vi.mocked(listMemories).mock.calls[0] ?? [];
+    expect(opts?.fields).not.toContain("sensitivity");
+    expect(screen.getByText("High sensitivity: open the memory to read it.")).toBeInTheDocument();
+    expect(screen.getByTestId("memories-at-time").querySelector("pre")).toBeNull();
+  });
+
   it("turns off the controls that read today's memories, and says why", async () => {
     vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
     at("?known_as_of=2030-01-01T09:00:00Z");

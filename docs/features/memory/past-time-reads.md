@@ -176,7 +176,10 @@ only with the scope, time fields and filters it was issued for; any other reques
 it is a `VALIDATION_FAILED`. A cursor does not outlive the secret it was sealed with:
 after the deployment's sealing secret is replaced, a cursor issued before is a
 `VALIDATION_FAILED` and the list is started again. A list with `as_of` and no
-`known_as_of` reads the record time of its first page on every later page.
+`known_as_of` reads the record time of its first page on every later page, and each
+later page answers as the first did: `record_defaulted: true` and settled. A record
+time the request names inside the settle window carries the `pending` gap on every
+page read inside that window.
 
 A key that [a read of the past never returns](#what-a-past-time-read-never-returns)
 takes no place on a page. The answer for a scope that holds a dropped key is the answer
@@ -207,6 +210,13 @@ a time, and reads their heads in runs of four times the last run. It reads the v
 of the keys the page still needs, and of four times the keys the last read left
 unlisted, up to the keys the page may still judge. A request that cannot find its page
 in time fails as any request does.
+
+A page answers under one reading of the erasure ledger. A page that reads its keys in
+several runs reads the ledger after each run, and when a later run finds an erasure the
+runs before it did not, the page is read again from its position. No entry judged
+before that erasure is returned, and under an erasure that may reach the namespace the
+page is empty with no `next_cursor`, as the first page of such a namespace is. A page
+of one run reads the ledger once.
 
 Measured on namespaces of keys with ten versions each, written by five agents for
 1,000 users, for the first page of 100 of the whole namespace with no filter, over 20

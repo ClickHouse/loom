@@ -942,7 +942,9 @@ class _Judged:
     answers: dict[KeyId, KeyAnswer]
     # The keys whose versions were read: those the head check did not drop.
     walked: int
-    fence: Fence
+    # The fence the erasure ledger held after these keys' content was read; None when
+    # the head check dropped every key, so no ledger was read.
+    fence: Fence | None
     window: Window | None
     # Where the namespace's retained history starts; None when it was not asked.
     history: HistoryStart | None
@@ -1009,7 +1011,7 @@ async def _judged(
             else None
         )
     content = _Content({key: key for key in ids}, versions, bounds, heads, registration)
-    fence = Fence()
+    fence: Fence | None = None
     if kept:
         answers, _, fence = await _guarded(
             org,
@@ -1032,7 +1034,7 @@ async def _judged(
                 heads.get(key),
                 page.instants,
                 window=window,
-                fence=fence,
+                fence=Fence(),
                 stated_dates_only=page.stated_dates_only,
                 now=page.now,
                 rule=page.rule,
@@ -1077,12 +1079,32 @@ async def read_scope(
     leaves out. A page is never cut short for the time it took: a request past its
     deadline fails.
 
+    A page answers under one erasure fence. Each run of keys reads the ledger after its
+    own content, so a page of several runs may read a fence that holds an erasure the
+    fence of an earlier run lacked. The page is then read again from `after`: no entry
+    judged before an erasure the page has read is served, and a page that reads an
+    erasure of the namespace answers as the first page of an erased namespace does. A
+    page of one run reads the ledger once.
+
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
     run under the ceilings of a caller-shaped read: a scope that passes one is refused,
     never read in part. A store that fails fails the request."""
     page = _PageRead(query, instants, stated_dates_only, rule, int(time.time()), utc_now())
     await _admit(query.org, query.namespace)
+    while True:
+        answer = await _under_one_fence(page, after, limit, lists)
+        if answer is not None:
+            return answer
+
+
+async def _under_one_fence(
+    page: _PageRead, after: KeyId | None, limit: int, lists: Callable[[KeyAnswer], bool]
+) -> PastPage | None:
+    """The page of `read_scope`, or None when a run of its keys read another erasure
+    fence than the runs before it: the entries gathered were judged under a fence the
+    ledger has since widened, and none of them is returned."""
+    fence: Fence | None = None
     covered: dict[KeyId, KeyAnswer] = {}
     listed: list[KeyId] = []
     # The keys read after the last one listed: the page covers them when the scope ends
@@ -1103,6 +1125,10 @@ async def read_scope(
         if not named and first is not None:
             break
         read = await _judged(page, named[:run], walk, history=first is None)
+        if read.fence is not None:
+            if fence is not None and read.fence != fence:
+                return None
+            fence = read.fence
         first = first or read
         history = first.history or HistoryStart()
         named = named[len(read.answers) :]
@@ -1130,7 +1156,7 @@ async def read_scope(
             listed.append(key)
             last = key
         # A fence over the whole namespace drops every key that follows.
-        if (ended and not named) or read.fence.whole:
+        if (ended and not named) or (fence is not None and fence.whole):
             break
         run = min(run * _FURTHER_READ_GROWTH, _READ_KEYS_MAX)
         # Every key walked and not listed widens the next walk, whatever left it out:

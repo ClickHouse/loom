@@ -33,7 +33,7 @@ from typing import Any
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
-from server.core.past_time import Instants, bound_time
+from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
@@ -110,15 +110,15 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
     list with no time field. A cursor needs the time fields and filters of the request
     it was issued for; an argument only today's state answers is refused beside a time
     field."""
-    known_as_of, after = input.known_as_of, None
+    read_at, after = None, None
     if input.cursor is not None:
         if input.known_as_of is None and input.as_of is None:
             raise ValidationError("cursor is not one this op issued for this request")
-        known_as_of, extra = decode_bound_cursor(input.cursor, _cursor_scope(input))
+        read_at, extra = decode_bound_cursor(input.cursor, _cursor_scope(input))
         after = _position(extra)
     instants = past_time.instants_of(
         "memory.list",
-        known_as_of=known_as_of,
+        known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
         todays={
@@ -133,10 +133,13 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
     )
     if instants is None:
         return None
-    if input.cursor is not None and input.known_as_of is None:
-        # The first page read at its own now: this one reads that instant and says, as
-        # the first did, that the request named no record time.
-        instants = replace(instants, clock="world", record_defaulted=True)
+    if read_at is not None and instants.record_defaulted:
+        # The request named no record time and the first page read at its own now. This
+        # page resolves as the first did, so it is settled and says the record time was
+        # defaulted, and reads the first page's instant in place of its own now. A cursor
+        # of a request that named a record time carries that time, which is resolved
+        # above against this page's now.
+        instants = replace(instants, record_ns=record_bound_ns(read_at))
     return instants, after
 
 
