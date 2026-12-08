@@ -27,6 +27,7 @@ const NS = "team";
 const GENERIC = {
   rows: [],
   entries: [],
+  messages: [],
   sources: [],
   repos: [],
   results: {},
