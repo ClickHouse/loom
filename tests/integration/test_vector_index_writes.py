@@ -238,9 +238,7 @@ async def test_a_move_indexes_the_newest_ingestion_of_a_chunk(
     async with Agent(org=ORG, namespace=src, agent="writer", base_url=control_plane_url) as a:
         await a.transport.post("/v1/knowledge.add", _doc(src, uri))
     served = {"org": ORG, "ns": src, "uri": uri}
-    ((written, revision, chunks),) = ch_client.query(
-        _INGESTION, parameters={**served, "skip": 0}
-    ).result_rows
+    ((written, revision, chunks),) = ch_client.query(_INGESTION, parameters=served).result_rows
     assert chunks > 1 and revision > 0
     # The other ingestion of the revision: every chunk again, one version off, with
     # another vector.
