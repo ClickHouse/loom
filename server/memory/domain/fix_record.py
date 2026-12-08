@@ -250,18 +250,18 @@ def _script(command: str, unended: bool = False) -> list[str]:
     and a line a backslash continues as one. With `unended`, the lines passed over
     after a here-document sign that no later line ends are among them."""
     lines: list[str] = []
-    passed: list[str] = []  # the lines of the here-document being passed over
+    skipped: list[str] = []  # the lines of the here-document being passed over
     until = ""  # the word that ends it
     for line in command.replace("\\\n", " ").splitlines():
         if until:
-            passed.append(line)
+            skipped.append(line)
             if line.strip() == until:
-                until, passed = "", []
+                until, skipped = "", []
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
         lines.append(line)
-    return lines + passed if unended else lines
+    return lines + skipped if unended else lines
 
 
 def _listed(command: str, named: bool = True) -> str:
@@ -292,25 +292,25 @@ def _printed(narrative: str, failed: bool) -> str:
     return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
 
 
-def _handed(command: str, unended: bool = False) -> str:
+def _run_script(command: str, unended: bool = False) -> str:
     """The script `command` runs: its lines (`_script`), with each script a shell is
     handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
     A handed script loses the space it opens with, so its first command follows the
     words before the call (`timeout 60 bash -c '...'`). `unended` is `_script`'s."""
 
-    def script(call: re.Match[str]) -> str:
+    def unwrapped(call: re.Match[str]) -> str:
         return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
 
-    return _HANDED.sub(script, "\n".join(_script(command, unended)))
+    return _HANDED.sub(unwrapped, "\n".join(_script(command, unended)))
 
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
-    them. Its lines are the ones the shell runs (`_handed`): the text of a here-document
-    is no part, but where no line ends it: the lines after a `<<` in quoted text may
+    them. Its lines are the ones the shell runs (`_run_script`): the text of a
+    here-document is no part, unless no line ends it: the lines after such a `<<` may
     hold a run (`grep -c "<<EOF" run.sh` above `./run_tests.sh`)."""
-    parts = _PART.split(_QUOTED.sub("''", _handed(command, unended=True)))
+    parts = _PART.split(_QUOTED.sub("''", _run_script(command, unended=True)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
 
@@ -324,7 +324,7 @@ def _stashed(command: str) -> bool | None:
     stash pop)"`); one that names none there either may have run its tests before or
     after any of its stash commands, so it is None where one of them puts the change
     away. A run with the change put away says how the tree was without it."""
-    handed = _handed(command)
+    handed = _run_script(command)
     script = _QUOTED.sub("''", handed)
     script = script if _TEST_RUNNER.search(script) else handed
     moves = [
@@ -350,8 +350,8 @@ def _runs_again(command: str, named: bool) -> bool:
     command that names no runner outside quoted text (one known by its summary alone,
     `python -c "import pytest; ..."`), a run is every pipeline with a stage that does
     more than show text, since any of them may be the run. Quoted text is no part of the
-    command, but for the script a shell is handed (`_handed`)."""
-    script = _READS_ON.sub(" ", _QUOTED.sub("''", _handed(command)))
+    command, but for the script a shell is handed (`_run_script`)."""
+    script = _READS_ON.sub(" ", _QUOTED.sub("''", _run_script(command)))
     named = named and bool(_TEST_RUNNER.search(script))
     joints = _PIPELINE_END.findall(script)
     stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]
