@@ -11,7 +11,12 @@ namespace takes that target; a read-only operation also takes its omitted
 optional organization, including a code read authorized by its verified token.
 Writes keep their validated organization for stable idempotency hashes across
 builds. Explicit identities and required fields remain unchanged; a code read
-never takes the caller's memory namespace.
+never takes the caller's memory namespace. A `"-"`, empty or blank namespace is an
+omitted one on both transports (`gates.with_resolved_org`, before validation): the
+gate checks the caller's role across the org for a call that names no namespace, so
+the handler must not run on that literal namespace, which no claim or grant names.
+An operation that requires a namespace answers `VALIDATION_FAILED` naming it, and one
+where it is optional runs without one.
 
 ## Threat model
 

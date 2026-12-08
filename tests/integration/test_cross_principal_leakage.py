@@ -1601,30 +1601,43 @@ def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> No
         "asserted",
         "semantic",
     )
-    # A write naming neither org nor namespace, read back the same way by
-    # another org: the reproduction of the leak.
-    dash = {"org": "-", "namespace": "-", "agent": "a", "memory_key": f"{key}_dash"}
-    r = _post(control_plane_url, tokens["a_writer"], "memory.set", {**dash, "value": nonce})
-    assert r.status_code == 200, r.text[:200]
-    dash_id = r.json()["memory_id"]
-    # memory.get answers no namespace or key: finding the row under the
-    # writer's org, namespace "-" and this key is what places it.
-    r = _post(control_plane_url, tokens["a_writer"], "memory.get", {**dash, "org": seed.org})
-    assert r.status_code == 200, r.text
-    row = r.json()
-    assert row["found"] is True, r.text[:200]
-    assert (row["memory_id"], row["agent"], row["value"], row["actor"], row["source_class"]) == (
-        dash_id,
-        "a",
-        nonce,
-        "process:alice",
-        "asserted",
+    body = {"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}
+    r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
+    assert r.status_code in _OK_STATUSES, r.text[:200]
+    assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+
+
+@pytest.mark.parametrize("namespace", ["-", "", "  "])
+def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
+    control_plane_url, seed, tokens, mint_test_token, namespace
+) -> None:
+    """The gate checks no namespace for a blank or "-" one, only the caller's role
+    across the org. Run there, a write by a token claimed to namespace B, or by an
+    org-wide token claimed to a namespace of another name, would land in a namespace
+    no claim or grant names, and a token claimed to namespace A would read it back.
+    The call is refused as missing its namespace instead, for a write and a read
+    alike, before its handler runs."""
+    org_wide = mint_test_token(
+        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
-    assert (row["user_id"], row["session_id"], row["memory_type"]) == ("-", "-", "semantic")
-    for body in ({"org": "-", "namespace": seed.ns_a, "agent": "a", "memory_key": key}, dash):
-        r = _post(control_plane_url, tokens["other_org"], "memory.get", body)
-        assert r.status_code in _OK_STATUSES, r.text[:200]
-        assert nonce not in r.text, f"another org read a '-'-org write: {r.text[:200]}"
+    body = {
+        "org": seed.org,
+        "namespace": namespace,
+        "agent": "a",
+        "memory_key": f"blank_ns_{uuid.uuid4().hex[:6]}",
+    }
+    calls = [
+        ("b_writer", "memory.set", {**body, "value": "v"}),
+        ("a_writer", "memory.get", body),
+        ("b_viewer", "memory.search", {**body, "query": "q"}),
+        ("org_wide", "memory.set", {**body, "value": "v"}),
+    ]
+    for who, op, payload in calls:
+        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
+        detail = r.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
+        assert [e["loc"] for e in detail["errors"]] == [["namespace"]], r.text[:300]
 
 
 def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespaces(
