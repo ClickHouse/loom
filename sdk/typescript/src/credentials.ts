@@ -116,7 +116,7 @@ interface NodeModules {
   childProcess: typeof import("node:child_process");
 }
 
-/** The Node built-ins, loaded synchronously where the runtime can, else undefined. */
+/** The Node built-ins, or undefined on a runtime without them (a browser, a worker). */
 function nodeNow(): NodeModules | undefined {
   const get = proc()?.getBuiltinModule;
   if (typeof get !== "function") return undefined;
@@ -130,34 +130,10 @@ function nodeNow(): NodeModules | undefined {
   return Object.values(mods).every(Boolean) ? (mods as NodeModules) : undefined;
 }
 
-let loaded: Promise<NodeModules | undefined> | undefined;
-
-/** The Node built-ins, or undefined on a runtime without them (a browser, a worker). */
-function node(): Promise<NodeModules | undefined> {
-  loaded ??= (async () => {
-    const now = nodeNow();
-    if (now) return now;
-    try {
-      const [fs, os, path, crypto, childProcess] = await Promise.all(
-        ["node:fs", "node:os", "node:path", "node:crypto", "node:child_process"].map(loadModule),
-      );
-      return { fs, os, path, crypto, childProcess } as NodeModules;
-    } catch {
-      return undefined;
-    }
-  })();
-  return loaded;
-}
-
-async function nodeOrThrow(): Promise<NodeModules> {
-  const mods = await node();
+function nodeOrThrow(): NodeModules {
+  const mods = nodeNow();
   if (!mods) throw new LoomError("signing in with a stored login needs Node (node:fs)");
   return mods;
-}
-
-// A computed specifier, so a bundler never pulls a Node built-in into a browser build.
-function loadModule(name: string): Promise<unknown> {
-  return import(/* webpackIgnore: true */ /* @vite-ignore */ name);
 }
 
 /** `~/.loom`, where the Python SDK keeps it: HOME (USERPROFILE on Windows), else the OS's answer. */
@@ -972,7 +948,7 @@ export async function storedLogin(
   profile?: string,
   opts: CredentialOptions = {},
 ): Promise<StoredLogin | undefined> {
-  const n = await node();
+  const n = nodeNow();
   const name = profile || defaultProfile();
   const entry = n ? read(n).profiles[name] : undefined;
   if (!entry || !sameServer(entry.server, server)) return undefined;
@@ -1018,7 +994,7 @@ export class StoredLogin implements TokenProvider {
 
 /** The first line of `~/.loom/token` (what `loom mint-token --save` writes), or undefined. */
 async function tokenFromFile(): Promise<string | undefined> {
-  const n = await node();
+  const n = nodeNow();
   if (!n) return undefined;
   let text: string;
   try {

@@ -8,8 +8,10 @@ it("the packed SDK installs without peers and makes requests from ESM and Common
   const consumer = mkdtempSync(join(tmpdir(), "loom-sdk-consumer-"));
   const root = join(__dirname, "..", "..");
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const npmCli = process.env.npm_execpath;
+  if (!npmCli) throw new Error("run this test through npm (npm run test:dist), which names its CLI in npm_execpath");
   const npm = (args: string[], cwd: string) =>
-    execFileSync(process.execPath, [process.env.npm_execpath as string, ...args], {
+    execFileSync(process.execPath, [npmCli, ...args], {
       cwd,
       encoding: "utf8",
       timeout: 30_000,
@@ -31,7 +33,7 @@ it("the packed SDK installs without peers and makes requests from ESM and Common
       consumer,
     );
     const installed = JSON.parse(readFileSync(join(consumer, "node_modules/@clickhouse/loom/package.json"), "utf8"));
-    expect(installed.engines).toEqual(pkg.engines);
+    expect(installed.engines).toEqual({ node: ">=22.13.0" });
     for (const [extension, load] of [
       ["mjs", 'import { LoomClient, SDK_VERSION } from "@clickhouse/loom"; import assert from "node:assert/strict";'],
       [

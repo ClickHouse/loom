@@ -642,9 +642,6 @@ No dependency on the Strands package: the `MemoryStore` shape (`name`, `writable
 
 ## Development
 
-Use Node 22.18 or later in the Node 22 line for the locked build toolchain.
-The packed SDK supports Node 22.13.0 and later.
-
 ```bash
 npm install
 npm run check                 # biome lint + tsc --noEmit + version check + README examples + vitest
