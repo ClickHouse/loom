@@ -67,8 +67,93 @@ export interface CorrectionLimits {
   max_idle_s: number;
 }
 
+/** A value a plan item holds: a memory row's value, or a procedure's graph. */
+export type CorrectionValue = Record<string, unknown> | unknown[] | string | number | boolean | null;
+
+/** What the row an item revises holds now, as this reader reads it. Its `version` is not
+ *  declared: a memory version is above 2^53, which JSON parsing rounds. */
+export interface CorrectionPlanExisting {
+  value?: CorrectionValue;
+  content_sha256?: string;
+  /** A procedure: the graph it serves now. */
+  graph?: Record<string, unknown> | null;
+}
+
+/** One citation of an item as the server checked it for this reader on this read. */
+export interface CorrectionPlanCitation {
+  /** null for a document this reader cannot be told of, as `version` is. */
+  key?: string | null;
+  version?: number | null;
+  verdict: string;
+  reason?: string;
+  /** With `found`: the document's text around the quote. */
+  passage?: string;
+  /** With `found`: each quote's [start, end] in code points of `passage`. */
+  quote_spans?: number[][];
+}
+
+/** A supporting or conflicting reference; `ref` is null for a record this reader cannot read. */
+export interface CorrectionPlanReference {
+  ref?: string | null;
+  kind: string;
+}
+
+export interface CorrectionPlanAffected {
+  kind?: string;
+  memory_key: string;
+}
+
+/** One change of a plan as this reader is served it. */
+export interface CorrectionPlanItem {
+  item: string;
+  action: string;
+  /** null once a redaction of the version the item published removed it. */
+  proposed?: CorrectionValue;
+  /** null for an add and for a row this reader cannot read. */
+  existing?: CorrectionPlanExisting | null;
+  target_changed?: boolean | null;
+  citations?: CorrectionPlanCitation[];
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  supports?: CorrectionPlanReference[];
+  conflicting?: CorrectionPlanReference[];
+  resolves?: string[];
+  readers: string;
+  affects?: CorrectionPlanAffected[];
+}
+
+/** What an accept did with one item: `applied`, `refused` or `stale`. Its `version` is not
+ *  declared, for the reason `CorrectionPlanExisting` gives. */
+export interface CorrectionOutcome {
+  item: string;
+  state: string;
+  content_sha256?: string;
+  /** refused: the error code of the write. */
+  code?: string;
+  /** stale: why. */
+  reason?: string;
+  under_test?: boolean;
+}
+
+/** What an accept did with one report the plan resolves: `resolved`, `dismissed` or `open`. */
+export interface CorrectionReportLine {
+  report_id: string;
+  state: string;
+  resolution_revision?: string;
+  reason?: string;
+  item?: string;
+}
+
 /** One correction as its opener or an administrator reads it. */
 export interface CorrectionDetail extends CorrectionRow {
+  /** Who cancelled it, or accepted or rejected its plan; "" while nobody has. */
+  decided_by?: string;
+  /** The change plan, one entry per change; empty with no plan. */
+  plan?: CorrectionPlanItem[];
+  /** The hash of the stored plan: what an accept approves. */
+  plan_sha256?: string;
+  outcomes?: CorrectionOutcome[];
+  reports?: CorrectionReportLine[];
   limits: CorrectionLimits;
   inputs?: CorrectionReference[];
   stages?: CorrectionStage[];
@@ -122,7 +207,8 @@ export async function getCorrection(
   );
 }
 
-/** POST /v1/knowledge.corrections.cancel (writer): end an open correction with a reason. */
+/** POST /v1/knowledge.corrections.cancel (writer): end an open correction with a reason,
+ *  or reject the plan of a closed one. */
 export async function cancelCorrection(
   id: Scope,
   correctionId: string,
@@ -133,5 +219,20 @@ export async function cancelCorrection(
     namespace: id.namespace,
     correction_id: correctionId,
     reason,
+  });
+}
+
+/** POST /v1/knowledge.corrections.apply (admin; the server admits only an independent one):
+ *  accept the plan whose hash is `approvedSha256` and publish its items. */
+export async function applyCorrection(
+  id: Scope,
+  correctionId: string,
+  approvedSha256: string,
+): Promise<{ correction: CorrectionDetail; outcomes?: CorrectionOutcome[]; reports?: CorrectionReportLine[] }> {
+  return post("/v1/knowledge.corrections.apply", {
+    org: id.org,
+    namespace: id.namespace,
+    correction_id: correctionId,
+    approved_sha256: approvedSha256,
   });
 }

@@ -33,6 +33,7 @@ import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { CorrectionPlan } from "./CorrectionPlan";
 
 const STATE: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
 const RESULT: Record<string, string> = {
@@ -104,21 +105,22 @@ export interface CorrectionDetailProps {
   namespace: string;
   correctionId: string;
   onBack: () => void;
-  /** A cancel changed the correction: the list behind this one is out of date. */
+  /** A cancel or a decision on its plan changed the correction: the list behind this one
+   *  is out of date. */
   onChanged: () => void;
 }
 
 /**
  * One correction, in place of the list: its state, its inputs and limits, and each stage
  * the host recorded, in the stored order, with what it inspected, what it read outside
- * Loom and what it cost. For a correction with a plan it shows the plan's state and how
- * many of its changes are published, and nothing of the plan's content.
+ * Loom and what it cost. A correction with a plan shows it under the stages
+ * (`CorrectionPlan`), where it is accepted or rejected.
  *
  * The server decides what the caller reads: a correction that does not exist and one the
  * caller may not read are one sentence. Cancel is offered on an open correction where the
  * server's `actions` names it; where they do not, it stays in view with the reason. Every
  * string the server sends is drawn as text: an address is never a link. It reads when it
- * opens, on Retry and after a cancel.
+ * opens, on Retry, after a cancel and after a decision on its plan.
  */
 export function CorrectionDetail({ org, namespace, correctionId, onBack, onChanged }: CorrectionDetailProps) {
   const [read, setRead] = useState<Read>({ at: "loading" });
@@ -198,6 +200,20 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               </ol>
             )}
           </section>
+          {held.plan_state && (
+            <CorrectionPlan
+              // Another correction starts with no answer of the one before.
+              key={held.correction_id}
+              org={org}
+              namespace={namespace}
+              correction={held}
+              state={planWords(held, true)}
+              onChanged={() => {
+                setReload((n) => n + 1);
+                onChanged();
+              }}
+            />
+          )}
           {cancelling && (
             <CancelDialog
               org={org}
@@ -230,7 +246,6 @@ function Facts({ correction, onCancel }: { correction: Correction; onCancel: () 
         </MetaRow>
         <MetaRow label="State">{stateWords(correction.state)}</MetaRow>
         {correction.result && <MetaRow label="Result">{resultWords(correction.result)}</MetaRow>}
-        {correction.plan_state && <MetaRow label="Plan">{planWords(correction, true)}</MetaRow>}
         <MetaRow label="Opened by">
           <NameBadge name={correction.opened_by} />
         </MetaRow>
