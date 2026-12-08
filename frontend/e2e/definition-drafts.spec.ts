@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installApi } from "./fixtures";
 
-test("disconnecting while drafting is disabled returns focus to the disclosure", async ({ page }) => {
+test("disconnecting while drafting is disabled moves focus to Connect", async ({ page }) => {
   await installApi(page, { knowledgeRows: 2 });
   let connected = true;
   await page.route("**/v1/knowledge.query_history.list", (route) =>
@@ -19,13 +19,14 @@ test("disconnecting while drafting is disabled returns focus to the disclosure",
     await route.fulfill({ json: { removed: true } });
   });
   await page.goto("/library");
-  const disclosure = page.getByRole("button", { name: "Query history", exact: true });
-  await disclosure.click();
-  await expect(page.getByRole("button", { name: "Connect query history", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Query history", exact: true }).click();
+  // With drafting off a source can still be connected for schema checks, so Connect stays.
+  const connect = page.getByRole("button", { name: "Connect query history", exact: true });
+  await expect(connect).toBeVisible();
   await page.getByRole("button", { name: "Actions for metrics" }).click();
   await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await expect(page.getByText("No query-history sources", { exact: true })).toBeVisible();
-  await expect(disclosure).toBeFocused();
+  await expect(connect).toBeFocused();
 });
 
 for (const width of [1400, 375]) {
