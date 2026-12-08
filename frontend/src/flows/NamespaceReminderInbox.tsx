@@ -123,8 +123,13 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
         (info) => ({ info }),
         (error: unknown) => ({ error }),
       );
-      setStored(after);
-      if ("error" in after) return;
+      if ("error" in after) {
+        setStored(after);
+        return;
+      }
+      // A replica one release behind answers no field: the row on screen stays, and the
+      // line says the save was not kept.
+      if (!after.info || after.info.reminder_inbox !== undefined) setStored(after);
       const kept = after.info?.reminder_inbox === to;
       setDropped(!!before && !kept);
       // A pick the server kept is the stored inbox; one it dropped stays picked, to save again.

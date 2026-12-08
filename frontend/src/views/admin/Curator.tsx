@@ -15,7 +15,6 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
-import type { TaskStatus } from "../../api/tasks";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -25,7 +24,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
 import { stateLabel } from "../../lib/stewardship";
-import { STATUS_META } from "../../lib/tasks";
+import { isTaskStatus, STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 
@@ -42,10 +41,6 @@ const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinne
 /** The findings the tab asks each section for. The answer carries no total, so a list
  *  this long says it holds the first of them. */
 const LISTED = 20;
-
-/** The sections the tab draws: a card each, and `budget` for the line under the last pass.
- *  It asks for no section it does not draw. */
-const SECTIONS = ["proposals", "flagged", "stale", "primer", "pin", "unpin", "budget", "stewardship"];
 
 /** The finding whose key did not open its fact, and why. */
 interface Unopened {
@@ -310,16 +305,22 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           {last && (
             <Line>
               Last reminder: week {last.week},{" "}
-              {Object.hasOwn(STATUS_META, last.status) ? STATUS_META[last.status as TaskStatus].label : last.status},{" "}
-              <ListTime time={last.created_at} />.{" "}
-              <Link
-                component="button"
-                type="button"
-                size="sm"
-                onClick={() => navigate("tasks", { query: { inbox, task: last.task_id } })}
-              >
-                Open the task
-              </Link>
+              {isTaskStatus(last.status) ? STATUS_META[last.status].label : last.status},{" "}
+              <ListTime time={last.created_at} />.
+              {/* The Tasks page opens a task of the namespace's own inboxes only. */}
+              {section.inbox_ok !== false && (
+                <>
+                  {" "}
+                  <Link
+                    component="button"
+                    type="button"
+                    size="sm"
+                    onClick={() => navigate("tasks", { query: { inbox, task: last.task_id } })}
+                  >
+                    Open the task
+                  </Link>
+                </>
+              )}
             </Line>
           )}
         </div>
@@ -510,7 +511,7 @@ export function CuratorPanel() {
       setAsked(null);
       setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, sections: SECTIONS, signal })
+      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, signal })
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },

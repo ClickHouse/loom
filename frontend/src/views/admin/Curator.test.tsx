@@ -775,11 +775,19 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
   });
 
-  // Fails when an inbox the namespace no longer owns reads as one that gets reminders.
+  // Fails when an inbox the namespace no longer owns reads as one that gets reminders, or
+  // its last reminder links to a task the Tasks page cannot open.
   it("inbox_ok false says reminders are not posted", async () => {
-    await show({ stewardship: stewardship({ inbox_ok: false }) });
+    await show({
+      stewardship: stewardship({
+        inbox_ok: false,
+        last_reminder: { task_id: "task-6", week: "2027-W02", status: "blocked", created_at: "2027-01-11 08:00:00" },
+      }),
+    });
     expect(stewardCard().getByText(NOT_POSTED)).toBeInTheDocument();
     expect(stewardCard().queryByText("Reminders: inbox ops")).toBeNull();
+    expect(stewardCard().getByText(/Last reminder: week 2027-W02/)).toBeInTheDocument();
+    expect(stewardCard().queryByRole("button", { name: "Open the task" })).toBeNull();
   });
 
   // Fails when the newest reminder is not named, its status is a raw code, or its link
@@ -813,21 +821,13 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(stewardCard().getByText(/week 2027-W04, archived,/)).toBeInTheDocument();
   });
 
-  // Fails when the tab draws a card from nothing, or asks for a section it has no card for.
+  // Fails when the tab draws a card from nothing, or names a section a server on an
+  // earlier build refuses.
   it("a server without the section shows no card", async () => {
     await show(FULL);
     expect(cards()).toEqual(CARDS);
     expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
-    expect(vi.mocked(curatorStatus).mock.calls[0][1].sections).toEqual([
-      "proposals",
-      "flagged",
-      "stale",
-      "primer",
-      "pin",
-      "unpin",
-      "budget",
-      "stewardship",
-    ]);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).not.toHaveProperty("sections");
     cleanup();
     await show({ ...FULL, stewardship: null });
     expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();

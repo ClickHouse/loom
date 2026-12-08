@@ -366,8 +366,8 @@ server that serves no `reminder_inbox` draws no line.
 
 The **Curator** tab's **Stewardship** card shows the section above: a figure for each
 state that holds an item and for the items nobody can act on, the inbox or that
-reminders are off or not posted, and the newest reminder with its week, its status and
-a link to its task.
+reminders are off or not posted, and the newest reminder with its week, its status and,
+while the namespace owns the inbox, a link to its task.
 
 On the Tasks page a reminder's panel shows the objective, the counts above zero under
 **When posted** with the time the task was posted, the accounts that should act with

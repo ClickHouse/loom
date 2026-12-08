@@ -298,6 +298,24 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(save()).toBeEnabled();
   });
 
+  // Fails when a re-read that carries no field removes the line and the message with it.
+  it("a save whose re-read carries no field keeps the line and says the setting was not kept", async () => {
+    await open();
+    // A replica one release behind stores no inbox and answers namespace.get without the field.
+    register = () => {
+      stored = { ...stored, reminder_inbox: undefined };
+      return answer({ registered: true, namespace: "team", updated_at: "" });
+    };
+    await pick("ops");
+    await userEvent.click(save());
+    await settle();
+    expect(registered()).toHaveLength(1);
+    expect(screen.getByText(NOT_KEPT)).toBeInTheDocument();
+    expect(screen.getByText("Weekly reminder: Off")).toBeInTheDocument();
+    expect(selector()).toHaveTextContent("ops");
+    expect(save()).toBeEnabled();
+  });
+
   // Fails when a save that went through reads as refused because the read after it failed.
   it("a failed read after a save says the setting could not be read", async () => {
     await open();

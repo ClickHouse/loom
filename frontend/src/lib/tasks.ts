@@ -486,7 +486,8 @@ export interface UpdateConflict {
   current: ConflictRow | null;
 }
 
-function isTaskStatus(v: unknown): v is TaskStatus {
+/** Whether a status the server sent is one this build has words for. */
+export function isTaskStatus(v: unknown): v is TaskStatus {
   return typeof v === "string" && Object.hasOwn(STATUS_META, v);
 }
 
