@@ -99,6 +99,9 @@ def test_a_hub_is_a_definition_at_the_fan_in_threshold(monkeypatch):
     # one overload is called from 20 sites, the name from thousands
     overload = {"qualified_name": "c", "path": "c.cpp", "fan_in_nontest": 20, "fan_in_name": 9000}
     assert review_brief_build._hubs([overload]) == {("c", "c.cpp")}
+    # called from its tests alone: not a hub
+    tested = {"qualified_name": "d", "path": "d.cpp", "fan_in": 9000, "fan_in_nontest": 0}
+    assert review_brief_build._hubs([tested]) == set()
     monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 0)
     assert review_brief_build._hubs(rows) == set()
 
