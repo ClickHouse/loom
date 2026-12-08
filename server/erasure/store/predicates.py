@@ -220,6 +220,10 @@ CORRECTION_PEOPLE = (
     "(arrayExists(p -> has({spellings:Array(String)}, lowerUTF8(p)), people)"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# The corrections a step read and deletes whole, each by its namespace and id. A stage
+# adds people to the version that stores it, so the names on one version do not say
+# whether the correction rests on a user, and a mutation takes no subquery.
+CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, String))}"
 # A correction the user decided: cancelled, accepted or rejected. `decided_by` holds that
 # person folded, as `people` holds the opener's, never an `actor`, which names a service
 # account and not the person behind it. The correction stays its opener's.

@@ -912,6 +912,14 @@
               "body",
               "options"
             ],
+            "corrections_checkpoint": [
+              "body",
+              "options"
+            ],
+            "corrections_close": [
+              "body",
+              "options"
+            ],
             "corrections_get": [
               "body",
               "options"

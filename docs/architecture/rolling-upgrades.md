@@ -2115,7 +2115,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
-     been read, `knowledge.corrections.open` and `knowledge.corrections.cancel`, the ops
+     been read, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`,
+     `knowledge.corrections.close` and `knowledge.corrections.cancel`, the ops
      that write the table, answer 503, as knowledge reports do under rule 101; N-1 serves
      no `knowledge.corrections.*` op. Before a rollback, delete the
      table's rows, then delete again after the first N-1 replica serves, or accept no

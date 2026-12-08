@@ -478,6 +478,15 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
     )
 
 
+async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict[str, int]:
+    """The newest version of each of `ids` the caller reads by id in `namespace` now, in
+    one statement; an id `readable_by_id` finds no row for is absent. Nothing of a row
+    is served, so no read receipt and no sensitive-read audit is recorded."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.versions_by_ids(org, namespace, ids, scope=request_scope())
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 

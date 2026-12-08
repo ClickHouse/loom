@@ -951,6 +951,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.corrections.checkpoint",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.corrections.close",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.citations.check",
         true,
         true,
@@ -10470,6 +10484,10 @@ pub struct CodeUnit {
     pub tested: bool,
     #[serde(default = "default_code_unit_callees")]
     pub callees: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_unit_callees_truncated")]
+    pub callees_truncated: bool,
+    #[serde(default = "default_code_unit_callers")]
+    pub callers: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_unit_granularity")]
     pub granularity: String,
     #[serde(default = "default_code_unit_next")]
@@ -26263,6 +26281,126 @@ pub struct CorrectionInput {
     pub revision_text: String,
     #[serde(default = "default_correction_input_sha256")]
     pub sha256: String,
+    #[serde(default = "default_correction_input_changed_since")]
+    pub changed_since: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionStageOutcome {
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionInspectedKind {
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "gap")]
+    Gap,
+    #[serde(rename = "run")]
+    Run,
+    #[serde(rename = "reflection")]
+    Reflection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionInspectedState {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "unreadable")]
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionInspected {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: CorrectionInspectedKind,
+    #[serde(default = "default_correction_inspected_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_correction_inspected_revision_text")]
+    pub revision_text: String,
+    #[serde(default = "default_correction_inspected_sha256")]
+    pub sha256: String,
+    #[serde(default = "default_correction_inspected_changed_since")]
+    pub changed_since: Option<bool>,
+    pub state: CorrectionInspectedState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionExternalState {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "no_access")]
+    NoAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionExternal {
+    pub label: String,
+    #[serde(default = "default_correction_external_address")]
+    pub address: String,
+    pub state: CorrectionExternalState,
+    #[serde(default = "default_correction_external_verified")]
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionStoredCostSource {
+    #[serde(rename = "reported")]
+    Reported,
+    #[serde(rename = "metered")]
+    Metered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionStoredCost {
+    #[serde(default = "default_correction_stored_cost_usd")]
+    pub usd: f64,
+    #[serde(default = "default_correction_stored_cost_input_tokens")]
+    pub input_tokens: Integer,
+    #[serde(default = "default_correction_stored_cost_output_tokens")]
+    pub output_tokens: Integer,
+    #[serde(default = "default_correction_stored_cost_model")]
+    pub model: String,
+    pub source: CorrectionStoredCostSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionStage {
+    pub stage: String,
+    pub outcome: CorrectionStageOutcome,
+    #[serde(default = "default_correction_stage_reason")]
+    pub reason: String,
+    #[serde(default = "default_correction_stage_inspected")]
+    pub inspected: Vec<CorrectionInspected>,
+    #[serde(default = "default_correction_stage_external")]
+    pub external: Vec<CorrectionExternal>,
+    #[serde(default = "default_correction_stage_outputs")]
+    pub outputs: Vec<String>,
+    pub cost: CorrectionStoredCost,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26290,6 +26428,8 @@ pub struct Correction {
     pub limits: CorrectionLimits,
     #[serde(default = "default_correction_inputs")]
     pub inputs: Vec<CorrectionInput>,
+    #[serde(default = "default_correction_stages")]
+    pub stages: Vec<CorrectionStage>,
     #[serde(default = "default_correction_interrupted")]
     pub interrupted: bool,
     #[serde(default = "default_correction_actions")]
@@ -26348,6 +26488,296 @@ impl KnowledgeCorrectionsCancelInput {
     ) -> Result<crate::CallResult<KnowledgeCorrectionsCancelOutput>, crate::CallFailure> {
         client
             .call("knowledge.corrections.cancel", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCheckpointOutput {
+    pub correction: Correction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeCorrectionsCheckpointInputOutcome {
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionExternalSourceState {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "no_access")]
+    NoAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionExternalSource {
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub address: Option<String>,
+    pub state: CorrectionExternalSourceState,
+}
+impl CorrectionExternalSource {
+    pub fn new(label: impl Into<String>, state: CorrectionExternalSourceState) -> Self {
+        Self {
+            label: label.into(),
+            address: None,
+            state,
+        }
+    }
+    pub fn address(mut self, address: impl Into<String>) -> Self {
+        self.address = Some(address.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionStageCost {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub usd: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub input_tokens: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub output_tokens: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub model: Option<String>,
+}
+impl Default for CorrectionStageCost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CorrectionStageCost {
+    pub fn new() -> Self {
+        Self {
+            usd: None,
+            input_tokens: None,
+            output_tokens: None,
+            model: None,
+        }
+    }
+    pub fn usd(mut self, usd: f64) -> Self {
+        self.usd = Some(usd);
+        self
+    }
+    pub fn input_tokens(mut self, input_tokens: impl Into<Integer>) -> Self {
+        self.input_tokens = Some(input_tokens.into());
+        self
+    }
+    pub fn output_tokens(mut self, output_tokens: impl Into<Integer>) -> Self {
+        self.output_tokens = Some(output_tokens.into());
+        self
+    }
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCheckpointInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+    pub stage: String,
+    pub outcome: KnowledgeCorrectionsCheckpointInputOutcome,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inspected: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub external: Option<Vec<CorrectionExternalSource>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub outputs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cost: Option<CorrectionStageCost>,
+}
+impl KnowledgeCorrectionsCheckpointInput {
+    pub fn new(
+        correction_id: impl Into<String>,
+        stage: impl Into<String>,
+        outcome: KnowledgeCorrectionsCheckpointInputOutcome,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+            stage: stage.into(),
+            outcome,
+            reason: None,
+            inspected: None,
+            external: None,
+            outputs: None,
+            cost: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn inspected(mut self, inspected: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.inspected = Some(inspected.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn external(mut self, external: Vec<CorrectionExternalSource>) -> Self {
+        self.external = Some(external);
+        self
+    }
+    pub fn outputs(mut self, outputs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.outputs = Some(outputs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn cost(mut self, cost: CorrectionStageCost) -> Self {
+        self.cost = Some(cost);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsCheckpointOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.checkpoint", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCloseOutput {
+    pub correction: Correction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeCorrectionsCloseInputResult {
+    #[serde(rename = "no_correction_needed")]
+    NoCorrectionNeeded,
+    #[serde(rename = "evidence_unavailable")]
+    EvidenceUnavailable,
+    #[serde(rename = "budget_exhausted")]
+    BudgetExhausted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCorrectionsCloseInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub correction_id: String,
+    pub result: KnowledgeCorrectionsCloseInputResult,
+    pub reason: String,
+}
+impl KnowledgeCorrectionsCloseInput {
+    pub fn new(
+        correction_id: impl Into<String>,
+        result: KnowledgeCorrectionsCloseInputResult,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            correction_id: correction_id.into(),
+            result,
+            reason: reason.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCorrectionsCloseOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.corrections.close", &self, options)
             .await
     }
 }
@@ -72163,6 +72593,12 @@ fn default_code_unit_tested() -> bool {
 fn default_code_unit_callees() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_unit_callees_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_unit_callers() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_code_unit_granularity() -> String {
     serde_json::from_str("\"unit\"").expect("schema default")
 }
@@ -74197,7 +74633,55 @@ fn default_correction_input_revision_text() -> String {
 fn default_correction_input_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_correction_input_changed_since() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_correction_inputs() -> Vec<CorrectionInput> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_stage_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_inspected_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_inspected_revision_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_inspected_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_inspected_changed_since() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_correction_stage_inspected() -> Vec<CorrectionInspected> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_external_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_external_verified() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_correction_stage_external() -> Vec<CorrectionExternal> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_stage_outputs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_correction_stored_cost_usd() -> f64 {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_stored_cost_input_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_stored_cost_output_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_correction_stored_cost_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_stages() -> Vec<CorrectionStage> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_correction_interrupted() -> bool {
