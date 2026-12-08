@@ -10,7 +10,8 @@ injected clock of `test_ratelimit_clock.py` so no wall time is involved.
 Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 `knowledge.citations.check` have their own buckets, the other read-only knowledge ops
 but `knowledge.inspect` (a whole-namespace report) draw on `knowledge.read`, as do the
-three suite reads at the admin floor, and a burst of them leaves `knowledge.add` full.
+three suite reads at the admin floor and the two corrections reads at the writer floor,
+and a burst of them leaves `knowledge.add` full.
 """
 
 from __future__ import annotations

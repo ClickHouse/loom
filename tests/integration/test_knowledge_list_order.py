@@ -12,21 +12,19 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 NS = "docs"
 OTHER = "docs-b"
 
 
 async def _post(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> httpx.Response:
-    """The answer to `op`; a call the namespace's rate limit refuses waits and is sent
-    again: these tests are about the order of a listing, not the pace of the calls."""
-    for _ in range(20):
-        r = await c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
-        if r.status_code != 429:
-            break
-        await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
-    return r
+    """The answer to `op`, sent again after a rate limit: these tests are about the order
+    of a listing, not the pace of the calls."""
+    answer: httpx.Response = await past_rate_limit(
+        lambda: c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
+    )
+    return answer
 
 
 async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str, Any]:
