@@ -369,12 +369,16 @@ export function linkedToast(
 /** How `/v1/health` reports a deployment without the repository-job sandbox, where adding
  *  a repository or branch from the page is refused (`SANDBOX_UNAVAILABLE`): "warn" while
  *  LOOM_CODE_REPOS_JSON entries still index, "error" when LOOM_CODE_SANDBOX_REQUIRED
- *  refuses them too, null when the sandbox runs or health has not said. */
+ *  refuses them too, null when the sandbox runs or health has not said. Health lists it
+ *  as `info` where git goes through the operator's proxy and nothing else runs; the
+ *  page offers no add there either, so that reads as "warn". */
 export function sandboxProblem(health: Record<string, unknown> | null): "warn" | "error" | null {
   const problems = health?.problems;
   if (!Array.isArray(problems)) return null;
   const found = problems.find((p) => isRecord(p) && p.code === "repo_jobs_unsandboxed");
-  return isRecord(found) && (found.severity === "warn" || found.severity === "error") ? found.severity : null;
+  if (!isRecord(found)) return null;
+  if (found.severity === "error") return "error";
+  return found.severity === "warn" || found.severity === "info" ? "warn" : null;
 }
 
 const sandboxRefused = (err: unknown): boolean => err instanceof ApiError && err.code === "SANDBOX_UNAVAILABLE";

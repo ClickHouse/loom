@@ -756,6 +756,83 @@ def test_the_missing_sandbox_warning_says_what_the_git_waiver_changes(monkeypatc
     assert "not cloned or fetched" not in waived.message and "refused" not in waived.message
 
 
+def _tiers(monkeypatch, on: str | None = None) -> None:
+    """Every compiler tier switched off, but `on`."""
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+    from server.settings import settings
+
+    for switch in COMPILER_TIER_SWITCHES:
+        monkeypatch.setattr(settings, switch, switch == on)
+
+
+@pytest.mark.parametrize(
+    ("waived", "proxy", "tier_on", "severity"),
+    [
+        (True, "http://proxy.example:3128", None, "info"),
+        # Each condition alone keeps the warning: git that reaches remotes directly, a
+        # deployment whose self-registered repositories are not fetched, and any tier
+        # whose jobs would run here.
+        (True, "", None, "warn"),
+        (False, "http://proxy.example:3128", None, "warn"),
+        (True, "http://proxy.example:3128", "code_scip_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_ts_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_py_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_go_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_full_enabled", "warn"),
+    ],
+)
+def test_the_missing_sandbox_is_info_where_git_through_the_proxy_is_the_only_job(
+    monkeypatch, waived: bool, proxy: str, tier_on: str | None, severity: str
+) -> None:
+    """With the git waiver, the operator's proxy and every compiler tier off, the only
+    repository jobs are git jobs that connect to the proxy: nothing the warning names
+    can happen, and the dashboard's banner does not carry the report."""
+    from server.observability.problems import HealthState, collect_problems
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", waived)
+    monkeypatch.setattr(settings, "code_git_proxy_url", proxy)
+    _tiers(monkeypatch, tier_on)
+    problems = collect_problems(settings, HealthState(repo_sandbox=False))
+    (found,) = [p for p in problems if p.code == "repo_jobs_unsandboxed"]
+    assert found.severity == severity
+    if severity == "info":
+        assert "LOOM_CODE_GIT_PROXY_URL" in found.message
+        assert "no egress proxy" not in found.message
+        assert "execute repository code" not in found.message
+
+
+def test_a_required_sandbox_is_an_error_whatever_else_is_set(monkeypatch) -> None:
+    from server.observability.problems import HealthState, collect_problems
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(settings, "code_sandbox_required", True)
+    monkeypatch.setattr(settings, "code_git_proxy_url", "http://proxy.example:3128")
+    _tiers(monkeypatch)
+    problems = collect_problems(settings, HealthState(repo_sandbox=False))
+    (found,) = [p for p in problems if p.code == "repo_jobs_unsandboxed"]
+    assert found.severity == "error"
+
+
+def test_the_tier_switches_are_those_of_the_workers_that_run_a_compiler_tier() -> None:
+    """A new tier worker joins the list, or its jobs would run behind an `info`. A tier
+    worker is one whose module runs the compiler-tier pass."""
+    from importlib.util import find_spec
+
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+    from server.workers.registry import _WORKERS
+
+    def runs_a_tier(module: str) -> bool:
+        spec = find_spec(module)
+        assert spec is not None and spec.origin is not None
+        return "compiler_tier import" in Path(spec.origin).read_text()
+
+    tiers = {row.enabled for row in _WORKERS if runs_a_tier(row.module)}
+    assert tiers == set(COMPILER_TIER_SWITCHES)
+
+
 @pytest.mark.parametrize(
     ("proxy", "sandboxed", "reported"),
     [

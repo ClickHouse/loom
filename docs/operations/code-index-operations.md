@@ -1083,9 +1083,21 @@ in the registry (the active rows of `loom.code_repos` whose `row_kind` is not `a
 platform admin would not add removed with `code.repo.remove`.
 
 `/v1/health` and `loom doctor` keep reporting `repo_jobs_unsandboxed` as a warning, with
-a message that names the setting. The dashboard reads that warning, not the setting, and
+a message that names the setting. The dashboard reads that report, not the setting, and
 offers no **Add repository** or **Add branch** while it stands: call `code.repo.add` and
 `code.repo.add_branch` directly.
+
+The report is `info`, not a warning, on a deployment where git is the only repository
+job and it reaches nothing directly: `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` and
+`LOOM_CODE_GIT_PROXY_URL` are set, and every compiler tier is switched off
+(`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
+`LOOM_CODE_SCIP_FULL_ENABLED`). No dependency install, module download or build then
+runs on the host, for an operator's repository or a local mirror either, and clone and
+fetch connect only to the operator's proxy. The dashboard's banner lists warnings and
+errors, so it no longer shows the report there; `/v1/health` and `loom doctor` still
+list it, and the Repositories page still offers no add. Switching a compiler tier on
+makes it a warning again.
 
 Each Go entry has its own module cache under `LOOM_CODE_SCIP_GO_MODCACHE`
 (`<root>/<org>/<namespace>`): `go` does not re-check the sums of modules already in its
