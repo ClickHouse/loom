@@ -286,6 +286,10 @@ def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -
     assert out.names_not_read == [f"pkg/a/x.py:{n}" for n in first[8:]]
     assert not out.names_not_listed
     assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(1, 9))
+    # the batch's trace names only the runs it answered
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
+    assert trace["query"] == "\n".join(read)
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (10, 4)
 
 
 def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> None:

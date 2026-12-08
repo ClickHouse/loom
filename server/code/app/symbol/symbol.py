@@ -53,14 +53,15 @@ from server.code.app.symbol.neighbours import (
 )
 from server.code.app.symbol.outline import _container_skeleton, _is_large_container
 from server.code.app.symbol.resolve import (
+    _containing,
     _indexed_commit,
     _parse_file_symbol,
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
-    lines_and_file_rows,
     near_line_candidates,
     near_misses,
+    rows_by_file,
     symbol_body,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
@@ -803,12 +804,10 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
-    """The answer for a diff: its changed lines' names (`changed_line_names`), those
-    `_placed_runs` keeps resolved as one batch of `names`, which reads the first
-    `code_edit_context_diff_reads` definitions they reach (`_cut_to_reads`). The names
-    the batch leaves unread and those past the placed ones are listed in
-    `names_not_read`, at most `DIFF_NAMES_LISTED`, and the rest counted in
-    `names_not_listed`."""
+    """The answer for a diff: its changed-line names, cut by `_placed_runs`, are read as
+    one batch, which answers the runs in the first `code_edit_context_diff_reads`
+    definitions (`_cut_to_reads`). The rest are listed in `names_not_read` (at most
+    `DIFF_NAMES_LISTED`) and counted in `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
 
     if input.name or input.names or input.clues:
@@ -851,10 +850,9 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 
 def _placed_runs(names: list[str], *, files: int, runs: int) -> list[str]:
-    """The first `runs` of a diff's names, stopping before the first name of a file past
-    the first `files`. Each placed file costs one definitions read, and under `at_commit`
-    one git diff, so a call places at most `files` of each: what a batch of `files` runs
-    could already cost."""
+    """The first `runs` names, stopping at the first name of a file past the first
+    `files`: each placed file costs one definitions read and, under `at_commit`, one git
+    diff."""
     seen: set[str] = set()
     placed: list[str] = []
     for name in names[:runs]:
@@ -1045,15 +1043,18 @@ async def _named_edit_targets(
     lines = {name: loc for name in names if (loc := _parse_location(name))}
     named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        (at_lines, file_rows), found = await asyncio.gather(
-            lines_and_file_rows(repo, org, ns, list(lines.values())),
+        file_rows, found = await asyncio.gather(
+            rows_by_file(repo, org, ns, [path for path, _ in lines.values()]),
             asyncio.gather(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
         )
     named_rows = dict(zip(named, found, strict=True))
     resolved = {
-        name: at_lines[lines[name]] if name in lines else named_rows[name] for name in names
+        name: _containing(file_rows[lines[name][0]], lines[name][1])[:2]
+        if name in lines
+        else named_rows[name]
+        for name in names
     }
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
@@ -1255,7 +1256,7 @@ async def _answer_edit_targets(
     lookups: dict[str, EditTarget],
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a named `path:line` in no definition from the candidates of its
-    file's read (`lines_and_file_rows`), any other name by its read."""
+    file's read (`rows_by_file`), any other name by its read."""
     near: dict[str, CodeSymbolOutput] = {}
     for name in names:
         loc = _parse_location(name)

@@ -84,11 +84,11 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
-    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
-    # is named `path:line` by the file's old path and line, on the revision the index holds
-    # or at `at_commit` (for a merged PR's diff, its merge base). The call answers the runs
-    # in the first `code_edit_context_diff_reads` (64) definitions they reach and lists up
-    # to 256 more in `names_not_read`; docs/features/code-index/operations.md gives the
+    # A unified diff (at most 200,000 chars) in place of `names`: the call answers the runs
+    # of changed lines in the first `code_edit_context_diff_reads` (64) definitions they
+    # reach and lists up to 256 more in `names_not_read`. Each run is named `path:line` by
+    # the file's old path and line, on the revision the index holds or at `at_commit` (for
+    # a merged PR's diff, its merge base); docs/features/code-index/operations.md gives the
     # bounds and the files that name no line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
@@ -405,11 +405,11 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: at most 256 names it did not answer, in the diff's
-    # order: one per unread definition (its first changed line), each run in no definition
-    # past the bound, and each run past the ones it placed; send them as `names`, eight per
-    # call, with the same `at_commit` (docs/features/code-index/operations.md). Off the
-    # wire otherwise.
+    # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
+    # `names`, eight per call, with the same `at_commit`: one per unread definition, each
+    # run in no definition past the bound, and each run past the ones it placed. They keep
+    # the diff's order, and an unread definition is named by its first changed line
+    # (docs/features/code-index/operations.md). Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names past `names_not_read` the answer
     # does not list; send a smaller diff for them. Off the wire when 0.

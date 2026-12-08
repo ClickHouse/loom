@@ -596,7 +596,7 @@ Before editing, read source, tests and notes.
 | `names` | `list[str]` | *(computed)* | Exact names or locations. |
 | `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
-| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines is named `path:line` by the file's old path and line, on the revision the index holds or at `at_commit` (for a merged PR's diff, its merge base). |
+| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call answers the runs of changed lines in the first `code_edit_context_diff_reads` (64) definitions they reach and lists up to 256 more in `names_not_read`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -622,7 +622,7 @@ Before editing, read source, tests and notes.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
-| `names_not_read` | `list[str]` | code.edit_context with a `diff`: at most 256 names it did not answer, in the diff's order: one per unread definition (its first changed line), each run in no definition past the bound, and each run past the ones it placed; send them as… |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`: up to 256 names it did not answer, to send as `names`, eight per call, with the same `at_commit`: one per unread definition, each run in no definition past the bound, and each run past the ones it placed. |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
@@ -1706,7 +1706,7 @@ Find an exact definition by name or path:line.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
-| `names_not_read` | `list[str]` | code.edit_context with a `diff`: at most 256 names it did not answer, in the diff's order: one per unread definition (its first changed line), each run in no definition past the bound, and each run past the ones it placed; send them as… |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`: up to 256 names it did not answer, to send as `names`, eight per call, with the same `at_commit`: one per unread definition, each run in no definition past the bound, and each run past the ones it placed. |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 

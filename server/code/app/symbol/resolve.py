@@ -109,24 +109,21 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    at, _ = await lines_and_file_rows(repo, org, ns, [(path, line)])
-    return at[(path, line)]
+    rows = await rows_by_file(repo, org, ns, [path])
+    return _containing(rows[path], line)[:2]
 
 
-async def lines_and_file_rows(
-    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
-) -> tuple[dict[tuple[str, int], list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
-    """`_symbols_at_location` for several lines, and each file's rows, from one read per
-    distinct file, at most eight side by side; each file keeps the row bound of a read of
-    it alone."""
-    paths = list(dict.fromkeys(path for path, _ in locations))
+async def rows_by_file(
+    repo: CodeRepo, org: str, ns: str, paths: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Each file's rows (`definitions_at_head`), one read per distinct file, at most eight
+    side by side; each file keeps the row bound of a read of it alone."""
+    paths = list(dict.fromkeys(paths))
 
     async def read_file(path: str) -> list[dict[str, Any]]:
         return await definitions_at_head(repo, org, ns, [path])
 
-    by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
-    at = {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
-    return at, by_path
+    return dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
 
 
 def near_line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
