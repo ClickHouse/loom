@@ -68,9 +68,9 @@ async def _stop(*tasks: asyncio.Task[Any]) -> None:
 async def guarded[T](work: Coroutine[Any, Any, T], paths: tuple[Path, ...]) -> T:
     """Run `work` while the reserve holds on `paths`: checked before it starts, sampled
     every `code_disk_check_interval_s` while it runs and once after it returns, since
-    output written under pressure may be cut short. A breach cancels `work`, waits for
-    its own cleanup (a repository job reaps its children) and raises
-    `DiskReserveReached`."""
+    its output stays on disk through what the caller does next, which is not sampled.
+    A breach cancels `work`, waits for its own cleanup (a repository job reaps its
+    children) and raises `DiskReserveReached`."""
     try:
         await check(paths)
     except BaseException:
