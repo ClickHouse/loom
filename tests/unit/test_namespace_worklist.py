@@ -169,7 +169,7 @@ def _as(monkeypatch: pytest.MonkeyPatch, role: str, subject: str = "ann") -> Non
     async def caller(org: str, namespace: str) -> Caller:
         return Caller(role, subject)
 
-    monkeypatch.setattr(namespace_worklist, "_caller", caller)
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
 
 
 def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -467,7 +467,7 @@ def test_the_callers_role_is_the_highest_the_gate_admits(
 
     monkeypatch.setattr(namespace_worklist, "current_auth", lambda: auth)
     monkeypatch.setattr(CachedGate, "admits", admits)
-    assert asyncio.run(namespace_worklist._caller("o", "n")) == Caller(held, "ann")
+    assert asyncio.run(namespace_worklist.caller_on("o", "n")) == Caller(held, "ann")
     # The gate is asked, the highest role first: a claim alone names no role.
     assert asked[0] == ("n", "admin") and all(ns == "n" for ns, _ in asked)
 

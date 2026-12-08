@@ -11349,6 +11349,29 @@ type NamespaceEntry struct {
 	UpdatedAt            string            `json:"updated_at"`
 }
 
+// NamespaceFindingsHistoryInput is the request to namespace.findings_history.
+type NamespaceFindingsHistoryInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Days      *int64 `json:"days,omitempty"`
+}
+
+// NamespaceFindingsHistoryOutput is the response from namespace.findings_history.
+type NamespaceFindingsHistoryOutput struct {
+	IgnoredArgs    *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored       *bool               `json:"mirrored,omitempty"`
+	Degraded       *[]string           `json:"degraded,omitempty"`
+	Org            string              `json:"org"`
+	Namespace      string              `json:"namespace"`
+	WindowDays     int64               `json:"window_days"`
+	Scheduled      bool                `json:"scheduled"`
+	CadenceSeconds int64               `json:"cadence_seconds"`
+	Codes          []StoredFindingCode `json:"codes"`
+	Days           []StoredFindingDay  `json:"days"`
+	NotShown       []string            `json:"not_shown"`
+}
+
 // NamespaceGetInput is the request to namespace.get.
 type NamespaceGetInput struct {
 	Org       string `json:"org"`
@@ -14624,6 +14647,28 @@ type StewardshipReviewRow struct {
 	TargetVersion     int64  `json:"target_version"`
 	TargetVersionText string `json:"target_version_text"`
 	OfCurrentContent  bool   `json:"of_current_content"`
+}
+
+// StoredFindingCode is a model used by Loom operations.
+type StoredFindingCode struct {
+	Key         string `json:"key"`
+	Source      string `json:"source"`
+	Code        string `json:"code"`
+	Severity    string `json:"severity"`
+	Meaning     string `json:"meaning"`
+	RuleVersion int64  `json:"rule_version"`
+}
+
+// StoredFindingDay is a model used by Loom operations.
+type StoredFindingDay struct {
+	Day          string           `json:"day"`
+	ComputedAt   string           `json:"computed_at"`
+	Complete     bool             `json:"complete"`
+	Counts       map[string]int64 `json:"counts"`
+	NotRun       []string         `json:"not_run"`
+	RulesSkipped []string         `json:"rules_skipped"`
+	Rose         []string         `json:"rose"`
+	RuleChanged  []string         `json:"rule_changed"`
 }
 
 // SuiteCase is a model used by Loom operations.

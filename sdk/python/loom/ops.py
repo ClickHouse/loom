@@ -360,6 +360,7 @@ OpName = Literal[
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -812,6 +813,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -4757,6 +4759,18 @@ OPS: dict[str, OpSpec] = {
         60,
         True,
         False,
+    ),
+    "namespace.findings_history": OpSpec(
+        "namespace.findings_history",
+        "NamespaceFindingsHistoryInput",
+        "NamespaceFindingsHistoryBody",
+        "NamespaceFindingsHistoryOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
     ),
     "namespace.get": OpSpec(
         "namespace.get",
@@ -21250,6 +21264,59 @@ class NamespaceDeleteOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     sources_retired: NotRequired[list[str]]
+
+
+class NamespaceFindingsHistoryInput(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: Required[str]
+    namespace: Required[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryBody(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryOutput(TypedDict, total=False):
+    "A namespace's stored finding counts, newest day first. Each count was computed by"
+
+    org: Required[str]
+    namespace: Required[str]
+    window_days: Required[int]
+    scheduled: Required[bool]
+    cadence_seconds: Required[int]
+    codes: Required[list["StoredFindingCode"]]
+    days: Required[list["StoredFindingDay"]]
+    not_shown: Required[list[str]]
+
+
+class StoredFindingCode(TypedDict, total=False):
+    "One code the answered days counted."
+
+    key: Required[str]
+    source: Required[str]
+    code: Required[str]
+    severity: Required[str]
+    meaning: Required[str]
+    rule_version: Required[int]
+
+
+class StoredFindingDay(TypedDict, total=False):
+    "One stored day: the counts of the newest pass that started on it."
+
+    day: Required[str]  # date as ISO-8601 text
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    complete: Required[bool]
+    counts: Required[dict[str, int]]
+    not_run: Required[list[str]]
+    rules_skipped: Required[list[str]]
+    rose: Required[list[str]]
+    rule_changed: Required[list[str]]
 
 
 class NamespaceGetInput(TypedDict, total=False):

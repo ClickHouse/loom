@@ -592,6 +592,18 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
     return rows
 
 
+def meaning(check: str) -> str:
+    """The detail sentence of a check; '' for a check this build does not know."""
+    if check in _CHECKS:
+        return _CHECKS[check][1]
+    if check in _CODE_UNLINKED:
+        return _CODE_UNLINKED[check][1]
+    return {
+        "code_links_stale": _CODE_LINKS_STALE[1],
+        "code_rename_edits": _CODE_RENAME_EDITS[1],
+    }.get(check, "")
+
+
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:
     rules = RuleLog()
     published = pg_validation.published_reads(

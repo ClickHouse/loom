@@ -263,6 +263,7 @@ _CORE = {
     "namespace.summary",
     "namespace.tune",
     "namespace.worklist",
+    "namespace.findings_history",
     "memory.record.query",
     "blacklist.list",
     "blacklist.remove",
@@ -5223,3 +5224,37 @@ def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespa
     ]
     assert f"'{own_suite}' (revision 1):" in detail["message"]
     assert "failed" not in refused.text and other_suite not in refused.text
+
+
+def test_findings_history_of_namespace_a_is_refused_to_other_principals(
+    control_plane_url, seed, tokens, ch_client
+) -> None:
+    """One stored day of namespace A's finding counts. Tenant A's admin reads it; a
+    writer, a viewer and an admin of namespace B and a token of another organization
+    are answered no day of it."""
+    from server.memory.domain.finding_counts import Counts
+    from server.memory.store import finding_counts as counts_store
+
+    at = datetime.now(UTC)
+    key = "audit.hash_keys"
+    row = counts_store.row(
+        seed.org,
+        seed.ns_a,
+        int(at.timestamp()),
+        at,
+        Counts({key: 41}, {key: "warning"}, {key: 1}, [key], []),
+    )
+    columns = list(counts_store.COLUMNS)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[row[c] for c in columns]], column_names=columns
+    )
+    body = {"org": seed.org, "namespace": seed.ns_a, "days": 7}
+    own = _post(control_plane_url, tokens["a_writer"], "namespace.findings_history", body)
+    assert own.status_code == 200, own.text
+    (day,) = own.json()["days"]
+    assert day["counts"] == {key: 41}
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        r = _post(control_plane_url, tokens[who], "namespace.findings_history", body)
+        assert r.status_code in _OK_STATUSES, (who, r.status_code, r.text)
+        assert not r.json().get("days"), (who, r.text)
+        assert not r.json().get("codes"), (who, r.text)

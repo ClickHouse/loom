@@ -276,9 +276,29 @@ map, zeros included:
 
 A queue in daily use always holds some proposal, so the number of pending proposals
 is shown and causes no post; the oldest one causes a post once it has waited the 14
-days a review is due in. The three reads are made side by side, each for the one
-`(org, namespace)`. A count that cannot be read ends the namespace's turn: nothing is
-posted from a partial read, and a later pass reads the namespace again.
+days a review is due in.
+
+Three more keys come from the newest row of
+[the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored
+for the namespace:
+
+| Key                   | Counts                                                                                             | Posts a reminder | Absent when                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------- |
+| `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, or the row is older than two cadences.      |
+| `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, or the row is older than two cadences. |
+| `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                               |
+
+None of the three is in the map while the curator worker is off or the namespace's
+curator mode is `off` (the table is then not read), or before the namespace's first
+pass stored a row: turning the mode on tells nobody that counts stopped. A count is
+present with 0 when its report ran and found none, and absent when it did not run, so an
+absent key never reads as zero. A warning, an info finding and a worklist kind are in
+neither number. The objective words the three as "2 critical audit findings",
+"1 validation error" and "daily findings are no longer stored".
+
+The reads are made side by side, each for the one `(org, namespace)`. A count that
+cannot be read ends the namespace's turn: nothing is posted from a partial read, and a
+later pass reads the namespace again.
 
 A draft is listed only to the namespace's admins, and the pass counts every one that
 still holds its text: a draft a redaction blanked is not open for review. Only

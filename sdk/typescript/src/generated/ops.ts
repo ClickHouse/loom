@@ -10372,6 +10372,68 @@ export interface NamespaceDeleteOutput {
   sources_retired?: string[];
 }
 
+export interface NamespaceFindingsHistoryInput {
+  /** The organization that holds the namespace. */
+  org: string;
+  /** The namespace whose stored finding counts are read. */
+  namespace: string;
+  /** How many UTC days, ending today, to answer; 1 to 90, default 30. A day with no stored row is absent from the answer. */
+  days?: number;
+}
+
+export interface StoredFindingCode {
+  /** `<source>.<code>`: the key every list and map of the answer names it by. */
+  key: string;
+  /** The report that counted it: `audit`, `validate` or `worklist`. */
+  source: string;
+  /** The finding code, check name or worklist kind. */
+  code: string;
+  /** The severity stored on the newest answered day that counted the code; empty for a worklist kind, which has none. */
+  severity: string;
+  /** What this server says the code means; empty for a code this server does not know. */
+  meaning: string;
+  /** The rule's version on the newest answered day that counted the code. */
+  rule_version: number;
+}
+
+export interface StoredFindingDay {
+  /** The UTC date the pass started. */
+  day: string; // date
+  /** When the pass started its reports. */
+  computed_at: string; // date-time
+  /** False when the pass skipped a rule or a report. */
+  complete: boolean;
+  /** Each key counted above zero, to its count at the report's default inputs. A key of `codes` that is neither here nor in `not_run` counted zero on this day. */
+  counts: Record<string, number>;
+  /** The keys of `codes` whose rule did not run on this day: not counted. */
+  not_run: string[];
+  /** The rules the pass skipped, as stored: a key, or the bare source name of a report that did not answer. */
+  rules_skipped: string[];
+  /** The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. */
+  rose: string[];
+  /** The keys counted on this day and the previous stored day under different rule versions: the two counts do not compare, and the key is never in `rose`. */
+  rule_changed: string[];
+}
+
+export interface NamespaceFindingsHistoryOutput {
+  /** The organization that holds the namespace. */
+  org: string;
+  /** The namespace the counts are of. */
+  namespace: string;
+  /** The `days` the call asked for. */
+  window_days: number;
+  /** Whether a count is stored from now on: the curator worker runs and the namespace's curator mode is not `off`. It says nothing about the days already stored. */
+  scheduled: boolean;
+  /** The seconds between two scheduled passes of a namespace. */
+  cadence_seconds: number;
+  /** Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. */
+  codes: StoredFindingCode[];
+  /** The stored days of the window, newest first; a day with no row is absent. */
+  days: StoredFindingDay[];
+  /** The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. */
+  not_shown: string[];
+}
+
 export interface NamespaceGetInput {
   org: string;
   namespace: string;
@@ -13956,6 +14018,7 @@ export type OpName =
   | "namespace.browse"
   | "namespace.cancel_request"
   | "namespace.delete"
+  | "namespace.findings_history"
   | "namespace.get"
   | "namespace.guide_get"
   | "namespace.guide_history"
@@ -14408,6 +14471,7 @@ export interface OpMap {
   "namespace.browse": { input: NamespaceBrowseInput; output: NamespaceBrowseOutput };
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
+  "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
   "namespace.guide_history": { input: NamespaceGuideHistoryInput; output: NamespaceGuideHistoryOutput };
@@ -14860,6 +14924,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.browse", group: "namespace", method: "browse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
+  { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true },
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "namespace.guide_history", group: "namespace", method: "guideHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
@@ -14998,4 +15063,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 449;
+export const GENERATED_OP_COUNT = 450;

@@ -189,6 +189,14 @@ reminders: inbox curation
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
+The finding counts the scheduled pass stored once a day, with the codes that rose
+against the previous stored day
+([stored findings](../features/namespaces-and-sharing.md#stored-findings)):
+
+```bash
+loom call namespace.findings_history namespace=<ns> days:=30
+```
+
 The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
 `deployment_off` (an operator has not turned the curator on for the deployment),
 `waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass

@@ -2984,6 +2984,15 @@ class NamespaceOps:
             await self._agent.call("namespace.delete", body, **options),
         )
 
+    async def findings_history(
+        self, body: _ops.NamespaceFindingsHistoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceFindingsHistoryOutput:
+        """`namespace.findings_history`."""
+        return cast(
+            "_ops.NamespaceFindingsHistoryOutput",
+            await self._agent.call("namespace.findings_history", body, **options),
+        )
+
     async def get(
         self, body: _ops.NamespaceGetBody | None = None, /, **options: Any
     ) -> _ops.NamespaceGetOutput:
