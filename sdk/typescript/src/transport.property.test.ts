@@ -177,7 +177,7 @@ describe("Transport properties", () => {
     );
   });
 
-  it("cancels only the selected callers wherever their cancel lands in the token and response schedule", async () => {
+  it("cancels only the selected callers, before the token, before their response or after it", async () => {
     const indices = [0, 1, 2, 3, 4, 5];
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.subarray(indices), async (scheduler, cancelled) => {
@@ -218,8 +218,8 @@ describe("Transport properties", () => {
               (error: unknown) => ({ answer: undefined, error }),
             ),
         );
-        // The token and each cancel are separate tasks, so a cancel can land before the
-        // token, after it, or while that caller's response is pending.
+        // The token, each response and each cancel are separate tasks, so a cancel can
+        // land before the token, while that caller's response is pending, or after it.
         let released = false;
         const tokenTask = scheduler.schedule(Promise.resolve(), "token").then(() => {
           released = true;
