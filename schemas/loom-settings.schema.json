@@ -6592,7 +6592,13 @@
         "policy_cache_ttl_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change within it, and each replica recounts a breadth fraction's live rows once per TTL, so a lower TTL counts more often."
+          "description": "Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it."
+        },
+        "policy_count_ttl_seconds": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds a replica keeps a namespace's live-row count, the denominator of a breadth fraction; each replica counts each namespace that evaluates one once per TTL."
         },
         "policy_max_window_seconds": {
           "default": 86400,

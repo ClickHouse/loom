@@ -697,10 +697,12 @@ class AuthSettings(BaseModel):
     policy_mode: Literal["off", "shadow", "enforce"] = "off"
     # Cap on any rule's look-back window, in seconds.
     policy_max_window_seconds: int = 86_400
-    # Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change
-    # within it, and each replica recounts a breadth fraction's live rows once per TTL,
-    # so a lower TTL counts more often.
+    # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule
+    # change within it.
     policy_cache_ttl_seconds: int = 30
+    # Seconds a replica keeps a namespace's live-row count, the denominator of a breadth
+    # fraction; each replica counts each namespace that evaluates one once per TTL.
+    policy_count_ttl_seconds: Annotated[int, LIVE] = Field(default=30, gt=0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

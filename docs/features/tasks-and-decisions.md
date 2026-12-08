@@ -709,15 +709,12 @@ that widens what agents may do also writes a `policy.widened` audit row.
 | `policy.decisions` | viewer | Read the decision ledger, filtered by `allow` / `deny`.                |
 
 The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
-`LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400) and `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
-other replicas see a rule change within it), in [configuration: auth](../reference/configuration.md#auth).
+`LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
+other replicas see a rule change within it) and `LOOM_POLICY_COUNT_TTL_SECONDS` (default 30; how long a replica keeps a
+namespace's live-row count), in [configuration: auth](../reference/configuration.md#auth).
 
-A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts from ClickHouse's
-`loom.memory` at most once per `LOOM_POLICY_CACHE_TTL_SECONDS`: a ratio needs no count current to the last commit, and a
-gated call then reads only its own exposures and the protected-history marker. While a recount runs, a call is served
-the count in hand instead of waiting when that count is under two TTLs old. A failed count is logged and not retried for
-a TTL: until then a call is served the count in hand under the same two-TTL bound, or else the failure as the leaf's
-error. A lower TTL recounts more often. A `value` leaf reads no count.
+A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts at most once per
+`LOOM_POLICY_COUNT_TTL_SECONDS`. A `value` leaf reads no count.
 
 ## Limits
 
@@ -725,6 +722,11 @@ error. A lower TTL recounts more often. A `value` leaf reads no count.
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
+- A `breadth_within` `fraction` may divide by a count up to twice `LOOM_POLICY_COUNT_TTL_SECONDS` old, so a namespace
+  that grows or shrinks shifts the ratio by the rows written in that window. Under `enforce`, a gated write is denied
+  when its replica has no count that recent and the count fails; the next gated call counts again.
+- The count is per replica: each replica counts each namespace that evaluates a `fraction` once per TTL, so its reads
+  grow with the number of replicas times the counted namespaces' rows.
 
 ## Related
 

@@ -985,10 +985,13 @@ settings:
   # Cap on any rule's look-back window, in seconds. [restart]
   # policy_max_window_seconds: 86400
 
-  # Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change
-  # within it, and each replica recounts a breadth fraction's live rows once per TTL, so
-  # a lower TTL counts more often. [restart]
+  # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change
+  # within it. [restart]
   # policy_cache_ttl_seconds: 30
+
+  # Seconds a replica keeps a namespace's live-row count, the denominator of a breadth
+  # fraction; each replica counts each namespace that evaluates one once per TTL. [live]
+  # policy_count_ttl_seconds: 30
 
   # --- timeouts, budgets and caches ---
 

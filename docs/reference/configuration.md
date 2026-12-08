@@ -155,7 +155,8 @@ Authentication, tokens and identity providers.
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |
 | `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
-| `LOOM_POLICY_CACHE_TTL_SECONDS` | `int` | `30` |  | Per-(org, namespace) policy cache TTL, seconds: other replicas see a rule change within it, and each replica recounts a breadth fraction's live rows once per TTL, so a lower TTL counts more often. |
+| `LOOM_POLICY_CACHE_TTL_SECONDS` | `int` | `30` |  | Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it. |
+| `LOOM_POLICY_COUNT_TTL_SECONDS` | `int` | `30` | live | Seconds a replica keeps a namespace's live-row count, the denominator of a breadth fraction; each replica counts each namespace that evaluates one once per TTL. |
 
 ### Timeouts, budgets and caches
 
