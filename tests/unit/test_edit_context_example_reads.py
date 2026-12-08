@@ -9,11 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.enrich import (
-    _EDIT_EXAMPLE_READS,
-    _example_context,
-    share_edit_example_reads,
-)
+from server.code.app.enrich import _example_context, share_edit_example_reads
 from server.code.store.index import CodeRepo
 from server.core.errors import BackendUnavailableError
 from server.settings import settings
@@ -255,25 +251,27 @@ async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(
     read failed raises the cancel, not the read's error."""
     from server.code.app.symbol import symbol
 
+    repo = CodeRepo()
     winding = asyncio.Event()
 
-    async def example() -> None:
+    async def chunks(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
             winding.set()
-            for _ in range(5):
+            for _ in range(5):  # a store read that takes a few loop turns to stop
                 await asyncio.sleep(0)
             raise
+        return []
 
     async def read(_input: Any, target: str, **_: Any) -> None:
-        reads = _EDIT_EXAMPLE_READS.get()
-        assert reads is not None
         if target == "waits":  # cancelled when the other fails; the shield keeps its read
-            await reads.read(("example",), example)
+            await _read(repo)
         await asyncio.sleep(0)
         raise BackendUnavailableError("the index did not answer")
 
+    monkeypatch.setattr(repo, "source_chunks_for_span", chunks)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)  # only the batch's close ends it
     monkeypatch.setattr(symbol, "_edit_context_for_target", read)
     monkeypatch.setattr(symbol, "_shared_read_key", lambda target: target)
     names = ["waits", "fails"]

@@ -38,7 +38,7 @@ from server.operations.base import MCP_HIDDEN
 
 EDIT_TEST_CONTEXT_LINES = 10
 # An edit-context batch reads at most this many names, files, git diffs and caller lessons
-# at once, and its read sources per this many targets; exact clue batching shares it.
+# at once, and the read sources of this many targets at a time; exact clue batching shares it.
 # not a setting: the request schema's `names` limit, and `DIFF_NAMES_LISTED` derives from it.
 EDIT_CONTEXT_MAX_NAMES = 8
 EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
