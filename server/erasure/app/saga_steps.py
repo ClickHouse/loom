@@ -23,6 +23,7 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
@@ -444,6 +445,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
+    # The index table's partitions of every namespace that holds a row of the user,
+    # after the chunks they are copies of.
+    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_user),
     ("documents.tombstone", _step_tombstone_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
@@ -506,6 +510,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The chunk supersede hides the RAG-projected text; documents.tombstone then
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
+    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_namespace),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
     *_LATE_STEPS_NS,
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),

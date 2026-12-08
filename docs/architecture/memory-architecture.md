@@ -1707,6 +1707,14 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
 `user_id`, so a user's erasure finds them after the row itself is gone.
 
+The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
+scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+the named namespaces, or, for a user, those of every namespace that holds a row of the
+user. A row of another user that leaves with such a partition is a copy of a vector
+`loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
+The census counts the table, so a row left in scope fails the saga and its resume runs
+the step again.
+
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another
 writer's pending or processing job is copied with no identity (`agent`, `user_id` and
