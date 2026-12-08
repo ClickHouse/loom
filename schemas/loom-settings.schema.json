@@ -1091,7 +1091,7 @@
           "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "Definitions a `diff` code.edit_context reads in one call, eight at a time, with every run of changed lines in them; also the files whose runs it places and the runs in no definition it answers. The rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
+          "description": "Definitions a `diff` code.edit_context reads per call (also files placed, runs in no definition answered); others go to `names_not_read`. 8 to 64: `diff_batch` prices 64."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,

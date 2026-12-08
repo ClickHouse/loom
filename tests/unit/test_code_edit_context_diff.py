@@ -288,13 +288,35 @@ def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -
     assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(1, 9))
 
 
-def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> None:
-    """Forty runs in three definitions, past a bound of eight: one call reads them all."""
+def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> None:
+    """A run in a lambda reads it with the function around it, a read apart from that
+    function's own: with runs in both ahead of seven other definitions, the lambda's read
+    takes a place under a bound of eight and the last definition is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
-    lines = [10 * (1 + n % 3) + n % 5 for n in range(40)]
-    out = run_edit_context(EditRepo(_definitions(3)), diff=_runs(sorted(set(lines))))
+    outer = {**edit_row("F", "pkg.a.x::F", "pkg/a/x.py"), "start_line": 10, "end_line": 50}
+    inner = {**edit_row("F-lambda", "pkg.a.x::F::<lambda>", "pkg/a/x.py"), "start_line": 20}
+    inner["end_line"] = 25
+    others = [
+        {**edit_row(f"g{n}", f"pkg.a.x::g{n}", "pkg/a/x.py"), "start_line": 100 + 10 * n}
+        for n in range(1, 8)
+    ]
+    for row in others:
+        row["end_line"] = row["start_line"] + 5
+    lines = [11, 21] + [row["start_line"] + 1 for row in others]
+    out = run_edit_context(EditRepo([outer, inner, *others]), diff=_runs(lines))
+    names = [f"pkg/a/x.py:{n}" for n in lines]
+    assert [t.name for t in out.edit_targets] == names[:8]
     assert all(t.status == "resolved" for t in out.edit_targets)
-    assert len(out.edit_targets) == len(set(lines)) and len(out.definitions) == 3
+    assert out.names_not_read == names[8:] == ["pkg/a/x.py:171"]
+
+
+def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> None:
+    """Fifteen runs in three definitions, past a bound of eight: one call reads them all."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    lines = [10 * d + k for d in (1, 2, 3) for k in range(5)]
+    out = run_edit_context(EditRepo(_definitions(3)), diff=_runs(lines))
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert len(out.edit_targets) == 15 and len(out.definitions) == 3
     assert not out.names_not_read
 
 

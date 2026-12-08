@@ -439,7 +439,7 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
         return [dict(inner), dict(outer)]
 
     with (
-        patch.object(h, "lines_and_near_misses", new=at_lines),
+        patch.object(h, "lines_and_file_rows", new=at_lines),
         patch.object(h, "_resolve_symbols", new=resolve),
     ):
         out = run_edit_context(repo, names=["jobs/publish.py:22", "callback"])

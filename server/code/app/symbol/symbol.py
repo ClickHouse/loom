@@ -58,7 +58,8 @@ from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
-    lines_and_near_misses,
+    lines_and_file_rows,
+    near_line_candidates,
     near_misses,
     symbol_body,
 )
@@ -834,14 +835,14 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"code.edit_context diff names {long[:200]!r}, longer than the "
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
-    reads = settings.code_edit_context_diff_reads
-    placed = _placed_runs(names, files=reads, runs=reads + DIFF_NAMES_LISTED)
+    read_limit = settings.code_edit_context_diff_reads
+    placed = _placed_runs(names, files=read_limit, runs=read_limit + DIFF_NAMES_LISTED)
     # model_copy skips validation: a diff's batch may pass the eight names a caller may send
     asked = input.model_copy(update={"diff": "", "names": placed})
     if input.at_commit:
-        out = await _edit_context_at_commit(asked, read_limit=reads)
+        out = await _edit_context_at_commit(asked, read_limit=read_limit)
     else:
-        out = await _batched_edit_context(asked, read_limit=reads)
+        out = await _batched_edit_context(asked, read_limit=read_limit)
     # the runs past the placed ones are listed each by its own name, as many as fit
     listed = out.names_not_read + names[len(placed) :]
     out.names_not_read = listed[:DIFF_NAMES_LISTED]
@@ -1043,8 +1044,8 @@ async def _named_edit_targets(
     lines = {name: loc for name in names if (loc := _parse_location(name))}
     named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        (at_lines, near_lines), found = await asyncio.gather(
-            lines_and_near_misses(repo, org, ns, list(lines.values())),
+        (at_lines, file_rows), found = await asyncio.gather(
+            lines_and_file_rows(repo, org, ns, list(lines.values())),
             asyncio.gather(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
@@ -1059,8 +1060,8 @@ async def _named_edit_targets(
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
-        if name in lines:
-            target.candidates = near_lines.get(lines[name], [])
+        if name in lines and not rows:
+            target.file_rows = file_rows[lines[name][0]]
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1167,7 +1168,7 @@ async def _batched_edit_context(
         args={
             "names_n": len(names),
             "read_n": len(read),
-            "listed_n": len(unread),
+            "unread_n": len(unread),
             "shape": shape,
             "placed_n": sum(bool(target.picked_by) for target in targets),
         },
@@ -1225,7 +1226,7 @@ def _cut_to_reads(
     (`_shared_read_key`), so every name of the first `limit` reads is answered, wherever it
     falls in the diff; a run in a nested function (a lambda) reads it with the function
     around it, a read apart from that function's own. The first `limit` names that resolved
-    nothing are answered too, from their file's read (`lines_and_near_misses`), and each
+    nothing are answered too, from their file's read (`lines_and_file_rows`), and each
     one past them is listed."""
     admitted: set[str] = set()
     nowhere = 0
@@ -1256,13 +1257,14 @@ async def _answer_edit_targets(
     *,
     located: bool,
 ) -> dict[str, CodeSymbolOutput]:
-    """Each name's answer: a named `path:line` in no definition from the candidates its
-    file's read gave (`lines_and_near_misses`), any other name by its read."""
-    near = {
-        name: CodeSymbolOutput(definitions=[], candidates=lookups[name].candidates)
-        for name in names
-        if not located and lookups[name].rows == [] and _parse_location(name)
-    }
+    """Each name's answer: a named `path:line` in no definition from the candidates of its
+    file's read (`lines_and_file_rows`), any other name by its read."""
+    near: dict[str, CodeSymbolOutput] = {}
+    for name in names:
+        loc = _parse_location(name)
+        if not located and loc and lookups[name].rows == []:
+            candidates = near_line_candidates(lookups[name].file_rows, loc[1])
+            near[name] = CodeSymbolOutput(definitions=[], candidates=candidates)
     rest = [name for name in names if name not in near]
     return near | await _read_edit_targets(input, rest, lookups)
 

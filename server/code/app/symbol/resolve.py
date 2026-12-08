@@ -5,6 +5,7 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
+import heapq
 import logging
 import re
 from difflib import get_close_matches
@@ -108,24 +109,16 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    return (await symbols_at_locations(repo, org, ns, [(path, line)]))[(path, line)]
+    at, _ = await lines_and_file_rows(repo, org, ns, [(path, line)])
+    return at[(path, line)]
 
 
-async def symbols_at_locations(
+async def lines_and_file_rows(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
-) -> dict[tuple[str, int], list[dict[str, Any]]]:
-    """`_symbols_at_location` for several lines, one read per distinct file, at most
-    eight side by side; each file keeps the row bound of a read of it alone."""
-    return (await lines_and_near_misses(repo, org, ns, locations))[0]
-
-
-async def lines_and_near_misses(
-    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
-) -> tuple[
-    dict[tuple[str, int], list[dict[str, Any]]], dict[tuple[str, int], list[dict[str, Any]]]
-]:
-    """`symbols_at_locations`, and for each line in no definition the candidates
-    `near_misses` gives its `path:line`, from the same one read per file."""
+) -> tuple[dict[tuple[str, int], list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """`_symbols_at_location` for several lines, and each file's rows, from one read per
+    distinct file, at most eight side by side; each file keeps the row bound of a read of
+    it alone."""
     paths = list(dict.fromkeys(path for path, _ in locations))
 
     async def read_file(path: str) -> list[dict[str, Any]]:
@@ -133,12 +126,13 @@ async def lines_and_near_misses(
 
     by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
     at = {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
-    near = {
-        (path, line): [_near_miss(row) for row in _nearest(by_path[path], line)]
-        for (path, line), rows in at.items()
-        if not rows
-    }
-    return at, near
+    return at, by_path
+
+
+def near_line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
+    """The candidates `near_misses` gives a `path:line` in no definition, from the rows
+    of its file."""
+    return [_near_miss(row) for row in _nearest(rows, line)]
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops
@@ -277,7 +271,7 @@ def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int = 10) -> list[
         lo, hi = int(r.get("start_line") or 0), int(r.get("end_line") or 0)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
-    return sorted(rows, key=dist)[:limit]
+    return heapq.nsmallest(limit, rows, key=dist)
 
 
 def _near_outline_names(

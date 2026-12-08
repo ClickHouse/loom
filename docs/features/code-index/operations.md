@@ -283,30 +283,37 @@ removes or rewrites, or the line that added lines follow (line 1 at the top of t
 and a name on a decorator whose `@` line the hunk shows, that line or a line of its call,
 moves down past the decorators the hunk shows to the definition they decorate. The old side
 is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
-merged PR's merge base. The names are read in one call, as one batch of `names`. The call
-places the first `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live) plus 256 runs, and stops
-before the first run of a file past that many files, so it reads each placed file's
-definitions once and, under `at_commit`, runs one git diff per placed file. Placed runs
-that reach one definition share its read, so the call reads every placed run in the first
-that many definitions they reach, wherever those runs fall among them. A run in a nested
-function, such as a lambda, reads it with the function around it, a read apart from that
-function's own. A run in no definition, such as an include or a top-level registration,
-takes none of those reads: the first that many are answered `not_found` with the
-definitions near their line as `candidates`, as a `names` item is, from the read that
-placed their file. The batch reads at most eight names, files, git diffs and caller lessons
-at a time; the caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of
-the batch's reads, so a batch that reads longer than that serves none. Its read sources are
-read in rounds of eight targets that bring new definitions, one round after another, each
-with the caps and bound one call of eight names has. A batch of more than eight names is
-priced by its `diff_batch` budget (12,800 ms), one of eight or fewer by `named_batch`. The
-response's `names_not_read` lists, in the diff's order, one name for each definition past
-the setting (its first changed line, which stands for all of that definition's runs), each
-run in no definition past that many, and each run the call did not place: send them as
-`names`, eight per call, with the same `at_commit`. The list holds at most 256 names;
-`names_not_listed` counts the runs past them. As in a batch of `names`, a name whose read
-fails (a git diff under `at_commit` that times out, a file it refuses) fails the whole
-call. A file the diff adds, copies or deletes names no line, and neither does a file the
-index reads no definitions from, such as docs or plain config (by the language the index
+merged PR's merge base. The names are answered in one call, as one batch of `names`,
+under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live) and the 256 names a
+response lists.
+
+- Placed: the first 64 + 256 runs, stopping before the first run of a file past the first
+  64 files. The call reads each placed file's definitions once and, under `at_commit`,
+  runs one git diff per placed file.
+- Read: every placed run in the first 64 definitions the runs reach, wherever those runs
+  fall in the diff, since runs in one definition share its read. A run in a nested
+  function, such as a lambda, reads it with the function around it, a read apart from
+  that function's own.
+- Answered without a read: the first 64 placed runs in no definition, such as an include
+  or a top-level registration. Each is `not_found` with the definitions near its line as
+  `candidates`, as a `names` item is, from the read that placed its file.
+- Listed: `names_not_read` holds, in the diff's order, one name for each definition past
+  the first 64 (its first changed line, which stands for all of its runs), each run in no
+  definition past the first 64, and each run the call did not place, at most 256 names.
+  Send them as `names`, eight per call, with the same `at_commit`. `names_not_listed`
+  counts the runs past them.
+
+The batch reads at most eight names, files, git diffs and caller lessons at a time; the
+caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's
+reads, so a batch that reads longer than that serves none. Its read sources are read in
+rounds of eight targets that bring new definitions, one round after another, each with the
+caps and bound one call of eight names has. A batch of more than eight names is priced by
+its `diff_batch` budget (12,800 ms), one of eight or fewer by `named_batch`. As in a batch
+of `names`, a name whose read fails (a git diff under `at_commit` that times out, a file
+it refuses) fails the whole call.
+
+A file the diff adds, copies or deletes names no line, and neither does a file the index
+reads no definitions from, such as docs or plain config (by the language the index
 recorded for the file, or by its path alone for a file it does not hold or whose last
 ingest failed), or a path that a `path:line` name cannot spell, such as `Makefile`, so the
 reads go to source files. `diff` with `name`, `names` or `clues` is refused, and so is a

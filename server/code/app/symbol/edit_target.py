@@ -30,6 +30,9 @@ class EditTarget:
     declarations: list[EditTarget] = field(default_factory=list)
     # The key by which a named batch placed this name among several definitions.
     picked_by: str = ""
+    # A `path:line` in no definition: its file's rows, for its candidates once a batch
+    # answers it. Out of the repr, which `_shared_read_key` compares.
+    file_rows: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
 
 async def locate_edit_target(input: CodeEditContextInput) -> EditTarget:
