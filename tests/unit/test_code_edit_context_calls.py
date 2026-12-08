@@ -196,10 +196,13 @@ class _TwoTierRepo:
     id; the parser tier's row of it has the parameters. `fail` makes the parser read
     raise; `own_callees` and `library` set the callee edges the read returns."""
 
-    def __init__(self, *, fail: bool = False, own_callees: int = 1, library: int = 0) -> None:
+    def __init__(
+        self, *, fail: bool = False, own_callees: int = 1, library: int = 0, copies: int = 0
+    ) -> None:
         self.fail = fail
         self.own_callees = own_callees
         self.library = library
+        self.copies = copies
         self.compiler = {
             "symbol_id": "scip-parse",
             "tier": "scip",
@@ -249,7 +252,9 @@ class _TwoTierRepo:
             }
             for i in range(self.library)
         ]
-        return own + lib
+        # the parser's guesses at library sites the compiler bound, read last
+        copies = [{**e, "tier": "treesitter", "own": 1} for e in lib[: self.copies]]
+        return own + lib + copies
 
     async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
         return [dict(self.compiler)] if "scip-parse" in ids else []
@@ -300,15 +305,22 @@ async def test_a_failed_parser_read_serves_the_callee_without_its_signature():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("own", "library", "truncated"),
-    [(9, 0, True), (2, 62, False)],
-    ids=["more own callees than listed", "a full read of library calls after the own ones"],
+    ("own", "library", "copies", "truncated"),
+    [(9, 0, 0, True), (2, 62, 0, False), (6, 50, 8, False)],
+    ids=[
+        "more own callees than listed",
+        "a full read of library calls after the own ones",
+        "a full read ending in parser copies of compiler-bound sites",
+    ],
 )
-async def test_callees_truncated_says_the_body_calls_more_of_its_own(own, library, truncated):
+async def test_callees_truncated_says_the_body_calls_more_of_its_own(
+    own, library, copies, truncated
+):
     from server.code.app.symbol.edit_calls import CALLEE_READ_CAP
 
-    assert own + library <= CALLEE_READ_CAP
-    answered = await _callees(_TwoTierRepo(own_callees=own, library=library), "o", "n", GET_HEAD)
+    assert own + library + copies <= CALLEE_READ_CAP
+    repo = _TwoTierRepo(own_callees=own, library=library, copies=copies)
+    answered = await _callees(repo, "o", "n", GET_HEAD)
     assert answered is not None and answered[1] is truncated
 
 

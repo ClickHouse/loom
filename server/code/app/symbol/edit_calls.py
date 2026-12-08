@@ -106,8 +106,9 @@ async def _callee_read(
             min_confidence=CALLEE_MIN_CONFIDENCE,
             own_first=True,
         )
+        kept = own_callees(rows)
         first: dict[str, dict[str, Any]] = {}
-        for r in sorted(own_callees(rows), key=lambda r: (str(r["path"]), int(r["line"] or 0))):
+        for r in sorted(kept, key=lambda r: (str(r["path"]), int(r["line"] or 0))):
             name = str(r["to_qualified_name"])
             if name not in own:  # a recursive call is the definition itself
                 first.setdefault(name, r)
@@ -118,9 +119,10 @@ async def _callee_read(
         degradations.partial("code_index", "edit_callees_dropped", e)
         logger.debug("code.edit_context callees read failed: %s", e)
         return None
-    # a full read cut own rows only when its last row is own: `own_first` reads a tier's
-    # own callees before its library ones
-    cut = len(rows) >= CALLEE_READ_CAP and bool(rows[-1].get("own"))
+    # a full read cut own rows only when its last row is one: `own_first` reads a tier's
+    # own callees before its library ones, and a parser copy of a site the compiler
+    # bound is not one
+    cut = len(rows) >= CALLEE_READ_CAP and any(r is rows[-1] for r in kept)
     return _CalleeRead(picked, definitions, len(first) > len(picked) or cut)
 
 
