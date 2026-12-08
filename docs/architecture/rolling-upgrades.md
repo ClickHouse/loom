@@ -2154,9 +2154,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      projection, in a time that grows with the part's rows. N's drop of the links of
      many rows therefore sends one delete per parameter batch of rows, naming their
      values and the entities each row keeps; N-1's sends one per batch of links, which
-     deletes the same links in more rewrites. N-1 and N issue the same reads by fact, and
-     ClickHouse answers both from the projection where that reads fewer marks. A read
-     that names its rows as well as the fact stays on the table's order, and so does
+     deletes the same links in more rewrites unless each row names many entities and
+     drops few links. N-1 and N issue the same reads by fact, and ClickHouse answers
+     both from the projection where that reads fewer marks. A read that names its
+     rows as well as the fact stays on the table's order, and so does
      a read with `apply_mutations_on_fly` while the table's mutation list holds a
      delete (the value-less close repair): both read what they read without the
      projection. On a large table the settings and `ADD PROJECTION` change metadata
