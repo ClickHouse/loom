@@ -15,7 +15,9 @@ user the IdP has deactivated loses Loom at their next refresh.
 Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
 signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL`
 those to the issuer's host go to that base instead, the issuer's host in
-`Host` (`_route`).
+`Host` and its scheme and host as `X-Forwarded-Proto` and `X-Forwarded-Host`,
+which an IdP behind a TLS-terminating proxy builds its issuer and endpoint
+URLs from (`_route`).
 A bot trust's keys never do (`signing_key`).
 """
 
@@ -54,13 +56,26 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 
 def _route(url: str) -> tuple[str, dict[str, str]]:
-    """Route sign-in calls on the issuer's origin through the configured back channel."""
+    """Route sign-in calls on the issuer's origin through the configured back channel.
+
+    The headers name the issuer as the browser reaches it: `Host`, and the
+    forwarded scheme, host and (when the issuer URL has one) port that an IdP
+    behind a TLS-terminating proxy builds its issuer and endpoint URLs from.
+    """
     base = settings.oidc_backchannel_base_url
     if not base or _origin(url) != _origin(settings.oidc_issuer):
         return url, {}
     to, target = urlsplit(base), urlsplit(url)
-    host = urlsplit(settings.oidc_issuer).netloc.rpartition("@")[2]
-    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), {"Host": host}
+    issuer = urlsplit(settings.oidc_issuer)
+    host = issuer.netloc.rpartition("@")[2]
+    headers = {
+        "Host": host,
+        "X-Forwarded-Proto": issuer.scheme.lower(),
+        "X-Forwarded-Host": host,
+    }
+    if issuer.port is not None:
+        headers["X-Forwarded-Port"] = str(issuer.port)
+    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), headers
 
 
 def _client() -> httpx.AsyncClient:
