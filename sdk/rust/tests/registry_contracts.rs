@@ -7578,6 +7578,16 @@ fn namespace_worklist() {
     );
 }
 #[test]
+fn namespace_findings_history() {
+    let value: clickhouse_loom::NamespaceFindingsHistoryInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceFindingsHistoryOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"window_days\":1,\"scheduled\":false,\"cadence_seconds\":1,\"codes\":[],\"days\":[],\"not_shown\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn mentor_brief() {
     let value: clickhouse_loom::MentorBriefInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

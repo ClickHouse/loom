@@ -1356,6 +1356,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace"],
     ),
     ("namespace.worklist", true, true, &["org"], &["namespace"]),
+    (
+        "namespace.findings_history",
+        true,
+        true,
+        &["org"],
+        &["namespace"],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -54907,6 +54914,101 @@ impl NamespaceDeleteInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<NamespaceDeleteOutput>, crate::CallFailure> {
         client.call("namespace.delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StoredFindingCode {
+    pub key: String,
+    pub source: String,
+    pub code: String,
+    pub severity: String,
+    pub meaning: String,
+    pub rule_version: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StoredFindingDay {
+    pub day: String,
+    pub computed_at: String,
+    pub complete: bool,
+    pub counts: std::collections::HashMap<String, Integer>,
+    pub not_run: Vec<String>,
+    pub rules_skipped: Vec<String>,
+    pub rose: Vec<String>,
+    pub rule_changed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceFindingsHistoryOutput {
+    pub org: String,
+    pub namespace: String,
+    pub window_days: Integer,
+    pub scheduled: bool,
+    pub cadence_seconds: Integer,
+    pub codes: Vec<StoredFindingCode>,
+    pub days: Vec<StoredFindingDay>,
+    pub not_shown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceFindingsHistoryInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub days: Option<Integer>,
+}
+impl Default for NamespaceFindingsHistoryInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceFindingsHistoryInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            days: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn days(mut self, days: impl Into<Integer>) -> Self {
+        self.days = Some(days.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceFindingsHistoryOutput>, crate::CallFailure> {
+        client
+            .call("namespace.findings_history", &self, options)
+            .await
     }
 }
 
