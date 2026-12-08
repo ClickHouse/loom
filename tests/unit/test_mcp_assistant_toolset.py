@@ -583,6 +583,7 @@ def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     arguments: dict[str, Any] = {"query": "when is the deploy window?"}
     set_assistant_call(on_assistant)
     try:
@@ -614,6 +615,7 @@ def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     op = OPERATIONS_BY_NAME[op_name]
     arguments: dict[str, Any] = {"memory_key": "k", "agg_func": "count"}
     set_assistant_call(True)
