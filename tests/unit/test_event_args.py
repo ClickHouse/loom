@@ -283,6 +283,25 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
+    from server.observability.event_args import project_result
+
+    def hits(totals: list[int], **more: object) -> str:
+        kinds = [{"kind": f"k{n}", "total": total} for n, total in enumerate(totals)]
+        answer = {"kinds": kinds, "items": [], "entries": [], **more}
+        return project_result(answer, op_name="namespace.worklist")["out_hits"]
+
+    # A call that names no kind lists no row: the totals say whether anything waits.
+    assert hits([3, 0, 1]) == "2"
+    assert hits([0, 0, 0]) == "0"
+    # A kind that was not read has no total and is no find.
+    withheld = [{"kind": "review", "cause": "role", "listing_role": "admin", "code": ""}]
+    assert hits([0, 0], not_listed=withheld) == "0"
+    # A kind's row that carries no total is no find.
+    answer = {"kinds": [{"kind": "conflict"}, {"kind": "proposal", "total": 0}]}
+    assert project_result(answer, op_name="namespace.worklist")["out_hits"] == "0"
+
+
 def test_an_outcome_records_whether_its_label_landed() -> None:
     from server.memory.api.models_temporal import MemoryOutcomeOutput
     from server.observability.event_args import project_result
