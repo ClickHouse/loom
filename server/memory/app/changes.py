@@ -13,8 +13,11 @@ The answer applies the erasure fence read after its content: when the ledger nam
 user, the statements run again without that user's keys and without any key that holds
 a version a consolidation wrote, so no page and no count holds them, and the history
 is taken to start where it would without those keys; when it names the namespace, the
-answer is the one an empty namespace gives. A read whose fence changed on each reading
-is refused with a 503.
+answer is the one an empty namespace gives. A reading that named a version which was
+gone before its details were read is dropped and the statements run again, so a page
+is cut where the statement that names its keys cut it and lists every key that
+statement named. A read whose fence or history changed on each reading is refused
+with a 503.
 
 A read is paged by a cursor that holds the last key listed, the counts of the first
 page, how many keys the pages before listed and when the first page started, sealed
@@ -72,7 +75,7 @@ from server.memory.app.past_time import (
 )
 from server.memory.domain.past_time import CHANGE_KINDS
 from server.memory.store import past_time as store
-from server.memory.store.past_time import ChangedKey, ChangeQuery, KeyId
+from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, KeyId
 
 # How a read that passes a ceiling of one request asks for less.
 _NARROW = "an agent, a user, a session or a shorter window"
@@ -166,8 +169,8 @@ def _bounds(
 class _Read:
     """What the statements answered under the fence the ledger held after them."""
 
-    # At most one key more than the page holds.
-    rows: list[ChangedKey]
+    # The page's keys, and whether the statement that names them found one more.
+    page: ChangedPage
     counts: dict[str, int]
     # Where the history the fence leaves readable starts, against `since`; that of a
     # namespace that holds no history when an erasure may cover the whole namespace.
@@ -180,8 +183,11 @@ async def _read(
     """The page's keys, the window's counts and where the history starts, under one
     erasure fence. The fence is read after the statements; when it holds a user the
     statements ran with, they run again without that user's keys, so the coverage too
-    is that of a namespace that never held them. The counts are the first page's
-    unless a fence holds a user, when they are counted again without that user's keys."""
+    is that of a namespace that never held them. They also run again when a version
+    the page named was gone before its details were read (`store.changed_keys`), so
+    the page, its cut and the counts are of one history. The counts are the first
+    page's unless a fence holds a user, when they are counted again without that
+    user's keys."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
@@ -194,12 +200,12 @@ async def _read(
                 held=False,
                 fenced_users=fenced.fenced_users,
             )
-            rows = await store.changed_keys(
+            page = await store.changed_keys(
                 fenced,
                 scope=scope,
                 kinds=sorted(set(input.kinds)),
                 after=None if position is None else position.after,
-                limit=input.limit + 1,
+                limit=input.limit,
             )
             if position is not None and not fence.users:
                 counts = position.counts
@@ -207,13 +213,13 @@ async def _read(
                 counts = await store.change_counts(fenced, scope=scope)
         held = await _fence(input.org, input.namespace, started_s)
         if held.whole:
-            return _Read([], {}, HistoryStart())
-        if held == fence:
-            return _Read(rows, counts, history)
+            return _Read(ChangedPage([], False), {}, HistoryStart())
+        if page is not None and held == fence:
+            return _Read(page, counts, history)
         fence = held
     raise BackendUnavailableError(
-        f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
-        "page; retry shortly",
+        f"the history or the erasure ledger changed during each of {_PAGE_READINGS_MAX} "
+        "readings of the page; retry shortly",
         operation="erasure_ledger",
     )
 
@@ -315,8 +321,7 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
         now_s=int(now.timestamp()),
     )
     read = await _read(input, query, position, started_s)
-    truncated = len(read.rows) > input.limit
-    rows = read.rows[: input.limit]
+    rows, truncated = read.page.keys, read.page.more
     counts: dict[str, int] = {kind: int(read.counts.get(kind, 0)) for kind in CHANGE_KINDS}
     listed = (0 if position is None else position.listed) + len(rows)
     next_cursor, remaining = None, 0

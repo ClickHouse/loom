@@ -700,8 +700,10 @@ async def before_retained_history(
     up to the first key that held a version by the bound: one granule for a recent time,
     and up to the namespace's whole version range for a time near the start of its
     history or before it. One thread and one granule per block, so the statement stops
-    after the block that holds the first match. A caller that has read a version at or
-    below the bound inside `scope` knows the answer is False and does not call this."""
+    after the block that holds the first match. Under a fence each statement first reads
+    `tags` over the namespace's whole version range, for the keys `fenced_and` leaves
+    out. A caller that has read a version at or below the bound inside `scope` knows
+    the answer is False and does not call this."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
     held = f"""
@@ -806,6 +808,16 @@ class ChangedKey:
     # The content hashes of the two versions differ.
     text_changed: bool
     versions_in_window: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedPage:
+    """One page of changed keys, as the statement that names them cut it."""
+
+    # In key order, at most as many as the page asked.
+    keys: list[ChangedKey]
+    # The statement named a key after the last of `keys`.
+    more: bool
 
 
 # A version in the window of a change read: it counts at the later bound and not at the
@@ -982,11 +994,14 @@ async def changed_keys(
     after: KeyId | None,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[ChangedKey]:
+) -> ChangedPage | None:
     """The first `limit` keys that changed in the window of `query`, of `kinds` (every
-    kind when empty), in key order after `after`. One statement names the keys, with
-    their kinds and versions; a second reads what else an entry says, for those keys
-    alone. A key whose versions left between the two is not returned.
+    kind when empty), in key order after `after`, and whether another follows. One
+    statement names the keys, with their kinds and versions, and one key more than the
+    page holds: the page and its cut are what that statement returned. A second reads
+    what else an entry says, for the page's keys alone. None when a version the first
+    named was gone when the second read it: the history changed between the two, and
+    no key of that reading is returned.
 
     The statement that names the keys reads up to the key that ends the next keys the
     window touches (`_span_end`), as many as the page asks, so a page's time follows
@@ -994,20 +1009,22 @@ async def changed_keys(
     (some did not change, or are not of `kinds`), the next statement reads on from
     there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
     ch = ch or _default_client()
-    page: list[Any] = []
-    span = max(int(limit), _SPAN_FLOOR)
-    while len(page) < limit:
+    reach = int(limit) + 1
+    named: list[Any] = []
+    span = max(reach, _SPAN_FLOOR)
+    while len(named) < reach:
         end = await _span_end(ch, query, scope=scope, after=after, span=span)
         sql, params = _changes(query, scope=scope, after=after, up_to=end)
         if kinds:
             sql += "\n        WHERE kind IN {kinds:Array(String)}"
             params["kinds"] = list(kinds)
         sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
-        params["page"] = int(limit) - len(page)
-        page += await ch.query_all(sql, params)
+        params["page"] = reach - len(named)
+        named += await ch.query_all(sql, params)
         if end is None:
             break
         after, span = end, span * _SPAN_GROWTH
+    more, page = len(named) > limit, named[:limit]
     asked: list[tuple[KeyId, int]] = []
     for r in page:
         asked.append((_key_id(r), int(r["after"][0])))
@@ -1022,7 +1039,7 @@ async def changed_keys(
         written = details.get((key, version_after))
         before = None if version_before is None else details.get((key, version_before))
         if written is None or (version_before is not None and before is None):
-            continue
+            return None
         out.append(
             ChangedKey(
                 key=key,
@@ -1038,7 +1055,7 @@ async def changed_keys(
                 versions_in_window=int(r["versions_in_window"]),
             )
         )
-    return out
+    return ChangedPage(out, more)
 
 
 async def change_counts(

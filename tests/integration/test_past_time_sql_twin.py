@@ -549,9 +549,11 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
             ch=store_client,
         )
         where = f"seed {seed}, window {since_ns}..{until_ns}"
-        listed = {r.key[3]: (r.kind, r.version_before, r.version_after) for r in got}
+        # A page that holds every history: nothing follows it.
+        assert got is not None and not got.more, where
+        listed = {r.key[3]: (r.kind, r.version_before, r.version_after) for r in got.keys}
         assert listed == expected, where
-        assert [r.key[3] for r in got] == sorted(expected), f"{where}: not in key order"
+        assert [r.key[3] for r in got.keys] == sorted(expected), f"{where}: not in key order"
         counts = await change_counts(query, scope=WHOLE_NAMESPACE, ch=store_client)
         assert counts == dict(Counter(kind for kind, _, _ in expected.values())), where
         kinds_seen.update(counts)
@@ -566,7 +568,8 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
             limit=_HISTORIES + 1,
             ch=store_client,
         )
-        assert [r.key[3] for r in page] == [
+        assert page is not None and not page.more, where
+        assert [r.key[3] for r in page.keys] == [
             key for key in sorted(expected) if key > middle and expected[key][0] in some
         ], where
     assert set(kinds_seen) == {"added", "revised", "retired", "deleted", "restored"}, (

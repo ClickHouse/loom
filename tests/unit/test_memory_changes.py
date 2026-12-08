@@ -17,7 +17,7 @@ from server.core.errors import (
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart
-from server.memory.store.past_time import ChangedKey, ChangeQuery
+from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
@@ -97,7 +97,7 @@ class _Store:
 
     async def _page(
         self, query: ChangeQuery, *, scope: Any, kinds: Any, after: Any, limit: int, ch: Any = None
-    ) -> list[ChangedKey]:
+    ) -> ChangedPage:
         self._fail("changed_keys")
         self.queries.append(("page", query))
         rows = [
@@ -105,7 +105,7 @@ class _Store:
             for k in self._kept(query)
             if (not kinds or k.kind in kinds) and (after is None or k.key > after)
         ]
-        return rows[:limit]
+        return ChangedPage(rows[:limit], len(rows) > limit)
 
     async def _counts(self, query: ChangeQuery, *, scope: Any, ch: Any = None) -> dict[str, int]:
         self._fail("change_counts")
@@ -168,10 +168,10 @@ async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) ->
         delivered.append((org, namespaces, owed))
         return True
 
-    async def _keys(query: ChangeQuery, **asked: Any) -> list[ChangedKey]:
+    async def _keys(query: ChangeQuery, **asked: Any) -> ChangedPage:
         # ClickHouse holds the versions once the barrier's wait has ended.
         if not (delivered and sequential_reads_active()):
-            return []
+            return ChangedPage([], False)
         return await page_of(query, **asked)
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
@@ -652,11 +652,15 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
         .on("content_sha256", _detail_rows)
     )
     got = await store.changed_keys(
-        query, scope=WHOLE_NAMESPACE, kinds=[], after=("a", "-", "-", "k0"), limit=3, ch=ch
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=("a", "-", "-", "k0"), limit=2, ch=ch
     )
-    # The third statement asked for the one key the page still lacked; the stub
-    # answers two, so the page holds them all.
-    assert [k.key[3] for k in got] == ["k1", "k3", "k9", "k10"]
+    # The statements ask for the page's two keys and the one after them. The third
+    # asked for the one key still lacked and the stub answers two: the page is cut at
+    # its two keys, and says another follows.
+    assert got is not None
+    assert ([k.key[3] for k in got.keys], got.more) == (["k1", "k3"], True)
+    # The details are read for the page's keys alone, not for the keys after them.
+    assert {i[3] for i in ch.statements("content_sha256")[0].params["ids"]} == {"k1", "k3"}
     spans = ch.statements("LIMIT 1 OFFSET")
     floor = store._SPAN_FLOOR
     assert [s.params["skip"] for s in spans] == [
@@ -684,8 +688,88 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
         .on("content_sha256", _detail_rows)
     )
     got = await store.changed_keys(
-        query, scope=WHOLE_NAMESPACE, kinds=["added"], after=None, limit=3, ch=full
+        query, scope=WHOLE_NAMESPACE, kinds=["added"], after=None, limit=2, ch=full
     )
-    assert [k.key[3] for k in got] == ["k1", "k2", "k3"]
+    assert got is not None
+    assert ([k.key[3] for k in got.keys], got.more) == (["k1", "k2"], True)
+    assert full.statements("AS kind")[0].params["page"] == 3
     assert len(full.statements("LIMIT 1 OFFSET")) == len(full.statements("AS kind")) == 1
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
+
+
+def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:
+    """The handler over the store's own page statements, sent to `ch`; the barrier, the
+    history start, the counts (`counted` added keys) and the ledger are stubbed."""
+    read = changes.store.changed_keys
+    stubbed = _Store(monkeypatch, [])
+
+    async def _page(query: ChangeQuery, **asked: Any) -> Any:
+        return await read(query, **asked, ch=ch)
+
+    async def _counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"added": counted}
+
+    monkeypatch.setattr(changes.store, "changed_keys", _page)
+    monkeypatch.setattr(changes.store, "change_counts", _counts)
+    return stubbed
+
+
+def _details_without(gone: str) -> Any:
+    """The detail read of a history that lost the versions of `gone` after the statement
+    that names the keys read them."""
+    return lambda sql, params: [r for r in _detail_rows(sql, params) if r["memory_key"] != gone]
+
+
+async def test_a_version_gone_before_its_details_never_ends_the_list_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The statement that names the keys finds one more than the page holds, and the
+    versions of one of them are gone when the details are read. The page is read
+    again, so it is cut where the statement cut it: it says `truncated`, carries a
+    cursor and a `cut` gap, and the next page lists the key that follows. Fails when
+    the page is the keys the detail read kept: a full page that lost one key then
+    carries no cursor, and no page lists the keys after it."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [])
+        .on("AS kind", _page_rows(["k1", "k2", "k3"]), times=1)
+        .on("content_sha256", _details_without("k2"), times=1)
+        .on("AS kind", _page_rows(["k1", "k3", "k4"]), times=1)
+        .on("AS kind", _page_rows(["k4"]))
+        .on("content_sha256", _detail_rows)
+    )
+    stubbed = _real_page(monkeypatch, ch, counted=3)
+    first = await changes.handle_memory_changes(_input(limit=2))
+    assert [c.memory_key for c in first.changes] == ["k1", "k3"]
+    assert first.truncated and first.next_cursor
+    assert [(g.reason, g.count) for g in first.coverage.gaps] == [("cut", 1)]
+    # The first reading is dropped whole, and the ledger is read after each.
+    assert len(ch.statements("AS kind")) == 2 and len(stubbed.ledger_since) == 2
+    last = await changes.handle_memory_changes(_input(limit=2, cursor=first.next_cursor))
+    assert [c.memory_key for c in last.changes] == ["k4"]
+    assert (last.truncated, last.next_cursor, last.coverage.gaps) == (False, None, [])
+    assert ch.statements("AS kind")[-1].params["c_key"] == "k3"
+
+
+async def test_a_read_whose_every_reading_loses_a_version_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Versions leave during every reading of the page: the statements run a bounded
+    number of times and the request is refused with a 503, never answered with the
+    keys that were left."""
+    from server.memory.app.past_time import _PAGE_READINGS_MAX
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [])
+        .on("AS kind", _page_rows(["k1", "k2", "k3"]))
+        .on("content_sha256", _details_without("k2"))
+    )
+    _real_page(monkeypatch, ch, counted=3)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await changes.handle_memory_changes(_input(limit=2))
+    assert (refused.value.status_code, refused.value.code) == (503, "BACKEND_UNAVAILABLE")
+    assert len(ch.statements("AS kind")) == _PAGE_READINGS_MAX
