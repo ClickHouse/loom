@@ -1429,8 +1429,8 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         # nor is a part that shows text in a script handed to a shell named by its path
         "/bin/sh -c 'cat t.log; ./run.sh'",
     ):
-        waited = _ended(_SECOND_PASSED, single)
-        assert fix_record.session_activity([_edit(), waited]) is not None, single
+        ended = _ended(_SECOND_PASSED, single)
+        assert fix_record.session_activity([_edit(), ended]) is not None, single
     # nor is a runner named in the quoted text of a script a shell is handed, whose
     # escaped quotes are the script's own
     handed = _ended(

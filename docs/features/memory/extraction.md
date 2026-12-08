@@ -266,8 +266,11 @@ several. A line that a backslash continues is one with the next, and the text of
 here-document is no part of it. Comment lines are taken out before anything reads the
 command: one is no part of it, names no runner and is not listed. A line that starts with
 `#` after a line that a backslash continues is left: the shell reads it as the end of that
-line. Where no line is the end word of a here-document, the lines after its sign are parts
-of the command too: they may hold a run (`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
+line. So is one that holds the client's cut mark: the kept end of the command after the
+mark may be the run. A line of quoted text or of a here-document that starts with `#` is
+read as a comment line. Where no line is the end word of a here-document, the lines after
+its sign are parts of the command too: they may hold a run (`grep -c "<<EOF" run.sh` above
+`./run_tests.sh`).
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
@@ -275,12 +278,13 @@ loop or a condition may stand before a part that shows text or waits: `until`, `
 `do`, `if`, `then`, `else`, `elif` and `!`. So may a time limit (`timeout 60`), and a
 script handed to a shell is read as the command's own parts, the shell named by its path
 or not (`bash -c '...'`, `/bin/sh -c '...'`). A part that starts with `for ... in`, `done`
-or `fi` runs nothing, whatever follows on it. `until grep -q ok t.log; do sleep 5; done`
-and `while kill -0 $PID; do sleep 5; done` run no test. A comment after `do`, `then` or
-`else` on its line (`do # poll`) and an option of `timeout` (`timeout -k 5 110`) are not
-read: a loop written with one is read as a run. A substitution inside a part that shows
-text or waits is not read: `for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is
-no run, as `echo "$(./run_tests.sh)"` is none.
+or `fi` runs nothing, whatever follows on it. Nor does a `do`, `then`, `else` or `{` that
+ends its line. `until grep -q ok t.log; do sleep 5; done` and
+`while kill -0 $PID; do sleep 5; done` run no test. A comment after `do`, `then` or `else`
+on its line (`do # poll`) and an option of `timeout` (`timeout -k 5 110`) are not read: a
+loop written with one is read as a run. A substitution inside a part that shows text or
+waits is not read: `for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is no run,
+as `echo "$(./run_tests.sh)"` is none.
 
 A summary shown any other way (`python -c`, a script that prints a log, a loop built of
 other commands) is read as a run, and the record then lists a pass that may have been seen
