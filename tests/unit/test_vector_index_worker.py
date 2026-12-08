@@ -226,7 +226,7 @@ class _CH:
             self._row(scope).update(build=p["value"], build_detail=p["detail"], build_age_ms=0)
             self.builds.append((p["value"], json.loads(p["detail"]), list(p["stamp"])))
         elif sql == repo.FILL:
-            rows = self._lacking(scope, p)
+            rows = self._lacking(scope, p)[: p["rows"]]
             self.index.setdefault(scope, []).extend(rows * (2 if self.twice else 1))
             self.twice = False
             if self.after_fill:
@@ -317,6 +317,7 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
         "dim": WIDTH,
         "after": "",
         "upto": "doc://004",
+        "rows": vi.FILL_BATCH_ROWS,
     }
 
 
@@ -408,6 +409,54 @@ async def test_a_pass_out_of_budget_resumes_from_the_cursor(
     assert _drops(ch) == 0  # the partition held no row at the drop, and none after
 
 
+async def test_an_address_with_more_chunks_than_a_batch_is_copied_in_several_statements(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch ends on an address, so one document can hold more chunks than a batch.
+    No statement copies more than a batch of rows: the same range is walked again
+    until it lacks nothing, and only then does the cursor move."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.chunks[SCOPE] = dict.fromkeys(_doc(1, chunks=5) + _doc(2), True)
+    ch.method(vi.HNSW)
+    copied: list[int] = []
+    ch.after_fill = lambda: copied.append(len(ch.index[SCOPE]))
+
+    await build.run_once()
+
+    fills = ch.statements("INSERT INTO loom.chunk_vectors")
+    assert [(f["after"], f["upto"], f["rows"]) for f in fills] == [
+        ("", "doc://001", 2),
+        ("", "doc://001", 2),
+        ("", "doc://001", 2),
+        ("doc://001", "doc://002", 2),
+    ]
+    assert copied == [2, 4, 5, 7]
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1, chunks=5) + _doc(2))
+    await _until(ch, vi.READY)
+
+
+async def test_no_fill_starts_once_the_method_row_is_gone(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace erasure deletes the namespace's state rows after its own waited
+    drop. The walk reads the state before each fill statement, so none starts for a
+    namespace with no `method` row; the sweep drops what an earlier one copied, and
+    the next sweep deletes the `build` row the walk left."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.after_fill = lambda: ch.rows[SCOPE].update(method="", method_age_ms=0)
+
+    await build.run_once()
+
+    assert len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
+    assert ch.index[SCOPE] == [] and _drops(ch) == 1
+    ch.after_fill = None
+    await build.run_once()
+    assert len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
+    assert SCOPE not in ch.rows
+
+
 async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None:
     """A chunk written with no index row while the build filled is copied by the
     catch-up walk, and the build is ready only after a walk that copied nothing."""
@@ -487,6 +536,26 @@ async def test_a_graph_larger_than_the_cache_fails_with_both_figures(ch: _CH) ->
     ch.reset(3)
     ch.graph_bytes[SCOPE] = 300
     await _until(ch, vi.READY, step_s=120)
+
+
+async def test_an_index_being_built_again_takes_no_room_in_the_cache(ch: _CH) -> None:
+    """The cache check counts the graphs of ready indexes. One that a reset sent back
+    to `building` earlier in the pass no longer counts, so it cannot fail a namespace
+    whose own graph fits."""
+    first = (ORG, "a")  # ready indexes take their turn first, in the order of the read
+    ch.add(7, scope=first)
+    ch.method(vi.HNSW, scope=first)
+    ch.ready(scope=first, graph_bytes=700)
+    ch.rows[first]["reset"] = 9  # an erasure reset it: it is built again
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)  # stale: checked again before `ready`
+    ch.cache_bytes, ch.graph_bytes = 1000, {first: 700, SCOPE: 300}
+
+    await build.run_once()
+
+    assert ch.state(first).build == vi.BUILDING
+    assert ch.state().build == vi.READY and "reason" not in ch.state().detail
 
 
 async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> None:
@@ -757,7 +826,11 @@ async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_t
 
 
 def test_the_fill_statement_carries_its_time_limit_and_builds_no_graph() -> None:
-    assert repo.FILL_SETTINGS["max_execution_time"] == vi.FILL_TIME_LIMIT_SECONDS == 120
+    """A drop waits 120 s from a fill start, which is stamped before the statement
+    begins: the statement is stopped with time to spare, and it names a row limit."""
+    assert vi.FILL_TIME_LIMIT_SECONDS == 120
+    assert repo.FILL_SETTINGS["max_execution_time"] == 100 < vi.FILL_TIME_LIMIT_SECONDS
+    assert repo.FILL.endswith("LIMIT {rows:UInt32}")
     assert repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"] == 0
     assert "SETTINGS" not in repo.CANDIDATES  # 26.4 refuses a bound parameter there
 
@@ -820,11 +893,15 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     chunk("doc://k-new-version", v=2)
     chunk("doc://z-past-the-range")
     span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072}
-    ch.run(repo.FILL, **span, after="doc://i", upto="doc://j-indexed")  # the one indexed row
+    ch.run(repo.FILL, **span, after="doc://i", upto="doc://j-indexed", rows=9)  # one indexed row
     assert [r["source_uri"] for r in ch.run(_INDEXED)] == ["doc://j-indexed"]
 
     lacking = ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")
-    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y")
+    # A statement copies at most `rows` of them; the next one copies the rest.
+    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=2)
+    assert len(ch.run(_INDEXED)) == 3
+    assert int(ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")[0]["n"]) == 1
+    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=2)
 
     assert int(lacking[0]["n"]) == 3
     indexed = [
@@ -843,7 +920,7 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     ]
     # Run again, it copies nothing.
     assert int(ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")[0]["n"]) == 0
-    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y")
+    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=9)
     assert len(ch.run(_INDEXED)) == 4
     # The retired document's row would be a dead row; the counts say so.
     ch.run(_RETIRE, uri="doc://b-live")

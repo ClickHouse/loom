@@ -230,15 +230,21 @@ _MISSING_ROWS = (
     f"WHERE {_OF_INDEX} AND {_RANGE}) LIMIT 1 BY {_KEY}"
 )
 MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_MISSING_ROWS})"
-# The fill: those chunks' index rows, copied inside ClickHouse. Run again, it inserts
-# nothing.
+# The fill: the index rows of at most `rows` of those chunks, copied inside ClickHouse.
+# The limit bounds one statement by rows, whatever a single address holds. Run again,
+# it copies the next rows, and nothing once the range lacks none.
 FILL = (
     f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-    f"SELECT {', '.join(INDEX_COLUMNS)} {_MISSING_ROWS}"
+    f"SELECT {', '.join(INDEX_COLUMNS)} {_MISSING_ROWS} LIMIT {{rows:UInt32}}"
 )
+# How much sooner than FILL_TIME_LIMIT_SECONDS a fill statement is stopped. A drop waits
+# that limit from the fill start, which is stamped before the statement begins, and a
+# statement stopped at its own limit has ended, with no part left to commit, by then.
+# not a setting: the wait before a drop is derived from the same limit.
+FILL_COMMIT_MARGIN_SECONDS = 20
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
-    "max_execution_time": FILL_TIME_LIMIT_SECONDS,
+    "max_execution_time": FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS,
 }
 # The rows of an index, its distinct keys, and its dead rows: those whose chunk is no
 # longer live (retired, deleted or moved out).
@@ -533,12 +539,15 @@ async def fill(
     dim: int,
     after: str,
     upto: str,
+    rows: int,
     ch: _CHClient | None = None,
 ) -> None:
-    """Copy the index rows of those chunks, inside ClickHouse: no vector passes through
-    the process, and the part is written without its graph."""
+    """Copy the index rows of at most `rows` of those chunks, inside ClickHouse: no
+    vector passes through the process, and the part is written without its graph."""
     await (ch or _default_client()).execute(
-        FILL, params=_range_params(org, namespace, model, dim, after, upto), settings=FILL_SETTINGS
+        FILL,
+        params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
+        settings=FILL_SETTINGS,
     )
 
 

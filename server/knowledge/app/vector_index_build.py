@@ -136,6 +136,10 @@ class _Turn:
 
     async def write(self, value: str, *stamp: str) -> str:
         """Write the `build` row; `value` back, as the turn's outcome."""
+        if value != vi.READY:
+            # Only a ready index's graphs are read: one that is being built again, or
+            # failed, takes no room in the cache from the turns that follow in this pass.
+            self.env.ready_graphs.pop(self.scope, None)
         await repo.write_build(
             *self.scope,
             value,
@@ -201,13 +205,15 @@ async def advance(state: IndexState, env: Pass) -> str:
     return await _build(turn)
 
 
-async def _walk(turn: _Turn, value: str, *, count_first: bool) -> bool | None:
+async def _walk(turn: _Turn, value: str) -> bool | None:
     """Copy the chunks the index lacks, in batches along `source_uri` from the cursor
     in the turn's detail. True when the walk reached the end, False when the pass's
-    budget ran out first, None when the state stopped asking for this build. Before a
-    batch that copies anything the state is read again and the row is written with
-    the cursor and the fill start. With `count_first` a batch that lacks nothing
-    issues no insert, and what was lacking is added to the detail's count."""
+    budget ran out first, None when the state stopped asking for this build. A batch
+    that lacks nothing issues no insert. Before each fill statement the state is read
+    again and the row is written with the cursor and the fill start; what the
+    statement copies is added to the detail's count. One statement copies at most a
+    batch of rows, so a batch that lacks more, because one address holds more chunks
+    than a batch, is walked again before the cursor moves."""
     env, d = turn.env, turn.detail
     org, namespace = turn.scope
     while not env.spent():
@@ -218,13 +224,15 @@ async def _walk(turn: _Turn, value: str, *, count_first: bool) -> bool | None:
         if not upto:
             return True
         span: dict[str, Any] = {"model": env.model, "dim": env.width, "after": after, "upto": upto}
-        lacking = await repo.missing(org, namespace, **span) if count_first else None
-        if lacking != 0:
+        lacking = await repo.missing(org, namespace, **span)
+        if lacking:
             if not await turn.still_asked():
                 return None
             await turn.write(value, vi.FILL_STARTED_AT)
-            await repo.fill(org, namespace, **span)
-            d[_INSERTED] = int(d.get(_INSERTED) or 0) + (lacking or 0)
+            await repo.fill(org, namespace, rows=vi.FILL_BATCH_ROWS, **span)
+            d[_INSERTED] = int(d.get(_INSERTED) or 0) + min(lacking, vi.FILL_BATCH_ROWS)
+            if lacking > vi.FILL_BATCH_ROWS:
+                continue
         d[_CURSOR] = upto
         if last:
             return True
@@ -244,7 +252,7 @@ async def _build(turn: _Turn) -> str:
         turn.stamps.append(vi.DROPPED_AT)
         dropped_ms = 0
     if d.get("phase") == vi.PHASE_FILL:
-        done = await _walk(turn, vi.BUILDING, count_first=False)
+        done = await _walk(turn, vi.BUILDING)
         if done is None:
             return "waiting"
         if not done:
@@ -253,7 +261,7 @@ async def _build(turn: _Turn) -> str:
     if d.get("phase") == vi.PHASE_CATCH_UP:
         if min(state.method_age_ms, dropped_ms or 0) < whole_after_ms():
             return await turn.write(vi.BUILDING)  # a write may still skip its index row
-        done = await _walk(turn, vi.BUILDING, count_first=True)
+        done = await _walk(turn, vi.BUILDING)
         if done is None:
             return "waiting"
         if not done or d.get(_INSERTED):
@@ -370,7 +378,7 @@ async def _verify(turn: _Turn) -> str:
         await _candidates(turn, row["embedding"])
     audited_ms = state.ages_ms.get(vi.AUDITED_AT)
     if _CURSOR in d or audited_ms is None or audited_ms >= vi.AUDIT_SECONDS * 1000:
-        done = await _walk(turn, vi.READY, count_first=True)
+        done = await _walk(turn, vi.READY)
         if done is None:
             return "waiting"
         if done:

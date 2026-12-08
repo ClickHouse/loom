@@ -731,7 +731,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
     await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, ch=ch)
+    await V.fill(ORG, NS, **span, rows=10, ch=ch)
     await V.counts(ORG, NS, model="m", ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
     await V.index_cache_bytes(ch=ch)

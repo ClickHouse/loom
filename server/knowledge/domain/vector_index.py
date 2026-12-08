@@ -68,8 +68,9 @@ DROP_DONE: Final = "done"
 # period and a write's time limit have passed since its method row changed.
 # not a setting: the wait before an index is called whole is derived from it.
 STATE_CACHE_SECONDS: Final = 30.0
-# The time limit of one fill statement of the index build. No partition is dropped
-# inside it, so no fill statement that read a chunk commits after a drop.
+# How long after a fill statement of the index build started no partition is dropped,
+# so no fill statement that read a chunk commits after a drop. The statement itself is
+# stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
 # The key of a `build` row's `detail` that holds the start of its last fill statement.

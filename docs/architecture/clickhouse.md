@@ -795,9 +795,10 @@ into it.
 **A reset, not a row delete, is how an erasure reaches the index.** The
 `chunk_vectors.drop` step of a user erasure, for each namespace it drops, writes a
 `reset`, waits until no statement that copies chunks into the index can still commit,
-drops the partitions and writes a second `reset`. Such a fill statement runs at most
-120 s, and a `build` row records when the last one started (`fill_started_at` in its
-`detail`), so the wait is what is left of 120 s since then, computed by ClickHouse from
+drops the partitions and writes a second `reset`. Such a fill statement is stopped
+after 100 s, and a `build` row records when the last one started (`fill_started_at` in
+its `detail`, stamped before the statement begins), so the wait is what is left of
+120 s since then, computed by ClickHouse from
 its own clock, and nothing when no `build` row holds a fill start of the last two
 minutes. A fill statement that read a chunk before the erasure reached `chunks`
 therefore cannot commit after the drop, and a build that overlapped the drop names an
@@ -846,9 +847,11 @@ process runs the next pass:
    batches of about 40,000 chunk rows along `source_uri`, with one
    `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` each that skips the keys
    the index holds. No vector passes through the server and the part is written
-   without its graph. Before each batch the worker reads the state again, which ends
-   the walk on a newer reset or a changed method, and writes the cursor and the fill
-   start.
+   without its graph. A batch ends on an address, and the statement carries a row
+   limit of one batch, so a document with more chunks than a batch is copied by
+   several statements over the same range before the cursor moves. Before each
+   statement the worker reads the state again, which ends the walk on a newer reset or
+   a changed method, and writes the cursor and the fill start.
 4. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the drop, walk the
    namespace again and copy what a write left out, until one walk copies nothing.
@@ -921,8 +924,9 @@ both inserted fails the uniqueness check.
 
 | Bound                                          | Value                    | Where                                  |
 | ---------------------------------------------- | ------------------------ | -------------------------------------- |
-| a fill statement's time limit                  | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
-| rows of one fill batch                         | about 40,000             | `FILL_BATCH_ROWS`                      |
+| the wait from a fill start to a drop           | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
+| a fill statement's own time limit              | 100 s                    | `FILL_COMMIT_MARGIN_SECONDS`           |
+| rows one fill statement copies                 | at most 40,000           | `FILL_BATCH_ROWS`                      |
 | rescoring estimate under which a build goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
 | recall@10 a build must reach                   | 0.97                     | `RECALL_FLOOR`                         |
 | stamp freshness                                | 10 minutes               | `STAMP_FRESH_SECONDS`                  |
