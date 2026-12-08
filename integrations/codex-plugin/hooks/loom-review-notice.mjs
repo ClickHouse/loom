@@ -32,6 +32,10 @@ async function main() {
     { org: scope.org, namespace: scope.namespace, count_only: true },
     { token, serverUrl },
   );
+  if (counts?.total === 0) {
+    writeJsonFile(path, { count: 0, notified_at: 0 });
+    return;
+  }
   const notice = reviewNotice({
     count: counts?.total,
     serverUrl,

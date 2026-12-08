@@ -462,7 +462,7 @@
     "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
     "sdk/typescript/src/integrations/openai-agents.ts": "f185d90da6512833c590c4729aaf2bfb140ff469e4864fad6d761e29a66c1b0a",
     "sdk/typescript/src/session.ts": "49c162dd55f578d508a9c537891a991d7e46866ee3dbaf5f9b9e4d67242b5e05",
-    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs": "284b05cfb087892da0da4be6ba750784204b3be791d03cd7841d4525f88835b3",
-    "integrations/codex-plugin/hooks/loom-review-notice.mjs": "284b05cfb087892da0da4be6ba750784204b3be791d03cd7841d4525f88835b3"
+    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs": "9f71448a656987d22de5451ebda60aa426f2013bbb49dff46061e1a1e942cfe1",
+    "integrations/codex-plugin/hooks/loom-review-notice.mjs": "9f71448a656987d22de5451ebda60aa426f2013bbb49dff46061e1a1e942cfe1"
   }
 }

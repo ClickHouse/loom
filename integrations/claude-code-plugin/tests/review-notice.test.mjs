@@ -99,10 +99,16 @@ test("SessionStart sends a scoped count and emits a throttled user-visible syste
 
     const repeated = await invoke();
     assert.equal(repeated.stdout, "");
+    count = 0;
+    const cleared = await invoke();
+    assert.equal(cleared.stdout, "");
+    count = 3;
+    const returned = await invoke();
+    assert.match(JSON.parse(returned.stdout).systemMessage, /3 conflicted rows/);
     count = 4;
     const changed = await invoke();
     assert.match(JSON.parse(changed.stdout).systemMessage, /4 conflicted rows/);
-    assert.equal(requests, 3);
+    assert.equal(requests, 5);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(home, { recursive: true, force: true });
