@@ -4,9 +4,8 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
 
-The window: the client keeps the proof that began last, running or done. A proof that
-begins while the kept proof's `set` is still inside its window does not replace it. That
-proof is usually the heartbeat's `ensure`, and requests should not wait for its write.
+The window: the client keeps the proof that began last, running or done, the heartbeat's
+`ensure` included.
 
 A `recent` request takes the kept proof's answer, absent or set, when the latest request
 that proof was started for arrived less than `KEPT_SECONDS` before it. After
@@ -471,8 +470,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
         # From here the proof's statements are sent: a request that arrives now waits
         # for the next proof, or with `recent` takes the kept one's answer.
         _close(ch, proof, group)
-        if not _kept_set(ch):
-            ch.latch_proof = group
+        ch.latch_proof = group
 
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
     progress = _ProofProgress(first)
@@ -490,12 +488,6 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     members = group.members
     _settle(ch, group, outcome)
     _record(proof, outcome, progress, members)
-
-
-def _kept_set(ch: CHClient) -> bool:
-    """Whether the kept proof read the latch set and its window is still open."""
-    kept = _kept(ch, monotonic())
-    return kept is not None and kept.answer.done() and kept.answer.result() == "set"
 
 
 def _close(ch: CHClient, proof: str, group: _Group) -> None:

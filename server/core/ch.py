@@ -1220,12 +1220,12 @@ class CHClient:
                 await self._client.close()
                 self._client = None
         finally:
-            for closed, transport in enumerate(idle):
+            for kept, transport in enumerate(idle):
                 try:
                     await transport.channel.close()
                 except BaseException:
-                    # A close that was cut short leaves no idle transport open.
-                    for unclosed in idle[closed:]:
+                    # A close that was cut short leaves no kept transport open.
+                    for unclosed in idle[kept:]:
                         unclosed.channel._force_close()
                     raise
 

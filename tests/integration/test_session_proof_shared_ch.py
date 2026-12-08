@@ -489,8 +489,10 @@ async def _drained(client: CHClient) -> bool:
 
 async def _hundred_a_second(client: CHClient, relay: _Relay, recent: bool) -> dict[str, Any]:
     # Five held statements make a proof at least 0.5 s: four slots then run at most
-    # eight proofs a second, so calls share proofs however fast the store is.
-    relay.keeper_delay = 0.1
+    # eight proofs a second, so calls share proofs however fast the store is. With
+    # `recent` the window shares them, and the calls waiting on a proof that runs past
+    # `KEPT_WAIT_SECONDS` start proofs of their own, so its statements are held 20 ms.
+    relay.keeper_delay = 0.02 if recent else 0.1
     proofs: list[tuple[str, int, float]] = []
     kept: list[str] = []
     record, count_kept = mirror_latch._record, mirror_latch._count_kept

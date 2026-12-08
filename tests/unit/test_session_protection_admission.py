@@ -551,7 +551,8 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
 ):
     """Fails when a declared request on a process with the switch on writes the latch
     when this process confirmed it less than `KEPT_SECONDS` ago, or when the instance
-    heartbeat skips its write because a request confirmed it."""
+    heartbeat skips its write because a request confirmed it, or when the beat's `set`
+    is not kept as a request's is."""
     world = mirror_latch_world
     from server import boot
     from server.settings import settings
@@ -563,12 +564,12 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         for _ in range(3):
             await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["set"] == 1
-        # The beat writes whatever is kept; the kept `set` from 1000 still answers.
+        # The beat writes whatever is kept, and its `set` from 1003 is kept from there.
         kept_clock.advance(3)
         world.enabled = False
         await boot.refresh_instance_state(world)
         assert world.enabled and world.counts["set"] == 2
-        kept_clock.advance(1.5)
+        kept_clock.advance(4.5)
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["set"] == 2
         kept_clock.advance(0.5)
@@ -577,36 +578,6 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         kept_clock.advance(4.5)
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
     assert world.counts["set"] == 3 and not world.leases
-
-
-async def test_a_heartbeat_write_holds_up_no_request_while_a_kept_set_is_fresh(
-    monkeypatch, kept_clock, mirror_latch_world
-):
-    """Fails when the heartbeat's `ensure`, beginning while the kept `set` is inside its
-    window, becomes the kept proof: every request until it decides would wait for it,
-    up to `KEPT_WAIT_SECONDS` and then a proof of its own."""
-    world = mirror_latch_world
-    from server import boot
-    from server.settings import settings
-    from server.workers import leader
-
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
-    monkeypatch.setattr(leader, "read_holder", AsyncMock())
-    monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 30)
-    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
-        heads = HeldHeads(monkeypatch, world, 1)
-        beat = asyncio.create_task(boot.refresh_instance_state(world))
-        await heads.began(1)
-        kept_clock.advance(1)
-        # Answered by the kept `set` while the beat's first head read is held.
-        await asyncio.wait_for(
-            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None), timeout=1
-        )
-        assert world.counts["set"] == 1 and not beat.done()
-        heads.releases[0].set()
-        await beat
-    assert world.counts["set"] == 2 and world.counts["head"] == 4 and not world.leases
 
 
 @pytest.mark.parametrize("switch", [False, True])
