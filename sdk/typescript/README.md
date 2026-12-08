@@ -88,7 +88,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.knowledge.upload`, `loom.knowledge.ingest` and `loom.knowledge.waitForIngest` are its steps on their own.
 
-`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
+`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget, audit, read-only, client timeout, and the time and coverage fields of an op that answers for another time). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
 
 ## Application-owned session protection
 
