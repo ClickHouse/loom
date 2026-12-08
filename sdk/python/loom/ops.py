@@ -175,10 +175,18 @@ OpName = Literal[
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
     "knowledge.corrections.close",
@@ -615,10 +623,18 @@ OP_NAMES: tuple[str, ...] = (
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
     "knowledge.citations.check",
+    "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
     "knowledge.corrections.close",
@@ -2540,6 +2556,90 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "instance.bundle.get_part": OpSpec(
+        "instance.bundle.get_part",
+        "InstanceBundleGetPartInput",
+        "InstanceBundleGetPartBody",
+        "InstanceBundleGetPartOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.bundle.put_part": OpSpec(
+        "instance.bundle.put_part",
+        "InstanceBundlePutPartInput",
+        "InstanceBundlePutPartBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.export": OpSpec(
+        "instance.export",
+        "InstanceExportInput",
+        "InstanceExportBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "instance.import": OpSpec(
+        "instance.import",
+        "InstanceImportInput",
+        "InstanceImportBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "instance.transfer.delete": OpSpec(
+        "instance.transfer.delete",
+        "InstanceTransferDeleteInput",
+        "InstanceTransferDeleteBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "instance.transfer.get": OpSpec(
+        "instance.transfer.get",
+        "InstanceTransferGetInput",
+        "InstanceTransferGetBody",
+        "Transfer",
+        True,
+        "platform_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "instance.transfer.list": OpSpec(
+        "instance.transfer.list",
+        "InstanceTransferListInput",
+        "InstanceTransferListBody",
+        "InstanceTransferListOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
     "knowledge.add": OpSpec(
         "knowledge.add",
         "KnowledgeAddInput",
@@ -2587,6 +2687,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "knowledge.corrections.apply": OpSpec(
+        "knowledge.corrections.apply",
+        "KnowledgeCorrectionsApplyInput",
+        "KnowledgeCorrectionsApplyBody",
+        "KnowledgeCorrectionsApplyOutput",
+        True,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
     ),
     "knowledge.corrections.cancel": OpSpec(
         "knowledge.corrections.cancel",
@@ -10673,7 +10785,17 @@ class CuratorStatusInput(TypedDict, total=False):
     namespace: Required[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10687,7 +10809,17 @@ class CuratorStatusBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10712,6 +10844,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     unpin: NotRequired[Optional["CuratorFindings"]]
     opinions: NotRequired[Optional["CuratorOpinions"]]
     budget: NotRequired[Optional["CuratorBudget"]]
+    stewardship: NotRequired[Optional["CuratorStewardship"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10836,6 +10969,26 @@ class CuratorBudget(TypedDict, total=False):
     curator_cap_usd: NotRequired[float]
     curator_spent_24h_usd: NotRequired[float]
     unavailable: NotRequired[str]
+
+
+class CuratorStewardship(TypedDict, total=False):
+    "The namespace's items under stewardship in counts, and where its weekly reminder"
+
+    by_state: NotRequired[dict[str, int]]
+    nobody_to_act: NotRequired[int]
+    reminder_inbox: NotRequired[str]
+    inbox_ok: NotRequired[bool]
+    last_reminder: NotRequired[Optional["CuratorLastReminder"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorLastReminder(TypedDict, total=False):
+    "The newest weekly reminder task of the namespace in its reminder inbox."
+
+    task_id: Required[str]
+    week: Required[str]
+    status: Required[str]
+    created_at: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -11979,6 +12132,143 @@ class AnalysisColumn(TypedDict, total=False):
     type: Required[str]
 
 
+class InstanceBundleGetPartInput(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
+    transfer_id: Required[str]
+    seq: Required[int]
+
+
+class InstanceBundleGetPartBody(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
+    transfer_id: Required[str]
+    seq: Required[int]
+
+
+class InstanceBundleGetPartOutput(TypedDict, total=False):
+    transfer_id: Required[str]
+    seq: Required[int]
+    parts: Required[int]
+    data_b64: Required[str]
+
+
+class InstanceBundlePutPartInput(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
+    transfer_id: NotRequired[str]
+    seq: Required[int]
+    data_b64: Required[str]
+    last: NotRequired[bool]
+    sha256: NotRequired[str]
+
+
+class InstanceBundlePutPartBody(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
+    transfer_id: NotRequired[str]
+    seq: Required[int]
+    data_b64: Required[str]
+    last: NotRequired[bool]
+    sha256: NotRequired[str]
+
+
+class Transfer(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["export", "upload", "import"]]
+    status: Required[
+        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
+    ]
+    requested_by: Required[str]
+    orgs: Required[list[str]]
+    namespaces: Required[list[str]]
+    bundle_id: Required[str]
+    map_yaml: Required[str]
+    apply: Required[bool]
+    expect_plan: Required[str]
+    parts: Required[int]
+    size: Required[int]
+    sha256: Required[str]
+    result: Required[dict[str, Any]]
+    error: Required[str]
+    attempts: Required[int]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class InstanceExportInput(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
+    orgs: Required[list[str]]
+    namespaces: NotRequired[Optional[list[str]]]
+
+
+class InstanceExportBody(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
+    orgs: Required[list[str]]
+    namespaces: NotRequired[Optional[list[str]]]
+
+
+class InstanceImportInput(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
+    bundle_id: Required[str]
+    map_yaml: NotRequired[str]
+    apply: NotRequired[bool]
+    expect_plan: NotRequired[str]
+
+
+class InstanceImportBody(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
+    bundle_id: Required[str]
+    map_yaml: NotRequired[str]
+    apply: NotRequired[bool]
+    expect_plan: NotRequired[str]
+
+
+class InstanceTransferDeleteInput(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferDeleteBody(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferGetInput(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferGetBody(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
+    transfer_id: Required[str]
+
+
+class InstanceTransferListInput(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
+    limit: NotRequired[int]
+
+
+class InstanceTransferListBody(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
+    limit: NotRequired[int]
+
+
+class InstanceTransferListOutput(TypedDict, total=False):
+    transfers: Required[list["Transfer"]]
+
+
 class KnowledgeAddInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -12148,26 +12438,27 @@ class CitationAnswer(TypedDict, total=False):
     text_sha256: NotRequired[str]
 
 
-class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
-    "End an open correction, or reject the change plan of a closed one, with a reason."
+class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
+    "Accept a change plan by its hash: each item is published as your own memory write,"
 
     org: Required[str]
     namespace: Required[str]
     correction_id: Required[str]
-    reason: Required[str]
+    approved_sha256: Required[str]
 
 
-class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
-    "End an open correction, or reject the change plan of a closed one, with a reason."
+class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
+    "Accept a change plan by its hash: each item is published as your own memory write,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     correction_id: Required[str]
-    reason: Required[str]
+    approved_sha256: Required[str]
 
 
-class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
+class KnowledgeCorrectionsApplyOutput(TypedDict, total=False):
     correction: Required["Correction"]
+    outcomes: NotRequired[list["CorrectionOutcome"]]
 
 
 class Correction(TypedDict, total=False):
@@ -12189,6 +12480,7 @@ class Correction(TypedDict, total=False):
     plan_state: NotRequired[str]
     plan_items: NotRequired[int]
     applied_items: NotRequired[int]
+    outcomes: NotRequired[list["CorrectionOutcome"]]
     cost_usd: NotRequired[float]
     limits: Required["CorrectionLimits"]
     inputs: NotRequired[list["CorrectionInput"]]
@@ -12206,7 +12498,8 @@ class CorrectionPlanItemServed(TypedDict, total=False):
     item: Required[str]
     action: Required[Literal["revise", "add"]]
     target: Required["CorrectionPlanTargetServed"]
-    proposed: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    proposed: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    redacted: NotRequired[bool]
     existing: NotRequired[Optional["CorrectionPlanExisting"]]
     target_changed: NotRequired[Optional[bool]]
     citations: NotRequired[list["CorrectionPlanCitation"]]
@@ -12268,6 +12561,19 @@ class CorrectionPlanAffected(TypedDict, total=False):
     version_text: NotRequired[str]
 
 
+class CorrectionOutcome(TypedDict, total=False):
+    "What an accept did with one item of the plan."
+
+    item: Required[str]
+    state: Required[Literal["applied", "refused", "stale"]]
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    content_sha256: NotRequired[str]
+    code: NotRequired[str]
+    reason: NotRequired[str]
+
+
 class CorrectionLimits(TypedDict, total=False):
     max_stages: NotRequired[int]
     max_refs: NotRequired[int]
@@ -12322,6 +12628,28 @@ class CorrectionStoredCost(TypedDict, total=False):
     output_tokens: NotRequired[int]
     model: NotRequired[str]
     source: Required[Literal["reported", "metered"]]
+
+
+class KnowledgeCorrectionsCancelInput(TypedDict, total=False):
+    "End an open correction, or reject the change plan of a closed one, with a reason."
+
+    org: Required[str]
+    namespace: Required[str]
+    correction_id: Required[str]
+    reason: Required[str]
+
+
+class KnowledgeCorrectionsCancelBody(TypedDict, total=False):
+    "End an open correction, or reject the change plan of a closed one, with a reason."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    correction_id: Required[str]
+    reason: Required[str]
+
+
+class KnowledgeCorrectionsCancelOutput(TypedDict, total=False):
+    correction: Required["Correction"]
 
 
 class KnowledgeCorrectionsCheckpointInput(TypedDict, total=False):

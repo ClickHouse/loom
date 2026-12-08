@@ -364,7 +364,7 @@ def test_open_stores_the_row_and_a_repeat_resumes_it(
     ]
     assert store.fences == [[rules.writer_lease_name(ORG)]]
     assert first.inputs[1].revision_text == "3" and first.limits.max_idle_s == 3600
-    assert (first.actions, first.action_reasons) == (["cancel"], {})
+    assert (first.actions, first.action_reasons) == (["cancel"], {"apply": "state"})
     # The repeat names the inputs in another order, other limits and a run: all ignored.
     again = _open(inputs=[MEMORY, "report:r1"], user_id="carol", run_id="r9", limits={})
     assert again.resumed and again.correction == first
@@ -598,18 +598,29 @@ def test_actions_name_only_registered_ops() -> None:
 def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert rules.actions({"state": "open"}) == (["cancel"], {})
+    assert rules.actions({"state": "open"}) == (["cancel"], {"apply": "state"})
     for state in ("closed", "cancelled"):
-        assert rules.actions({"state": state}) == ([], {"cancel": "state"})
+        assert rules.actions({"state": state}) == ([], {"cancel": "state", "apply": "state"})
+    # A plan that takes a decision offers both, and `apply` only to who may accept it.
+    for plan_state in ("awaiting_review", "partly_applied"):
+        planned = {"state": "closed", "plan_state": plan_state}
+        assert rules.actions(planned) == (["cancel", "apply"], {})
+        assert rules.actions(planned, "actor") == (["cancel"], {"apply": "actor"})
+    for plan_state in ("applied", "stale", "rejected"):
+        ended = {"state": "closed", "plan_state": plan_state}
+        assert rules.actions(ended, "actor")[1] == {"cancel": "state", "apply": "state"}
     _as(monkeypatch, "alice")
     cid = _open().correction.correction_id
     assert _get(cid).correction.actions == ["cancel"]
     _as(monkeypatch, "erin", Role.ADMIN)
     seen = _get(cid).correction
-    assert (seen.actions, seen.action_reasons) == (["cancel"], {})
+    assert (seen.actions, seen.action_reasons) == (["cancel"], {"apply": "state"})
     _cancel(cid)
     after = _get(cid).correction
-    assert (after.actions, after.action_reasons) == ([], {"cancel": "state"})
+    assert (after.actions, after.action_reasons) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
 
 
 def test_a_cancel_writes_the_next_version_inside_the_fence(

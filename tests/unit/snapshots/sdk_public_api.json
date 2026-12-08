@@ -889,6 +889,39 @@
             ]
           }
         },
+        "instance": {
+          "class": "InstanceOps",
+          "methods": {
+            "bundle_get_part": [
+              "body",
+              "options"
+            ],
+            "bundle_put_part": [
+              "body",
+              "options"
+            ],
+            "export": [
+              "body",
+              "options"
+            ],
+            "import_": [
+              "body",
+              "options"
+            ],
+            "transfer_delete": [
+              "body",
+              "options"
+            ],
+            "transfer_get": [
+              "body",
+              "options"
+            ],
+            "transfer_list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "knowledge": {
           "class": "KnowledgeOps",
           "methods": {
@@ -905,6 +938,10 @@
               "options"
             ],
             "citations_check": [
+              "body",
+              "options"
+            ],
+            "corrections_apply": [
               "body",
               "options"
             ],
@@ -2935,6 +2972,23 @@
         ],
         "revoke": [
           "subject"
+        ]
+      }
+    },
+    "instance": {
+      "class": "InstanceClient",
+      "methods": {
+        "download": [
+          "transfer_id",
+          "dest"
+        ],
+        "upload": [
+          "src"
+        ],
+        "wait": [
+          "transfer_id",
+          "poll_s",
+          "timeout_s"
         ]
       }
     },
