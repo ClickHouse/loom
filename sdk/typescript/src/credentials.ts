@@ -209,7 +209,7 @@ let inProcess: Promise<unknown> = Promise.resolve();
 /** Run `fn` holding the credentials lock: this process's, then the lock directory. */
 function locked<T>(fn: (n: NodeModules) => Promise<T> | T): Promise<T> {
   const run = inProcess.then(async () => {
-    const n = await nodeOrThrow();
+    const n = nodeOrThrow();
     const release = await takeLockDir(n);
     try {
       return await fn(n);
@@ -686,7 +686,7 @@ function hex(n: NodeModules, bytes: number): string {
  * rejects when it is denied or expires (ten minutes). Answers what `whoami()` does.
  */
 export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI> {
-  const n = await nodeOrThrow();
+  const n = nodeOrThrow();
   const base = trimTrailingSlashes((server || envVar("LOOM_BASE_URL") || DEFAULT_SERVER).trim());
   const profile = opts.profile || defaultProfile();
   const echo = opts.echo ?? ((line: string) => console.log(line));
@@ -871,7 +871,7 @@ export async function accessToken(
 ): Promise<string> {
   const name = profile || defaultProfile();
   const refused = opts.refused ?? "";
-  let entry = entryFor(await nodeOrThrow(), name, opts.server);
+  let entry = entryFor(nodeOrThrow(), name, opts.server);
   if (!usable(entry, refused)) {
     try {
       entry = await locked((n) => refresh(n, opts.fetch, name, refused, opts.server));
@@ -898,7 +898,7 @@ async function forget(profile: string, session?: string): Promise<void> {
  */
 export async function logout(profile?: string, opts: CredentialOptions = {}): Promise<boolean> {
   const name = profile || defaultProfile();
-  const entry = read(await nodeOrThrow()).profiles[name];
+  const entry = read(nodeOrThrow()).profiles[name];
   if (!entry) return false;
   try {
     return await endSession(opts.fetch, entry);
@@ -924,7 +924,7 @@ async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean
 /** Who the profile's token says you are, as the server verifies it. */
 export async function whoami(profile?: string, opts: CredentialOptions = {}): Promise<WhoAmI> {
   const name = profile || defaultProfile();
-  const server = entryFor(await nodeOrThrow(), name).server;
+  const server = entryFor(nodeOrThrow(), name).server;
   const token = await accessToken(name, { ...opts, server }); // this server's token, or none
   const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${token}` } });
   if (r.status !== 200) throw failed(r, "asking the server who you are");
@@ -993,7 +993,7 @@ export class StoredLogin implements TokenProvider {
 }
 
 /** The first line of `~/.loom/token` (what `loom mint-token --save` writes), or undefined. */
-async function tokenFromFile(): Promise<string | undefined> {
+function tokenFromFile(): string | undefined {
   const n = nodeNow();
   if (!n) return undefined;
   let text: string;
@@ -1006,10 +1006,10 @@ async function tokenFromFile(): Promise<string | undefined> {
 }
 
 /**
- * The last two credentials a client looks for, decided on its first request
- * (the constructor cannot read files): the stored login of `LOOM_PROFILE`
- * (else `default`) when it signed in to `baseUrl`, else `~/.loom/token`, else
- * none, when the request goes out with no Authorization header.
+ * The last two credentials a client looks for, decided on its first request:
+ * the stored login of `LOOM_PROFILE` (else `default`) when it signed in to
+ * `baseUrl`, else `~/.loom/token`, else none, when the request goes out with
+ * no Authorization header.
  */
 export class LocalCredential implements TokenProvider {
   readonly origin: string;
@@ -1038,8 +1038,7 @@ export class LocalCredential implements TokenProvider {
 
   async token(refused = ""): Promise<string> {
     this.#found ??= (async () => {
-      const found =
-        (await storedLogin(this.#baseUrl, undefined, { fetch: this.#fetch })) ?? (await tokenFromFile()) ?? "";
+      const found = (await storedLogin(this.#baseUrl, undefined, { fetch: this.#fetch })) ?? tokenFromFile() ?? "";
       this.#chosen = found;
       return found;
     })();
