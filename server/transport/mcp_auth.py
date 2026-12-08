@@ -65,16 +65,16 @@ def _not_accessible_result(
     auth: Any,
     ns: str,
     *,
+    org: str,
     assistant: bool = False,
     unverified: bool = False,
     away: bool = False,
-    org: str | None = None,
 ) -> dict[str, Any]:
-    """A namespace the token may not read. `assistant`: the connection is the assistant
+    """A namespace the token may not read in `org`, the org the call acts in (a code or
+    tracker index's refusal names it). `assistant`: the connection is the assistant
     toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
     `away`: the call acts in an org other than the caller's, where no default fills an
-    omitted namespace, so omitting it is not suggested. `org`: the org a code or tracker
-    namespace was read in (default the token's).
+    omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
     refusal asks for no grant: the caller may hold one and should retry. A plain
     namespace's refusal is the same either way."""
@@ -84,8 +84,7 @@ def _not_accessible_result(
         # One answer whether or not the check ran: a restricted code namespace is refused
         # before the grant read that fails.
         subject = str(getattr(auth, "subject", "") or "")
-        read_in = org if org is not None else str(getattr(auth, "org", ""))
-        return ar.mcp_result(ar.refusal(subject, read_in, ns))
+        return ar.mcp_result(ar.refusal(subject, org, ns))
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -177,7 +176,7 @@ def _ledger_refusal(
 
 
 async def _plane_namespace(
-    tool_name: Any, auth: Any, ns: str, org: str | None = None
+    tool_name: Any, auth: Any, ns: str, org: str
 ) -> tuple[str | dict[str, Any] | None, bool]:
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
@@ -186,17 +185,19 @@ async def _plane_namespace(
     cannot read is refused on the real namespace; a commit-hash near miss
     resolves only to a namespace the caller reads. Beside it, whether that
     refusal was made because a read it needed failed. `org`: the org the call
-    acts in, where the name resolves (default the token's)."""
+    acts in, where the name resolves; one the token may not act in resolves
+    nothing, so every name is refused as given, as the gate refuses it."""
+    from server.auth.authz import may_act_in_org
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
     from server.transport import namespace_resolve as nr
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
+    if not may_act_in_org(auth, org):
+        return None, False  # another org's names are not this token's to confirm or list
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
         return None, False  # which code names exist is not known yet: refuse as before
-    if org is None:
-        org = str(getattr(auth, "org", "") or "")
     known = nr.known_namespaces(org)
     if ns in known:
         return None, False
@@ -518,7 +519,7 @@ async def _branch_namespace(
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
         return _ok(req.get("id"), refusal_result(e))
     except PermissionError:
-        refusal = _not_accessible_result(tool_name, auth, req_ns, unverified=True)
+        refusal = _not_accessible_result(tool_name, auth, req_ns, org=org, unverified=True)
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer

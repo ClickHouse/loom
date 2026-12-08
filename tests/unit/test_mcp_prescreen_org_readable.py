@@ -46,6 +46,8 @@ class _Repo:
     org: str
     namespace: str
     repo: str
+    git_branch: str = "master"
+    classification: str = "standard"
 
 
 @pytest.fixture
@@ -185,3 +187,38 @@ def test_the_mcp_screen_reads_a_tracker_namespace_in_the_tracker_org(
     body = refused["result"]["structuredContent"]
     assert (body["code"], body["namespace"]) == ("AUTH_INSUFFICIENT", "tracker-other")
     assert f"{ORG}/tracker-other" in body["error"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "names"),
+    [
+        ("loom_tracker_item", ("tracker-other", "nosuch", "other")),
+        ("loom_code_search", (CODE_NS, "nosuch", "acme/acme")),
+    ],
+)
+def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in(
+    tracker_org: None, monkeypatch: pytest.MonkeyPatch, tool: str, names: tuple[str, ...]
+) -> None:
+    """Another org's token calling a code or tracker tool that names no org acts in the
+    plane's org, which it may not act in: every name it gives, one that exists there, one
+    that does not and one that would resolve to an index, gets the same refusal on the
+    name as given, as the gate's, never that org's names or a suggestion from them."""
+    from server.settings import settings
+    from server.transport import access_refusal as ar
+
+    monkeypatch.setattr(settings, "code_org", ORG)
+    eve = AuthInfo(
+        subject="eve",
+        org="other",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    for name in names:
+        arguments = {"namespace": name}
+        params = {"name": tool, "arguments": arguments}
+        req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        refused = asyncio.run(_screen_tool_call(req, eve))
+        assert refused is not None, name
+        assert refused["result"]["structuredContent"] == ar.refusal("eve", ORG, name), name
+        assert arguments["namespace"] == name  # nothing was resolved
