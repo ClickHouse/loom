@@ -1033,7 +1033,9 @@ read-only scope, lists any tenancy row the directory does not place.
   name an org check it in the gate's order, directly (the task watch) or through
   `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
   route, and an SSO account route naming no org, admit the org of each row they act on
-  once it is read), so a subject `check_acted_for` refuses there gets a 403 that names
+  once it is read, and a bot route reads the bot again under its lock and answers 503
+  `GRANT_BUSY`, to retry, when a replace moved it to another org meanwhile), so a
+  subject `check_acted_for` refuses there gets a 403 that names
   no cell; the platform-admin reads that name no org read every org's rows with no
   subject check per org. Only those with no verified principal (a sign-up, an agent
   claim, a signed push, a provider's redirect) check the cell alone, and the census
@@ -1967,7 +1969,12 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   `loom sso unlink`) with `LOOM_CELL` set whose read of the cell's `first` row fails for a
   Postgres that does not answer runs and prints that the cell was not checked, since a
   revocation must work through an outage; any other failed read, a missing grant among them,
-  refuses.
+  refuses. The API's revocations (`/v1/admin/bots.disable`, `/v1/admin/sso.unlink`) are not
+  exempt: no request runs through a Postgres outage on a cell, since every one but the health
+  probes answers 503 once the cell's rows are older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+  (`cell.gate_reason`, which bearer verification also reads). Until then they check the
+  org's cell as every admin route does, and answer 503 for an org this process has not seen
+  held.
 
 ## Source entry points
 
