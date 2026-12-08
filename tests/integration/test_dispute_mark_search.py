@@ -1,9 +1,10 @@
 """The dispute mark on a `memory.search` hit through the server: a served definition
 that another definition of its name disagrees with reads `unresolved` and carries the
-other claim, whose revision the read's receipt names; a search that serves no definition
-carries no mark; a mark statement past its deadline is ended by ClickHouse; and at the
-ceiling of a namespace's definitions, fifty searches at once each read the dispute or
-`unknown`, never `none`, with statements inside the bytes the read measured."""
+other claim, whose revision the read's receipt names, as does the receipt of a context
+pack that lists the hit's guidance; a search that serves no definition carries no mark;
+a mark statement past its deadline is ended by ClickHouse; and at the ceiling of a
+namespace's definitions, fifty searches at once each read the dispute or `unknown`,
+never `none`, with statements inside the bytes the read measured."""
 
 from __future__ import annotations
 
@@ -32,11 +33,12 @@ QUERY = "how many active user accounts do we have"
 PLAIN_QUERY = "when does the on-call shift start"
 
 # The ceiling test: as many definitions as one locate compares, each of this size, and
-# this many searches at once.
+# this many searches a round, a round for each number of them that run at once.
 BODY_CHARS = 4096
 SEARCHES = 50
-# What the locate reads at that size: 355 KiB of key columns and 1.95 MiB of the values
-# its names come from. The quarter over it is another namespace's rows in the granules.
+AT_ONCE = (1, 2, 5, SEARCHES)
+# The locate reads every definition's value for its names, about 2.1 MiB here; the rest
+# of the bound is neighbouring rows in the granules.
 LOCATE_BYTES = 3 * 1024 * 1024
 # The head read is bounded by the stored text of the definitions that share a name.
 HEADS_BYTES = 512 * 1024
@@ -160,6 +162,24 @@ def _measured(label: str, took: list[float], marks: list[str], ran: list[Any]) -
     )
 
 
+async def _other_receipts(
+    ch_client: Any, org: str, ns: str, rid: str, key: str = FINANCE_KEY
+) -> list[tuple[Any, ...]]:
+    """The receipts request `rid` wrote for the other claim `key`, once it wrote one."""
+
+    async def receipts() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT version, content_sha256 FROM loom.read_receipts"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND request_id = {rid:String} AND item_key = {key:String}",
+                parameters={"org": org, "ns": ns, "rid": rid, "key": key},
+            ).result_rows
+        )
+
+    return await eventually(receipts, description="the receipt names the other claim")
+
+
 def _agents(control_plane_url: str, mint_test_token: Any, label: str) -> tuple[Any, Any, str, str]:
     from loom import Agent
 
@@ -205,17 +225,7 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
         }
         assert other["actor"], "the other claim names its writer"
 
-        async def receipts() -> list[tuple[Any, ...]]:
-            return list(
-                ch_client.query(
-                    "SELECT version, content_sha256 FROM loom.read_receipts"
-                    " WHERE org = {org:String} AND namespace = {ns:String}"
-                    " AND request_id = {rid:String} AND item_key = {key:String}",
-                    parameters={"org": org, "ns": ns, "rid": rid, "key": FINANCE_KEY},
-                ).result_rows
-            )
-
-        noted = await eventually(receipts, description="the receipt names the other claim")
+        noted = await _other_receipts(ch_client, org, ns, rid)
         stored = ch_client.query(
             "SELECT version, toString(content_sha256) FROM loom.memory FINAL"
             " WHERE org = {org:String} AND namespace = {ns:String} AND agent = '-'"
@@ -229,6 +239,35 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
         out = await _call(bot, "memory.search", query="when does the on-call shift start")
         own = [h for h in out["results"] if h["memory_key"] == "on_call"]
         assert own and "definition_dispute" not in (own[0].get("use_guidance") or {})
+
+
+async def test_a_pack_notes_the_other_claim_of_a_mark_it_lists_as_served(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`context.pack` prints the governed definition and the second one and lists the
+    guidance of both. The second's mark holds the text of the row the governed one was
+    promoted from, which no line of the pack prints. Fails when the pack lists no such
+    mark, or when its receipts miss that row at the version the mark names."""
+    lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-pack")
+    async with lead as admin, reader as bot:
+        await _disputed(admin)
+        await _marked(bot)
+        plain = await _call(admin, "memory.get", agent="-", memory_key=PLAIN_KEY)
+
+        async def packed() -> str | None:
+            rid = f"pack-{uuid.uuid4().hex[:12]}"
+            out = await _call(bot, "context.pack", request_id=rid, query=QUERY)
+            marks = [
+                line["use_guidance"].get("definition_dispute") or {}
+                for line in out.get("use_guidance") or []
+            ]
+            others = [o for mark in marks for o in mark.get("others") or []]
+            listed = [(o["memory_key"], o["version"], o["body"]) for o in others]
+            return rid if (PLAIN_KEY, plain["version"], THIRTY["body"]) in listed else None
+
+        rid = await eventually(packed, description="the pack lists the mark")
+        noted = await _other_receipts(ch_client, org, ns, rid, PLAIN_KEY)
+        assert (plain["version"], plain["content_sha256"]) in [(int(v), str(h)) for v, h in noted]
 
 
 async def test_under_the_postgres_authority_a_trailing_claim_is_served_at_its_head_or_incomplete(
@@ -338,12 +377,13 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A namespace at the ceiling of the definitions one locate compares, each of 4 KB,
-    and fifty searches of the governed definition another disagrees with, one at a time
-    and then all at once. Fails when a mark reads `none`, when one that reads `unknown`
-    is not named in `degraded`, when one that reads `unresolved` does not carry the
-    other claim, when a mark statement reads more than it measured at this size, or when
-    a search that serves no definition runs a mark statement. With `-s` the run prints
-    how many marks read `unknown` and the time of each stage."""
+    and fifty searches of the governed definition another disagrees with, one at a time,
+    then two and five at once, then all at once. Fails when a mark reads `none`, when
+    one that reads `unknown` is not named in `degraded`, when one that reads
+    `unresolved` does not carry the other claim, when a mark statement reads more than
+    it measured at this size, or when a search that serves no definition runs a mark
+    statement. With `-s` the run prints how many marks read `unknown` and the time of
+    each stage."""
     from server.settings import settings
 
     lead, reader, _, _ = _agents(control_plane_url, mint_test_token, "dispute-ceiling")
@@ -381,19 +421,15 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             done = await asyncio.gather(*(one(n) for n in range(SEARCHES)))
             return [took for took, _ in done], [out for _, out in done]
 
-        rounds = {
-            "one at a time": await searches("single", QUERY, 1),
-            "fifty at once": await searches("burst", QUERY, SEARCHES),
-        }
+        rounds = {n: await searches(f"at{n}", QUERY, n) for n in AT_ONCE}
         plain_took, plain = await searches("plain", PLAIN_QUERY, SEARCHES)
 
         served = 0
-        for (label, (took, outs)), round_name in zip(
-            rounds.items(), ("single", "burst"), strict=True
-        ):
+        for n, (took, outs) in rounds.items():
+            label = "one at a time" if n == 1 else f"{n} at once"
             marks = _marks(outs, finance)
             served += len(marks)
-            ran = _mark_statements(ch_client, f"{tag}-{round_name}-")
+            ran = _mark_statements(ch_client, f"{tag}-at{n}-")
             print("\n" + _measured(label, took, marks, ran))
             for stage, kind, read, _ in ran:
                 bound = LOCATE_BYTES if stage == "locate" else HEADS_BYTES
