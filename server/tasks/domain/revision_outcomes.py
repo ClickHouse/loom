@@ -25,6 +25,8 @@ MAX_WINDOW_DAYS = 190  # not a setting: follows the TTL of loom.read_receipts
 # (2001 to 2096), as the curation reads a version. A document's and a skill's version is
 # a revision number, far below.
 WRITE_TIME_MIN_NS = 10**18  # not a setting: the nanosecond clock's range
+# The first time a receipt's `ts` holds: an earlier bound cannot be bound as a DateTime.
+EPOCH = datetime(1970, 1, 1)
 WRITE_TIME_END_NS = 4 * 10**18  # not a setting: the nanosecond clock's range
 
 
@@ -96,7 +98,7 @@ def written_at(kind: str, revision: Revision | None) -> datetime | None:
     lowest = revision.versions[0]
     if not WRITE_TIME_MIN_NS <= lowest < WRITE_TIME_END_NS:
         return None
-    return datetime(1970, 1, 1) + timedelta(microseconds=lowest // 1000)
+    return EPOCH + timedelta(microseconds=lowest // 1000)
 
 
 def window_of(
@@ -115,6 +117,8 @@ def window_of(
         return out_of_range
     if start is None:
         start = end - timedelta(days=DEFAULT_WINDOW_DAYS)
+    if start < EPOCH:
+        return out_of_range
     if start >= end:
         return "since must be before until and before now"
     if end - start > timedelta(days=MAX_WINDOW_DAYS):

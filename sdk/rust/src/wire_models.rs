@@ -63492,6 +63492,7 @@ pub struct RunRelianceRevision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRelianceItem {
+    #[serde(default = "default_run_reliance_item_namespace")]
     pub namespace: String,
     pub kind: String,
     pub key: String,
@@ -80539,6 +80540,9 @@ fn default_run_grade_output_proposals_decided() -> Vec<RunGradeProposal> {
 }
 fn default_run_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_item_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_reliance_revision_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

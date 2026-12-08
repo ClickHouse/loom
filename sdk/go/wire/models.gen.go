@@ -13377,7 +13377,7 @@ type RunRelianceInput struct {
 
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem struct {
-	Namespace    string                 `json:"namespace"`
+	Namespace    *string                `json:"namespace,omitempty"`
 	Kind         string                 `json:"kind"`
 	Key          string                 `json:"key"`
 	State        string                 `json:"state"`

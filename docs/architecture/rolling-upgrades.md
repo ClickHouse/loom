@@ -2356,6 +2356,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration): N-1 has no `namespaces` on `run.reliance`. It serves the call as if
      the field were not sent: it names `namespaces` in `ignored_args`, checks no named
      namespace, and answers the run's namespace alone with no `namespace` on an item.
+     The field has a default on the wire, so a generated SDK of N decodes such an item
+     with an empty `namespace`, which is the run's.
      So a client that names other namespaces sees their items come and go until every
      replica runs N, and reads `ignored_args` to tell which build answered; N's
      dashboard then says under the list that other namespaces were not read, and treats

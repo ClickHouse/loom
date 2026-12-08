@@ -212,7 +212,7 @@ function Items({
 }) {
   const { home } = reach;
   const items = useMemo(
-    (): Placed[] => listed.map((item) => ({ ...item, namespace: item.namespace ?? home })),
+    (): Placed[] => listed.map((item) => ({ ...item, namespace: item.namespace || home })),
     [listed, home],
   );
   // Drawn only when an item was read elsewhere: a run that read its own namespace keeps its columns.

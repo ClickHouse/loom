@@ -337,6 +337,13 @@ def test_the_window_defaults_rounds_and_refuses() -> None:
     assert isinstance(ro.window_of(None, edge, NOW), str)
     start = datetime(1, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=5)))
     assert isinstance(ro.window_of(start, None, NOW), str)
+    # A window that starts before 1970 is refused: a receipt's time cannot hold the bound,
+    # and the statement would fail on it.
+    out_of_range = "since and until must be dates between 1970 and 9999"
+    assert ro.window_of(datetime(1, 1, 1), datetime(1, 2, 1), NOW) == out_of_range
+    before = datetime(1969, 12, 31, 23, 59, 59)
+    assert ro.window_of(before, datetime(1970, 1, 2), NOW) == out_of_range
+    assert isinstance(ro.window_of(datetime(1970, 1, 1), datetime(1970, 1, 2), NOW), tuple)
 
 
 def test_the_longest_window_is_the_records_retention() -> None:

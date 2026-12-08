@@ -11832,7 +11832,7 @@ export interface RunRelianceInput {
 }
 
 export interface RunRelianceItem {
-  namespace: string;
+  namespace?: string;
   kind: string;
   key: string;
   state: "returned" | "reported" | "reported_and_served" | "not_recorded";

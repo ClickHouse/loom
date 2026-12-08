@@ -439,8 +439,9 @@ class RunRelianceRevision(BaseModel):
 
 
 class RunRelianceItem(BaseModel):
-    # The namespace that holds the item: the run's, or one the call named.
-    namespace: str
+    # The namespace that holds the item: the run's, or one the call named. Empty only
+    # in an answer of a build that does not send it: the item is then the run's.
+    namespace: str = ""
     # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
     # one it does not know.
     kind: str

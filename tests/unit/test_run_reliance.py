@@ -211,6 +211,21 @@ def test_items_carry_their_namespace() -> None:
     ]
 
 
+def test_an_answer_with_no_namespace_on_an_item_decodes() -> None:
+    """A build one release behind sends no `namespace` on an item. The field is not
+    required on the wire, so a client that decodes the answer strictly still reads it,
+    and the item is the run's. Fails when the wire model requires the field."""
+    from server.tasks.api.models_run import RunRelianceItem, RunRelianceOutput
+
+    assert "namespace" not in RunRelianceItem.model_json_schema().get("required", [])
+    item = {"kind": "memory", "key": "k", "state": "returned"}
+    answer = RunRelianceOutput.model_validate({"found": True, "items": [item]})
+    assert answer.items[0].namespace == ""
+    rust = (ROOT / "sdk" / "rust" / "src" / "wire_models.rs").read_text()
+    model = rust.split("pub struct RunRelianceItem {")[1].split("}")[0]
+    assert '#[serde(default = "default_run_reliance_item_namespace")]' in model
+
+
 # ------------------------------------------------------- the handler and the read
 
 
