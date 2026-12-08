@@ -840,16 +840,18 @@ async def delete_schema_checks_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every definition, detach and result of the namespace's schema checks, under the
-    lease their writes take."""
+    lease their writes take, and counts in sequence: a replica behind an acknowledged
+    row counts none."""
     async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
-        count = await delete_scoped(
-            "loom.knowledge_schema_checks",
-            org=org,
-            scope_where=NS_EQ,
-            params={"ns": namespace},
-            ch=ch,
-        )
+        with sequential_reads():
+            count = await delete_scoped(
+                "loom.knowledge_schema_checks",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
         uncertain(False)
         return count
 
@@ -863,19 +865,21 @@ async def scrub_schema_checks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The schema-check rows the user wrote under any of their spellings
-    (`LABEL_ACTOR`), in every namespace of the org, under the lease their writes take."""
+    (`LABEL_ACTOR`), in every namespace of the org, under the lease their writes take,
+    and counts in sequence: a replica behind an acknowledged row counts none."""
     where = f"org = {{org:String}} AND {LABEL_ACTOR}"
     async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
-        count = await erasure_mutations.count_then_mutate(
-            "loom.knowledge_schema_checks",
-            count_where=where,
-            mutation=SCHEMA_CHECKS_SCRUB,
-            mutation_where=where,
-            params={"org": org, "label_actors": label_actors(spellings)},
-            final=False,
-            ch=ch,
-        )
+        with sequential_reads():
+            count = await erasure_mutations.count_then_mutate(
+                "loom.knowledge_schema_checks",
+                count_where=where,
+                mutation=SCHEMA_CHECKS_SCRUB,
+                mutation_where=where,
+                params={"org": org, "label_actors": label_actors(spellings)},
+                final=False,
+                ch=ch,
+            )
         uncertain(False)
         return count
 

@@ -489,6 +489,7 @@ _CENSUS: tuple[Substrate, ...] = (
         LABEL_ACTOR,
         "schema_checks.delete",
         "schema_checks.scrub",
+        sequential=True,
     ),
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
