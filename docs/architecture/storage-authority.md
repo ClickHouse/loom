@@ -521,9 +521,11 @@ Every other writer of `loom.memory` commits through `insert_memory_versions`: a 
 when its version is not older, a revision, a delivery, the audit row. A copy of a head it
 read commits through `lifecycle.insert_versions_over_heads`, only over the version it
 read; the writers that recheck no head are listed under [Redaction](#redaction). A
-copy that writes a live row's search document (a rollback, a restore, an Undo) writes it
-under its commit's lease and owes it until then, so the delivery worker builds one the
-lease or a failure cut off. A period digest's row, which rechecks no head, writes its
+copy that writes a live row's search document (a restore, an Undo) writes it under its
+commit's lease and owes it until then, so the delivery worker builds one the lease or a
+failure cut off. A rollback owes a reinstated live row's document and writes none: the
+embedding worker would judge a stub inserted before the publish against ClickHouse's
+old head, so the delivery worker builds the document once the rows are in ClickHouse. A period digest's row, which rechecks no head, writes its
 document the same way (`lifecycle.insert_documented_versions`), and links its lineage only
 when the row and its document reached ClickHouse at its commit, where a user erasure
 reaches the lineage through it; a row left pending, or whose document was refused, goes

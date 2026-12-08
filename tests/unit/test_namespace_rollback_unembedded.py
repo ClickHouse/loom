@@ -510,8 +510,9 @@ async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery
     """The commit owes the search document of the embedded row it reinstates, and the
     rollback inserts no stub for it: one inserted before the publish would be judged by
     the embedding worker against ClickHouse's head, which still holds the old version.
-    The delivery worker builds the document once the row is in ClickHouse. A removed
-    key's tombstone, which no worker fills, is inserted."""
+    The delivery worker builds the document once the row is in ClickHouse. A tombstone,
+    which no worker fills, is inserted: a reinstated delete's and a removed key's, which
+    retire the key's vectors."""
     from server.memory.store import pg_memory, pg_publish
 
     owed: list[Any] = []
@@ -533,21 +534,28 @@ async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery
     async def _held(org: str, ns: str, ids: list[Any], **_: Any) -> set[Any]:
         return {pg_publish.document_id(row) for row in calls["stubs"]} & set(ids)
 
+    deleted_at = _NOW - timedelta(days=2)
+    calls["historical"].append(_row("deleted", 13, tombstoned_at=deleted_at))
     _authority_holds(monkeypatch, calls)
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _published)
     monkeypatch.setattr(pg_memory, "complete", _complete)
     monkeypatch.setattr(pg_publish, "held_documents", _held)
     plan = RollbackPlan(
-        reinstate=[_action("plain", "reinstate", 10), _action("secret", "reinstate", 11)],
+        reinstate=[
+            _action("plain", "reinstate", 10),
+            _action("secret", "reinstate", 11),
+            _action("deleted", "reinstate", 13),
+        ],
         remove=[_action("born", "remove", 0)],
     )
     await rb.apply_rollback(
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-    assert owed == [plain | pg_memory.SEARCH_DOC, plain, plain]  # 'secret' is high: none
-    assert [(s["memory_key"], s["tombstoned_at"]) for s in calls["stubs"]] == [("born", _NOW)]
+    assert owed == [plain | pg_memory.SEARCH_DOC, plain, plain, plain]  # 'secret' is high
+    tombstones = [(s["memory_key"], s["tombstoned_at"]) for s in calls["stubs"]]
+    assert tombstones == [("deleted", deleted_at), ("born", _NOW)]
     assert settled == []  # 'plain' is owed to the delivery worker
 
 
