@@ -416,15 +416,13 @@ def _register_process_gauges(meter: Any) -> None:
         unit="By",
     )
 
-    # The ClickHouse slot gate of this process — one
-    # semaphore the size of the connection pool. `waiters` above zero for
-    # more than a moment is the process running out of connections;
-    # `overloaded_total` counts the statements refused with 503 OVERLOADED
-    # before they were sent (no pool slot, or no share slot within the class
-    # deadline); `timeouts_total` the statements cut at their class deadline;
-    # `share_in_use` and `share_waiters` the pool's share (`bulk_share()`).
-    # Cumulative counters read as gauges so a panel can `delta()` them; no
-    # store is touched.
+    # The ClickHouse slot gate of this process — one semaphore the size of the connection
+    # pool. `waiters` above zero for more than a moment is the process running out of
+    # connections; `overloaded_total` counts the statements refused with 503 OVERLOADED
+    # before they were sent (no pool slot, or no share slot within the class deadline);
+    # `timeouts_total` the statements cut at their class deadline; `share_in_use` and
+    # `share_waiters` the pool's share (`bulk_share()`). Cumulative counters read as gauges
+    # so a panel can `delta()` them; no store is touched.
     def _pool_cb(key: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
             from opentelemetry.metrics import Observation

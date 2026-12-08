@@ -1274,13 +1274,13 @@ for a proof share one, so four is the most proofs a process runs at any request 
 proof waits for its slot inside the deadlines of the requests that wait for it.
 
 Best-effort work a request adds beside its own reads, such as the code ops' `lead` block,
-runs in a lane of its own (`best_effort()`). Its statements hold at most their kind's slots
-of the pool and never wait for a pool slot: a statement past them, or one that finds no slot
-free at once, raises `BusyError` before it is sent and the work reads as not done. Every
-claim caps the slots its caller's statements hold at once (`width`). For the `lead` block
-the kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the
-pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one call's width half of it, at least one:
-at the default pool size (64) 8 slots and 4, so two calls fit; below 16 slots one call takes
+runs in a lane of its own (`best_effort()`). Its statements hold at most their kind's pool
+slots and never wait for a pool slot: a statement past them, or one that finds no slot free
+at once, raises `BusyError` before it is sent and the work reads as not done. Every claim
+caps the slots its caller's statements hold at once (`width`). For the `lead` block the
+kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool
+is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one call's width half of it, at least one: at
+the default pool size (64) 8 slots and 4, so two calls fit; below 16 slots one call takes
 them all. A statement past its caller's width waits for one of that caller's slots. What is
 left of the lane's deadline caps each statement's bound (the class default or a
 `statement_timeout()`; an unbounded class gets what is left), on the server and in the

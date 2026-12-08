@@ -178,9 +178,8 @@ the wall; the answer does not wait for it.
 The answers' ClickHouse statements hold a bounded number of the pool's slots
 (`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
 [statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
-gives that number, each call's width and the work that runs outside it. An answer
-that does not come back reads `{"unread": why}`, and the rest of the response is
-served:
+gives that number, each call's width and the work that runs outside it. An answer that does
+not come back reads `{"unread": why}`, and the rest of the response is served:
 
 - `deadline`: still running when the budget ran out.
 - `busy`: other calls held the share, or the pool had no slot free at once.

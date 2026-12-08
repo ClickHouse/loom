@@ -522,17 +522,15 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
     return out
 
 
-# The slot gate. One asyncio.Semaphore the size of the
-# connection pool per process; a statement that cannot get a slot inside
-# `ch_pool_wait_ms` fails the request with 503 OVERLOADED instead of queueing
-# in the HTTP connector for the length of a read timeout. The counts below, and
-# the share's (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
+# The slot gate. One asyncio.Semaphore the size of the connection pool per process; a
+# statement that cannot get a slot inside `ch_pool_wait_ms` fails the request with 503
+# OVERLOADED instead of queueing in the HTTP connector for the length of a read timeout. The
+# counts below, and the share's (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
 _POOL_IN_USE = 0
 _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
-# A share holder backs off this long before its second pool wait, as a client would.
-# not a setting: the Retry-After every slot refusal sends, which a client waits out
+# not a setting: the Retry-After every slot refusal sends; a share holder waits it out too
 _POOL_RETRY_AFTER_S = 1
 
 
@@ -680,14 +678,14 @@ _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 @contextmanager
 def bulk_share() -> Iterator[None]:
-    """Every statement in this block that takes a pool slot first takes one of the
-    process's share slots (half the pool), waiting for one up to its class deadline
+    """Every statement in this block that takes a pool slot first takes one of the process's
+    share slots (half the pool), waiting for one up to its class deadline
     (`class_timeout_s`; 0 is no ceiling) instead of the pool's `ch_pool_wait_ms`, then its
     pool slot as any statement. A pool wait that runs out is tried once more after
-    `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool
-    holds and needs every answer: the review brief's build. A statement of a
-    `best_effort()` block, a coordination session or a heartbeat takes no share slot, and
-    the share is off when the pool gate is."""
+    `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool holds
+    and needs every answer: the review brief's build. A statement of a `best_effort()`
+    block, a coordination session or a heartbeat takes no share slot, and the share is off
+    when the pool gate is."""
     token = _bulk_share_var.set(True)
     try:
         yield
@@ -1045,8 +1043,8 @@ def _as_utc_instant(value: Any) -> Any:
 
 
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total`
-    and on the request, with a log line when one is due."""
+    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
+    on the request, with a log line when one is due."""
     since = _POOL_REFUSALS.count()
     request_work.note_ch_refused()
     if since is not None:
@@ -1400,9 +1398,9 @@ class CHClient:
             await self._retire_if_done(gen)
 
     async def _acquire_slot(self, op_name: str, *, retry: bool = False) -> bool:
-        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
-        `retry` (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing.
-        Returns whether a slot was taken (False when the gate is off)."""
+        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with `retry`
+        (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing. Returns
+        whether a slot was taken (False when the gate is off)."""
         global _POOL_IN_USE
         sem = self._slots
         wait_ms = int(settings.ch_pool_wait_ms)
@@ -1426,8 +1424,8 @@ class CHClient:
 
     async def _acquire_share(self, op_name: str, cls: str) -> bool:
         """Take one share slot for a statement of a `bulk_share()` block, waiting up to
-        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns whether
-        a slot was taken (False outside a block, or when the share or the pool gate is
+        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns whether a
+        slot was taken (False outside a block, or when the share or the pool gate is
         off)."""
         global _SHARE_IN_USE
         sem = self._share_slots

@@ -1125,8 +1125,8 @@ class _BusyCalls(_Calls):
 async def test_a_brief_on_a_busy_pool_serves_every_section(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The brief's fan-out starts more statements at once than the pool holds: they wait
-    for the pool's share instead of being refused, so no section fails."""
+    """The brief's fan-out starts more statements at once than the pool holds: they wait for
+    the pool's share instead of being refused, so no section fails."""
     import server.core.ch as ch_mod
     from server.settings import settings
 

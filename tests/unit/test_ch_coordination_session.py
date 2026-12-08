@@ -120,8 +120,8 @@ async def test_the_first_statement_opens_the_session_and_later_ones_check_it(cli
 
 @pytest.mark.asyncio
 async def test_a_session_inside_a_share_takes_no_share_slot(client: Any) -> None:
-    """Fails when a session's statement waits on the review brief's share: it holds a
-    proof slot, so it would hold up every request waiting for that proof."""
+    """Fails when a session's statement waits on the review brief's share: it holds a proof
+    slot, so it would hold up every request waiting for that proof."""
     client._share_slots = asyncio.Semaphore(0)  # a share that never frees
 
     async def _session() -> None:

@@ -7,12 +7,11 @@ flusher or worker that a request happens to start and that then lives for
 the process: every write it makes for the next hour carries that one
 request's `log_comment`, request id and auth context.
 
-`detached_task` is `create_task` with a fresh `contextvars.Context()`, so a
-task started this way belongs to the process, not to the request that
-happened to start it. A deferred task keeps the request's context but not
-its ClickHouse `best_effort()` or `bulk_share()` block
-(`server.core.ch.shared_context`): it outlives the block, so it takes none of
-the block's slots and not its deadline.
+`detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
+this way belongs to the process, not to the request that happened to start it. A deferred
+task keeps the request's context but not its ClickHouse `best_effort()` or `bulk_share()`
+block (`server.core.ch.shared_context`): it outlives the block, so it takes none of the
+block's slots and not its deadline.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task

@@ -113,8 +113,8 @@ async def build_brief(
     the fan-outs run concurrently, each op failing open to a `failed`
     section. Returns the payload dict (canonicalise with `canonical`).
 
-    The fan-outs start more statements at once than a process's pool holds, so they run
-    in the pool's share (`ch.bulk_share()`): a statement past it waits its turn instead of
+    The fan-outs start more statements at once than a process's pool holds, so they run in
+    the pool's share (`ch.bulk_share()`): a statement past it waits its turn instead of
     being refused, and the rest of the pool stays free for other requests."""
     with ch.bulk_share():
         return await _assemble(inp, call=call, repo=repo, tracker_rows=tracker_rows, now=now)

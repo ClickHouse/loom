@@ -1079,8 +1079,8 @@ async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
 async def test_a_rebuild_with_an_overloaded_note_and_no_refusal_of_its_own_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A probe's cached refusal, or one counted on another request's bag, reaches the
-    build as a note only: the note alone keeps the marker off."""
+    """A probe's cached refusal, or one counted on another request's bag, reaches the build
+    as a note only: the note alone keeps the marker off."""
     from server.core import request_work
     from server.core.errors import OverloadedError
 
@@ -1100,8 +1100,8 @@ async def test_a_rebuild_with_an_overloaded_note_and_no_refusal_of_its_own_write
 async def test_a_refusal_the_notes_do_not_name_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A refusal counted on the request whose note is not kept (past the note cap) keeps
-    the marker off as well."""
+    """A refusal counted on the request whose note is not kept (past the note cap) keeps the
+    marker off as well."""
     from server.core import request_work
 
     repo = demo["repo"]

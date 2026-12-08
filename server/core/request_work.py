@@ -53,8 +53,8 @@ class RequestWork:
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
     # Statements refused OVERLOADED before they were sent (no pool or share slot, a
-    # best-effort lane full, which the request may still answer 200) or by ClickHouse
-    # short of memory. A lower bound: the stream and heartbeat gates are not counted.
+    # best-effort lane full, which the request may still answer 200) or by ClickHouse short
+    # of memory. A lower bound: the stream and heartbeat gates are not counted.
     ch_refused: int = 0
     # The pool's share (`ch.bulk_share()`): the longest one statement waited for a share
     # slot, a refused wait included (a maximum: a sum over a fan-out says nothing of the
