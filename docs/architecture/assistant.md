@@ -394,9 +394,8 @@ keeps:
   `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
   access management also writes them alone when the stored ones differ from its
   settings; nothing else does, so they never touch the version. They are read at boot,
-  not live; with
-  [analysis key rotation](#analysis-key-rotation-limits), `loom doctor` reports a caps profile that differs from the
-  server's settings.
+  not live; with [analysis key rotation](#analysis-key-rotation-limits), `loom doctor`
+  reports a caps profile that differs from the server's settings.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -478,9 +477,9 @@ a rotation looks the same), a grant outside the allowlist. On a server whose
 writes the analyst user, and its fix names an admin's two ways: give `LOOM_CH_USER`
 access management, so the next probe writes the analyst user and later builds keep it
 current, or run `loom ch-setup --apply-analyst-sql` in a server's environment now and
-again after each upgrade and each change to the `insights.query` caps. The probe does
-not report entities older than this build's, so an upgrade or a caps change can need it
-with no finding. A policy Loom did not write, which a write cannot remove, is
+again after each upgrade and each change to the `insights.query` caps. The probe flags
+neither an older stored version nor changed caps, so an upgrade or a caps change can
+need it with no finding. A policy Loom did not write, which a write cannot remove, is
 left to an admin: `loom doctor` reports it, and the server log names it where Loom's
 user can list policies, or the table that admits rows in the reserved scope where it
 cannot. The canary shows only that its own policy has the key; a single table's policy

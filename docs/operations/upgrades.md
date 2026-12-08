@@ -139,8 +139,8 @@ upgrade does not make older writers participate in those fences
    Where `LOOM_CH_USER` cannot manage access entities, also run
    `loom ch-setup --apply-analyst-sql` with access-management credentials in a new
    server's environment, so its `insights.query` caps apply: that server never writes
-   the analyst user, and the probe does not report entities older than the build's, so
-   an upgrade can need it with no finding
+   the analyst user, and the probe does not flag an older stored version, so an upgrade
+   can need it with no finding
    ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager

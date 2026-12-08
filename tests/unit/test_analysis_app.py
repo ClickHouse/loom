@@ -1230,8 +1230,8 @@ def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management
         "the next probe writes the analyst user, and later builds keep it current. Or, in a "
         "server's environment, run `loom ch-setup --apply-analyst-sql` with existing "
         "access-management credentials now, and again after each upgrade and each change to "
-        "the insights.query caps: the probe does not report entities older than this "
-        "build's, so an upgrade or a caps change can need it with no finding.",
+        "the insights.query caps: the probe flags neither an older stored version nor "
+        "changed caps, so an upgrade or a caps change can need it with no finding.",
     )
     _named_in_the_log_only(caplog, app._problem, "Authentication failed")
 
