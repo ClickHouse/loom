@@ -400,19 +400,22 @@ sequenceDiagram
    held ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads nothing. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
-   (the refusal scopes' advisory locks, then the policy scopes', each sorted and shared
-   but a forget's; then generation rows by `(org, scope)`; then heads by key; then
-   deliveries by seq), each lock waited for at most `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
+   (the refusal scopes' advisory locks, sorted; shared, except a deletion's user scope,
+   which it takes exclusively; then the policy scopes', sorted and shared; then
+   generation rows by `(org, scope)`; then heads by key; then deliveries by seq), each
+   lock waited for at most `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
      behind it), then their generations are read, in a statement of their own, and
      compared: a change since the capture sends the write back to its check;
-   - the rows' values are checked against the refusal policy (a value a deletion
-     refused answers 422 `forgotten`) before the namespace generation is taken, which
-     every commit to the namespace queues on: the policy changes only under the refusal
-     locks, which a forget or an erasure takes exclusively, so it waits for this commit
-     and the check needs no other lock. A write of an erased memory still answers 404
-     before that refusal ([erasure](#erasure));
+   - before the namespace generation is taken, which every commit to the namespace
+     queues on, a row of a memory erased since its read answers 404
+     ([erasure](#erasure)), then a value a deletion refused answers 422 `forgotten`,
+     before any check made under the generation lock. Neither read needs that lock:
+     erasures and forgets write what these reads see under the refusal locks, taken
+     exclusively, so they wait for this commit; an erasure that records refusals
+     without those locks has an open ledger row, and the refusal check answers 503
+     while it is open;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
@@ -857,7 +860,7 @@ read of `loom.audit_log` cannot miss a copy still in flight and write the row tw
 The same transaction keeps the namespace and id of every memory it removed in
 `loom.erased_memories`; by namespace, since a namespace restored from another's snapshot
 keeps its memory ids. A write built from a head read before the erasure (a touch, a pin,
-a worker) is refused at its commit with 404, after the generation lock the erasure held,
+a worker) is refused at its commit with 404, after the refusal locks the erasure held,
 so it cannot bring the memory back. The evidence lasts `LOOM_PG_ERASURE_EVIDENCE_HOURS`,
 judged by its age where it is read; the delivery worker sweeps expired rows to reclaim
 them, and a refusal never waits on that sweep. An erasure of an id whose evidence has

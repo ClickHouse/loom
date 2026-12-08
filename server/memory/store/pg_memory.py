@@ -7,10 +7,10 @@ commit also appends the rows to `loom.memory_revisions`, numbered per namespace 
 namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
-Lock order inside a commit: the refusal scopes' advisory locks (sorted, shared but a
-forget's), then the policy scopes' (shared, sorted), then the namespaces' generation
-rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
-key's row.
+Lock order inside a commit: the refusal scopes' advisory locks (sorted; shared, except
+a deletion's user scope, which it takes exclusively), then the policy scopes' (sorted,
+shared), then the namespaces' generation rows by (org, scope), then heads by key, then
+deliveries by seq, then the idempotency key's row.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     ValidationError,
@@ -689,19 +688,19 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
             raise AdmissionMoved(moved)
 
 
-async def _before_generations(
+async def _check_refusals(
     conn: Any,
     stored: list[dict[str, Any]],
     admission: Admission | None,
     per_scope: Mapping[tuple[str, str], int],
     *,
     forgetting: bool,
-) -> LoomServerError | None:
-    """A commit's steps before its generation locks, which every commit to the namespace
-    queues on: the refusal locks, the admission's policy scopes and the refusal check.
-    The refusal policy changes only under the refusal locks (a forget or an erasure takes
-    them exclusively), so the check needs no other lock. Its refusal is returned, for the
-    commit to raise after its erasure checks: an erased memory answers 404 first."""
+) -> None:
+    """Take the refusal locks, then refuse a moved policy, an erased memory (404) and a
+    refused value (422), in that order. Erasures and forgets write what the last two read
+    under those locks, taken exclusively; an erasure that records refusals without them
+    has an open ledger row, which refuses intake (503) meanwhile. So neither read needs
+    the namespace's generation lock."""
     from server.memory.store import refusals
 
     await refusals.lock_postgres(conn, stored, forgetting=forgetting)
@@ -709,11 +708,8 @@ async def _before_generations(
         await check_policy(
             conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
         )
-    try:
-        await refusals.check_postgres(conn, stored)
-    except (ValidationError, BackendUnavailableError) as e:
-        return e
-    return None
+    await _refuse_stale_rows(conn, stored, admission)
+    await refusals.check_postgres(conn, stored)
 
 
 def deleted_decision(row: Mapping[str, Any]) -> bool:
@@ -782,19 +778,12 @@ async def commit_versions(
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
 
-        refused = await _before_generations(
-            conn, stored, admission, per_scope, forgetting=refuse_values
-        )
+        await _check_refusals(conn, stored, admission, per_scope, forgetting=refuse_values)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
         last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
-        # Right after the generation lock, which an erasure of the scope holds while it
-        # runs, and before the head recheck: an erased memory is a 404, not a moved head.
-        await _refuse_stale_rows(conn, stored, admission)
         await _refuse_moved_sources(conn, scopes, admission)
-        if refused is not None:
-            raise refused
         if admission is not None:
             moved = {
                 s: last[s] - per_scope[s]

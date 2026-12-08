@@ -1236,11 +1236,13 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
             lambda: blocked_by(pg_conn.get_server_pid()),
             description="the commit waits for the namespace's generation row",
         )
-        assert await watcher.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND granted "
-            "AND relation = 'loom.memory_refusals'::regclass)",
+        read = await watcher.fetchval(
+            "SELECT count(DISTINCT relation) FROM pg_locks WHERE pid = $1 AND granted "
+            "AND relation IN ('loom.memory_refusals'::regclass, "
+            "'loom.erased_memories'::regclass)",
             writer,
-        ), "the refusal policy is read under the namespace's generation lock"
+        )
+        assert read == 2, "refusals and erasure evidence are read before the generation lock"
         tasks.append(asyncio.create_task(_forget(head)))
         await eventually(lambda: blocked_by(writer), description="the forget waits for the commit")
         open_tx = False
@@ -1253,6 +1255,7 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
             await tx.rollback()
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await watcher.close()
         await pg.close_pool()
     assert refused.value.extra["reason"] == "forgotten"
@@ -1262,8 +1265,8 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
 async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """The refusal check runs first, but the erasure's answer comes first: a write of a
-    memory erased since its read is a 404 (MemoryErased), its value refused or not."""
+    """A write of a memory erased since its read is a 404 (MemoryErased), its value
+    refused or not: the erasure check runs before the refusal check."""
     from server.core import pg
     from server.memory.store import pg_memory, rows
     from server.memory.store.pg_publish import audit_row_for
