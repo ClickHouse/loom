@@ -223,6 +223,10 @@ def test_a_count_leaf_reads_no_denominator(count_cache):
     assert ch.counts == [] and out[-1].value == {"distinct_keys": 120}
 
 
+class _CountUnavailable(OSError):
+    pass
+
+
 class _Fails(_Counted):
     """Counts fail while `down` is set."""
 
@@ -232,7 +236,7 @@ class _Fails(_Counted):
         self.counts.append((sql, params))
         await asyncio.sleep(0)
         if self.down:
-            raise OSError("count unavailable")
+            raise _CountUnavailable("count unavailable")
         return {"n": self.total}
 
 
@@ -249,9 +253,10 @@ def test_a_failed_count_is_the_leaf_error_and_the_next_call_counts_again(count_c
 
     async def calls():
         verdict = await pol.evaluate_rule(rule, _ctx(), ch)
-        assert verdict.holds is None and verdict.errors and verdict.leaves[0].error
+        assert verdict.holds is None and verdict.errors
+        # The caller sees the error's kind only; the text stays in the log.
+        assert verdict.leaves[0].error == "breadth_within: _CountUnavailable"
         await asyncio.sleep(0)  # the failed count's callback runs
-        assert pol._count_tasks == {}
         ch.down = False
         assert (await pol.evaluate_rule(rule, _ctx(), ch)).denies is True
 

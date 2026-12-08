@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import math
 import time
 from datetime import datetime
 from typing import Any
@@ -76,57 +75,6 @@ def _compare_float(x: float, cmp: Cmp, value: float) -> bool:
 
 def _iso(v: Any) -> Any:
     return v.isoformat() if isinstance(v, datetime) else v
-
-
-# Per (org, namespace), a breadth fraction's denominator: the last count as
-# (counted_at, rows), and the count running now, if any.
-_row_counts: dict[tuple[str, str], tuple[float, int]] = {}
-_count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
-
-
-async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
-    """The namespace's live rows, counted at most once per count TTL on this replica.
-    While a recount runs, a call is served the count in hand if it is under two TTLs old;
-    otherwise it waits for the recount, which one cancelled caller leaves running. A failed
-    count is the error of the calls waiting on it, and the next call counts again."""
-    from server.settings import settings
-
-    key = (org, namespace)
-    ttl = float(settings.policy_count_ttl_seconds)
-    now = time.monotonic()
-    hit = _row_counts.get(key)
-    age = now - hit[0] if hit else math.inf
-    if hit and age < ttl:
-        return hit[1]
-    task = _count_tasks.get(key)
-    if task is None:
-        # The count serves every caller in the namespace, so it runs in a context of its
-        # own: no caller's quota key, request id or deadline.
-        task = detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
-        _count_tasks[key] = task
-        task.add_done_callback(functools.partial(_count_done, key, now))
-    if hit and age < 2 * ttl:
-        return hit[1]
-    return await asyncio.shield(task)
-
-
-async def _count_rows(org: str, namespace: str, ch: Any) -> int:
-    from server.core.ch import set_query_tag
-    from server.memory.app.exposure_ledger import namespace_rows
-
-    set_query_tag("policy.namespace_rows")
-    return await namespace_rows(org, namespace, ch)
-
-
-def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:
-    _count_tasks.pop(key, None)
-    if task.cancelled():  # only at shutdown
-        return
-    e = task.exception()  # also retrieves a failure that every waiter left behind
-    if e is not None:
-        log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
-        return
-    _row_counts[key] = (started, task.result())
 
 
 def _leaf_failure(leaf: Any, e: Exception, started: float, out: list[LeafResult]) -> _LeafError:
@@ -270,6 +218,62 @@ async def evaluate(
         enforcing_rules=[v.policy_id for v in verdicts if v.denies and v.mode == "enforce"],
         enforcing_errors=[e for v in verdicts if v.mode == "enforce" for e in v.errors],
     )
+
+
+# --------------------------------------------------------------------------
+# Live-row count cache — per (org, namespace), recounted after a TTL
+# --------------------------------------------------------------------------
+
+# Per (org, namespace), a breadth fraction's denominator: the last count as
+# (counted_at, rows), and the count running now, if any.
+_row_counts: dict[tuple[str, str], tuple[float, int]] = {}
+_count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
+
+
+async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
+    """The namespace's live rows. A replica runs one count per namespace at a time and
+    recounts once the count in hand is a TTL old, so it counts once per TTL while counts
+    succeed. While a recount runs, a call is served the count in hand if it is under two
+    TTLs old; otherwise it waits for the recount, which one cancelled caller leaves
+    running. A failed count is the error of the calls waiting on it, and the next call
+    counts again."""
+    from server.settings import settings
+
+    key = (org, namespace)
+    ttl = float(settings.policy_count_ttl_seconds)
+    now = time.monotonic()
+    hit = _row_counts.get(key)
+    if hit is not None and now - hit[0] < ttl:
+        return hit[1]
+    task = _count_tasks.get(key)
+    if task is None:
+        # The count serves every caller in the namespace, so it runs in a context of its
+        # own: no caller's quota key, request id or deadline.
+        task = detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
+        _count_tasks[key] = task
+        task.add_done_callback(functools.partial(_count_done, key, now))
+    if hit is not None and now - hit[0] < 2 * ttl:
+        return hit[1]
+    return await asyncio.shield(task)
+
+
+async def _count_rows(org: str, namespace: str, ch: Any) -> int:
+    from server.core.ch import set_query_tag
+    from server.memory.app.exposure_ledger import namespace_rows
+
+    set_query_tag("policy.namespace_rows")
+    return await namespace_rows(org, namespace, ch)
+
+
+def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:
+    _count_tasks.pop(key, None)
+    if task.cancelled():  # only at shutdown
+        return
+    e = task.exception()  # also retrieves a failure that every waiter left behind
+    if e is not None:
+        log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
+        return
+    _row_counts[key] = (started, task.result())
 
 
 # --------------------------------------------------------------------------

@@ -156,7 +156,7 @@ Authentication, tokens and identity providers.
 | `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
 | `LOOM_POLICY_CACHE_TTL_SECONDS` | `int` | `30` |  | Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it. |
-| `LOOM_POLICY_COUNT_TTL_SECONDS` | `int` | `30` | live | Seconds a replica keeps a namespace's live-row count, the denominator of a breadth fraction; each replica counts each namespace that evaluates one once per TTL. |
+| `LOOM_POLICY_COUNT_TTL_SECONDS` | `int` | `30` | live | Age in seconds at which a replica recounts a namespace's live rows, the denominator of a breadth fraction; while the recount runs, the count in hand is served up to two TTLs old. |
 
 ### Timeouts, budgets and caches
 

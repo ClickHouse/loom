@@ -710,11 +710,10 @@ that widens what agents may do also writes a `policy.widened` audit row.
 
 The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
-other replicas see a rule change within it) and `LOOM_POLICY_COUNT_TTL_SECONDS` (default 30; how long a replica keeps a
-namespace's live-row count), in [configuration: auth](../reference/configuration.md#auth).
+other replicas see a rule change within it) and `LOOM_POLICY_COUNT_TTL_SECONDS` (default 30; the age at which a replica
+recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
 
-A `breadth_within` `fraction` divides by the namespace's live rows, which each replica counts at most once per
-`LOOM_POLICY_COUNT_TTL_SECONDS`. A `value` leaf reads no count.
+A `breadth_within` `fraction` divides by the namespace's live rows; a `value` leaf reads no count.
 
 ## Limits
 
@@ -725,8 +724,10 @@ A `breadth_within` `fraction` divides by the namespace's live rows, which each r
 - A `breadth_within` `fraction` may divide by a count up to twice `LOOM_POLICY_COUNT_TTL_SECONDS` old, so a namespace
   that grows or shrinks shifts the ratio by the rows written in that window. Under `enforce`, a gated write is denied
   when its replica has no count that recent and the count fails; the next gated call counts again.
-- The count is per replica: each replica counts each namespace that evaluates a `fraction` once per TTL, so its reads
-  grow with the number of replicas times the counted namespaces' rows.
+- The count is per replica: each replica runs one count at a time per namespace that evaluates a `fraction`, and counts
+  it once per TTL while counts succeed, so the reads grow with the number of replicas times the counted namespaces'
+  rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by the next
+  gated call, so the replica counts back to back until one succeeds.
 
 ## Related
 

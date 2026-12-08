@@ -6598,7 +6598,7 @@
           "default": 30,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds a replica keeps a namespace's live-row count, the denominator of a breadth fraction; each replica counts each namespace that evaluates one once per TTL."
+          "description": "Age in seconds at which a replica recounts a namespace's live rows, the denominator of a breadth fraction; while the recount runs, the count in hand is served up to two TTLs old."
         },
         "policy_max_window_seconds": {
           "default": 86400,
