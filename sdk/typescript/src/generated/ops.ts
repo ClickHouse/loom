@@ -3619,6 +3619,7 @@ export interface PendingForMeEntry {
   current_role: "viewer" | "writer" | "admin";
   requested_role: "viewer" | "writer" | "admin";
   pending_since?: string | null;
+  has_admin?: boolean;
 }
 
 export interface GrantsPendingForMeOutput {

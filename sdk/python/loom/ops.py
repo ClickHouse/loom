@@ -11759,7 +11759,7 @@ class GrantsPendingForMeBody(TypedDict, total=False):
 
 
 class GrantsPendingForMeOutput(TypedDict, total=False):
-    "The approvals a caller can act on, org-wide, in one"
+    "The approvals a caller can act on, org-wide, in one call."
 
     rows: Required[list["PendingForMeEntry"]]
 
@@ -11771,6 +11771,7 @@ class PendingForMeEntry(TypedDict, total=False):
     current_role: Required[Literal["viewer", "writer", "admin"]]
     requested_role: Required[Literal["viewer", "writer", "admin"]]
     pending_since: NotRequired[Optional[str]]
+    has_admin: NotRequired[bool]
 
 
 class GrantsRevokeInput(TypedDict, total=False):

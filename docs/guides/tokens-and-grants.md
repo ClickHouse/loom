@@ -251,7 +251,7 @@ token's claim goes no further than it.
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval.                                                                                                                                                                                                                                                                                                                                                     |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for an org admin, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                                             |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -474,10 +474,25 @@ be admitted at once on an open namespace) and decides as below:
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
 
-A namespace whose directory row is restricted admits nobody at once: unless its rule is
-`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
+A restricted namespace (by its directory row or, for a repository, its config) admits
+nobody at once: unless its rule is `closed`, a join for more than a caller holds there
+waits for an admin, as on `approval`,
 and to a caller with no grant or request there it answers as for an absent name, except a
 repository whose rule resolves to `approval`, which takes their request.
+
+A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
+them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
+first four are emailed. A namespace can have no admin: one registered by its first write (a
+harness or bot writing to a new name), or one whose last admin's grants were revoked when
+their account was erased. A request there waits on the org's admins instead, who can adopt the
+namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
+`has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
+token with no per-namespace roles, whom the gate admits as an admin of that namespace, and their `grants.approve` decides it. An
+org admin's token admits them where its claim covers the namespace (`*` covers every one);
+a platform admin's own authority covers every namespace but a repository. Nobody is emailed:
+`org_admin` is a token's role, not an account with an address. No org authority reaches a
+restricted namespace, so a request there with no admin of its own is refused with 409
+`PRECONDITION_FAILED` and `reason: "no_admin"`, rather than filed where no one can see it.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
@@ -546,6 +561,9 @@ If the classification cannot be read, access is denied.
   admin (a token naming it and a direct admin grant), so an org admin cannot adopt a
   restricted namespace that has no admin. Adopting a name with no directory row, or one
   whose classification cannot be read, gets the same answer.
+- `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
+  an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
+  ([let people join](#let-people-join-a-namespace)).
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever

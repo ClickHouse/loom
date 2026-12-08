@@ -222,6 +222,46 @@ async def test_directory_restricted_entry_with_approval_rule_is_listed_for_reque
     assert [r.namespace for r in out.repos] == ["code-clickhouse", "code-example-private"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["open", "approval", "closed"])
+async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_stranger(
+    plane, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """Its config restricted and its directory row standard: the listing offers the
+    repository to a same-org stranger exactly where `namespace.join` takes their request
+    (a rule of approval), and hides it where the join answers as for an absent name."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.core.errors import NotFoundError
+    from server.identity.api.models import NamespaceJoinInput
+    from server.identity.app.namespace_membership import handle_namespace_join
+    from tests.unit.test_join_policy import _row, _wire
+
+    _entries, policies = plane
+    policies[(ORG, "code-example-private")] = policy
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    listed = "code-example-private" in [r.namespace for r in out.repos]
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy=policy, classification="standard"))
+    ch.admins = ["ann"]
+    try:
+        await handle_namespace_join(
+            NamespaceJoinInput(org=ORG, namespace="code-example-private", role="viewer")
+        )
+        taken = True
+    except NotFoundError:
+        taken = False
+    assert listed == taken == (policy == "approval")
+
+
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:
     """A principal who has not joined master must still be able to list what
     it may join: the transport gate on the default code namespace must not
