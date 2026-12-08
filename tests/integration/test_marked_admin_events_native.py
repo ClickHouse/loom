@@ -93,9 +93,7 @@ async def reader() -> AsyncIterator[Any]:
 async def test_event_tail_keeps_ordinary_rows_and_masks_private_fields(
     reader: Any, operator: bool
 ) -> None:
-    rows = await admin.events_tail(
-        3600, 10, filters={"org": "example"}, operator=operator, ch=reader
-    )
+    rows = await admin.events_tail(3600, 10, orgs=["example"], operator=operator, ch=reader)
     assert len(rows) == 2
     private = next(r for r in rows if r["agent"] == "private")
     assert private["latency_ms"] == (999 if operator else 0)
