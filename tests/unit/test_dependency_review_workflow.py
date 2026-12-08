@@ -90,13 +90,8 @@ def missing_head(data):
     )
 
 
-def comparison(paths, *, merge_base=BASE):
-    return Response(
-        {
-            "merge_base_commit": {"sha": merge_base},
-            "files": [{"filename": path, "status": "modified"} for path in paths],
-        }
-    )
+def comparison(paths):
+    return Response({"files": [{"filename": path, "status": "modified"} for path in paths]})
 
 
 class DependencyReviewTests(unittest.TestCase):
@@ -175,34 +170,26 @@ class DependencyReviewTests(unittest.TestCase):
         )
         result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(result["blocked_advisories"], 1)
+        self.assertEqual(result["snapshot_inputs"], "unchanged")
         self.assertEqual(
             opener.requests[1][0].full_url,
             f"https://api.github.com/repos/{REPOSITORY}/compare/{BASE}...{HEAD}?per_page=1",
         )
+        # The base branch's own changes since the merge base are not compared.
+        self.assertEqual(len(opener.requests), 2)
 
-    def test_missing_snapshot_requires_a_complete_diff_on_both_sides(self):
-        with self.assertRaises(POLICY.ReviewError):
+    def test_missing_snapshot_requires_a_complete_diff(self):
+        with self.assertRaisesRegex(POLICY.ReviewError, "Too many changed files"):
             review(missing_head([]), comparison(["docs/example.md"] * 300))
-        with self.assertRaises(POLICY.ReviewError):
-            review(
-                missing_head([]),
-                comparison(["docs/example.md"], merge_base="c" * 40),
-                comparison(["sdk/rust/Cargo.toml"], merge_base="c" * 40),
-            )
-        self.assertEqual(
-            review(
-                missing_head([]),
-                comparison(["docs/example.md"], merge_base="c" * 40),
-                comparison(["README.md"], merge_base="c" * 40),
-            )["blocked_advisories"],
-            0,
-        )
+        with self.assertRaisesRegex(POLICY.ReviewError, "Cannot verify"):
+            review(missing_head([]), Response({}))
 
     def test_missing_snapshot_refuses_modified_build_inputs(self):
         for path in (
             "sdk/java/pom.xml",
             ".mvn/maven.config",
             ".cargo/config.toml",
+            "sdk/rust/Cargo.toml",
             "sdk/rust/src/lib.rs",
             ".github/scripts/rust-dependency-snapshot.py",
             ".github/scripts/test_rust_dependency_snapshot.py",
@@ -229,7 +216,7 @@ class DependencyReviewTests(unittest.TestCase):
             "deletions": 0,
             "patch": patch,
         }
-        data = {"merge_base_commit": {"sha": BASE}, "files": [file]}
+        data = {"files": [file]}
         self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
         for changes in (
             {"patch": None},
@@ -254,7 +241,7 @@ class DependencyReviewTests(unittest.TestCase):
             "patch": patch,
         }
         readme = {"filename": "sdk/rust/README.md", "status": "modified"}
-        data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
+        data = {"files": [file, readme]}
         self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
         dependency = (
             '@@ -1,3 +1,3 @@\n [package]\n [dependencies.base64]\n-version = "0.22"\n'
@@ -307,7 +294,6 @@ class DependencyReviewTests(unittest.TestCase):
 
     def test_missing_snapshot_checks_the_old_name_of_a_renamed_input(self):
         data = {
-            "merge_base_commit": {"sha": BASE},
             "files": [
                 {"filename": "example.txt", "status": "renamed", "previous_filename": "pom.xml"}
             ],
