@@ -148,10 +148,7 @@ def test_insights_query_has_its_own_rate_limit_class() -> None:
 def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
-    async def canary(_: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(app, "_canary_reads", canary)
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
     monkeypatch.setattr(
         app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
     )
@@ -1152,7 +1149,10 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
     async def obsolete(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("an older replica must not probe a newer catalog's retired grants")
 
-    monkeypatch.setattr(app, "_canary_reads", _returns(canary))
+    refusal = (
+        ("", "") if canary else ("the analyst's policies do not accept this replica's key", "")
+    )
+    monkeypatch.setattr(app, "_canary_refusal", _returns(refusal))
     monkeypatch.setattr(app.store, "own_version", own_version)
     monkeypatch.setattr(app.store, "count_rows", obsolete)
     monkeypatch.setattr(app.store, "read_refused", obsolete)
@@ -1164,6 +1164,87 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
     else:
         assert result == ("the analyst's policies do not accept this replica's key", True, "")
         assert seen == []
+
+
+_REFUSED_LOGIN = "Code: 516. DB::Exception: loom_analyst: Authentication failed"
+_REFUSED_READ = "Code: 497. DB::Exception: Not enough privileges"
+_REFUSED_LOGIN_PROBLEM = (
+    "ClickHouse refused loom_analyst's login: the user does not exist, or its password is "
+    "not the one this replica holds; a write never changes an existing user's password, so "
+    "drop the user (`DROP USER IF EXISTS loom_analyst`) and the next write creates it"
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (0, ("the analyst's policies do not accept this replica's key", True, "")),
+        (
+            _REFUSED_LOGIN,
+            (
+                _REFUSED_LOGIN_PROBLEM,
+                True,
+                _REFUSED_LOGIN,
+            ),
+        ),
+        (
+            _REFUSED_READ,
+            (
+                "the canary read as loom_analyst failed with Code 497: a privilege the "
+                "statement needs is missing",
+                True,
+                _REFUSED_READ,
+            ),
+        ),
+    ],
+)
+def test_the_canary_names_why_it_did_not_read(
+    monkeypatch: pytest.MonkeyPatch, ready: None, answer: int | str, expected: tuple
+) -> None:
+    # A missing user, a refused read and a key out of force each have their own fix;
+    # ClickHouse's error line is the detail, which goes to the log only.
+    async def run(sql: str, **_: Any) -> Any:
+        assert boundary.CANARY_TABLE in sql, "the probe stops at a failed canary"
+        if isinstance(answer, str):
+            raise RuntimeError(answer)
+        return [], [], [(answer,)]
+
+    monkeypatch.setattr(app.store, "run_statement", run)
+    assert asyncio.run(app._probe()) == expected
+
+
+def test_a_refused_canary_login_logs_clickhouses_error_line(
+    monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
+    monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
+    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    asyncio.run(app.reprobe())
+    assert app.analysis_state() == (False, _REFUSED_LOGIN_PROBLEM, "")
+    _named_in_the_log_only(caplog, app._problem, "Authentication failed")
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
+    monkeypatch: pytest.MonkeyPatch, ready: None, reads: bool
+) -> None:
+    new = (bytes(range(1, 33)), "pw2")
+
+    # The real canary runs: it must sign in with the new pair, not the one held.
+    async def run(sql: str, *, password: str, **_: Any) -> Any:
+        assert boundary.CANARY_TABLE in sql
+        if reads and password == new[1]:
+            return [], [], [(1,)]
+        raise RuntimeError(_REFUSED_LOGIN)
+
+    monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
+    monkeypatch.setattr(app, "_opened", lambda _: new)
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    asyncio.run(app.reprobe())
+    assert app._loaded == (new if reads else SECRETS)
 
 
 def test_guarded_apply_refuses_a_new_key_beside_a_live_analyst_user(

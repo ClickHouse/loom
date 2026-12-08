@@ -1162,7 +1162,9 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def run_exists(org: str, namespace: str, run_id: str) -> bool:
     """Whether the namespace holds the run `run.get` would answer for, read without
     serving it."""
-    return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
+    # Sequential: a session run's row may have been written a moment ago.
+    with sequential_reads():
+        return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
 
 
 # A window retraction spans at most this long, and one call cancels at most this many

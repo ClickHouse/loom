@@ -194,8 +194,8 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
     short = True
 
     async def read(sql, params=None):
-        if short and sql == mirror_latch._LATCH:
-            world.route("latch")
+        if short and sql == mirror_latch._HEAD:
+            world.route("head")
             raise DatabaseError(
                 "Code: 241. DB::Exception: (total) memory limit exceeded: private detail. "
                 "(MEMORY_LIMIT_EXCEEDED)"
@@ -211,9 +211,9 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
         assert refusal.status_code == 503 and refusal.headers() == {"Retry-After": "5"}
         assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
         assert refusal.__cause__ is None and refusal.__suppress_context__
-        # The proof stopped at the latch read, and so did the one more the request was
-        # due: no barrier was written and nothing is kept.
-        assert world.calls == ["engines", "latch"] * 2
+        # The proof stopped at its head, and so did the one more the request was due: no
+        # barrier was written and nothing is kept.
+        assert world.calls == ["head"] * 2
         assert not world.enabled and not world.leases
 
         short = False
@@ -430,7 +430,7 @@ async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, mi
     assert refused.value.detail["code"] == "SESSION_PROTECTION_REQUIRED"
     body.assert_not_awaited()
     # The proof that distrusted the engines, and the one more the request was due.
-    assert world.calls == ["engines", "engines"]
+    assert world.calls == ["head", "head"]
 
 
 async def test_an_unreadable_proof_answers_503_before_the_http_body(

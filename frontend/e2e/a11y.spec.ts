@@ -26,6 +26,49 @@ for (const width of [1400, 375]) {
   });
 }
 
+for (const width of [1400, 375]) {
+  test(`the procedure inspector at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await open(page, "/memories");
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: {
+          ...route.request().postDataJSON(),
+          found: true,
+          memory_type: "procedural",
+          version: 1,
+          tags: [],
+          value: {
+            name: "Triage a failed job",
+            situation: "A scheduled job fails",
+            steps: ["Open the runbook in Library", "Check the error"],
+            graph: {
+              nodes: [
+                { id: "runbook", text: "Open the runbook in Library", tool: "knowledge.get" },
+                { id: "escalate", text: "Escalate to the owner" },
+              ],
+              edges: [{ src: "runbook", dst: "escalate", condition: "The error is unfamiliar" }],
+            },
+            run_stats: { total: 5, ok: 3 },
+          },
+        },
+      }),
+    );
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByRole("heading", { name: "Triage a failed job" })).toBeVisible();
+    await expect(drawer.getByText("Start Open the runbook in Library", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("The error is unfamiliar", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("3 of 5 summarized runs succeeded.")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    const stored = drawer.getByText(/"total": 5/);
+    await expect(stored).toBeHidden();
+    await drawer.getByText("Stored value", { exact: true }).click();
+    await expect(stored).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
 test.describe("a health warning on a 375 px touch screen", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 

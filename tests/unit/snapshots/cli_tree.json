@@ -12193,6 +12193,7 @@
         "roles",
         "platform_admin",
         "namespace_role",
+        "saves_to",
         "ttl_days",
         "save",
         "read_scope",
@@ -12318,6 +12319,21 @@
        "required": false,
        "help": "Scoped per-namespace role, repeatable; ARG ORDER = read priority (first = searched first). e.g. --namespace-role priv=admin --namespace-role pub=viewer. Emits an ns_roles claim (a scoped token: restricted to these namespaces, ordered, per-namespace roles).",
        "metavar": "NS=ROLE"
+      },
+      {
+       "option_strings": [
+        "--saves-to"
+       ],
+       "dest": "saves_to",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Where the token's calls that name no namespace save: a memory namespace the token names (through --namespaces or --namespace-role) and may write, signed into the token. Not with --namespaces '*': name the namespace before '*' instead. Omit to sign no such claim.",
+       "metavar": "NAMESPACE"
       },
       {
        "option_strings": [
@@ -20251,6 +20267,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "corrections": {
+     "prog": "loom corrections",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -20329,7 +20369,8 @@
     "skill": "loom skill",
     "copy-rule": "loom copy-rule",
     "proposals": "loom proposals",
-    "history": "loom history"
+    "history": "loom history",
+    "corrections": "loom corrections"
    },
    "choices_help": [
     {
@@ -20689,7 +20730,7 @@
     },
     {
      "dest": "curator",
-     "help": "Report what in a namespace needs a person, and set its curator mode (`loom curator --help`).",
+     "help": "Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`).",
      "metavar": "curator"
     },
     {
@@ -20709,8 +20750,13 @@
     },
     {
      "dest": "history",
-     "help": "Read what a memory key held at another time, with what the answer covers (`loom history --help`).",
+     "help": "Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`).",
      "metavar": "history"
+    },
+    {
+     "dest": "corrections",
+     "help": "List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`).",
+     "metavar": "corrections"
     }
    ]
   }

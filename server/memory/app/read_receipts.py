@@ -39,7 +39,7 @@ from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
-from server.memory.app import after_write
+from server.memory.app import after_write, recall_credit
 from server.memory.app.served_reads import reader
 from server.memory.domain.read_receipts import (
     DOCUMENT,
@@ -347,9 +347,10 @@ def _reset_for_tests() -> None:
 
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as, the run and the op the caller invoked. The user
-    and session are the input's, else the token's read scope, else what the request named
-    to the transport (not every op's input has them: a document op's has neither)."""
+    as, the user and session it read as, the run, the op the caller invoked and the
+    consumer the request named. The user and session are the input's, else the token's
+    read scope, else what the request named to the transport (not every op's input has
+    them: a document op's has neither)."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.identity.app.request_scope import request_scope
@@ -389,6 +390,9 @@ def _request_reader(input: Any) -> store.Reader:
             or named(named_to_transport.get("session_id"))
             or ""
         ),
+        # The client's name, never the subject-class fallback, so "named none" is one
+        # value. A token's claim binds it; otherwise it is the request's own word.
+        consumer=as_valid_unicode(recall_credit.current_named_consumer()),
     )
 
 

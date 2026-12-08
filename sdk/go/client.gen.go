@@ -206,6 +206,9 @@ type CitationRef = wire.CitationRef
 // CitedChunk is a model used by Loom operations.
 type CitedChunk = wire.CitedChunk
 
+// CitedDocument is a model used by Loom operations.
+type CitedDocument = wire.CitedDocument
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput = wire.CodeAskInput
 
@@ -836,6 +839,36 @@ type CopyRuleConditions = wire.CopyRuleConditions
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
 
+// Correction is a model used by Loom operations.
+type Correction = wire.Correction
+
+// CorrectionExternal is a model used by Loom operations.
+type CorrectionExternal = wire.CorrectionExternal
+
+// CorrectionExternalSource is a model used by Loom operations.
+type CorrectionExternalSource = wire.CorrectionExternalSource
+
+// CorrectionInput is a model used by Loom operations.
+type CorrectionInput = wire.CorrectionInput
+
+// CorrectionInspected is a model used by Loom operations.
+type CorrectionInspected = wire.CorrectionInspected
+
+// CorrectionLimits is a model used by Loom operations.
+type CorrectionLimits = wire.CorrectionLimits
+
+// CorrectionListItem is a model used by Loom operations.
+type CorrectionListItem = wire.CorrectionListItem
+
+// CorrectionStage is a model used by Loom operations.
+type CorrectionStage = wire.CorrectionStage
+
+// CorrectionStageCost is a model used by Loom operations.
+type CorrectionStageCost = wire.CorrectionStageCost
+
+// CorrectionStoredCost is a model used by Loom operations.
+type CorrectionStoredCost = wire.CorrectionStoredCost
+
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput = wire.CostAgentSummaryInput
 
@@ -1348,6 +1381,42 @@ type KnowledgeCitationsCheckInput = wire.KnowledgeCitationsCheckInput
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
 type KnowledgeCitationsCheckOutput = wire.KnowledgeCitationsCheckOutput
+
+// KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelInput = wire.KnowledgeCorrectionsCancelInput
+
+// KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
+type KnowledgeCorrectionsCancelOutput = wire.KnowledgeCorrectionsCancelOutput
+
+// KnowledgeCorrectionsCheckpointInput is the request to knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointInput = wire.KnowledgeCorrectionsCheckpointInput
+
+// KnowledgeCorrectionsCheckpointOutput is the response from knowledge.corrections.checkpoint.
+type KnowledgeCorrectionsCheckpointOutput = wire.KnowledgeCorrectionsCheckpointOutput
+
+// KnowledgeCorrectionsCloseInput is the request to knowledge.corrections.close.
+type KnowledgeCorrectionsCloseInput = wire.KnowledgeCorrectionsCloseInput
+
+// KnowledgeCorrectionsCloseOutput is the response from knowledge.corrections.close.
+type KnowledgeCorrectionsCloseOutput = wire.KnowledgeCorrectionsCloseOutput
+
+// KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
+type KnowledgeCorrectionsGetInput = wire.KnowledgeCorrectionsGetInput
+
+// KnowledgeCorrectionsGetOutput is the response from knowledge.corrections.get.
+type KnowledgeCorrectionsGetOutput = wire.KnowledgeCorrectionsGetOutput
+
+// KnowledgeCorrectionsListInput is the request to knowledge.corrections.list.
+type KnowledgeCorrectionsListInput = wire.KnowledgeCorrectionsListInput
+
+// KnowledgeCorrectionsListOutput is the response from knowledge.corrections.list.
+type KnowledgeCorrectionsListOutput = wire.KnowledgeCorrectionsListOutput
+
+// KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
+type KnowledgeCorrectionsOpenInput = wire.KnowledgeCorrectionsOpenInput
+
+// KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
+type KnowledgeCorrectionsOpenOutput = wire.KnowledgeCorrectionsOpenOutput
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput = wire.KnowledgeDatasetApproveInput
@@ -3025,6 +3094,9 @@ type ProposalAdviceReason = wire.ProposalAdviceReason
 
 // ProposalChecks is a model used by Loom operations.
 type ProposalChecks = wire.ProposalChecks
+
+// ProposalCitationCheck is a model used by Loom operations.
+type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
@@ -6101,6 +6173,80 @@ func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitati
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeCitationsCheckOutput](s.client, ctx, "knowledge.citations.check", in)
+}
+
+// CorrectionsCancel calls knowledge.corrections.cancel.
+func (s KnowledgeService) CorrectionsCancel(ctx context.Context, in KnowledgeCorrectionsCancelInput) (*KnowledgeCorrectionsCancelOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCancelOutput](s.client, ctx, "knowledge.corrections.cancel", in)
+}
+
+// CorrectionsCheckpoint calls knowledge.corrections.checkpoint.
+func (s KnowledgeService) CorrectionsCheckpoint(ctx context.Context, in KnowledgeCorrectionsCheckpointInput) (*KnowledgeCorrectionsCheckpointOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCheckpointOutput](s.client, ctx, "knowledge.corrections.checkpoint", in)
+}
+
+// CorrectionsClose calls knowledge.corrections.close.
+func (s KnowledgeService) CorrectionsClose(ctx context.Context, in KnowledgeCorrectionsCloseInput) (*KnowledgeCorrectionsCloseOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsCloseOutput](s.client, ctx, "knowledge.corrections.close", in)
+}
+
+// CorrectionsGet calls knowledge.corrections.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CorrectionsGet(ctx context.Context, correctionID string, opts ...Option[KnowledgeCorrectionsGetInput]) (*KnowledgeCorrectionsGetOutput, error) {
+	in := applyOptions(opts)
+	in.CorrectionID = correctionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsGetOutput](s.client, ctx, "knowledge.corrections.get", in)
+}
+
+// CorrectionsList calls knowledge.corrections.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CorrectionsList(ctx context.Context, opts ...Option[KnowledgeCorrectionsListInput]) (*KnowledgeCorrectionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsListOutput](s.client, ctx, "knowledge.corrections.list", in)
+}
+
+// CorrectionsOpen calls knowledge.corrections.open.
+func (s KnowledgeService) CorrectionsOpen(ctx context.Context, in KnowledgeCorrectionsOpenInput) (*KnowledgeCorrectionsOpenOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsOpenOutput](s.client, ctx, "knowledge.corrections.open", in)
 }
 
 // DatasetApprove calls knowledge.dataset_approve.
@@ -10231,6 +10377,12 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.bulk_add":                 {idempotent: true, readOnly: false},
 	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
 	"knowledge.citations.check":          {idempotent: true, readOnly: true},
+	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
+	"knowledge.corrections.checkpoint":   {idempotent: true, readOnly: false},
+	"knowledge.corrections.close":        {idempotent: true, readOnly: false},
+	"knowledge.corrections.get":          {idempotent: true, readOnly: false},
+	"knowledge.corrections.list":         {idempotent: true, readOnly: false},
+	"knowledge.corrections.open":         {idempotent: true, readOnly: false},
 	"knowledge.dataset_approve":          {idempotent: false, readOnly: false},
 	"knowledge.dataset_get":              {idempotent: true, readOnly: true},
 	"knowledge.dedup_list":               {idempotent: true, readOnly: false},
@@ -10531,4 +10683,5 @@ var pastTimeOperations = map[string]pastTimeOperation{
 	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.list":      {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

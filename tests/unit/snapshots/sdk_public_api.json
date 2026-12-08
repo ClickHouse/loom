@@ -908,6 +908,30 @@
               "body",
               "options"
             ],
+            "corrections_cancel": [
+              "body",
+              "options"
+            ],
+            "corrections_checkpoint": [
+              "body",
+              "options"
+            ],
+            "corrections_close": [
+              "body",
+              "options"
+            ],
+            "corrections_get": [
+              "body",
+              "options"
+            ],
+            "corrections_list": [
+              "body",
+              "options"
+            ],
+            "corrections_open": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -2988,7 +3012,8 @@
           "uri_prefix",
           "fields",
           "since",
-          "until"
+          "until",
+          "order"
         ],
         "outline": [
           "source_uri",
@@ -3009,6 +3034,20 @@
           "since",
           "until",
           "order",
+          "cursor",
+          "extra"
+        ],
+        "search_page": [
+          "query",
+          "tags",
+          "since_seconds",
+          "top_k",
+          "uri_prefix",
+          "tags_every",
+          "since",
+          "until",
+          "order",
+          "cursor",
           "extra"
         ],
         "synthesize": [
@@ -3233,7 +3272,10 @@
           "include_duplicates",
           "tags",
           "tags_every",
-          "fields"
+          "fields",
+          "known_as_of",
+          "stated_dates_only",
+          "cursor"
         ],
         "lock": [
           "memory_key",

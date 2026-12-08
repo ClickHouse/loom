@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.reports import OPEN_STATES
 
 TABLE = "loom.knowledge_reports"
 
@@ -38,6 +39,9 @@ COLUMNS: tuple[str, ...] = (
     "reason",
     "reason_by",
     "resolution_revision",
+    "resolution_kind",
+    "resolution_key",
+    "resolution_agent",
     "actor",
     "written_by",
     "source_class",
@@ -152,3 +156,54 @@ async def copies_at(
         params={"org": org, "ns": namespace, "tkey": target_key},
     )
     return [str(r["target_copy"]) for r in rows]
+
+
+async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) -> dict[str, Any]:
+    """The namespace's open reports counted by kind (`missing`, `incorrect`, `outdated`)
+    and when the oldest was filed (`oldest_at`, None when none is open). An aggregate with
+    no GROUP BY answers exactly one row, so an answer of any other size raises. Read with
+    sequential consistency."""
+    (row,) = await (ch or _default_client()).query_all(
+        "SELECT countIf(kind = 'missing') AS missing,"
+        " countIf(kind = 'incorrect') AS incorrect,"
+        " countIf(kind = 'outdated') AS outdated,"
+        " minOrNull(created_at) AS oldest_at"
+        f" FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND state IN {states:Array(String)}" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "states": list(OPEN_STATES)},
+    )
+    return dict(row)
+
+
+async def open_on_targets(
+    org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the memory rows and documents an open `incorrect` or `outdated`
+    report is about, most reports first: each with its count (`reports`) and its newest
+    report's id (`newest`). A memory is one row identity (`at_agent`, `at_user`,
+    `at_session`); a document is one copy at one address, whoever reported it. A mirrored
+    copy is `mirrored` with an empty `shown_key`, and the order names neither its address
+    nor its copy, so neither leaves the statement. Read with sequential consistency."""
+    # No alias is a column of the table: a same-name alias shadows the column in every
+    # clause, the GROUP BY included.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT target_kind,"
+        " if(target_copy = '', target_key, '') AS shown_key,"
+        " target_copy != '' AS mirrored,"
+        " if(target_kind = 'memory', agent, '') AS at_agent,"
+        " if(target_kind = 'memory', user_id, '') AS at_user,"
+        " if(target_kind = 'memory', session_id, '') AS at_session,"
+        " count() AS reports,"
+        " argMax(report_id, (created_at, report_id)) AS newest"
+        f" FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND state IN {states:Array(String)}"
+        " AND kind IN ('incorrect', 'outdated') AND target_kind != ''"
+        " GROUP BY target_kind, target_key, target_copy, at_agent, at_user, at_session"
+        " ORDER BY reports DESC, target_kind, mirrored, shown_key,"
+        " at_agent, at_user, at_session, newest"
+        " LIMIT {n:UInt32}" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "states": list(OPEN_STATES), "n": int(limit)},
+    )
+    return [dict(r) for r in rows]

@@ -109,7 +109,8 @@ EDGES_CLOSE = "entity_edges_close"
 EDGES_DROP_UNDECLARED = "entity_edges_drop_undeclared"
 # A drop whose restore of the links a write landing since it read them holds failed:
 # payload links (memory_id, content_sha256, entity_a, entity_b, whether the DELETE took
-# it) and close_ids, the arguments of the restore. Its own name: a replay of the drop skips a
+# it), close_ids, and kept and named (memory_id -> the entities of the DELETE's two lists
+# for the row), the arguments of the restore. Its own name: a replay of the drop skips a
 # row no longer 'high', and that is the row whose links went.
 EDGES_RESTORE = "entity_edges_restore"
 # The facts of a row the sensitivity sweep relabels 'high', owed right before its commit
@@ -874,6 +875,10 @@ async def _retry_edges_restore(failure: ProjectionFailureRow, *, ch: Any) -> str
         return "malformed_payload"
     if not all(isinstance(link, list) and len(link) == 5 for link in links):
         return "malformed_payload"
+    for key in ("kept", "named"):  # absent in the record of a build whose DELETE names links
+        lists = failure.payload.get(key, {})
+        if not isinstance(lists, dict) or not all(isinstance(v, list) for v in lists.values()):
+            return "malformed_payload"
     await restore_kept_links(
         failure.payload, _failure_scope(failure), ch=ch, op=failure.source_operation
     )

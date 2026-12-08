@@ -21,8 +21,9 @@ run, with their settings. To move a whole deployment onto new hosts, see
 |                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
-`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
-cleared for the target's owners to set again. Imported memories and documents carry
+`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
+`released_aliases` are cleared for the target's owners to set again. Imported memories
+and documents carry
 `source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
@@ -161,8 +162,10 @@ subjects: # "<org>/<subject>": rule
   another state, redacted, or past its expiry when the run starts, is left out (one that
   expires before its write lands with a one-second expiry), and pins and locks are not
   carried. A merged row's `created_at` is the import's; its validity, expiry,
-  sensitivity and evidence are the source's. The target's sensitive retention window
-  applies to a merged row as to any write there, and `memory.bulk_set` gives it the
+  sensitivity and evidence are the source's, except the grade and references of a
+  `cited` row, which name documents of the source and are left out. The target's
+  sensitive retention window applies to a merged row as to any write there, and
+  `memory.bulk_set` gives it the
   target's expiry action for the level it grades the row at, so the dry run names a
   merged row the source expires by an action other than deleting it when the target's
   differs: land its namespace as a created one, which keeps it. The reason recorded for

@@ -238,6 +238,13 @@ export interface MemoryListEntry {
   // This row's status (`active`, `conflicted`, ...): another row under the same key, an
   // other agent's or user's, has its own.
   status?: string;
+  // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
+  // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
+  // and `refused` when the text matches a deletion and is not served.
+  verdict?: string;
+  recorded_at?: string | null;
+  since?: string | null;
+  withheld?: string | null;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
@@ -262,6 +269,11 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
+  // the next page while more keys follow. An answer to such a list without `coverage` is
+  // not an answer for the time asked.
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface Identity {

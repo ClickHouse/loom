@@ -42,6 +42,7 @@ refuses to start with it (except the `make dev` stack).
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                   |
+| `--saves-to NAMESPACE`     | none         | Where the token's calls that name no namespace save (`saves_to` claim): a memory namespace it names and may write. Not with `*` ([where it saves](#one-token-for-every-use)).   |
 | `--ttl-days N`             | none         | Lifetime. Without it the token has no `exp` and lives until revoked; use a TTL for anything that leaves your machine, and re-mint on a schedule.                                |
 | `--read-scope`             | none         | `namespace`, `own_user` or `own_session`: the widest read the token may make ([read scope](#read-scope)).                                                                       |
 | `--read-user-id USER_ID`   | none         | Pin every read to one end user; a request naming another user is refused.                                                                                                       |
@@ -171,7 +172,8 @@ A call on `(org, namespace)` is allowed when:
    [restricted namespaces](#restricted-namespaces-classificationrestricted));
 2. for a **scoped** token (`ns_roles`): its role for that namespace reaches the op's role,
    and a write also needs the namespace in `ns_write` when the token has one. Nothing else
-   widens it, except that a viewer grant lets it read a code namespace, and that an agent
+   widens it, except that a viewer grant lets it read a code namespace and make a
+   member's writes in a repository it names (below), and that an agent
    of a workload trust settles the conflicts of its own namespace
    ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
@@ -184,6 +186,11 @@ A call on `(org, namespace)` is allowed when:
    this authority: it keeps its claim and grants, and, holding the role, still passes
    every other check that admits the role, though it changes no person's sign-in and
    registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+
+A repository's members also write its team rows with a viewer grant: `memory.set`, and
+`memory.update` and `memory.delete` of their own rows. The token's own claim must reach
+the repository: a scoped token's `ns_roles` names it, a delegated token's `namespaces`
+covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
@@ -357,11 +364,15 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   collection), then, to read, in the recorded one or the first namespace of
   its list it may read, a collection only while it cannot write there; never in the
   person's dashboard pick. `saves_to` goes with a list only (`*` takes the namespace
-  before it), and `loom token create --saves-to` sends whichever form the token takes. A
-  token minted from a list token saves where its parent does when it may write there.
-  `service_accounts.create` answers with the namespace (`saves_to`); `admin/token.mint`
-  answers the namespace the token names for its saves while it may write there, ""
-  otherwise.
+  before it), and `loom token create --saves-to` sends whichever form the token takes.
+  `loom mint-token --saves-to` signs the same claim under the same rules, checked against
+  the namespaces and roles of that mint: it refuses, with the same message and without
+  signing, a namespace the token does not list, only reads or that takes no memory, and
+  one beside `*`. It reads the org's namespace directory for the kinds and refuses when
+  that read fails; omitted, it signs no claim. A token minted from a list token saves
+  where its parent does when it may write there. `service_accounts.create` answers with
+  the namespace (`saves_to`); `admin/token.mint` answers the namespace the token names for
+  its saves while it may write there, "" otherwise.
 
 On the dashboard, _Everything you belong to_ reads no collection: a `*` claim names none,
 and a delegated token reads a collection only when its claim lists it. _Only what you
@@ -393,9 +404,12 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   own namespace list, at the lowest role the narrower token holds on it (a role per
   namespace needs a list). A namespace named beside `*` without a role does not lower that one
   role: the person's live grant caps every call there anyway;
-- the caller's `read_scope`, `read_user_id` and `ns_write`; a per-namespace child asking for
-  `writer` or `admin` on a namespace outside the caller's `ns_write` is refused, and the
-  inherited `ns_write` binds the child's writes whatever its `ns_roles` say;
+- the caller's `read_scope`, `read_user_id` and `ns_write`, which binds the child's writes
+  whatever its `ns_roles` say and never widens them: a child writes only inside its own
+  namespaces too. A per-namespace child asking for `writer` or `admin` outside the
+  caller's `ns_write` is refused from a delegated or per-namespace token, and minted on the
+  person's grant from a primary token (only one minted through
+  `mint_token(write_namespaces=…)` carries `ns_write`);
 - a service-account token under its own `sa:` subject, saved to the caller's token list
   (`loom.service_accounts`), where it is revoked on its own;
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past
@@ -452,13 +466,18 @@ A namespace's directory row (`namespace.register`) says who may join it:
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
 `approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides:
+be admitted at once on an open namespace) and decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
 | `open`     | active at once | pending                 |
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
+
+A namespace whose directory row is restricted admits nobody at once: unless its rule is
+`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
+and to a caller with no grant or request there it answers as for an absent name, except a
+repository whose rule resolves to `approval`, which takes their request.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.

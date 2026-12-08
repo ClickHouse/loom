@@ -81,8 +81,9 @@ logger = logging.getLogger(__name__)
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
 # builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
 # briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
-# as `DRIFT_PLACED` does. The previous release answers a brief of this version by its own
-# rules, so a new cause ships its reading there first (rolling-upgrades rule 103).
+# as `DRIFT_PLACED` and `HISTORY_NAMED` do. The previous release answers a brief of this
+# version by its own rules, so a new cause ships its reading there first (rolling-upgrades
+# rule 103).
 PAYLOAD_VERSION = 6
 
 SECTION_ORDER: tuple[str, ...] = (
@@ -785,6 +786,10 @@ DRIFTED = "drifted"
 # Set on every merged brief this build makes; a drifted brief of this version without it is
 # built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
+# Set on every merged brief this build makes; a brief of this version whose history verdict
+# is `regressions` without it is built again on read (`_outdated`). Raising PAYLOAD_VERSION
+# deletes it and that clause.
+HISTORY_NAMED = "history_named"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1047,12 +1052,12 @@ def settings_verdict(rows: list[dict[str, Any]]) -> str:
 
 
 def history_verdict(rows: list[dict[str, Any]]) -> str:
-    """`regressions` only on function-level evidence — a fix PR that NAMES
-    the function (title, body or a review comment in its span; QA's diff
-    match when bound), a revert, or an issue traced back to a PR touching
-    it. A fix that merely touched the file is `file_fixes`: on a hot file
-    nearly every window holds one, so it decides nothing. `clean` when the
-    window holds neither."""
+    """`regressions` on a fix PR that NAMES the function (the tracker record's diff match,
+    else a review comment in its span), a revert that touched it (or, without the tracker
+    record, its file), or an issue traced back to a PR touching it. A fix that merely
+    touched the file, its title naming the function or not, is `file_fixes`: on a hot file
+    nearly every window holds one, so it decides nothing. `clean` when the window holds
+    neither."""
     if not rows:
         return "no_symbols"
     if any(
@@ -1314,6 +1319,7 @@ __all__ = [
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
+    "HISTORY_NAMED",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",

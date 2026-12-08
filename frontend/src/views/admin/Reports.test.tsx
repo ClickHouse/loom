@@ -27,7 +27,7 @@ const SCOPE = { org: "acme", namespace: "team" };
 const OPEN = ["open", "taken", "needs_evidence"];
 const ROLE_LOADING = "Your role on this namespace is still loading.";
 const UPGRADE = "This filter is not available until the upgrade finishes";
-const TIED = "the directory ties the token to two accounts; a report needs one person";
+const TIED = "the directory ties the token to two accounts; the record needs one person";
 const CUT = "Showing the 200 changed most recently; narrow the filters to see the rest";
 
 const person: WhoAmI = {

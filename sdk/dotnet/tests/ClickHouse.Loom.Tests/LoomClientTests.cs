@@ -99,9 +99,10 @@ public class LoomClientTests
         // An op whose answer has no coverage block keeps its as_of, through the generic call.
         _stub.Answer(200, """{"results":[]}""");
         var listed = await Client().CallAsync(
-            "memory.list", new Dictionary<string, object?> { ["as_of"] = "2030-01-01T00:00:00Z" });
+            "memory.search",
+            new Dictionary<string, object?> { ["query"] = "q", ["as_of"] = "2030-01-01T00:00:00Z" });
         Assert.Equal(0, listed.GetProperty("results").GetArrayLength());
-        Assert.Equal("/v1/memory.list", new Uri(_stub.Seen[1].Url).AbsolutePath);
+        Assert.Equal("/v1/memory.search", new Uri(_stub.Seen[1].Url).AbsolutePath);
         Assert.Equal("dev", _stub.Seen[1].Body.GetProperty("org").GetString());
     }
 

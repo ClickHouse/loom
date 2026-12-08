@@ -142,6 +142,11 @@ async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
+    """The corrections that rest on the user, and the user's name on those they decided."""
+    return await ledger_steps.delete_corrections_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     """The receipts of the user's reads: as the end user, or as the token's subject under
     any spelling the directory ties to the user."""
@@ -200,6 +205,14 @@ async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
     """The user as a steward and as the principal that assigned or reviewed, under every
     spelling the directory ties to them. The items stay, unassigned."""
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
+    """The reminder tasks whose brief names the user, under every spelling the directory
+    ties to them."""
+    return await ledger_steps.delete_reminder_tasks_by_user(
+        org, await folded_spellings(org, user_id)
+    )
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
@@ -330,6 +343,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -357,6 +371,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
+    ("corrections.delete", _step_delete_corrections_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -436,6 +451,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # The reminder tasks whose brief names the user. A transition a person makes after
+    # the step can write a row version that still holds the brief: the census counts it,
+    # and a resumed saga runs the step again.
+    ("tasks.reminder_delete", _step_delete_reminder_tasks_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),

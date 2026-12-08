@@ -170,23 +170,29 @@ or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page ba
 the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
 answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
-touched its span, their linked issues and reverts, and the review comments inside it.
-Its `regression_prs` names up to three PRs behind the summary's `named_fix_prs`,
-`reverts` and `caused_issues`, read from the whole window whatever `limit` serves. Each
-carries its title as the one-line cause, its merge date and `kinds` (`fix`, `revert`,
-`caused_issue` with the issue numbers). A fix says `fix_by`: `title` when its title says
-fix, crash, regression and the like, or `linked_issue` when it is counted only for closing
-an issue, which a feature or performance PR does too. A PR behind more of the counts comes
-first, then every entry before a `linked_issue` fix, then a fix before a revert before a
-PR issues trace back to, then the newest. When the PR changed test files, `test_gate` holds
-the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
-four of them in the namespace the history was read from: first those `code.test_gate` has
-a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
-as tests, then fixtures that are tests only by their directory, with one file of each run
-command (such as one suite's directory) before a second of it. They are the paths the
-ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
-is the PR ledger's; a test file is one `code.test_gate` counts as a test (a test
-directory, or a test file name in the languages it lists).
+touched its span, their linked issues and reverts, and the review comments inside it. A PR
+names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's
+diff names it, or, without that record, when a review comment falls inside the span. Here a
+title or description that holds the function's name does not name it: text about its class,
+another class's member of the same name or a quoted error message holds it too. So without
+that record, a fix whose title names the function counts as a fix of its file (`fix_prs`),
+which makes no regression gap in a review brief. The op's `regression_prs` names up to three
+PRs behind the summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole
+window whatever `limit` serves. Each carries its title as the one-line cause, its merge date
+and `kinds` (`fix`, `revert`, `caused_issue` with the issue numbers). A fix says `fix_by`:
+`title` when its title says fix, crash, regression and the like, or `linked_issue` when it
+is counted only for closing an issue, which a feature or performance PR does too. A PR
+behind more of the counts comes first, then every entry before a `linked_issue` fix, then a
+fix before a revert before a PR issues trace back to, then the newest. When the PR changed
+test files, `test_gate` holds the `code.test_gate` arguments (`org`, `namespace`, `files`)
+that list how to run up to four of them in the namespace the history was read from: first
+those `code.test_gate` has a run recipe for (its built-in ones and
+`code_test_gate_run_templates`), then files named as tests, then fixtures that are tests
+only by their directory, with one file of each run command (such as one suite's directory)
+before a second of it. They are the paths the ledger lists for the PR, so one it deleted or
+a later PR renamed may be gone. The record is the PR ledger's; a test file is one
+`code.test_gate` counts as a test (a test directory, or a test file name in the languages it
+lists).
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -234,7 +240,9 @@ values are tried in this order:
 
 - `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
   coverage claim of a touched definition or setting says `uncovered`),
-  `symbol_with_regressions` (a fix PR or revert names a touched definition),
+  `symbol_with_regressions` (a fix PR that names a touched definition, a revert that
+  touched it, or an issue traced back to a PR that touched it; without the tracker record,
+  a revert that touched its file counts),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
@@ -326,14 +334,16 @@ brief that is out of date is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
 in the payload). A stored brief of the current version is served as it was built, unless it
-is a merged PR's brief stored with a drifted file by a build that does not place drifted
-lines (its payload has no `drift_placed`, which every build that places sets). A read of
-that brief, or of a brief of an older version, builds it again, a merged PR's from its own
-merge commit and an open PR's at the same head, and stores the new brief in its place
-(`source` names the build); a read after that serves it as stored. The old brief is served
-instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, or `symbols:drifted:<n>` for
-a drifted brief of the current version, and `degraded` names
-`code.review_brief: stale_brief_served` with the reason. That happens when:
+is a merged PR's brief stored by a build before a rule it needs: with a drifted file by a
+build that does not place drifted lines (its payload has no `drift_placed`), or with history
+verdict `regressions` by a build that let a title or description name a function (no
+`history_named`). Every merged build sets both; an open PR's brief is built again only at a
+new head or payload version. A read of that brief, or of a brief of an older version, builds
+it again, a merged PR's from its own merge commit and an open PR's at the same head, and
+stores the new brief in its place (`source` names the build); a read after that serves it as
+stored. The old brief is served instead, its verdict `gaps`, or `unsettled` with
+`brief:v<n>`, or `symbols:drifted:<n>` for a drifted brief of the current version, and
+`degraded` names `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit

@@ -111,6 +111,12 @@ The memory and audit inserts are separate; a process loss between them is not an
 atomic transaction. Postgres commits the revision receipt and delivery debt with the row.
 These follow-up sequences and the high-sensitivity fence finish despite repeated
 request cancellation, and propagate the original cancellation once they finish.
+A fence over many keys takes them in waves: when no key of a wave is held, one holder
+takes the whole wave with one read and one strict insert, which lands every key or none,
+and releases it with one delete. A wave with a key another holder keeps live is refused
+after that read, as that key alone would be, and admission retries it; a wave whose held
+key is stale is taken key by key, which takes that key over. The names are the same
+either way, so an eraser or an older build taking one key sees the wave.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
 pool during cleanup. Large ClickHouse namespace restores insert bounded batches to
 keep admission inside each batch's lease budget.
@@ -659,7 +665,11 @@ for `embedding_worker` once its memory row is in, as its request queues a batch 
 publishes itself; a queue that fails leaves the publish as it is. A key whose newest
 revision in the publish gets its document from a claim of the same publish (a
 `memory.set` and a pin of it, a restored row under a `memory.set`) is not queued: the
-stub would land at that document's version. Claims are published a
+stub would land at that document's version. Between a publish's memory insert and its
+document insert the row has no search document, whatever the age of its version:
+`embedding_worker`'s orphan scan reads from Postgres, in one statement for its batch, the
+keys whose search document a delivery that is not parked still owes, and queues no stub
+for them, so the document lands with its conflict mark. Claims are published a
 namespace at a time, and one by one when a namespace's batch fails, so a revision ClickHouse keeps refusing holds back
 only itself. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes (a refused row, a
 refused Postgres statement, a lease that ran out during the publish) a delivery owing

@@ -23,6 +23,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
+from server.memory.domain.grounding import CITED
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
@@ -30,8 +31,9 @@ if TYPE_CHECKING:
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over; everything else —
-# facets, validity anchors, sensitivity, grounding, attestation (bound to the
-# content, which is the same) — is carried from the source.
+# facets, validity anchors, sensitivity, grounding (a `cited` source's excepted, see
+# `copied_memory_row`), attestation (bound to the content, which is the same) — is
+# carried from the source.
 _COPY_RESETS: dict[str, Any] = {
     "user_id": "-",
     "session_id": "-",
@@ -81,14 +83,24 @@ def copied_memory_row(
 ) -> dict[str, Any]:
     """The loom.memory row memory.copy_to / memory.cross_promote write: every persisted
     column through the builder, so a copy keeps the source's `sensitivity`, validity
-    anchors, grounding and attestation. `proposed` stores the copy as a proposal, which
-    is served only once a review accepts it. `origin` is stored as the copy's
+    anchors, grounding and attestation; the references of a `cited` source are dropped
+    with its grade, unless the source is namespace-wide and the copy stays in its
+    namespace. `proposed` stores the copy as a proposal, which is served only once a
+    review accepts it. `origin` is stored as the copy's
     `source_trace`; without it the source's trace is carried, less a marker only the
     server writes (`copied_trace`)."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
-    review = {"status": "proposed", "requires_review": 1} if proposed else {}
+    review: dict[str, Any] = {"status": "proposed", "requires_review": 1} if proposed else {}
+    if getattr(src, "grounding", "") == CITED and not (
+        namespace == src.namespace and (src.user_id, src.session_id) == ("-", "-")
+    ):
+        # A copy is read by every reader of its namespace. The references name documents
+        # of the source's namespace, and those of a user's or a session's row may name
+        # another namespace's or one user's: only a copy of a namespace-wide row inside
+        # its namespace keeps them and the grade.
+        review.update(grounding="", evidence="")
     trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
     return build_memory_version_row(
         src,

@@ -47,12 +47,14 @@ from server.tasks.app.common import (
     _conflict,
     _drop_lease,
     _err,
+    _hidden_kinds,
     _invalid,
     _is_poster,
     _load_inbox,
     _load_inbox_or_none,
     _load_owned,
     _load_readable_inbox,
+    _load_task,
     _load_task_owner_side,
     _loads,
     _log_transition,
@@ -75,6 +77,7 @@ from server.tasks.app.trust import (
     _triage_note,
 )
 from server.tasks.domain.cursors import BACKFILLED
+from server.tasks.domain.reminders import REMINDER_KIND, is_reminder
 from server.tasks.domain.states import TaskStatus
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, TaskRow
@@ -83,6 +86,8 @@ from server.tasks.store.rows import InboxRow, TaskRow
 async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
     """Poster side. ``namespace`` is the poster's own; ``inbox`` the target."""
 
+    if input.kind == REMINDER_KIND:
+        raise _invalid(f"the kind {REMINDER_KIND!r} is reserved for the reminder Loom posts")
     inbox = await _load_inbox(input.org, input.inbox)
     subject = _caller_subject(input.from_subject)
     await _require_poster(inbox, subject, input.agent)
@@ -370,6 +375,7 @@ async def _pull(
     started = time.monotonic()
     deadline = started + input.wait_seconds
     key = task_wakeups.inbox_key(input.org, input.inbox)
+    hidden_kinds = _hidden_kinds()
     while True:
         if input.status == "triage":
             rows = await repo.list_tasks(
@@ -377,6 +383,7 @@ async def _pull(
                 inbox=input.inbox,
                 statuses=["triage"],
                 kinds=input.kinds or None,
+                exclude_kinds=hidden_kinds,
                 limit=input.limit,
             )
             claimed = rows
@@ -385,6 +392,7 @@ async def _pull(
                 input.org,
                 input.inbox,
                 kinds=input.kinds or None,
+                exclude_kinds=hidden_kinds,
                 now=_naive(_now()) or _now(),
                 limit=max(input.limit * 2, input.limit),
             )
@@ -581,9 +589,7 @@ async def handle_task_block(input: TaskBlockInput) -> TaskOutput:
 async def handle_task_unblock(input: TaskUnblockInput) -> TaskOutput:
     """Owner side, or the poster when the task is blocked on the sender."""
 
-    task = await repo.fetch_task(input.org, input.task_id)
-    if task is None:
-        raise _not_found()
+    task = await _load_task(input.org, input.task_id)
     subject = _caller_subject()
     poster = task.get("blocked_on") == "sender" and _is_poster(task, subject)
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
@@ -666,9 +672,7 @@ async def handle_task_fail(input: TaskFailInput) -> TaskOutput:
 async def _load_for_reason_op(input: TaskReasonInput) -> tuple[TaskRow, bool, bool]:
     """The row, whether the caller is on the owner side (else the poster), and
     whether an owner-side refusal was unverified (see `_owner_check`)."""
-    task = await repo.fetch_task(input.org, input.task_id)
-    if task is None:
-        raise _not_found()
+    task = await _load_task(input.org, input.task_id)
     poster = _is_poster(task, _caller_subject())
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
     if not owner_side and not poster:
@@ -760,14 +764,16 @@ async def handle_task_update(input: TaskUpdateInput) -> TaskUpdateOutput:
     todo, blocked, deferred); an ``if_match_version`` behind the row answers
     409 with the current row so the editor can merge."""
 
-    task = await repo.fetch_task(input.org, input.task_id)
-    if task is None:
-        raise _not_found()
+    task = await _load_task(input.org, input.task_id)
     poster = _is_poster(task, _caller_subject())
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
     if not owner_side and not poster:
         _owner_refusal(unverified)
         raise _not_found()
+    if is_reminder(task):
+        # Its brief is the one place a reminder names an account, which user erasure
+        # deletes it by; an edit could write a name anywhere else on the row.
+        raise _invalid("a reminder is not edited; cancel it or mark it wont_do")
     if task["status"] not in EDITABLE:
         raise _conflict("TASK_NOT_EDITABLE", f"task is {task['status']!r}; add a note instead")
     if int(task["version"]) != int(input.if_match_version):
@@ -819,6 +825,9 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
     (the destination's trust policy applies to the original poster)."""
 
     task = await _load_task_owner_side(input.org, input.task_id)
+    if is_reminder(task):
+        # A copy in another inbox would show the brief to that inbox's readers.
+        raise _invalid("a reminder is not moved to another inbox")
     if task["status"] in TERMINAL:
         raise await _state_conflict("TASK_TERMINAL", task, want="it is already finished")
     dest = await _load_inbox(input.org, input.to_inbox)

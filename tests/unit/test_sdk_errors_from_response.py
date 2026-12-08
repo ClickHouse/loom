@@ -129,6 +129,13 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
     "ORDER_RECENT_NO_RERANK": ValidationError,
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
+    # the 422s the cursor of a knowledge.search ordered by date is refused with
+    "CURSOR_INVALID": ValidationError,
+    "CURSOR_VERSION_UNKNOWN": ValidationError,
+    "CURSOR_FILTERS_CHANGED": ValidationError,
+    "CURSOR_NEEDS_ORDER_RECENT": ValidationError,
+    # the 422 a knowledge.list cursor of the other order is refused with
+    "CURSOR_ORDER_CHANGED": ValidationError,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,

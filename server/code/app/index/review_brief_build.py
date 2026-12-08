@@ -18,6 +18,7 @@ from server.code.app.index.review_brief import (
     EMPTY,
     FAILED,
     GATE_ROWS,
+    HISTORY_NAMED,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -1430,6 +1431,7 @@ async def build_for_merge(
         )
         payload = await build_brief(inp, call=call, repo=repo)
         payload[DRIFT_PLACED] = True
+        payload[HISTORY_NAMED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here

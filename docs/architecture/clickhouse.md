@@ -712,6 +712,35 @@ All four use `GRANULARITY 100000000`: one granule per part, a per-part posting l
 so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
 forms; `bm25_hybrid` computes Okapi BM25 in SQL from the statistics tables.
 
+`knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
+the count of live chunks, their mean length, and each query term's document frequency.
+The count and the mean are one aggregate over `loom.chunks.doc_len`, which reads no
+text. `doc_len` is a `MATERIALIZED` column: the number of `splitByNonAlpha` runs of the
+chunk's lower-cased context and text, the length the ranked statement scores with.
+ClickHouse computes it on every insert, whichever build sent the row, and a copy made
+with `SELECT *` (a moved document, a rebuilt vector column) computes it again. A part
+written before the column existed computes it on read, from the two text columns, until
+a merge writes it. The document frequencies are merged from the `chunk_term_freq`
+states.
+
+Each server process caches a namespace's count and mean length, and each term's
+document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
+count and the mean are read when the namespace is first searched and a frequency when
+its term is first used, so on a corpus that is changing each number is at most one such
+period old and their ages differ by up to it. A frequency above the count it is scored
+against counts as the count, so a term's weight stays positive: it scores as a term found
+in every chunk. The frequencies keep superseded chunks until `loom lexical-stats-rebuild`
+runs, so after deletes a common term can hold that weight for longer than the period. A
+namespace with no chunk is not cached: the search after its first upload reads it again.
+The cache is bounded, the oldest entries leave first, and it holds nothing another replica
+needs: a process that restarts reads the numbers again.
+
+The frequency cache keeps 50,000 entries, one for each namespace and term. A search with
+more pairs of namespace and term than that, such as six terms over 10,000 namespaces,
+would push out its own entries, so it is not cached: its frequencies are summed in
+ClickHouse on each search, in one statement that returns one row a term. A term longer
+than 64 characters is not cached either and is read on each search.
+
 The `code_chunks` 3-gram index answers substring grep: it narrows granules and the exact
 `position()` or `match()` predicate decides. The query must carry a
 `lower(content) LIKE '%…%'` guard; a literal under three characters cannot use it.
@@ -719,6 +748,57 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
 on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
+
+### Rank, then read rows
+
+The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
+and a third statement only when a tie group runs past the ranked rows.
+
+**The ranking** reads the two lower-case text columns, the key columns and the columns
+the request filters on. It splits a chunk's context and text once into `words`, keeps
+the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
+scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
+key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
+bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
+key, after the order, keeps the best-scored row of each, and a key takes one place.
+With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
+not the first `2 × top_k`, so the statement's memory grows with the candidates of the
+query's words, by one key and one score for each.
+It names no vector, no `content` and no text-index function. A candidate is
+decided on the words the score counts, so no candidate scores 0: the text indexes'
+tokenizer splits at `~` and at control bytes, where the `splitByNonAlpha` function the
+score uses does not. The search ordered by date is the read of `chunks` that uses the
+two text indexes.
+
+**The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
+exact keys, at most 64 a statement, under the same filters as the ranking. It returns
+one row of each key (`LIMIT 1 BY` the key), so a key that holds several rows takes no
+other key's place under the statement's limit. It decides
+what is returned: a chunk retired between the two statements returns no row and is
+dropped, and no other version stands in. Each key reads the granule that holds it, so
+the vectors read are bounded by the page and not by the namespace.
+
+**The page rule** says which keys are read. Two rows tie when their score bits are
+equal, and ties are ordered by distance, which the ranking does not read. With `G` the
+returned rows that share the score of the row at position `top_k`:
+
+1. The row after position `top_k` has another score, or there is none: the page is the
+   first `top_k` keys.
+2. The cut splits `G`, and `G` ends inside the returned rows: the rows of `G` are read
+   as well, and the nearest of them by `(distance, key)` fill its places.
+3. `G` runs to the end of a full `2 × top_k` rows, so more of it may follow: one
+   statement selects the candidates whose score has exactly those bits and orders them
+   by the bare distance, with `LIMIT` the places `G` fills. That is the shape the
+   codes-first scan serves ([query shape](#vector-storage)), so the order inside `G` is
+   exact when `G` is no larger than that scan's short list and the short list's order
+   otherwise; without the codes-first read the statement scans the group's full vectors
+   and the order is exact. A `LIMIT 1 BY` between the order and the limit is not that
+   shape, so this statement returns rows: a key that holds several rows among the
+   nearest of `G` fills its places once, and the page is shorter by the repeats.
+
+The hits return sorted by score descending, then distance, then key. Each ranked page
+adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
+`rows` (case 2) or `shortlist` (case 3).
 
 ## Deletes and mutations
 
