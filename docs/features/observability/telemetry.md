@@ -458,10 +458,11 @@ records nothing. A process with it on runs `ensure` at startup and on its heartb
 the requests to such an op, declared or not, a `set` a recent proof read answers on the
 same 5-second terms; otherwise the request runs `ensure`.
 
-| Metric                                  | Type      | Meaning                                                                                                              |
-| --------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage            |
-| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof |
+| Metric                                  | Type      | Meaning                                                                                                                  |
+| --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage                |
+| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof     |
+| `loom.knowledge.session_proof.kept`     | counter   | requests that took the answer of the proof their process began last, or stopped waiting for it, by `outcome` and `proof` |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
   proofs hold), `channel_open` (taking the coordination session's connection: a kept
@@ -482,7 +483,13 @@ decided. A request that stopped waiting first, at its own 5-second deadline or b
 its client disconnected, is not counted, so a proof that outlived every request records
 a 0. The proofs a process runs are the count of this histogram. A request that takes the
 answer of a proof that began before it arrived is in no sample, so a drop in `members`
-is not a drop in traffic.
+is not a drop in traffic. Those requests are counted by
+`loom.knowledge.session_proof.kept`, whose `outcome` is the kept proof's (`lost` for a
+proof task that ended without a decision), or `timeout` for a request that waited 1
+second for a kept proof still running and then started a proof of its own. A rise in
+`timeout` is a stalled kept proof adding about 1 second to the requests of its window. A
+request refused after waiting on a kept proof logs the time it spent there as the
+`.kept` stage of `completed_ms`, apart from the `.wait` for its own proof.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a

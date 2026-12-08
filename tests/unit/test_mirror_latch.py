@@ -342,7 +342,7 @@ async def test_a_proof_that_distrusts_what_it_read_is_timed_as_unavailable(obser
     assert observed == [] and world.sessions == 1
 
 
-async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apart(monkeypatch):
+async def test_the_proof_instruments_have_units_and_buckets_that_tell_proofs_apart(monkeypatch):
     """Fails when an instrument is created under another name or unit, when its
     creation fails and is swallowed, or on the default boundaries, which put every
     proof inside its deadline into one bucket, and a proof for one request with a proof
@@ -356,8 +356,13 @@ async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apar
     monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
     monkeypatch.setattr(store, "_PROOF_SECONDS", None)
     monkeypatch.setattr(store, "_PROOF_MEMBERS", None)
+    monkeypatch.setattr(store, "_KEPT_ANSWERS", None)
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     try:
-        assert not await store.enabled(ch=KeeperWorld())
+        world = KeeperWorld()
+        assert not await store.enabled(ch=world, recent=True)
+        # The kept proof answers this one.
+        assert not await store.enabled(ch=world, recent=True)
         exported = [
             metric
             for resource in reader.get_metrics_data().resource_metrics
@@ -370,9 +375,13 @@ async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apar
     exported.sort(key=lambda metric: metric.name)
     assert [(metric.name, metric.unit) for metric in exported] == [
         ("loom.knowledge.session_proof.duration", "s"),
+        ("loom.knowledge.session_proof.kept", "{request}"),
         ("loom.knowledge.session_proof.members", "{request}"),
     ]
-    (answered,) = exported[1].data.data_points
+    (kept,) = exported[1].data.data_points
+    assert dict(kept.attributes) == {"outcome": "absent", "proof": "enabled"}
+    assert kept.value == 1
+    (answered,) = exported[2].data.data_points
     assert dict(answered.attributes) == {"outcome": "absent", "proof": "enabled"}
     assert (answered.count, answered.sum) == (1, 1)
     assert tuple(answered.explicit_bounds) == store._PROOF_MEMBERS_BOUNDS
@@ -419,7 +428,7 @@ async def test_a_recorder_that_raises_changes_no_answer(caplog, monkeypatch):
     dropped = [
         record
         for record in caplog.records
-        if record.name == store.__name__ and "timing" in record.msg
+        if record.name == store.__name__ and "metrics" in record.msg
     ]
     assert len(dropped) == 1 and dropped[0].args == ("RuntimeError",)
     assert "private recorder failure" not in caplog.text
@@ -531,9 +540,11 @@ async def test_enabled_without_recent_never_reuses_an_absence():
     assert not world.leases and world.counts["barrier"] == 2
 
 
-async def test_ensure_takes_only_a_kept_set():
+async def test_ensure_takes_only_a_kept_set(monkeypatch):
     """Fails when `ensure` takes a kept absence as its answer: a process that must write
     the latch would admit with the latch unwritten."""
+    # A stopped clock: every call is inside the window.
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     world = KeeperWorld()
     assert not await store.enabled(ch=world, recent=True)
     await store.ensure(ch=world, recent=True)

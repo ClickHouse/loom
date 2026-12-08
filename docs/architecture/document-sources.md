@@ -1565,10 +1565,13 @@ request waits for a proof of its own as above.
 
 With this window, the requests of a process start at most one proof in 5 seconds
 whatever their rate, and more only after a refused proof or one that runs past 1 second.
-A process with the switch on writes the latch for its requests at most once in 5
-seconds, a refused write aside, and on every heartbeat whatever it read. A proof that
-reads the latch absent sends five statements with two KeeperMap writes; the window
-bounds them per process.
+`loom.knowledge.session_proof.kept` counts the requests that took the kept proof's
+answer and the ones that stopped waiting for it
+([telemetry](../features/observability/telemetry.md#session-protection)). A process with
+the switch on writes the latch for its requests at most once in 5 seconds, a refused
+write aside, and on every heartbeat whatever it read. A proof that reads the latch
+absent sends five statements with two KeeperMap writes; the window bounds them per
+process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses

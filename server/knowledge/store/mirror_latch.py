@@ -169,14 +169,48 @@ class _ProofProgress:
 
 _PROOF_SECONDS: Any = None
 _PROOF_MEMBERS: Any = None
+_KEPT_ANSWERS: Any = None
 _RECORD_FAILED = False
+
+
+def _record_failed(error: Exception) -> None:
+    """Warns once per process that a session-protection metric was not recorded."""
+    global _RECORD_FAILED
+    if not _RECORD_FAILED:
+        _RECORD_FAILED = True
+        with contextlib.suppress(Exception):
+            log.warning(
+                "Session protection proof metrics were not recorded: %s", type(error).__name__
+            )
+
+
+def _count_kept(proof: str, outcome: str) -> None:
+    """One `loom.knowledge.session_proof.kept` count for a request inside the kept
+    proof's window: that proof's outcome, or `timeout` when the request stopped waiting
+    for it after `KEPT_WAIT_SECONDS`. Never raises."""
+    global _KEPT_ANSWERS
+    try:
+        if _KEPT_ANSWERS is None:
+            from opentelemetry import metrics as _metrics
+
+            _KEPT_ANSWERS = _metrics.get_meter("loom.knowledge").create_counter(
+                name="loom.knowledge.session_proof.kept",
+                description="Requests that took the kept session-protection proof's "
+                "answer, by its outcome (absent|set|unreadable|unavailable|lost, or "
+                "timeout when it was still running after the kept wait) and proof "
+                "(enabled|ensure)",
+                unit="{request}",
+            )
+        _KEPT_ANSWERS.add(1, attributes={"outcome": outcome, "proof": proof})
+    except Exception as error:  # noqa: BLE001 — a metric must not change an admission
+        _record_failed(error)
 
 
 def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) -> None:
     """One `loom.knowledge.session_proof.duration` observation for each stage the proof
     reached and one `loom.knowledge.session_proof.members` observation, made after its
     decision and outside its deadline. Never raises."""
-    global _PROOF_SECONDS, _PROOF_MEMBERS, _RECORD_FAILED
+    global _PROOF_SECONDS, _PROOF_MEMBERS
     try:
         progress.enter(progress.stage, progress.timed)
         if _PROOF_MEMBERS is None:
@@ -213,12 +247,7 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
             )
         _PROOF_MEMBERS.record(members, attributes={"outcome": outcome, "proof": proof})
     except Exception as error:  # noqa: BLE001 — a metric must not change an admission
-        if not _RECORD_FAILED:
-            _RECORD_FAILED = True
-            with contextlib.suppress(Exception):
-                log.warning(
-                    "Session protection proof timing was not recorded: %s", type(error).__name__
-                )
+        _record_failed(error)
 
 
 def _log_unavailable(
@@ -334,19 +363,25 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     arrived = monotonic()
     kept = _kept(ch, arrived) if recent else None
     # A proof logs its own refusal without a request id, and none when its task is lost:
-    # a request refused while it waited logs once, in its own context.
-    waited = _ProofProgress(proof + ".wait")
+    # a request refused while it waited logs once, in its own context. The wait for the
+    # kept proof is a stage of its own, so a refusal after it says so.
+    waited = _ProofProgress(proof + (".kept" if kept is not None else ".wait"))
     deadline: asyncio.Timeout | None = None
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
-            outcome = await _kept_answer(kept) if kept is not None else None
+            outcome = None
+            if kept is not None:
+                outcome = await _kept_answer(kept)
+                _count_kept(proof, outcome or "timeout")
             # No kept proof, one still running, or a kept absence, which `ensure` must
             # still turn into the write: the request's own proof answers.
             if outcome is None or (proof == "ensure" and outcome == "absent"):
+                waited.enter(proof + ".wait")
                 outcome = await _answer(ch, proof, arrived)
             # A refusal, the kept proof's or this request's own, gets one more proof.
             if outcome in ("unreadable", "unavailable"):
+                waited.enter(proof + ".wait")
                 outcome = await _answer(ch, proof, arrived)
     except TimeoutError as error:
         _log_unavailable(waited, error, deadline)
@@ -390,7 +425,7 @@ async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
         return await asyncio.shield(group.answer)
     finally:
         group.members -= 1
-        if not group.members and group.task and ch.proof_waiting.get(proof) is group:
+        if not group.members and ch.proof_waiting.get(proof) is group and group.task:
             # Nobody waits for a proof that has not started: it never runs.
             _close(ch, proof, group)
             group.task.cancel()

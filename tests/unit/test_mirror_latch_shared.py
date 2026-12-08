@@ -525,6 +525,8 @@ async def test_disconnect_cancels_a_running_proof(client):
 async def test_disconnect_forgets_the_kept_proof(client, monkeypatch):
     """Fails when a proof that decided before a disconnect outlives it: `connect` may
     reach another server or database, which that proof says nothing about."""
+    # A stopped clock: every call is inside the window.
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     world = KeeperWorld()
     monkeypatch.setattr(client, "query_one", world.query_one)
     monkeypatch.setattr(client, "execute", world.execute)
