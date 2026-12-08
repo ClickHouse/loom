@@ -2039,6 +2039,35 @@ quote without it is. The comparison is made on the whole document, so a quote th
 crosses two chunks is found. A quote must be at least 12 characters in its compared form
 and at most 2,000 as sent.
 
+**Measured misses.** The table counts spans of whole words, 12 to 200 characters long,
+sampled from the chunks of made-up files of every format an ingest reads and each looked
+up in the document its chunk was cut from, and how many of them the check did not find:
+
+| Format     | Spans sampled | Spans missed |
+| ---------- | ------------- | ------------ |
+| `markdown` | 96            | 0            |
+| `html`     | 96            | 0            |
+| `text`     | 996           | 0            |
+| `sql`      | 456           | 0            |
+| `toml`     | 300           | 0            |
+| `csv`      | 1,272         | 0            |
+| `pdf`      | 504           | 0            |
+| `docx`     | 564           | 0            |
+| `pptx`     | 516           | 0            |
+| `xlsx`     | 732           | 0            |
+| `parquet`  | 732           | 0            |
+
+A Markdown, HTML, text, SQL, TOML or CSV file is counted on both write paths, as text
+sent to `knowledge.add` and as an ingested file; a PDF, DOCX, PPTX, XLSX or Parquet file
+is counted as an ingested file. From a checkout,
+`pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
+`-s` it prints them by format and write path.
+
+**What a verdict does.** The op stores nothing and changes nothing, and a record that
+acts on a verdict says so where it is described: the curator's
+[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
+when each quote it rests on reads `found`.
+
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
 the sweep while a backup is in progress", whatever claim the quote was attached to.
