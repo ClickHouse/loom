@@ -38,7 +38,7 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.provenance import writer_actor
-from server.memory.app.read_receipts import hit_item, note_row
+from server.memory.app.read_receipts import hit_item, note_row, other_claims
 from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
@@ -1582,6 +1582,9 @@ def _render_checked_pack(
         input, present, rendered_parts, rendered
     )
 
+    shown = [name for name, _ in present]
+    # Per section, the item lines whose guidance the pack lists.
+    guided = served_item_counts(rendered, shown, require_citation=True)
     out = ContextPackOutput(
         procedure_keys=list(dict.fromkeys(st.shown_procedures)),
         procedure_keys_withheld=list(dict.fromkeys(st.withheld_procedures)),
@@ -1590,9 +1593,7 @@ def _render_checked_pack(
         blocks=blocks,
         use_guidance=[
             item
-            for name, lines in served_item_counts(
-                rendered, [name for name, _ in present], require_citation=True
-            ).items()
+            for name, lines in guided.items()
             for item in st.item_guidance.get(name, [])[:lines]
             if item is not None
         ],
@@ -1613,9 +1614,20 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
     )
-    shown = [name for name, _ in present]
     out._served_rows = served_rows(rendered, shown, st.item_rows)
-    out._served_items = served_rows(rendered, shown, st.item_receipts)
+    # A listed guidance that holds a dispute mark serves the other definitions' text, so
+    # each is an item too, in the namespace of the row it is listed with.
+    out._served_items = served_rows(rendered, shown, st.item_receipts) + [
+        other
+        for name, lines in guided.items()
+        for receipt, item in zip(
+            st.item_receipts.get(name, [])[:lines],
+            st.item_guidance.get(name, [])[:lines],
+            strict=False,
+        )
+        if receipt is not None and item is not None
+        for other in other_claims(item.use_guidance, receipt.namespace)
+    ]
     return out
 
 

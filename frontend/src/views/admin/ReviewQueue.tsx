@@ -1559,6 +1559,7 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
         size="sm"
         headers={[
           { label: "Pair" },
+          { label: "Applies to", width: "220px" },
           { label: "Allowed by", width: "180px" },
           { label: "When", width: "110px" },
           { label: "Reason" },
@@ -1576,6 +1577,9 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
                   <span className="truncate">{r.memory_key_b}</span>
                 </span>
               ),
+            },
+            {
+              label: <span className="text-xs">{r.bound ? "Only the text it was allowed for" : "Any text"}</span>,
             },
             { label: <span className="text-xs">{r.allowed_by}</span> },
             { label: <ListTime time={r.allowed_at} quiet className="text-xs text-text-muted" /> },
@@ -1601,6 +1605,12 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
           ],
         }))}
       />
+      {rows !== null && (
+        <p className="mt-2 text-xs text-text-muted">
+          An exception for any text stays until it is removed. Removing an exception makes the next write of either
+          memory be checked again.
+        </p>
+      )}
     </div>
   );
 }

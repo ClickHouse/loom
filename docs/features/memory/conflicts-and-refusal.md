@@ -67,7 +67,8 @@ into.
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
 
-A pair on the namespace's allowlist is not flagged.
+A pair on the namespace's allowlist is not flagged while both rows hold the text it was
+allowed for ([what an exception binds](#what-an-exception-binds)).
 
 **Thresholds.** The conflict threshold comes from, in order: the memory type's
 `dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
@@ -198,7 +199,46 @@ takes the two definitions' content hashes as `approved_sha256` and
 or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definitions of
 the whole namespace that share a name and differ, or when no `reason` is given, and 409
 `PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
-while settling a conflict holds no hash and allows no definition dispute.
+while settling a conflict whose keys both start with `definition/` holds no hash and
+allows no definition dispute.
+
+### What an exception binds
+
+An `allow` is a decision about two texts. For each pair it records the content hash of
+the two values the server read when it settled the conflict, and the write check leaves
+a close row out only when the written value and that row's value are those two texts.
+A write that restates an allowed text stays exempt. An edit of either memory is judged
+again and, when it still conflicts, flagged again; an `allow` of that conflict binds the
+pair to the edited texts. An edit that lands between the resolve's read and its pair is
+judged again at its next write, because the pair holds the text the server read.
+
+A pair that holds no hash is an exception by key: it applies to any text under its two
+keys until an administrator removes it. An `allow` records no hash when:
+
+- both keys start with `definition/`;
+- either memory is labelled `high`, whose digest is not kept;
+- the allow reaches two rows under one key that hold different text;
+- the pair is already an exception by key;
+- the pair is bound to other texts that one writer's rows under the two keys still
+  hold, or the server could not check that. One exception serves every writer's rows
+  under its two keys, so a second pair of texts allowed under one key pair makes it an
+  exception by key.
+
+`conflicts.allowlist_list` serves `bound` on each pair, true for one that applies only
+to the texts it was allowed for, and serves no hash. Removing an exception makes the
+next write of either memory be checked again. Erasing a namespace removes its
+exceptions; erasing a user's data leaves an exception and its digests, which name no
+user.
+
+### Disputes on reads
+
+Two live definitions of one name that say different things are no conflict between
+rows: no write is flagged, and both stay `active`. `memory.definitions.disputes` lists
+them, and a `memory.search` hit that is one of them says so and carries the others
+([using retrieved guidance](history-and-provenance.md#using-retrieved-guidance)).
+Recency decides nothing between two definitions: neither replaces the other because it
+was written later. A dispute is compared inside one namespace, so definitions of one
+name in two namespaces are not compared.
 
 ```python
 from loom import Agent

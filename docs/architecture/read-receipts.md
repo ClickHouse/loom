@@ -54,6 +54,14 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
 | `skill.get`                                         | the served revision of a namespace's skill | the handler, where it answers the served text |
 
+A search hit that is a disputed definition carries the other definitions of its name
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+Each one is an item of the answer too, at the version the hit names for it, noted where
+the search reads the dispute. `memory.brief` serves an evidence entry for each hit and no
+other definition, so its items are the hits alone. `context.pack` lists the guidance of
+each hit it printed beside its text, so its items include the other definitions that
+guidance carries, in the namespace of the row they were listed with.
+
 The op the caller invoked writes the receipts. A handler another op runs (the search
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and
 writes nothing itself, so one answer has one set of receipts.
@@ -902,7 +910,13 @@ total are the sign
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
 the deployment (`loom settings set read_receipts_enabled false`) and runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0`, and runs it
-once more after the first older replica serves, for what this build wrote in between.
+again once every process of this build has exited and the send bound has passed since
+the last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default), for
+what this build wrote in between: a process leaves the list of live replicas before its
+shutdown drain sends the receipts still queued. With `LOOM_CH_TIMEOUT_WRITE_S` at zero a
+receipt insert has no bound, so the operator also checks `system.processes` on every
+ClickHouse replica that none is left
+([rollback](../operations/upgrades.md#rollback)).
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
 `loom settings reset read_receipts_enabled` turns receipts back on

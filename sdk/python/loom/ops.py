@@ -7130,6 +7130,7 @@ class UseGuidance(TypedDict, total=False):
     review: Required[Literal["human", "process", "stale", "none", "unknown"]]
     freshness: Required["GuidanceFreshness"]
     dispute: Required[Literal["unresolved", "none", "unknown"]]
+    definition_dispute: NotRequired[Optional["DefinitionDisputeDetail"]]
 
 
 class GuidanceLifecycle(TypedDict, total=False):
@@ -7153,6 +7154,29 @@ class GuidanceFreshness(TypedDict, total=False):
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
+
+
+class DefinitionDisputeDetail(TypedDict, total=False):
+    "The other live definitions of a served definition's names, in its namespace."
+
+    state: Required[Literal["suspected", "alternatives", "allowed"]]
+    names: Required[list[str]]
+    applies_to: Required[dict[str, str]]
+    others: Required[list["OtherClaim"]]
+    incomplete: Required[bool]
+
+
+class OtherClaim(TypedDict, total=False):
+    "Another live definition that holds a name of the served one."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    version: Required[int]
+    content_sha256: Required[str]
+    actor: Required[str]
+    term: Required[str]
+    applies_to: Required[dict[str, str]]
+    body: Required[Optional[str]]
 
 
 class CodeEdgeWire(TypedDict, total=False):
@@ -9679,6 +9703,7 @@ class AllowlistRow(TypedDict, total=False):
     allowed_at: Required[str]  # date-time as ISO-8601 text
     allowed_by: Required[str]
     reason: Required[str]
+    bound: NotRequired[bool]
 
 
 class ConflictsAllowlistRemoveInput(TypedDict, total=False):
