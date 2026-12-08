@@ -151,7 +151,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     gated: list[tuple[Any, bool]] = []
     for cfg in entries:
         readable = await _listing_gate(
-            auth, cfg, policies=policies, roles=roles, grants_read=maintained is not None
+            auth,
+            cfg,
+            policies=policies,
+            standing=standing,
+            roles=roles,
+            grants_read=maintained is not None,
         )
         if readable is not None:
             gated.append((cfg, readable))
@@ -290,6 +295,7 @@ async def _listing_gate(
     cfg: Any,
     *,
     policies: dict[tuple[str, str], str],
+    standing: dict[tuple[str, str], str],
     roles: dict[tuple[str, str], str],
     grants_read: bool,
 ) -> bool | None:
@@ -326,14 +332,17 @@ async def _listing_gate(
         # Closed repositories, and every repository to a caller from
         # another org, stay hidden. Flat-ADMIN callers still see a
         # standard closed entry flagged unreadable (the adopt path).
-        # A restricted entry is listed only when its rule is approval,
-        # as namespace.browse lists it and the join takes a stranger's
-        # request there, and never to another org.
+        # A restricted entry is listed to a caller with no grant or request
+        # there only when its rule is approval, as namespace.browse lists it
+        # and the join takes a stranger's request there; an unread rule lists
+        # none. Its members and requesters see their own row, and nobody in
+        # another org sees it.
         policy = policies.get(key, "approval")
         if getattr(auth, "org", None) not in ("*", cfg.org):
             return None
         if is_restricted_cached(cfg.org, cfg.namespace):
-            return False if listed_when_restricted(CODE_KIND, policy) else None
+            asks = key in policies and listed_when_restricted(CODE_KIND, policy)
+            return False if asks or key in standing else None
         if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False

@@ -314,7 +314,7 @@ def _browse_ch() -> RecordingCH:
 
 
 def _hidden(monkeypatch: pytest.MonkeyPatch, names: set[str] | None) -> None:
-    async def _names(org: str, entries: set[str]) -> set[str] | None:
+    async def _names(org: str) -> set[str] | None:
         return names
 
     monkeypatch.setattr("server.identity.app.namespace._restricted_names", _names)

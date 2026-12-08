@@ -41,16 +41,15 @@ async def handle_namespace_join(
     """Self-grant a role on a namespace, or ask its admins for it.
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
-    namespace that is not restricted is active at once and a join for more
-    than the caller holds waits for an admin: a caller with no live grant has no access
-    meanwhile, and a member keeps the role they hold. A request for more stays on file when
-    `viewer` is granted at once beside it. A closed namespace refuses the join, and to a
-    caller with no grant or request there it answers as an absent name does. One restricted
-    by its directory row, or a repository by its entry, also answers a caller with no grant
-    or request there as an absent name does, unless it is a repository whose rule resolves
-    to `approval`. A collection and a
-    repository `writer` join are refused. A new request emails the namespace's admins
-    (`invites.tell_admins`).
+    namespace that is not restricted is active at once and a join for more than the caller
+    holds waits for an admin: a caller with no live grant has no access meanwhile, and a
+    member keeps the role they hold. A request for more stays on file when `viewer` is
+    granted at once beside it. A closed namespace refuses the join, and to a caller with no
+    grant or request there it answers as an absent name does. One restricted by its
+    directory row, or a repository by its entry, also answers a caller with no grant or
+    request there as an absent name does, unless it is a repository whose rule resolves to
+    `approval`. A collection and a repository `writer` join are refused. A new request
+    emails the namespace's admins (`invites.tell_admins`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.

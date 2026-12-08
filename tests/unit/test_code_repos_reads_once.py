@@ -160,6 +160,7 @@ def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
             caller,
             SimpleNamespace(org="o", namespace="n"),
             policies={("o", "n"): "approval"},
+            standing={},
             roles={},
             grants_read=True,
         )

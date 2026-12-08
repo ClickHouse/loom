@@ -421,12 +421,12 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant or ask for, writer by default: viewer on an open namespace whose
-    # directory row is not restricted is active at once, and a join for more than the
-    # caller holds waits for an admin's grants.approve. A closed namespace takes none, nor
-    # does one whose row is restricted from a caller with no grant or request there, unless
-    # it is a repository whose rule resolves to approval. The creator is auto-granted admin
-    # at register time.
+    # Role to self-grant or ask for, writer by default: viewer on an open namespace that is
+    # not restricted is active at once, and a join for more than the caller holds waits for
+    # an admin's grants.approve. A closed namespace takes none, nor does a restricted one
+    # (by its directory row, or a repository by its entry) from a caller with no grant or
+    # request there, unless it is a repository whose rule resolves to approval. The creator
+    # is auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None

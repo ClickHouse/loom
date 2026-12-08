@@ -246,6 +246,57 @@ async def test_an_open_restricted_entry_is_hidden_as_the_join_answers(plane, by,
     assert _repos(out) == [("code-clickhouse", False, "open")]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standing", ["member", "pending"])
+async def test_an_open_restricted_entry_stays_listed_to_its_members_and_requesters(
+    plane, monkeypatch, standing
+) -> None:
+    """The join keeps them (it hides a restricted namespace only from a caller with no
+    grant or request there), so their own row stays on the page: a member whose token
+    does not name the repository is told so there."""
+    from server.code.api.models_repos import CodeReposInput
+
+    _entries, policies = plane
+    policies[("clickhouse", "code-example-private")] = "open"
+
+    async def _state(auth):
+        return policies, {("clickhouse", "code-example-private"): standing}, {}, set()
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert ("code-example-private", False, "open") in _repos(out)
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_entry_whose_rule_is_unread_is_hidden(plane) -> None:
+    """A failed directory read leaves the rule unknown; a restricted entry is then listed
+    to nobody who may not read it, as browse and the join list or take nothing."""
+    from server.code.api.models_repos import CodeReposInput
+
+    _entries, policies = plane
+    policies.clear()
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert [r.namespace for r in out.repos] == ["code-clickhouse"]
+
+
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:
     """A principal who has not joined master must still be able to list what
     it may join: the transport gate on the default code namespace must not
