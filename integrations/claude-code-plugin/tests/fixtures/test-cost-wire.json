@@ -15,6 +15,7 @@
       "value": "In the repository tagged repo:315f533aed, a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s; a run of it filtered with -k takes about 2 s.",
       "tags": ["repo:315f533aed", "source:claude-code", "pytest-cost"],
       "files": [],
+      "entities": ["tests/test_big.py"],
       "source_class": "external",
       "if_match_sha256": "absent"
     }
