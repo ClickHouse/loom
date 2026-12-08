@@ -193,9 +193,7 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     assert stub["version"] == mem["version"]
 
 
-# Every column the standard mirror copies from a memory row onto its embedding row,
-# less the value and creation time a stub replaces with its own excerpt and time, and
-# the attestation it reduces to `verified`.
+# The mirror's columns, less those a stub fills itself: its excerpt, time and `verified`.
 _MIRRORED = tuple(
     dict.fromkeys(
         column
@@ -234,6 +232,8 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
         source_class="derived",
         confidence=0.6,
         content_sha256=sha256_value("a value"),
+        verified_by="human:u-7",
+        verified_sha256=sha256_value("a value"),
     )
     calls["historical"][0] = version
     action = dataclasses.replace(_action("plain", "reinstate", 10), user_id="u-7", session_id="s-7")
@@ -244,6 +244,7 @@ async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]
     [stub] = calls["stubs"]
     assert len(_MIRRORED) > 20
     assert {c: stub[c] for c in _MIRRORED} == {c: getattr(version, c) for c in _MIRRORED}
+    assert stub["verified"] == 1  # the attestation still binds the reinstated content
 
 
 @pytest.mark.parametrize("deleted", [False, True])
