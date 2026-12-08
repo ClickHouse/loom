@@ -457,15 +457,17 @@ def test_a_write_the_build_does_not_answer_fails_the_gate_though_it_landed() -> 
 def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A build keeps the probe column in its lists until its next schema poll: fails
-    when the gate goes on to the next write without waiting for the acknowledgements."""
+    """A build keeps the probe column in its lists until its next schema poll, and sees
+    a drop only in a later second than the add: fails when the gate drops the column at
+    once, or goes on to the next write without waiting for the acknowledgements."""
     steps: list[str] = []
 
     def sql(_port: int, statement: str, *_a: object, **_k: object) -> str:
-        steps.append(statement.split(" loom.")[0])
+        steps.append(statement)
         return "kept"
 
     monkeypatch.setattr(mixed_version, "sql", sql)
+    monkeypatch.setattr(mixed_version.time, "sleep", lambda _s: steps.append("sleep"))
     scenario = object.__new__(mixed_version.Scenario)
     scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
     scenario.builds = {"N": None}  # type: ignore[dict-item]
@@ -473,5 +475,5 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
     scenario.await_carry_acks = lambda: steps.append("acks")  # type: ignore[method-assign]
     scenario.unknown_column_survives({"N": "id"})
     assert scenario.failures == []
-    assert steps[0] == "ALTER TABLE" and steps[2] == "acks"
-    assert steps[-2:] == ["ALTER TABLE", "acks"], steps
+    drop = "ALTER TABLE loom.memory DROP COLUMN gate_probe"
+    assert steps[-3:] == ["sleep", drop, "acks"], steps
