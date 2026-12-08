@@ -3,10 +3,13 @@
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
-A request that asks for a `recent` state takes the answer, absent or set, of the proof
-of this process that began last, running or done, when the latest request that proof
-answers arrived less than `KEPT_SECONDS` before it. After `KEPT_WAIT_SECONDS` of waiting
-for a proof still running, it joins a proof of its own, which answers it. A refusal is
+
+The window: the client keeps the proof that began last, running or done, except that a
+proof that begins while the kept one's `set` is still in its window leaves that one
+kept, so the heartbeat's own `ensure` holds up no request. A `recent` request takes the
+kept proof's answer, absent or set, when the latest request that proof was started for
+arrived less than `KEPT_SECONDS` before it. After `KEPT_WAIT_SECONDS` of waiting for a
+kept proof still running, it joins a proof of its own, which answers it. A refusal is
 never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
@@ -75,14 +78,12 @@ _SET = (
 )
 
 
-# How long a `recent` request takes the answer of the proof of this process that began
-# last. It is how late a process that read the latch absent may see it set by another
-# process.
+# The window (module docstring): how late a process that read the latch absent may see
+# it set by another process.
 KEPT_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
 
-# How long a `recent` request waits for the kept proof while it still runs before it
-# joins a proof of its own, which answers it. A stalled or slow kept proof then delays
-# the requests of its window by this much plus one proof of theirs.
+# A stalled or slow kept proof delays the requests of its window by this much plus one
+# proof of theirs.
 KEPT_WAIT_SECONDS = 1.0  # not a setting: it only sets when a request's own proof starts
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
@@ -183,8 +184,9 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
 
             _PROOF_MEMBERS = _metrics.get_meter("loom.knowledge").create_histogram(
                 name="loom.knowledge.session_proof.members",
-                description="Requests waiting when one session-protection proof decided, "
-                "by outcome (absent|set|unreadable|unavailable) and proof (enabled|ensure)",
+                description="Requests one session-protection proof was started for that "
+                "still waited when it decided, by outcome "
+                "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
                 unit="{request}",
                 # The default boundaries start at 0 and 5: a proof for one request and a
                 # proof for four would share a bucket. A bound is inclusive, so 0 has
@@ -295,7 +297,7 @@ def _keeper(row: dict[str, Any]) -> int:
 
 
 class _Group:
-    """The requests one proof answers, kept in the client's `proof_waiting` until that
+    """The requests one proof answers, held in the client's `proof_waiting` until that
     proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
     `lost` for a proof task that ended without one. `last_arrival` is the monotonic
     arrival of the latest request that joined."""
@@ -308,24 +310,22 @@ class _Group:
 
 
 async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
-    """Whether the latch is set, from a proof that starts after this call. With `recent`,
-    from the proof this process began last, when the latest request it answers arrived
-    less than `KEPT_SECONDS` before this call."""
+    """Whether the latch is set, from a proof that starts after this call, or with
+    `recent` from the kept proof inside its window (module docstring)."""
     return await _member(ch or get_client(), "enabled", recent=recent) == "set"
 
 
 async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
     """Set the real positive state; a racing identical insert is confirmed afresh. With
-    `recent`, the `set` answer of the proof that began last is enough, on the terms of
-    `enabled`."""
+    `recent`, a kept `set` inside its window is enough."""
     await _member(ch or get_client(), "ensure", recent=recent)
 
 
 async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     """One request's answer, `absent` or `set`, from a proof that started after the
-    request arrived, or with `recent` from the proof that began last. A proof that
-    reached no decision, or distrusted what it read, kept or the request's own, is
-    followed by one more for a request with time left; a set latch is final."""
+    request arrived, or with `recent` from the kept proof. A proof that reached no
+    decision, or distrusted what it read, kept or the request's own, is followed by one
+    more for a request with time left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.
@@ -362,8 +362,7 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
 
 
 def _kept(ch: CHClient, arrived: float) -> _Group | None:
-    """The proof that began last, when the latest request it answers arrived less than
-    `KEPT_SECONDS` before `arrived`."""
+    """The kept proof, when `arrived` is inside its window."""
     kept: _Group | None = ch.latch_proof
     if kept is not None and arrived - kept.last_arrival < KEPT_SECONDS:
         return kept
@@ -391,8 +390,9 @@ async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
         return await asyncio.shield(group.answer)
     finally:
         group.members -= 1
-        if not group.members and group.task and _close(ch, proof, group):
+        if not group.members and group.task and ch.proof_waiting.get(proof) is group:
             # Nobody waits for a proof that has not started: it never runs.
+            _close(ch, proof, group)
             group.task.cancel()
 
 
@@ -429,8 +429,9 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
     def begun() -> None:
         # From here the proof's statements are sent: a request that arrives now waits
-        # for the next proof, or with `recent` takes this one's answer.
-        if _close(ch, proof, group):
+        # for the next proof, or with `recent` takes the kept one's answer.
+        opened = _close(ch, proof, group)
+        if opened and not _kept_set(ch):
             ch.latch_proof = group
 
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
@@ -443,12 +444,19 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
             outcome = "set"
     except LatchUnavailable as refusal:
         outcome = _outcome(refusal)
-    # Closed before it answers: a group that holds an answer is never joined. A proof
-    # refused before it took a slot never began, and the proof kept before it stays.
+    # Closed before it answers: a group that holds an answer is never joined. Not
+    # begun(): a proof refused before its slot must not replace the kept proof.
     _close(ch, proof, group)
     members = group.members
     _settle(ch, group, outcome)
     _record(proof, outcome, progress, members)
+
+
+def _kept_set(ch: CHClient) -> bool:
+    """Whether the kept proof read the latch set and its window is still open: a proof
+    that begins then, the heartbeat's own `ensure`, leaves it kept."""
+    kept = _kept(ch, monotonic())
+    return kept is not None and kept.answer.done() and kept.answer.result() == "set"
 
 
 def _close(ch: CHClient, proof: str, group: _Group) -> bool:

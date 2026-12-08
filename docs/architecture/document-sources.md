@@ -1553,12 +1553,14 @@ waits for one more proof, which also starts after it arrived, and takes that pro
 answer.
 
 The proof a process began last also answers every request that arrives within 5 seconds
-of the latest request that proof was started for. A request that arrives after it
-decided takes that answer, absent or set, at once. One that arrives while it runs waits
-up to 1 second for it, then joins a proof of its own, which answers it: a stalled or
-slow proof costs it 1 second and a proof of its own. `ensure` takes only a kept `set`: a
-kept absence still sends the write. A refused proof is not kept: a request that takes
-its refusal counts it as its first proof and waits for one more of its own, and a later
+of the latest request that proof was started for, except that a proof that begins while
+the one before it read the latch set inside that window leaves that one answering: a
+heartbeat's `ensure` holds up no request. A request that arrives after the proof decided
+takes that answer, absent or set, at once. One that arrives while it runs waits up to 1
+second for it, then joins a proof of its own, which answers it: a stalled or slow proof
+costs it 1 second and a proof of its own. `ensure` takes only a kept `set`: a kept
+absence still sends the write. A refused proof is not kept: a request that takes its
+refusal counts it as its first proof and waits for one more of its own, and a later
 request waits for a proof of its own as above.
 
 With this window, the requests of a process start at most one proof in 5 seconds
@@ -1586,8 +1588,8 @@ analyst identity, or inside a coordination session, is refused with the 409 befo
 joins a group. A proof task that ends without a decision, as when the process
 disconnects from ClickHouse, answers its requests the 503. Because requests add no
 proofs, a process runs at most four proofs at a time at any request rate, and
-`loom.knowledge.session_proof.members` records the requests that waited for each proof
-when it decided ([why it drops while traffic does
+`loom.knowledge.session_proof.members` records the requests each proof was started for
+that still waited when it decided ([why it drops while traffic does
 not](../features/observability/telemetry.md#session-protection)).
 
 A proof holds its slot from its coordination session's entry to its exit. A group

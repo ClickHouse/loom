@@ -455,13 +455,13 @@ proof of its own, which requests that wait at the same time share ([the session
 rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
-the requests to such an op, declared or not, a `set` its last proof read answers on the
+the requests to such an op, declared or not, a `set` a recent proof read answers on the
 same 5-second terms; otherwise the request runs `ensure`.
 
-| Metric                                  | Type      | Meaning                                                                                                   |
-| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
-| `loom.knowledge.session_proof.members`  | histogram | requests that waited for the proof when it decided, by `outcome` and `proof`; one sample per proof        |
+| Metric                                  | Type      | Meaning                                                                                                              |
+| --------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage            |
+| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
   proofs hold), `channel_open` (taking the coordination session's connection: a kept
@@ -477,12 +477,12 @@ same 5-second terms; otherwise the request runs `ensure`.
 - `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
   latch and confirming it, which enters two sessions and adds them up).
 
-`members` counts the requests still waiting when the proof decided. A request that
-stopped waiting first, at its own 5-second deadline or because its client disconnected,
-is not counted, so a proof that outlived every request records 0. The proofs a process
-runs are the count of this histogram; its sum over that count is the requests that
-waited for a proof when it decided. A request that takes the answer of a proof that began
-before it arrived is in no sample, so a drop in `members` is not a drop in traffic.
+`members` counts the requests the proof was started for that still waited when it
+decided. A request that stopped waiting first, at its own 5-second deadline or because
+its client disconnected, is not counted, so a proof that outlived every request records
+a 0. The proofs a process runs are the count of this histogram. A request that takes the
+answer of a proof that began before it arrived is in no sample, so a drop in `members`
+is not a drop in traffic.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a
