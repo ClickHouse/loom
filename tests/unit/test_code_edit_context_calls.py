@@ -197,12 +197,19 @@ class _TwoTierRepo:
     raise; `own_callees` and `library` set the callee edges the read returns."""
 
     def __init__(
-        self, *, fail: bool = False, own_callees: int = 1, library: int = 0, copies: int = 0
+        self,
+        *,
+        fail: bool = False,
+        own_callees: int = 1,
+        library: int = 0,
+        copies: int = 0,
+        parser_only: int = 0,
     ) -> None:
         self.fail = fail
         self.own_callees = own_callees
         self.library = library
         self.copies = copies
+        self.parser_only = parser_only
         self.compiler = {
             "symbol_id": "scip-parse",
             "tier": "scip",
@@ -254,7 +261,22 @@ class _TwoTierRepo:
         ]
         # the parser's guesses at library sites the compiler bound, read last
         copies = [{**e, "tier": "treesitter", "own": 1} for e in lib[: self.copies]]
-        return own + lib + copies
+        # own callees only the parser resolved, at sites the compiler did not bind
+        parser_only = [
+            {
+                **_edge(
+                    "get-x",
+                    "pkg.a.x::Reader::get",
+                    f"ts-helper{i}",
+                    f"pkg.a.h::helper{i}",
+                    "pkg/a/x.py",
+                    200 + i,
+                ),
+                "tier": "treesitter",
+            }
+            for i in range(self.parser_only)
+        ]
+        return own + lib + copies + parser_only
 
     async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
         return [dict(self.compiler)] if "scip-parse" in ids else []
@@ -305,21 +327,27 @@ async def test_a_failed_parser_read_serves_the_callee_without_its_signature():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("own", "library", "copies", "truncated"),
-    [(9, 0, 0, True), (2, 62, 0, False), (6, 50, 8, False)],
+    ("own", "library", "copies", "parser_only", "truncated"),
+    [
+        (9, 0, 0, 0, True),
+        (2, 62, 0, 0, False),
+        (6, 50, 8, 0, False),
+        (2, 56, 0, 6, True),
+    ],
     ids=[
         "more own callees than listed",
         "a full read of library calls after the own ones",
         "a full read ending in parser copies of compiler-bound sites",
+        "a full read cut among callees only the parser resolved",
     ],
 )
 async def test_callees_truncated_says_the_body_calls_more_of_its_own(
-    own, library, copies, truncated
+    own, library, copies, parser_only, truncated
 ):
     from server.code.app.symbol.edit_calls import CALLEE_READ_CAP
 
-    assert own + library + copies <= CALLEE_READ_CAP
-    repo = _TwoTierRepo(own_callees=own, library=library, copies=copies)
+    assert own + library + copies + parser_only <= CALLEE_READ_CAP
+    repo = _TwoTierRepo(own_callees=own, library=library, copies=copies, parser_only=parser_only)
     answered = await _callees(repo, "o", "n", GET_HEAD)
     assert answered is not None and answered[1] is truncated
 
