@@ -1340,7 +1340,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 ## `code.repo.remove`
 
-Retire a repository index a person added.
+Retire a repository index.
 
 `POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited
 
@@ -1356,7 +1356,7 @@ Retire a repository index a person added.
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `repo` | `str` | The retired index's GitHub owner/name. |
 | `branch` | `str` | The branch the retired index followed. |
-| `registry_deactivated` | `bool` | True when the registry row went inactive by this call. |
+| `registry_deactivated` | `bool` | True when the registry row went inactive by this call, or an operator entry's retirement was recorded. |
 | `directory_deactivated` | `bool` | True when the namespace's directory row was deleted. |
 | `purged_tables` | `int` | How many code tables keyed by the namespace the erasure saga purges. |
 | `erasure_id` | `str` | The erasure saga that purges them — follow it with erasure.status; erasure_recovery resumes it. |

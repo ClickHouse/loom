@@ -515,11 +515,13 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
 
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
-    who may call. Refuses an entry the operator's LOOM_CODE_REPOS_JSON owns — that one is
-    retired by editing the deployment — and needs `confirm` equal to the namespace, so a
-    mis-clicked op cannot purge an index. The rows leave through an erasure saga: a detached
-    `namespace_list` purge over the one namespace, loom-only, checkpointed, resumed by
-    erasure_recovery if the process dies, and proven by the residue census."""
+    who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
+    index. An operator entry is retired by a removed `page` row for its namespace, which every
+    replica reads as an entry not to list (`reg.retire_operator_entry`); without the registry
+    (self-service off) nothing would keep it retired, so it is refused. The rows leave through
+    an erasure saga: a detached `namespace_list` purge over the one namespace, loom-only,
+    checkpointed, resumed by erasure_recovery if the process dies, and proven by the residue
+    census."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
     from server.code.app.index import retire
@@ -538,10 +540,11 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    if cfg.source != "registry":
+    from_config = cfg.source != "registry"
+    if from_config and not settings.code_self_service_enabled:
         raise ValidationError(
-            f"{input.namespace} comes from the deployment's LOOM_CODE_REPOS_JSON; remove the "
-            "entry there and swap — the page cannot retire an operator-owned index",
+            f"{input.namespace} comes from the deployment's configuration and self-service "
+            "is off, so no retirement would hold; remove the entry from LOOM_CODE_REPOS_JSON",
             code="REPO_FROM_CONFIG",
         )
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
@@ -557,7 +560,17 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # Sources before the registry row, so a failure in between leaves the repository
         # registered to retry.
         sources_off = await deactivate_namespace_sources(input.org, input.namespace)
-        registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
+        if from_config:
+            retired_by = current_caller()[0] or "code.repo.remove"
+            await reg.retire_operator_entry(cfg, retired_by=retired_by, ch=ch)
+            logger.warning(
+                "code repo %s retired; the deployment config still lists it: remove the "
+                "entry from LOOM_CODE_REPOS_JSON",
+                cfg.label,
+            )
+            registry_off = True
+        else:
+            registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
     from server.identity.app.namespace import handle_namespace_delete
 

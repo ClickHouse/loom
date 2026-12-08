@@ -295,6 +295,35 @@ async def insert_entry(
     )
 
 
+async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | None = None) -> None:
+    """Record that a maintainer retired the operator entry `cfg`: a removed `page` row for
+    its namespace, which replaces an access row there. Every build reads that row as a
+    namespace the page owns and lists no operator entry for it (`repos._with_registry`),
+    so no replica indexes or serves the entry while LOOM_CODE_REPOS_JSON still lists it.
+    An add of the repository from the page writes the row active again."""
+    from datetime import UTC, datetime
+
+    from server.code.store.index import CodeRepo
+
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    await CodeRepo(ch).insert_code_repo_row(
+        {
+            "org": cfg.org,
+            "namespace": cfg.namespace,
+            "repo": cfg.repo,
+            "git_remote": cfg.git_remote or remote_for(cfg.repo),
+            "git_branch": cfg.git_branch,
+            "classification": cfg.classification,
+            "row_kind": "page",
+            "created_by": retired_by,
+            "active": False,
+            "created_at": now,
+            "updated_at": now,
+            "version": time.time_ns(),
+        }
+    )
+
+
 async def registered(org: str, namespace: str) -> bool:
     """Whether (org, namespace) holds an active registry row that is not a maintainer's
     access row, read at the call: a repository another replica added is one before this

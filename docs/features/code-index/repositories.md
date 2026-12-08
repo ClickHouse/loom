@@ -157,7 +157,14 @@ Rules:
   unusable until a maintainer enters them again.
 - `code.repo.remove` retires the registry rows and purges every `code_*` row of the
   namespace through a resumable erasure saga. The mirror is deleted when no other branch
-  uses it. An operator-configured entry is refused with `REPO_FROM_CONFIG`.
+  uses it.
+- An admin of an operator-configured entry retires it the same way. The retirement is a
+  removed page row for the namespace in `loom.code_repos`, so every replica stops
+  listing, indexing and serving the entry while `LOOM_CODE_REPOS_JSON` still lists it,
+  and logs once that it skips the entry. An operator then removes the entry from the
+  configuration. Adding the repository again from the page re-indexes it from scratch.
+  With self-service off no registry is read, so the call is refused with
+  `REPO_FROM_CONFIG`.
 - `LOOM_CODE_SELF_SERVICE_ENABLED=false` removes the feature (`SELF_SERVICE_OFF`).
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,
   `code.repo.add` and `code.repo.add_branch` to platform admins, beyond the role each op
@@ -245,7 +252,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 | Symptom                                           | Cause and fix                                                                                                                                                                                                                                                          |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A configured entry never indexes                  | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                        |
+| A configured entry never indexes                  | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added or retired on the page, and the log says the entry is skipped: remove it from the configuration, or list it under another namespace                                 |
 | Adding a repository answers `SANDBOX_UNAVAILABLE` | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox) |
 | Adding a repository answers `AUTH_INSUFFICIENT`   | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                      |
 | A self-service card stays at `error`              | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                  |

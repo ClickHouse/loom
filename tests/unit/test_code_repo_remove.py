@@ -235,11 +235,6 @@ async def test_remove_refusals(plane) -> None:
             CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="nope")
         )
     assert ei.value.to_detail()["code"] == "CONFIRM_REQUIRED"
-    with pytest.raises(ValidationError) as ei:  # the operator's entry
-        await admin.handle_code_repo_remove(
-            CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
-        )
-    assert ei.value.to_detail()["code"] == "REPO_FROM_CONFIG"
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove(
             CodeRepoRemoveInput(org=ORG, namespace="nothing", confirm="nothing")
@@ -610,3 +605,80 @@ async def test_a_failed_link_clear_stops_the_removal_before_it_deactivates_anyth
         )
     assert touched == []
     assert plane.registry_active and plane.inserted == [] and plane.sagas == []
+
+
+@pytest.mark.asyncio
+async def test_remove_retires_an_operator_entry_with_a_removed_page_row(plane) -> None:
+    """The entry LOOM_CODE_REPOS_JSON lists is retired like a page entry, and the
+    retirement is a removed page row for its namespace: the row every build reads as a
+    namespace no operator entry is listed for."""
+    out = await admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
+    )
+    assert out.registry_deactivated and out.directory_deactivated
+    assert out.repo == "ClickHouse/ClickHouse" and out.erasure_id == "era-1"
+    (req,) = plane.sagas
+    assert json.loads(req.scope_value)["namespaces"] == ["code-clickhouse"]
+    [row] = [r for table, rows in plane.inserted if table == "loom.code_repos" for r in rows]
+    assert (row["org"], row["namespace"], row["repo"]) == (
+        ORG,
+        "code-clickhouse",
+        "ClickHouse/ClickHouse",
+    )
+    assert (row["row_kind"], row["active"], row["created_by"]) == ("page", False, "alice@x")
+    assert "github_token_enc" not in row
+    # The page entry's registry row is left as it was.
+    assert not any("REPLACE (false AS active" in sql for sql in plane.executed)
+
+
+@pytest.mark.asyncio
+async def test_an_operator_entry_with_self_service_off_is_refused(plane, monkeypatch) -> None:
+    """No registry is read with self-service off, so no retirement would hold."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
+        )
+    assert ei.value.to_detail()["code"] == "REPO_FROM_CONFIG"
+    assert plane.inserted == [] and plane.sagas == []
+
+
+@pytest.mark.asyncio
+async def test_a_retired_operator_entry_is_not_listed_while_the_config_lists_it(
+    monkeypatch, caplog
+) -> None:
+    """A registry read that holds the retirement row drops the entry from the configured
+    repositories: no worker indexes it and no op serves it."""
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        '[{"namespace": "code-go", "repo": "acme/go"},'
+        ' {"namespace": "code-py", "repo": "acme/py"}]',
+    )
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    reg.reset_for_tests()
+    retired = {
+        "org": ORG,
+        "namespace": "code-go",
+        "repo": "",
+        "row_kind": "page",
+        "active": False,
+    }
+
+    class _Rows:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "row_kind = 'page'" in sql
+            return [retired]
+
+    assert await reg.read_registry(_Rows()) is True
+    try:
+        with caplog.at_level("WARNING", logger="loom.code_index.repos"):
+            assert [c.namespace for c in repos.configured_repos()] == ["code-py"]
+        assert "remove the entry from LOOM_CODE_REPOS_JSON" in caplog.text
+        assert repos.repo_for_namespace(ORG, "code-go") is None
+    finally:
+        reg.reset_for_tests()

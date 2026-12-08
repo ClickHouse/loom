@@ -265,11 +265,12 @@ class CodeRepoAddBranchInput(BaseModel):
 
 
 class CodeRepoRemoveInput(BaseModel):
-    """Retire a repository index a person added. `confirm` must equal the namespace. The
-    registry row and the directory row go inactive at once; every code_* table keyed by
-    the namespace is purged (asynchronous mutations); the bare mirror is deleted when no
-    other branch of the repository uses it. Operator-configured entries are refused
-    (REPO_FROM_CONFIG)."""
+    """Retire a repository index. `confirm` must equal the namespace. The registry row and
+    the directory row go inactive at once; every code_* table keyed by the namespace is
+    purged (asynchronous mutations); the bare mirror is deleted when no other branch of the
+    repository uses it. An operator-configured entry is retired the same way and stays
+    retired on every replica while the configuration still lists it, until the repository
+    is added again; with self-service off it is refused (REPO_FROM_CONFIG)."""
 
     org: str
     namespace: str
@@ -355,7 +356,8 @@ class CodeRepoRemoveOutput(BaseModel):
     repo: str
     # The branch the retired index followed.
     branch: str
-    # True when the registry row went inactive by this call.
+    # True when the registry row went inactive by this call, or an operator entry's
+    # retirement was recorded.
     registry_deactivated: bool
     # True when the namespace's directory row was deleted.
     directory_deactivated: bool

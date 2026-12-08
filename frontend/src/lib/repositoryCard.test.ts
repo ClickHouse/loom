@@ -6,6 +6,7 @@ import {
   buildRecordFacet,
   maintainsOutOfScope,
   primaryAction,
+  retireMessage,
   verbForState,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
@@ -274,5 +275,17 @@ describe("maintaining out of scope (`unreadable_reason`)", () => {
     expect(maintainsOutOfScope({ unreadable_reason: "token_scope", my_role: "viewer" })).toBe(false);
     expect(maintainsOutOfScope({ unreadable_reason: "not_member", my_role: "admin" })).toBe(false);
     expect(maintainsOutOfScope({ my_role: "admin" })).toBe(false);
+  });
+});
+
+describe("retireMessage", () => {
+  it("a configured index's confirmation says its configuration still lists it", () => {
+    const added = retireMessage({ namespace: "code-w", source: "registry" }, "branch");
+    expect(added).toContain("The index code-w is retired now");
+    expect(added).not.toContain("deployment config");
+    const configured = retireMessage({ namespace: "code-w", source: "config" }, "repository");
+    expect(configured).toContain("adding the repository again re-indexes from scratch");
+    expect(configured).toContain("The deployment config still lists this index");
+    expect(configured).toContain("an operator should remove its entry there");
   });
 });

@@ -8608,7 +8608,7 @@ class CodeRepoRemoteBranchesOutput(TypedDict, total=False):
 
 
 class CodeRepoRemoveInput(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: Required[str]
     namespace: Required[str]
@@ -8616,7 +8616,7 @@ class CodeRepoRemoveInput(TypedDict, total=False):
 
 
 class CodeRepoRemoveBody(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -33,6 +33,10 @@ vi.mock("../api", async (importOriginal) => {
     getNamespace: async () => ({ namespace: "code-app", join_policy: "approval" }),
   };
 });
+const confirmAction = vi.fn(async (_opts: { message: string }) => true);
+vi.mock("../components/ConfirmDialog", () => ({
+  confirmAction: (opts: { message: string }) => confirmAction(opts),
+}));
 vi.mock("../lib/sharedReads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/sharedReads")>();
   return { ...actual, sharedIndexStatus: async () => ({ org_readable: false }) };
@@ -73,6 +77,30 @@ describe("AccessTab rows", () => {
     expect(approves).toHaveLength(2);
     for (const b of approves) expect(b.className).not.toMatch(/primary/);
     expect(within(waiting).getAllByRole("button", { name: "Decline" })[0].className).toMatch(/secondary/);
+  });
+});
+
+describe("AccessTab's Retire for a maintainer", () => {
+  it("retires an index the deployment config lists, saying an operator should remove its entry", async () => {
+    removeCodeRepo.mockResolvedValue({
+      repo: "acme/app",
+      branch: "main",
+      purged_tables: 3,
+      erasure_id: "era-12345678",
+      mirror_removed: false,
+    });
+    const repo = { org: "dev", namespace: "code-app", repo: "acme/app", branch: "main", source: "config" } as never;
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    const section = screen.getByRole("region", { name: "Retire" });
+    expect(section).toHaveTextContent("The deployment config still lists this index");
+    const retire = within(section).getByRole("button", { name: "Retire…" });
+    expect(retire).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(retire);
+    await vi.waitFor(() => expect(removeCodeRepo).toHaveBeenCalledWith("dev", "code-app"));
+    expect(confirmAction.mock.calls[0][0].message).toContain("an operator should remove its entry there");
+    removeCodeRepo.mockReset();
+    confirmAction.mockClear();
   });
 });
 

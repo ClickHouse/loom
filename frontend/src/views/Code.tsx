@@ -101,7 +101,14 @@ import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
-import { branchState, branchOrder, buildCards, type CodeFacet } from "../lib/repositoryCard";
+import {
+  branchState,
+  branchOrder,
+  buildCards,
+  CONFIGURED_NOTE,
+  retireMessage,
+  type CodeFacet,
+} from "../lib/repositoryCard";
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
@@ -508,7 +515,7 @@ function RepositoriesHome({
     if (
       !(await confirmAction({
         title: `Retire ${b.repo} @ ${b.branch}?`,
-        message: `The index ${b.namespace} is retired now: its readers are refused from this moment, its rows are purged by an erasure that runs in the background (Audit log → Erasures), and the mirror goes if no other branch uses it. This cannot be undone; adding the branch again re-indexes from scratch.`,
+        message: retireMessage(b, "branch"),
         confirmLabel: "Retire index",
         danger: true,
       }))
@@ -3628,8 +3635,8 @@ export function AccessTab({
       )}
 
       {/* 4. Retire — the one irreversible verb, last, red, and
-             behind a confirmation that spells out what goes. Operator-configured
-             entries say who owns them instead. */}
+             behind a confirmation that spells out what goes. An operator-configured
+             entry also says its configuration still lists it. */}
       {(canManage || manageReason) && repoRow && (
         <section
           className="rounded-xl border border-border p-4 flex items-start justify-between gap-4 flex-wrap"
@@ -3638,43 +3645,27 @@ export function AccessTab({
           <div className="min-w-0">
             <div className="text-sm font-medium">Retire this index</div>
             <p className="mt-1 text-xs text-text-muted max-w-xl">
-              {repoRow.source === "registry" ? (
-                <>
-                  Removes the index of{" "}
-                  <b>
-                    {repoRow.repo} @ {repoRow.branch}
-                  </b>
-                  : readers lose access, tokens naming it stop working, every indexed row is purged by an erasure you
-                  can follow under Audit log → Erasures, and the mirror is deleted when no other branch uses it. Adding
-                  it again re-indexes from scratch.
-                </>
-              ) : (
-                <>
-                  This index comes from the deployment's configuration. An operator retires it by removing its entry and
-                  swapping; the page cannot.
-                </>
-              )}
+              Removes the index of{" "}
+              <b>
+                {repoRow.repo} @ {repoRow.branch}
+              </b>
+              : readers lose access, tokens naming it stop working, every indexed row is purged by an erasure you can
+              follow under Audit log → Erasures, and the mirror is deleted when no other branch uses it. Adding it again
+              re-indexes from scratch.
+              {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}
             </p>
           </div>
-          {/* A configured index is the deployment's for everyone: natively off, with its tip. */}
-          <Unavailable
-            reason={repoRow.source === "registry" ? manageReason : null}
-            tip={
-              repoRow.source === "registry"
-                ? "Irreversible; a confirmation follows"
-                : "Managed by the deployment config"
-            }
-          >
+          <Unavailable reason={manageReason} tip="Irreversible; a confirmation follows">
             <Button
               type="danger"
               htmlType="button"
               iconLeft="trash"
-              disabled={repoRow.source !== "registry" || (!manageReason && busy !== null)}
+              disabled={!manageReason && busy !== null}
               onClick={async () => {
                 if (
                   !(await confirmAction({
                     title: `Retire ${repoRow.repo} @ ${repoRow.branch}?`,
-                    message: `The index ${id.namespace} is retired now: its readers are refused from this moment, its rows are purged by an erasure that runs in the background (Audit log → Erasures), and the mirror goes if no other branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`,
+                    message: retireMessage(repoRow, "repository"),
                     confirmLabel: "Retire index",
                     danger: true,
                   }))

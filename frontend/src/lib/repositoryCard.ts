@@ -307,3 +307,17 @@ export function maintainsOutOfScope(b: Pick<CodeRepoSummary, "unreadable_reason"
 }
 
 export const OUT_OF_SCOPE_MAINTAINER = "Sign in again — a fresh login names the repositories you maintain.";
+
+/** What a retirement of an index the deployment's configuration lists adds: it stays
+ *  retired, and the entry is the operator's to remove. */
+export const CONFIGURED_NOTE =
+  "The deployment config still lists this index: it stays retired, and an operator should remove its entry there.";
+
+/** The confirmation of a retirement; `again` names what adding back re-indexes. */
+export function retireMessage(
+  r: Pick<CodeRepoSummary, "namespace" | "source">,
+  again: "branch" | "repository",
+): string {
+  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, its rows are purged by an erasure that runs in the background (Audit log → Erasures), and the mirror goes if no other branch uses it. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
+  return r.source === "registry" ? base : `${base} ${CONFIGURED_NOTE}`;
+}

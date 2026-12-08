@@ -1380,8 +1380,9 @@ has a gold question set; it is never run in CI, whose embedder is fake
   tables plus search traces and outcomes. The inactive registry row remains. The index
   purge excludes `code_answers`; a separate step deletes the namespace's cached answers
   and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is refused with
-  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  deleted when no other branch uses it. An operator-configured entry is retired the
+  same way and stays retired on every replica while `LOOM_CODE_REPOS_JSON` lists it;
+  remove the entry there. With self-service off it is refused with `REPO_FROM_CONFIG`. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
   sweep their copy of the mirror only once code intelligence is on again.
