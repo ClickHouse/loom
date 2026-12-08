@@ -23,10 +23,12 @@ from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_admin
 from server.code.domain.index import repos
+from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.knowledge.app import sources
 from server.memory.api.models_search import MemorySearchInput
@@ -233,7 +235,9 @@ async def test_a_check_reading_the_tokens_own_role_reads_writer(
     assert await ROLE_READERS[site](auth) == await ROLE_READERS[site](as_writer)
 
 
-async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer."""
     for auth in HOLDS_ONLY.values():
         assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
@@ -241,16 +245,23 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None
         assert authz.with_unwielded_note("refused", auth) == "refused"
     # With auth off there is no token, so no role to explain.
     assert authz.with_unwielded_note("refused", None) == "refused"
+    # A viewer grant row caps the claim on the token's own namespace at viewer.
+    viewer_row = GrantMap(ranks={"personal": grant_rank("viewer")})
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=viewer_row))
     session = HOLDS_ONLY["third-party session"]
     gate = {  # the role refusal, the refusal of another org, a namespace it does not cover
         "role": (Role.PLATFORM_ADMIN, HOME, None),
         "org": (Role.PLATFORM_ADMIN, OTHER, None),
         "namespace": (Role.VIEWER, HOME, "team"),
+        # A claim capped below the role, which a wielding token's platform reach passes.
+        "capped": (Role.WRITER, HOME, "personal"),
     }
     for role, org, namespace in gate.values():
         with pytest.raises(PermissionError) as refused:
             await authz.check_authorized(session, role, org, namespace)
+        assert str(refused.value).count(authz.UNWIELDED_NOTE) == 1, str(refused.value)
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
+    await authz.check_authorized(WIELDS["first-party session"], *gate["capped"])
 
 
 async def test_the_restricted_gate_says_why_a_held_platform_admin_does_not_count(
@@ -291,6 +302,9 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
     "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
+    "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
+        {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
+    ),
 }
 
 

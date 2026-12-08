@@ -360,11 +360,13 @@ async def require_admin_of_existing(
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
     if str(existing.get("classification") or "standard") == "restricted":
-        from server.auth.authz import restricted_allows
+        from server.auth.authz import restricted_allows, with_unwielded_note
         from server.core.errors import AuthInsufficientError
 
         if auth is not None and not await restricted_allows(auth, Role.ADMIN, org, namespace):
-            raise AuthInsufficientError(f"{caller!r} cannot update {org}/{namespace}")
+            raise AuthInsufficientError(
+                with_unwielded_note(f"{caller!r} cannot update {org}/{namespace}", auth)
+            )
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{org}/{namespace} is restricted and cannot be made public"

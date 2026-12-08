@@ -282,6 +282,7 @@ def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> Non
             )["structuredContent"]["error"]
             by_tool = mcp_auth._not_accessible_result(tool, auth, ns)["structuredContent"]["error"]
             assert by_op == by_tool
+            assert by_op.count(UNWIELDED_NOTE) == int(noted), by_op
             assert by_op.endswith(f". {UNWIELDED_NOTE}") is noted, by_op
 
 
@@ -300,4 +301,5 @@ def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_n
                     text = mcp_auth._not_accessible_result("loom_memory_get", auth, ns, **flags)[
                         "structuredContent"
                     ]["error"]
+                    assert text.count(UNWIELDED_NOTE) == int(noted), (ns, flags, text)
                     assert text.endswith(f". {UNWIELDED_NOTE}") is noted, (ns, flags, text)
