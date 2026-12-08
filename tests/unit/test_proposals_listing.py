@@ -63,14 +63,14 @@ def _memory_row(
     )
 
 
-# The namespace `n`: four pending proposals, and beside them every row a listing leaves
-# out. `lesson_deploy` holds an older version with another value, so a fetch that read
-# the key and not the located version would answer the wrong text.
 _INSERT_MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
     "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
     "conflict_with, created_at, version, tombstoned_at) VALUES "
 )
+# The namespace `n`: four pending proposals, and beside them every row a listing leaves
+# out. `lesson_deploy` holds an older version with another value, so a fetch that read
+# the key and not the located version would answer the wrong text.
 _MEMORY = _INSERT_MEMORY + ", ".join(
     [
         _memory_row(
