@@ -2207,6 +2207,13 @@ async def fold_usage(
             SELECT 1 FROM loom.memory_current c
             WHERE c.org = t.org AND c.memory_id = t.memory_id AND c.namespace = t.namespace
               AND c.row->>'tombstoned_at' IS NULL)
+          -- The fold re-reads its boundary second: a target it already raised is left
+          -- out here, since ON CONFLICT locks every row it reaches, even for no change.
+          AND NOT EXISTS (
+            SELECT 1 FROM loom.memory_usage_counters x
+            WHERE x.org = t.org AND x.namespace = t.namespace AND x.memory_id = t.memory_id
+              AND x.evidence_count >= t.ev AND x.recall_count >= t.rc
+              AND (t.lra IS NULL OR x.last_recalled_at >= t.lra))
         -- In the primary key's order, so two folds overlapping at a leader handover lock
         -- the counter rows alike and never deadlock.
         ORDER BY t.org COLLATE "C", t.namespace COLLATE "C", t.memory_id
@@ -2214,10 +2221,6 @@ async def fold_usage(
             evidence_count = greatest(u.evidence_count, EXCLUDED.evidence_count),
             recall_count = greatest(u.recall_count, EXCLUDED.recall_count),
             last_recalled_at = greatest(u.last_recalled_at, EXCLUDED.last_recalled_at)
-        -- A pass that raises nothing writes nothing: the fold re-reads its boundary second.
-        WHERE EXCLUDED.evidence_count > u.evidence_count
-           OR EXCLUDED.recall_count > u.recall_count
-           OR EXCLUDED.last_recalled_at > coalesce(u.last_recalled_at, '-infinity')
         """,
         [t[0] for t in targets],
         [t[1] for t in targets],

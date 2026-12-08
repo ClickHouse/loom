@@ -5,11 +5,13 @@ watermark reconciliation (query_one, every pass) → per batch: the
 pending-mutations probe (query_one, unseeded reads as 0), totals (query_all),
 then one identity read (query_all) per size chunk of its keys.
 A batch below the cap ends the pass; a full batch is followed by another
-batch, from its pending-mutations probe.
+batch, from its pending-mutations probe unless an earlier batch of the pass
+found the backlog over the cap (it then reads only the totals).
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -207,8 +209,7 @@ async def test_unchanged_high_water_still_checks_for_regressed_counters() -> Non
     ch2.query_one_returns += [{"hwm": T0}, {"first_unfolded": None}]
     result = await run_pass(ch=ch2)
     assert result.folded == 0
-    # the high water and the regression probe; with no totals to fold, no backpressure probe
-    assert len(ch2.query_one_calls) == 2
+    assert len(ch2.query_one_calls) == 3
     assert len(ch2.query_all_calls) == 1
     assert ch2.execute_calls == []
 
@@ -701,8 +702,8 @@ async def test_one_statement_per_table_across_many_namespaces() -> None:
 async def test_pending_mutation_cap_skips_the_clickhouse_writes_and_holds_the_watermark(
     pg_folds,
 ) -> None:
-    """A mutation backlog on loom.memory skips the pass's ClickHouse writes, not the
-    Postgres counters, which need no ClickHouse mutation."""
+    """A mutation backlog on loom.memory skips the pass's ClickHouse writes and its
+    identity read, not the Postgres counters, which need no ClickHouse mutation."""
     ch = StubCH()
     _seed_active_pass(ch, totals=[_totals_row(recall=3)], idents=[_ident_row()])
     # the backpressure probe (loom.memory, the one mutation target left) is
@@ -715,7 +716,47 @@ async def test_pending_mutation_cap_skips_the_clickhouse_writes_and_holds_the_wa
     assert ch.insert_calls == []
     probe_sql, probe_params = ch.query_one_calls[-1]
     assert "system.mutations" in probe_sql and probe_params["t"] == "memory"
+    assert len(ch.query_all_calls) == 1  # the totals only
     assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
+    assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
+
+
+async def test_a_held_pass_pages_every_batch_into_postgres(pg_folds) -> None:
+    """Over the mutation cap the pass keeps paging the totals for Postgres alone: a
+    memory past the first batch is folded too, while the watermark and the saved cursor
+    stay for the ClickHouse writes of a later pass."""
+    from server.workers import pass_context
+
+    later = T0 + timedelta(minutes=5)
+    ch = StubCH()
+    ch.query_one_returns += [
+        {"hwm": later},
+        {"first_unfolded": T0},
+        {"n": settings.memory_usage_fold_max_pending_mutations + 1},
+    ]
+    ch.query_all_returns += [
+        [_totals_row(recall=3)],
+        [_totals_row(memory_id=MID2, recall=4, bumped=later, last_recalled=later)],
+        [],
+    ]
+    ctx = pass_context.begin("usage_fold")
+    try:
+        result = await run_pass(cfg=UsageFoldConfig(max_memories_per_pass=1), ch=ch)
+        assert json.loads(ctx.cursor)[1:] == ["", "", ""]  # the start, not a held batch's
+    finally:
+        pass_context.clear()
+    assert result.batches == 2 and result.folded == 0
+    assert pg_folds == [
+        [(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))],
+        [(*_key(MID2), 1, 4, later.replace(tzinfo=UTC))],
+    ]
+    # one backpressure probe, three totals pages, the second after the first's cursor
+    assert len(ch.query_one_calls) == 3 and len(ch.query_all_calls) == 3
+    assert ch.query_all_calls[1][1]["after"] == (
+        T0.replace(tzinfo=UTC),
+        *usage_fold._cursor_identity(*_key(MID)),
+    )
+    assert ch.execute_calls == [] and ch.insert_calls == []
     assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 
@@ -790,32 +831,18 @@ async def test_two_keys_holding_one_id_in_a_namespace_are_both_folded(pg_folds) 
 
 
 async def test_under_postgres_the_fold_raises_the_counter_rows_per_chunk(pg_folds) -> None:
-    """The fold's counters reach the Postgres counter rows as well, one statement per
-    chunk; a memory never recalled sends no last-recall time."""
-    from server.core.datetimes import UNIX_EPOCH
-
-    seen = datetime(2026, 5, 1, tzinfo=UTC)
-
-    def _target(mid: str, last: datetime) -> Any:
-        return usage_fold._Target(
-            memory_id=mid,
-            org="o",
-            namespace="n",
-            agent="a",
-            user_id="-",
-            memory_key="k",
-            evidence=2,
-            recall=3,
-            last_recalled=last,
-            reinforcement=None,
-            last_activity=seen,
-        )
-
-    targets = [_target("m1", UNIX_EPOCH), _target("m2", seen), _target("m3", seen)]
-    await usage_fold._fold_postgres_counters(targets, 2)
+    """The fold's counters reach the Postgres counter rows straight from the totals,
+    one statement per chunk; a memory never recalled sends no last-recall time."""
+    rows = [
+        _totals_row(memory_id="m1", evidence=1, last_recalled=None),
+        _totals_row(memory_id="m2", evidence=1),
+        _totals_row(memory_id="m3", evidence=1),
+    ]
+    await usage_fold._fold_postgres_counters(rows, 2)
+    seen = T0.replace(tzinfo=UTC)
     assert pg_folds == [
-        [("o", "n", "m1", 2, 3, None), ("o", "n", "m2", 2, 3, seen)],
-        [("o", "n", "m3", 2, 3, seen)],
+        [("clickhouse", "ns", "m1", 2, 3, None), ("clickhouse", "ns", "m2", 2, 3, seen)],
+        [("clickhouse", "ns", "m3", 2, 3, seen)],
     ]
 
 

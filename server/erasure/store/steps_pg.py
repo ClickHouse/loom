@@ -180,10 +180,8 @@ async def _erase_once(
             f"{bound}) FROM held HAVING count(*) > 0), now())"
         )
         earlier = await _earlier_run(conn, org, scoped)
-        # The usage fold's counters go with the memory: a namespace's all, in a user's scope
-        # those of each id in the revisions removed below (a deleted and set again key's
-        # earlier ids included). A fold racing this erasure can add one back; the sweep of
-        # the id's evidence deletes it (`pg_memory.sweep_erasure_evidence`).
+        # The scope's counter rows go with its memory ids; a racing fold's row goes with the
+        # id's evidence (`pg_memory.sweep_erasure_evidence`).
         if user_id is None:
             counters = f"DELETE FROM loom.memory_usage_counters WHERE {where_c}"
         else:

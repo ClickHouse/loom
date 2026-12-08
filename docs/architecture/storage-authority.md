@@ -237,8 +237,11 @@ payloads, so clearing a target never rewrites a revision's content.
 
 The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at`
 in `loom.memory_usage_counters`, keyed as `loom.memory_usage_totals` is, and never
-rewrites or locks a head for them (`pg_memory.fold_usage`). A mutation backlog on
-ClickHouse's `loom.memory` holds back only the fold's ClickHouse writes. Every head read
+rewrites or locks a head for them (`pg_memory.fold_usage`). Each batch folds Postgres
+before ClickHouse, since a new leader finds unfolded usage by ClickHouse's counters alone,
+so a Postgres failure stops that batch's ClickHouse writes too. A mutation backlog on
+ClickHouse's `loom.memory` holds back only the ClickHouse writes: the pass holds its
+watermark and pages the totals into Postgres alone, within its time budget. Every head read
 takes the greater of each counter and the head's own (`pg_memory._COUNTED_ROW`), so a
 revision built from a head carries them into its row, as one does in ClickHouse. Three
 reads take the row as stored: the commit's lock, a redaction, which rewrites the row in

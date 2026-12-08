@@ -1220,12 +1220,20 @@ async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
     written = await pg_conn.fetchrow(head_sql, org, ns)
     recalled = datetime(2026, 1, 2, 3, 4, 5)
     key = (org, ns, "a", "-", "-", "k")
+    counter_tuple_sql = (
+        "SELECT xmin::text, xmax::text FROM loom.memory_usage_counters "
+        "WHERE org = $1 AND namespace = $2"
+    )
     try:
         await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
-        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 3, None)])  # never lowered
+        raised = await pg_conn.fetchrow(counter_tuple_sql, org, ns)
+        # The same targets again, then lower ones: neither updates nor locks the row.
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 3, None)])
         head = (await pg_memory.heads_by_keys([key]))[key]
     finally:
         await pg.close_pool()
+    assert await pg_conn.fetchrow(counter_tuple_sql, org, ns) == raised
     assert await pg_conn.fetchrow(head_sql, org, ns) == written  # no new tuple of the head
     counters = await pg_conn.fetchrow(
         "SELECT evidence_count, recall_count, last_recalled_at FROM loom.memory_usage_counters "
