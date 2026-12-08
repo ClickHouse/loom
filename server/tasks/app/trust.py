@@ -11,7 +11,6 @@ from server.tasks.app.common import (
     _err,
     _in_scope,
     _invalid,
-    _role_refused,
     _triage_next,
     owner_subject,
 )
@@ -59,7 +58,9 @@ async def _require_poster(inbox: InboxRow, subject: str, agent: str) -> None:
         return
     if not await _in_scope(inbox["org"], inbox["owner_namespace"], write=False):
         raise _err(404, "RESOURCE_NOT_FOUND", f"inbox {inbox['inbox']!r} is not registered")
-    raise _role_refused("this principal may not post to that inbox")
+    from server.auth.authz import scope_refusal
+
+    raise scope_refusal("this principal may not post to that inbox")
 
 
 async def _is_owner_principal(inbox: InboxRow, subject: str) -> bool:

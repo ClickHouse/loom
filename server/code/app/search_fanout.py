@@ -103,16 +103,13 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     """Fail closed: every namespace must be readable by the principal, else the request
     is refused (403) — never trimmed to the readable subset. Shared with the presence
     mode of code.symbol / code.grep."""
-    from server.auth.authz import row_in_scope
-    from server.core.errors import AuthInsufficientError
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.operations.base import Role
 
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
     refused = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if not ok]
     if refused:
-        raise AuthInsufficientError(
-            f"{op}: not authorized to read namespace(s) {refused} in org {org!r}"
-        )
+        raise scope_refusal(f"{op}: not authorized to read namespace(s) {refused} in org {org!r}")
 
 
 async def readable_subset(

@@ -4,10 +4,14 @@ in, and that retrying on another connection will not help."""
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
+
+import pytest
 
 import server.transport.mcp_auth as mcp_auth
 import server.transport.mcp_call as mcp_call
-from server.auth.authz import UNWIELDED_NOTE
+from server.auth import authz
+from server.auth.authz import UNWIELDED_NOTE, ActedForRefused
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -303,3 +307,35 @@ def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_n
                     ]["error"]
                     assert text.count(UNWIELDED_NOTE) == int(noted), (ns, flags, text)
                     assert text.endswith(f". {UNWIELDED_NOTE}") is noted, (ns, flags, text)
+
+
+async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither turns on the role. A refused subject is answered as HTTP answers it, the
+    gate's role refusal with no index reason, by the namespace screen too; a mirror's or
+    code store's name refuses every token."""
+    session = _third_party_session()
+    refused = ActedForRefused("the subject this request acts for is revoked or deprovisioned")
+    by_op = mcp_call._forbidden_result(
+        OPERATIONS_BY_NAME["code.search"], refused, session, "clickhouse", "code-loom"
+    )["structuredContent"]
+    assert by_op["code"] == "AUTH_INSUFFICIENT" and "reason" not in by_op
+    assert UNWIELDED_NOTE not in by_op["error"]
+
+    async def refuse_subject(*_a: Any, **_k: Any) -> None:
+        raise refused
+
+    monkeypatch.setattr(authz, "check_authorized", refuse_subject)
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
+    for tool, ns in (("loom_memory_get", "team-x"), ("loom_code_grep", "code-loom")):
+        call = {"id": 1, "params": {"name": tool, "arguments": {"namespace": ns}}}
+        screened = await mcp_auth._screen_tool_call(call, session)
+        assert screened is not None
+        body = screened["result"]["structuredContent"]
+        assert body == {"error": str(refused), "code": "AUTH_INSUFFICIENT"}, body
+
+    reserved = "acl-" + "0" * 24
+    screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved)
+    assert UNWIELDED_NOTE not in screen["structuredContent"]["error"]
+    assert UNWIELDED_NOTE not in ar.refusal(session, "clickhouse", reserved)["error"]

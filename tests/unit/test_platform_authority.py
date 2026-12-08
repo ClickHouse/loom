@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from server.auth import authz, context, delegation, sharing, tenancy
 from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
-from server.code.app import coverage_watch, repo_admin
+from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.domain.index import repos
 from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -284,6 +284,42 @@ async def test_the_restricted_gate_says_why_a_held_platform_admin_does_not_count
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}") is (auth is not writer)
 
 
+class _RestrictedRepository(_Restricted):
+    """`_Restricted`, with RESTRICTED a configured repository."""
+
+    def code_entry(self, org: str, namespace: str) -> object | None:
+        return object() if namespace == RESTRICTED else None
+
+
+async def test_the_restricted_gate_says_why_only_where_the_wielded_role_passes(
+    role_readers: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restricted namespace the claim does not name refuses a token wielding the role
+    too, so its refusal gives no note; a restricted repository, which a wielding token
+    reads on its own authority, does."""
+    monkeypatch.setattr(directory_module, "_directory", _RestrictedRepository())
+    for auth in HOLDS_ONLY.values():
+        with pytest.raises(PermissionError) as unnamed:
+            await authz._check_restricted(auth, Role.VIEWER, HOME, "hr")
+        assert authz.UNWIELDED_NOTE not in str(unnamed.value)
+        with pytest.raises(PermissionError) as repository_read:
+            await authz._check_restricted(auth, Role.VIEWER, HOME, RESTRICTED)
+        assert str(repository_read.value).endswith(f". {authz.UNWIELDED_NOTE}")
+    with pytest.raises(PermissionError):
+        await authz._check_restricted(WIELDS["password sign-in"], Role.VIEWER, HOME, "hr")
+    # A restricted namespace's update answers as the gate does: on the own-role factor
+    # with the note, on a namespace the claim does not name without it.
+    for token in ("third-party session", "impersonated subject", "delegated token"):
+        auth = HOLDS_ONLY[token]
+        for namespace, noted in (("personal", True), ("hr", False)):
+            update = namespace_app.require_admin_of_existing(
+                {"classification": "restricted"}, HOME, namespace, auth.subject, visibility=None
+            )
+            assert (await _refusal(auth, lambda a, u=update: u)).endswith(
+                f". {authz.UNWIELDED_NOTE}"
+            ) is noted
+
+
 def _erasure(scope_type: str, scope_value: str) -> Awaitable[Any]:
     asked = ErasureRequestInput(
         org=HOME, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
@@ -308,9 +344,6 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
     "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
-    "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
-        {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
-    ),
     "standard namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "standard"}, HOME, "team", a.subject, visibility=None
     ),
@@ -318,6 +351,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "inbox admin side": lambda a: tasks_common._require_admin_side(HOME, "team"),
     "inbox owner side": lambda a: tasks_common._require_owner_side(HOME, "team"),
     "coverage watch": lambda a: coverage_watch._authorize(HOME, "team", "inbox-1"),
+    "code search fan-out": lambda a: search_fanout.authorize(HOME, ["personal", "team"]),
     "procedure fork": lambda a: procedure_evolve._assert_can_read_namespace(HOME, "team"),
     "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY

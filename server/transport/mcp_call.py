@@ -302,9 +302,11 @@ def _forbidden_result(
 ) -> dict[str, Any]:
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help."""
+    from server.auth.authz import ActedForRefused
     from server.transport import access_refusal as ar
 
-    if ar.is_plane_op(op.name) and ns:
+    # A refused subject is no index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not isinstance(err, ActedForRefused):
         # One answer whether or not the check ran, as the namespace screen gives.
         return ar.mcp_result(ar.refusal(auth, org or "", ns))
     msg = f"role check failed for {op.name}: {err}"

@@ -34,7 +34,7 @@ from starlette.responses import StreamingResponse
 
 from server.settings import settings
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.app.common import _err, _role_refused, _warning_read_filters
+from server.tasks.app.common import _err, _warning_read_filters
 from server.tasks.domain import cursors as task_cursors
 from server.tasks.store.rows import TaskEventRow
 
@@ -145,6 +145,7 @@ async def _resolve_key(
     after the handlers' authorization rule; an admitted inbox watch leaves the
     restricted-access row for the inbox's owner namespace."""
     from server.auth import tenancy
+    from server.auth.authz import scope_refusal
     from server.identity.app.restricted_access import note_restricted_access
     from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
@@ -163,7 +164,7 @@ async def _resolve_key(
         if row is None or not await _in_scope(org, row["owner_namespace"], write=False):
             raise _err(404, "RESOURCE_NOT_FOUND", "inbox not found")
         if not await _in_scope(org, row["owner_namespace"], write=True):
-            raise _role_refused("not a writer on the inbox's owner namespace")
+            raise scope_refusal("not a writer on the inbox's owner namespace")
         await note_restricted_access(
             auth, op="task.watch", org=org, namespace=row["owner_namespace"], transport="http"
         )

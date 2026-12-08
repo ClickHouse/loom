@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
+from server.auth.authz import ActedForRefused
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -19,7 +20,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.core.naming import present
+from server.core.naming import is_reserved_name, present
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -153,7 +154,8 @@ def _refusal_body(msg: str, ns: str, auth: AuthInfo | None, **extra: Any) -> dic
     or not the namespace exists."""
     from server.auth.authz import with_unwielded_note
 
-    msg = with_unwielded_note(msg, auth)
+    if not is_reserved_name(ns):  # a mirror's or code store's name refuses every token
+        msg = with_unwielded_note(msg, auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -466,6 +468,14 @@ async def _screen_tool_call(
         return await _screen_namespace(
             req, tool_name, args, auth, target_org, req_ns, consumer, away=away
         )
+    except ActedForRefused as e:
+        # The subject's refusal, answered as the op gate answers it on either transport.
+        from server.transport.gates import ROLE_REFUSAL_CODE
+
+        _ledger_refusal(tool_name, auth, error_code=ROLE_REFUSAL_CODE, consumer=consumer)
+        body = {"error": str(e), "code": ROLE_REFUSAL_CODE}
+        refused = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+        return _ok(req.get("id"), {**refused, "structuredContent": body})
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
         # 409 with no JSON-RPC frame and lose the batch's other answers.
@@ -511,6 +521,8 @@ async def _branch_namespace(
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
         return _ok(req.get("id"), refusal_result(e))
+    except ActedForRefused:
+        raise  # the subject's, which the screen answers
     except PermissionError:
         refusal = _not_accessible_result(tool_name, auth, req_ns, unverified=True)
         code = str(refusal["structuredContent"]["code"])

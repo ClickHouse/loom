@@ -231,10 +231,9 @@ async def handle_memory_cross_promote(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, with_unwielded_note
-    from server.auth.context import current_auth
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.core.ch import get_client as _get_client
-    from server.core.errors import AuthInsufficientError, NotFoundError
+    from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
 
@@ -245,8 +244,9 @@ async def handle_memory_cross_promote(
     # entry is its ceiling there, whatever its flat roles say.
     for ns in (input.from_namespace, input.to_namespace):
         if not await row_in_scope(input.from_org, ns, _Role.ADMIN):
-            refused = f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote"
-            raise AuthInsufficientError(with_unwielded_note(refused, current_auth()))
+            raise scope_refusal(
+                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote"
+            )
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
     # other namespace reads as not found, so the answer doesn't confirm it exists.
@@ -340,10 +340,9 @@ async def handle_memory_copy_to(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, with_unwielded_note
-    from server.auth.context import current_auth
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.core.ch import get_client as _get_client
-    from server.core.errors import AuthInsufficientError, NotFoundError
+    from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
     from server.observability import audit as _audit
@@ -355,16 +354,14 @@ async def handle_memory_copy_to(
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        refused = (
+        raise scope_refusal(
             f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it"
         )
-        raise AuthInsufficientError(with_unwielded_note(refused, current_auth()))
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER):
-        refused = (
+        raise scope_refusal(
             f"{caller!r} is not a writer of "
             f"{input.from_org}/{input.to_namespace}; cannot copy into it"
         )
-        raise AuthInsufficientError(with_unwielded_note(refused, current_auth()))
 
     identity = memory_repo.Identity(
         org=input.from_org,

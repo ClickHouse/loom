@@ -47,6 +47,7 @@ from server.operations.base import GRANT_ROLES, Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.core.errors import AuthInsufficientError
     from server.core.grant_cache import GrantMap
     from server.operations.base import Operation
 
@@ -87,6 +88,16 @@ def with_unwielded_note(message: str, auth: AuthorizationClaims | None) -> str:
     if auth is None or auth.wielded_roles == auth.roles:
         return message
     return f"{message.rstrip('.')}. {UNWIELDED_NOTE}"
+
+
+def scope_refusal(message: str) -> AuthInsufficientError:
+    """A handler's 403 after a yes-or-no check (`row_in_scope`) refused the current
+    principal, with the note. The note reads the token alone, so it can appear where the
+    role did not decide, and it never tells a restricted namespace from a missing one."""
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+
+    return AuthInsufficientError(with_unwielded_note(message, current_auth()))
 
 
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
@@ -647,11 +658,12 @@ def _platform_repository_read(
 ) -> bool:
     """Repository read authority, independent of claims and membership. The
     caller checks tenancy and restricted safety guards before admitting it."""
-    return (
-        auth.has_role(Role.PLATFORM_ADMIN)
-        and not is_reserved_name(namespace)
-        and _code_namespace_read(required_role, org, namespace)
-    )
+    return auth.has_role(Role.PLATFORM_ADMIN) and _repository_read(required_role, org, namespace)
+
+
+def _repository_read(required_role: Role, org: str, namespace: str) -> bool:
+    """Whether platform repository read authority reaches this read at all."""
+    return not is_reserved_name(namespace) and _code_namespace_read(required_role, org, namespace)
 
 
 async def _claim_or_platform_coverage(
@@ -801,17 +813,18 @@ async def _check_restricted(
     orgs.
     The refusal text is the generic "cannot access" line so a caller learns
     nothing about whether the namespace exists or why it was refused. For a token
-    that holds `platform_admin` without wielding it, it adds why the role counts as
-    writer (`with_unwielded_note`), read from the token alone.
+    that holds `platform_admin` without wielding it, the refusals a wielding token
+    would pass, a repository read and the own-role factor, add why the role counts as
+    writer (`with_unwielded_note`).
     `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
     """
     from server.settings import settings
 
-    refusal = PermissionError(
-        with_unwielded_note(f"principal {auth.subject!r} cannot access {org}/{namespace}", auth)
-    )
+    message = f"principal {auth.subject!r} cannot access {org}/{namespace}"
+    refusal = PermissionError(message)
+    noted = PermissionError(with_unwielded_note(message, auth))
     if not settings.restricted_serve:
         raise refusal
     try:
@@ -819,12 +832,15 @@ async def _check_restricted(
     except ClassificationUnavailable as e:
         note_unreadable()
         raise refusal from e
-    if allow_repository_read and _platform_repository_read(auth, required_role, org, namespace):
-        from server.auth import tenancy
+    held = Role.PLATFORM_ADMIN in auth.roles
+    if allow_repository_read and held and _repository_read(required_role, org, namespace):
+        if auth.has_role(Role.PLATFORM_ADMIN):
+            from server.auth import tenancy
 
-        # restricted_allows also calls this gate directly, outside check_authorized.
-        await tenancy.ensure_held(org, auth)
-        return
+            # restricted_allows also calls this gate directly, outside check_authorized.
+            await tenancy.ensure_held(org, auth)
+            return
+        refusal = noted  # a token wielding the role it holds reads here
     if auth.org != org:
         raise refusal
     if not names_namespace(auth, org, namespace):
@@ -835,7 +851,7 @@ async def _check_restricted(
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
     if own is None or own.value < required_role.value:
-        raise refusal
+        raise noted
     if grants is not None:
         grant = rank_role(grants.rank(namespace) or 0)
     else:
@@ -1134,4 +1150,5 @@ __all__ = [
     "row_in_scope",
     "row_reach",
     "scope_flags",
+    "scope_refusal",
 ]

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.authz import with_unwielded_note
 from server.core.errors import AuthInsufficientError, unverified_class
+from server.core.naming import is_reserved_name
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -67,8 +68,9 @@ def refusal(auth: AuthorizationClaims | None, org: str, namespace: str) -> dict[
         f"the same way — do not retry; fall back to local grep/Read. To get access: "
         f"{_ways_in(subject, namespace)}."
     )
+    # A mirror's or code store's name refuses every token alike.
     return {
-        "error": with_unwielded_note(msg, auth),
+        "error": msg if is_reserved_name(namespace) else with_unwielded_note(msg, auth),
         "code": AuthInsufficientError.code,
         **reason_fields(namespace),
     }
