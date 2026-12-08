@@ -40,14 +40,14 @@ def _hidden(info: Any) -> bool:
     return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
-def _filled(op: Any) -> frozenset[str]:
+def filled_identity_keys(op: Any) -> frozenset[str]:
     """The identity keys MCP fills for `op`, so never names: all but the `namespace` it
     asks for (`asks_namespace`, the rule its listed schema keeps too)."""
     return IDENTITY_KEYS - {"namespace"} if asks_namespace(op.name) else IDENTITY_KEYS
 
 
 def _args(op: Any, *, required: bool) -> list[str]:
-    filled = _filled(op)
+    filled = filled_identity_keys(op)
     return [
         n
         for n, f in op.input_model.model_fields.items()
@@ -198,7 +198,7 @@ def example(
 ) -> dict[str, Any] | None:
     """Keep supplied values while correcting names and filling missing slots."""
     model = op.input_model
-    skip = _filled(op) | TRANSPORT_KEYS
+    skip = filled_identity_keys(op) | TRANSPORT_KEYS
     if any(target in skip for target in near.values()):
         return None
     call = _rename_nested(

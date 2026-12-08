@@ -533,23 +533,12 @@ async def _step_drop_recall_echoes(
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
-    # The keys the session itself named ("saved under `coffee_type`")
-    # — a paraphrased fact under a wider key is the same recall echoed.
-    said: set[str] = set()
-    for m in [*(state.messages or []), *(state.last_messages or [])]:
-        if str(m.get("role") or "") == "assistant":
-            said.update(key_tokens(str(m.get("content") or "")[:4000]))
-    # What the session's tools SERVED counts as named too — a session that
-    # answered "Espresso." without naming the key would still write
-    # `user_coffee_type` back.
-    said.update(k.strip() for k in (state.recalled_keys or []) if k and k.strip())
-    tokens |= said
     if not tokens:
         return state
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    drop = set(recall_echoes(facts, existing, recalled_keys=existing & said))
+    drop = set(recall_echoes(facts, existing))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)
@@ -618,7 +607,7 @@ async def _step_drop_activity_narration(
         log.info(
             "set_from_messages: dropped %d activity-narration fact(s) %s",
             len(dropped),
-            [str(f.get("memory_key") or "") for f in dropped][:6],
+            [str(f.get("key") or "") for f in dropped][:6],
         )
     return state
 

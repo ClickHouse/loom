@@ -58,13 +58,17 @@ from server.transport._common import (
 )
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
-    IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
     asks_namespace,
     named_argument_error,
     private_argument_names_fit,
 )
-from server.transport.arg_feedback import feedback, refused_result, tool_error
+from server.transport.arg_feedback import (
+    feedback,
+    filled_identity_keys,
+    refused_result,
+    tool_error,
+)
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
     keep_coverage,
@@ -83,7 +87,7 @@ from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_a
 from server.transport.mcp_identity import (
     _caller_defaults,
     acting_org,
-    fills_caller_org,
+    filled_org,
     note_default_namespace,
 )
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
@@ -390,7 +394,8 @@ async def _call_tool(
     refused = await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
-    explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
+    # A scope the call names, which a retry example (made of the rest) would drop.
+    explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError, PermissionError) as e:
@@ -794,7 +799,7 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # The caller's identity defaults fill what the call left out: the org `acting_org`
+    # The caller's identity defaults fill what the call left out: the org `filled_org`
     # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
@@ -871,12 +876,11 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org `acting_org` names, where `fills_caller_org`; on every op but code.*
-    the default namespace where the call takes it, and the agent, user and session."""
+    place): the org `filled_org` names; on every op but code.* the default namespace
+    where the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if not present(arguments.get("org")) and fills_caller_org(op, auth):
-        if org := acting_org(op, arguments, auth):
-            arguments["org"] = org
+    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+        arguments["org"] = org
     if op.name.startswith("code."):
         return
     field_names = set(op.input_model.model_fields.keys())

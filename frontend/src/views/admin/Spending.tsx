@@ -67,7 +67,7 @@ export function Spending() {
   const [rows, setRows] = useState<CostRow[] | null>(null);
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [orgBudget, setOrgBudget] = useState<BudgetStatus | null>(null);
-  const [pickedBreakdown, setBreakdown] = useState<Breakdown>("operation");
+  const [pickedBreakdown, setPickedBreakdown] = useState<Breakdown>("operation");
   // The breakdown the rows on screen were read by: another one's rows are not drawn under
   // the toolbar, which stays (with its focused Select) while the new pivot reads.
   const [rowsBy, setRowsBy] = useState<Breakdown | null>(null);
@@ -153,8 +153,8 @@ export function Spending() {
   useAbortableEffect(
     (signal, live) => {
       setError(null);
-      // A namespace's breakdown with none picked would be answered across the org under this
-      // namespace's labels: only an org admin reads, the org-wide one.
+      // With no namespace only the org-wide breakdown reads; the server scopes it to the
+      // namespaces the caller reads (`resolve_org_scope`).
       if (!readsUsage) return;
       listCostRollup(
         { org: identity.org, namespace: identity.namespace },
@@ -327,7 +327,15 @@ export function Spending() {
         </div>
       )}
 
-      {!identity.namespace && <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>}
+      {/* With no namespace picked an org admin reads the org's usage, badged as the org's. */}
+      {!identity.namespace &&
+        (readsUsage ? (
+          <div className="mb-3">
+            <ScopeBadge kind="org" value={identity.org} />
+          </div>
+        ) : (
+          <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>
+        ))}
       {!!error && <ListState kind="error" things="usage" error={error} onRetry={() => setReload((n) => n + 1)} />}
       {!error && rows === null && readsUsage && (
         <LoadingSkeleton label="Loading usage">
@@ -421,7 +429,7 @@ export function Spending() {
             <Select
               value={breakdown}
               onSelect={(value) => {
-                if (isBreakdown(value)) setBreakdown(value);
+                if (isBreakdown(value)) setPickedBreakdown(value);
               }}
               triggerProps={{ "aria-label": "Break down by" }}
               className={phone ? "min-w-0 flex-1" : "w-60 shrink-0"}
