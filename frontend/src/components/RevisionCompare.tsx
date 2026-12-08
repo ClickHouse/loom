@@ -87,6 +87,8 @@ export function RevisionCompare({
   const [older, newer] = inOrder(versions);
   const [compared, setCompared] = useState<Compared>({ state: "loading" });
   const { org, namespace, agent, user_id, session_id } = identity;
+  // A redaction of a compared version reads both again: its text leaves the screen.
+  const scrubbed = [older, newer].map((v) => rows.find((r) => r.version_text === v)?.redacted_at ?? "").join(" ");
   useEffect(() => {
     let live = true;
     setCompared({ state: "loading" });
@@ -97,9 +99,10 @@ export function RevisionCompare({
         getMemory(id, memoryKey, { version }),
         loaded
           ? Promise.resolve(loaded)
-          : memoryHistory(id, memoryKey, 1, { until: versionInstant(version) }).then(
-              // The newest version by that time is another one when the history leaves
-              // this one out.
+          : // Two revisions: a judged retirement is stamped one above the version it
+            // retires, inside the microsecond the period ends at, and is the newest by then.
+            memoryHistory(id, memoryKey, 2, { until: versionInstant(version) }).then(
+              // Neither is this version when the history leaves it out.
               (page) => page.rows.find((r) => r.version_text === version) ?? null,
             ),
       ]);
@@ -115,9 +118,9 @@ export function RevisionCompare({
     return () => {
       live = false;
     };
-    // `rows` is left out: it is read when the versions change, and a re-read of the list
-    // does not read the two versions again.
-  }, [org, namespace, agent, user_id, session_id, memoryKey, older, newer]);
+    // `rows` is left out: it is read when the versions or `scrubbed` change, and no other
+    // re-read of the list reads the two versions again.
+  }, [org, namespace, agent, user_id, session_id, memoryKey, older, newer, scrubbed]);
 
   if (compared.state === "loading") {
     return (

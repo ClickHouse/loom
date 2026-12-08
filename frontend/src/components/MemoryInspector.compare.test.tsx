@@ -5,7 +5,7 @@ import type { MemoryDetail, MemoryHistoryEntry } from "../api";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { MemoryInspector } from "./MemoryInspector";
-import { versionInstant } from "./RevisionCompare";
+import { RevisionCompare, versionInstant } from "./RevisionCompare";
 
 // Two versions ticked in History are compared: each is read by its version with
 // memory.get, each header names who wrote it, when, its source and the period it stood
@@ -178,6 +178,63 @@ describe("MemoryInspector compares two versions", () => {
     expect(compare).toHaveTextContent("ship on monday");
     expect(compare).toHaveTextContent("ship on friday");
     expect(await screen.findByRole("checkbox", { name: "Compare v2" })).toBeChecked();
+  });
+
+  it("finds the version a judged retirement is stamped one above, both outside the loaded history", async () => {
+    // A change of kind `retired` names the retired version and the retirement, one
+    // stamp above it: both lie in the microsecond the history period ends at.
+    const retirement = String(BigInt(V1) + 1n);
+    const held = [
+      ...HISTORY.slice(0, 2),
+      row(retirement, "ship on monday", {
+        actor: "agent:judge",
+        source_class: "derived",
+        written_at: "2030-01-05T10:00:00Z",
+      }),
+      HISTORY[2],
+    ];
+    vi.mocked(memoryHistory).mockImplementation(async (_id, _key, limit, period) =>
+      period?.until
+        ? { rows: held.filter((h) => versionInstant(h.version_text ?? "0") <= (period.until ?? "")).slice(0, limit) }
+        : { rows: held.slice(0, 2) },
+    );
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) => {
+      const found = held.find((h) => h.version_text === opts?.version);
+      return found ? { ...LIVE, value: found.value, verdict: "value", actor: found.actor } : LIVE;
+    });
+    useStore.setState({ inspectedCompare: { key: "k", versions: [V1, retirement] } });
+    open();
+    const compare = await screen.findByTestId("revision-compare");
+    const [before, after] = within(compare)
+      .getAllByTestId("revision-compare-header")
+      .map((el) => el.textContent ?? "");
+    // The earlier side has its history row: its source and the period it stood for.
+    for (const text of ["human:ana", "asserted", "held"]) expect(before).toContain(text);
+    expect(after).toContain("agent:judge");
+  });
+
+  it("reads both versions again when a compared version is redacted", async () => {
+    const props = { identity, memoryKey: "k", versions: [V1, V2] as [string, string], labelOf: () => null };
+    const { rerender } = render(<RevisionCompare {...props} rows={HISTORY} />);
+    expect(await screen.findByTestId("revision-compare")).toHaveTextContent("ship on monday");
+    // A re-read of the list that changes no compared version reads neither again.
+    rerender(<RevisionCompare {...props} rows={[...HISTORY]} />);
+    expect(versionsRead().sort()).toEqual([V1, V2]);
+    // The list is read again after v1 is redacted: its row carries the time.
+    const redacted = HISTORY.map((h) =>
+      h.version_text === V1 ? { ...h, value: null, redacted_at: "2030-01-02T00:00:00Z" } : h,
+    );
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.version === V1 ? { ...LIVE, found: false, value: null, verdict: "redacted" } : at(opts?.version),
+    );
+    rerender(<RevisionCompare {...props} rows={redacted} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("revision-compare-marker")).toHaveTextContent("This version was redacted"),
+    );
+    const compare = screen.getByTestId("revision-compare");
+    expect(compare).not.toHaveTextContent("ship on monday");
+    expect(compare).toHaveTextContent("ship on thursday");
+    expect(versionsRead().sort()).toEqual([V1, V1, V2, V2]);
   });
 
   it("shows why a version has no text in place of a difference", async () => {
