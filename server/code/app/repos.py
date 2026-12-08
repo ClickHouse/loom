@@ -375,9 +375,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants. After them, for an `sa:` subject of a token with no creator claim, its
-    account row (cached once found), and where that account inherits, its creator's cached
-    grant map. A failed policies or maintainers read lists only what the caller reads; a
+    caller's grants; for an `sa:` subject of a token with no creator claim, up to two more:
+    its account row (cached once found), and where that account inherits, its creator's
+    cached grant map. A failed policies or maintainers read lists only what the caller reads; a
     failed grants or grant-map read leaves the gate its own read; the listing fails on none
     of them."""
     from server.auth.default_namespace import auth_off_subject
@@ -496,11 +496,11 @@ async def _read_inherited(
     creator = await inheriting_creator(org, subject)
     if creator is None:
         return
-    held = await grant_cache.grant_map(org, creator)
+    creator_grants = await grant_cache.grant_map(org, creator)
     for key in keys:
         if key in roles or key[0] != org or _is_restricted(restricted_rows, *key):
             continue
-        role = rank_role(held.rank(key[1]) or 0)
+        role = rank_role(creator_grants.rank(key[1]) or 0)
         if role is not None:
             roles[key] = role.name.lower()
             standing[key] = "member"
