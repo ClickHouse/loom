@@ -38,6 +38,7 @@ from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
+from server.knowledge.api import ops_schema_checks as schema_checks
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
@@ -90,6 +91,7 @@ _OPERATION_MODULES = (
     knowledge_corrections,
     knowledge_citations,
     query_history,
+    schema_checks,
     help_docs,
     conversations,
     context,

@@ -5234,6 +5234,8 @@ export interface KnowledgeQueryHistoryAddInput {
   password: string;
   databases: string[];
   cluster?: string;
+  /** Whether the source's query log is read to draft definitions; false registers the source for schema checks only. Default true. */
+  query_log?: boolean;
 }
 
 export interface KnowledgeQueryHistoryAddOutput {
@@ -5246,6 +5248,7 @@ export interface KnowledgeQueryHistoryAddOutput {
   user: string;
   databases: string[];
   cluster?: string;
+  query_log?: boolean;
   created_at: string; // date-time
 }
 
@@ -5460,6 +5463,41 @@ export interface KnowledgeRestoreOutput {
   revision?: number | null;
   chunks_restored?: number;
   original?: "kept" | "gone" | "none";
+}
+
+export interface SchemaCheckObject {
+  database: string;
+  table: string;
+  column: string;
+  type?: string;
+}
+
+export interface KnowledgeSchemaChecksSetInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  if_match_sha256?: string | null;
+  source?: string;
+  objects: SchemaCheckObject[];
+}
+
+export interface SchemaCheckItem {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  source: string;
+  objects: SchemaCheckObject[];
+  definition_id: string;
+  defined_by: string;
+  defined_at: string; // date-time
+  of_current_content: boolean;
+}
+
+export interface KnowledgeSchemaChecksSetOutput {
+  changed: boolean;
+  item?: SchemaCheckItem | null;
 }
 
 export interface LiveSourceRef {
@@ -10347,6 +10385,21 @@ export interface NamespaceGuideSetOutput {
   current?: NamespaceGuideGetOutput | null;
 }
 
+export interface NamespaceHistoryCoverageInput {
+  org: string;
+  namespace: string;
+  known_as_of?: string | null;
+  as_of?: string | null;
+  since?: string | null;
+  until?: string | null;
+}
+
+export interface NamespaceHistoryCoverageOutput {
+  coverage: Coverage;
+  coverage_start?: Coverage | null;
+  changes?: Record<string, number> | null;
+}
+
 export interface NamespaceInventoryInput {
   org: string;
   namespace: string;
@@ -13685,6 +13738,7 @@ export type OpName =
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
+  | "knowledge.schema_checks.set"
   | "knowledge.search"
   | "knowledge.source.add"
   | "knowledge.source.check"
@@ -13825,6 +13879,7 @@ export type OpName =
   | "namespace.guide_get"
   | "namespace.guide_history"
   | "namespace.guide_set"
+  | "namespace.history_coverage"
   | "namespace.inventory"
   | "namespace.join"
   | "namespace.leave"
@@ -14135,6 +14190,7 @@ export interface OpMap {
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
+  "knowledge.schema_checks.set": { input: KnowledgeSchemaChecksSetInput; output: KnowledgeSchemaChecksSetOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
@@ -14275,6 +14331,7 @@ export interface OpMap {
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
   "namespace.guide_history": { input: NamespaceGuideHistoryInput; output: NamespaceGuideHistoryOutput };
   "namespace.guide_set": { input: NamespaceGuideSetInput; output: NamespaceGuideSetOutput };
+  "namespace.history_coverage": { input: NamespaceHistoryCoverageInput; output: NamespaceHistoryCoverageOutput };
   "namespace.inventory": { input: NamespaceInventoryInput; output: NamespaceInventoryOutput };
   "namespace.join": { input: NamespaceJoinInput; output: NamespaceJoinOutput };
   "namespace.leave": { input: NamespaceLeaveInput; output: NamespaceLeaveOutput };
@@ -14585,6 +14642,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
@@ -14725,6 +14783,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "namespace.guide_history", group: "namespace", method: "guideHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.guide_set", group: "namespace", method: "guideSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
+  { name: "namespace.history_coverage", group: "namespace", method: "historyCoverage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "namespace.inventory", group: "namespace", method: "inventory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "namespace.join", group: "namespace", method: "join", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.leave", group: "namespace", method: "leave", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -14858,4 +14917,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 447;
+export const GENERATED_OP_COUNT = 449;

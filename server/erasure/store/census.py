@@ -479,6 +479,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "stewardship.delete",
         "stewardship.scrub",
     ),
+    # A namespace's schema checks: the tables and columns its maintainers declared,
+    # content hashes and principals, no memory or document text. A namespace erasure
+    # deletes the namespace's rows; a user's replaces the user as the principal that
+    # wrote a row, and the row stays.
+    Substrate(
+        "loom.knowledge_schema_checks",
+        "1",
+        LABEL_ACTOR,
+        "schema_checks.delete",
+        "schema_checks.scrub",
+        sequential=True,
+    ),
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", "1", None, "skills.delete", None),

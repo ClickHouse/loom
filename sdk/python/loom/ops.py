@@ -223,6 +223,7 @@ OpName = Literal[
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -363,6 +364,7 @@ OpName = Literal[
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -673,6 +675,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -813,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -3108,6 +3112,18 @@ OPS: dict[str, OpSpec] = {
         False,
         client_timeout_s=300,
     ),
+    "knowledge.schema_checks.set": OpSpec(
+        "knowledge.schema_checks.set",
+        "KnowledgeSchemaChecksSetInput",
+        "KnowledgeSchemaChecksSetBody",
+        "KnowledgeSchemaChecksSetOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
     "knowledge.search": OpSpec(
         "knowledge.search",
         "KnowledgeSearchInput",
@@ -4790,6 +4806,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "namespace.history_coverage": OpSpec(
+        "namespace.history_coverage",
+        "NamespaceHistoryCoverageInput",
+        "NamespaceHistoryCoverageBody",
+        "NamespaceHistoryCoverageOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+    ),
     "namespace.inventory": OpSpec(
         "namespace.inventory",
         "NamespaceInventoryInput",
@@ -6344,6 +6372,13 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         "coverage",
     ),
     "memory.list": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "namespace.history_coverage": (
         (
             "known_as_of",
             "as_of",
@@ -13870,7 +13905,7 @@ class QuerySnapshot(TypedDict, total=False):
 
 
 class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: Required[str]
     namespace: Required[str]
@@ -13882,10 +13917,11 @@ class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13897,6 +13933,7 @@ class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
@@ -13909,6 +13946,7 @@ class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
     user: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
 
 
@@ -14223,6 +14261,58 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]
     original: NotRequired[Literal["kept", "gone", "none"]]
+
+
+class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class SchemaCheckObject(TypedDict, total=False):
+    "One column the content depends on."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    type: NotRequired[str]
+
+
+class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
+    changed: Required[bool]
+    item: NotRequired[Optional["SchemaCheckItem"]]
+
+
+class SchemaCheckItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    objects: Required[list["SchemaCheckObject"]]
+    definition_id: Required[str]
+    defined_by: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
 
 
 class KnowledgeSearchInput(TypedDict, total=False):
@@ -21188,6 +21278,34 @@ class NamespaceGuideSetOutput(TypedDict, total=False):
     conflict: NotRequired[bool]
     revision: Required[int]
     current: NotRequired[Optional["NamespaceGuideGetOutput"]]
+
+
+class NamespaceHistoryCoverageInput(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: Required[str]
+    namespace: Required[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageBody(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageOutput(TypedDict, total=False):
+    coverage: Required["Coverage"]
+    coverage_start: NotRequired[Optional["Coverage"]]
+    changes: NotRequired[Optional[dict[str, int]]]
 
 
 class NamespaceInventoryInput(TypedDict, total=False):

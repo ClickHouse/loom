@@ -6755,6 +6755,12 @@ type KnowledgeRestoreOutput struct {
 	Original       *string            `json:"original,omitempty"`
 }
 
+// KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
+type KnowledgeSchemaChecksSetInput = SchemaCheckSetInput
+
+// KnowledgeSchemaChecksSetOutput is the response from knowledge.schema_checks.set.
+type KnowledgeSchemaChecksSetOutput = SchemaCheckSetOutput
+
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput struct {
 	Org              string           `json:"org"`
@@ -11383,6 +11389,27 @@ type NamespaceGuideSetOutput struct {
 	Current     Optional[ModelNamespaceGuideGetOutput] `json:"current,omitempty"`
 }
 
+// NamespaceHistoryCoverageInput is the request to namespace.history_coverage.
+type NamespaceHistoryCoverageInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
+	AsOf      Optional[string] `json:"as_of,omitempty"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+}
+
+// NamespaceHistoryCoverageOutput is the response from namespace.history_coverage.
+type NamespaceHistoryCoverageOutput struct {
+	IgnoredArgs   *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                      `json:"mirrored,omitempty"`
+	Degraded      *[]string                  `json:"degraded,omitempty"`
+	Coverage      Coverage                   `json:"coverage"`
+	CoverageStart Optional[Coverage]         `json:"coverage_start,omitempty"`
+	Changes       Optional[map[string]int64] `json:"changes,omitempty"`
+}
+
 // NamespaceInventoryInput is the request to namespace.inventory.
 type NamespaceInventoryInput struct {
 	Org             string           `json:"org"`
@@ -13080,6 +13107,7 @@ type QueryHistoryAddInput struct {
 	Password  string   `json:"password"`
 	Databases []string `json:"databases"`
 	Cluster   *string  `json:"cluster,omitempty"`
+	QueryLog  *bool    `json:"query_log,omitempty"`
 }
 
 // QueryHistoryListInput is a model used by Loom operations.
@@ -13127,6 +13155,7 @@ type QueryHistorySource struct {
 	User      *string   `json:"user,omitempty"`
 	Databases *[]string `json:"databases,omitempty"`
 	Cluster   *string   `json:"cluster,omitempty"`
+	QueryLog  *bool     `json:"query_log,omitempty"`
 	CreatedAt *string   `json:"created_at,omitempty"`
 }
 
@@ -13145,6 +13174,7 @@ type QueryHistorySourceHTTPResponse struct {
 	User        *string            `json:"user,omitempty"`
 	Databases   *[]string          `json:"databases,omitempty"`
 	Cluster     *string            `json:"cluster,omitempty"`
+	QueryLog    *bool              `json:"query_log,omitempty"`
 	CreatedAt   *string            `json:"created_at,omitempty"`
 }
 
@@ -13588,6 +13618,49 @@ type SavedMessageHit struct {
 	Role           *string `json:"role,omitempty"`
 	ContentExcerpt *string `json:"content_excerpt,omitempty"`
 	Ts             *string `json:"ts,omitempty"`
+}
+
+// SchemaCheckItem is a model used by Loom operations.
+type SchemaCheckItem struct {
+	TargetKind       string              `json:"target_kind"`
+	TargetKey        string              `json:"target_key"`
+	Agent            *string             `json:"agent,omitempty"`
+	Source           string              `json:"source"`
+	Objects          []SchemaCheckObject `json:"objects"`
+	DefinitionID     string              `json:"definition_id"`
+	DefinedBy        string              `json:"defined_by"`
+	DefinedAt        string              `json:"defined_at"`
+	OfCurrentContent bool                `json:"of_current_content"`
+}
+
+// SchemaCheckObject is a model used by Loom operations.
+type SchemaCheckObject struct {
+	Database string  `json:"database"`
+	Table    string  `json:"table"`
+	Column   string  `json:"column"`
+	Type     *string `json:"type,omitempty"`
+}
+
+// SchemaCheckSetInput is a model used by Loom operations.
+type SchemaCheckSetInput struct {
+	Org           string              `json:"org"`
+	Namespace     string              `json:"namespace"`
+	TargetKind    string              `json:"target_kind"`
+	TargetKey     string              `json:"target_key"`
+	Agent         *string             `json:"agent,omitempty"`
+	IfMatchSHA256 Optional[string]    `json:"if_match_sha256,omitempty"`
+	Source        *string             `json:"source,omitempty"`
+	Objects       []SchemaCheckObject `json:"objects"`
+}
+
+// SchemaCheckSetOutput is a model used by Loom operations.
+type SchemaCheckSetOutput struct {
+	IgnoredArgs *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                     `json:"mirrored,omitempty"`
+	Degraded    *[]string                 `json:"degraded,omitempty"`
+	Changed     bool                      `json:"changed"`
+	Item        Optional[SchemaCheckItem] `json:"item,omitempty"`
 }
 
 // SchemaFieldInput is a model used by Loom operations.

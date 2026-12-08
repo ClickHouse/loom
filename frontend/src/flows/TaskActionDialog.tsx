@@ -32,9 +32,9 @@ import { oneOf } from "../lib/oneOf";
  * One transition of a task, with its reason (every move off the happy path carries one).
  * Accept takes an optional priority edit; defer a resume time; block what it is blocked
  * on; reassign the inbox the task goes to. Unblock takes a note. The others take the
- * reason alone.
+ * reason alone. Dismiss, a reminder's close, asks for nothing and never opens it.
  */
-export type ReasonAction = Exclude<TaskAction, "edit" | "resume" | "start">;
+export type ReasonAction = Exclude<TaskAction, "edit" | "resume" | "start" | "dismiss">;
 
 interface Props {
   open: boolean;

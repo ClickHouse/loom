@@ -53,9 +53,9 @@ from server.core.past_time import (
     Coverage,
     Gap,
     Instants,
-    KindCoverage,
     bound_time,
     build_coverage,
+    kind_coverage,
     record_bound_ns,
     resolve_instants,
 )
@@ -145,22 +145,23 @@ def _opened(extra: str) -> _Position:
         raise not_issued() from None
 
 
-def _bounds(
-    input: MemoryChangesInput, now: datetime, read_at: datetime | None
+def period_bounds(
+    since: datetime, until: datetime | None, now: datetime, read_at: datetime | None = None
 ) -> tuple[int, Instants]:
-    """The record bound of `since` and the instants of `until`. `read_at` is the instant
-    the first page of this read used: a later page of a read that sent no `until` reads
-    that instant, settled, and not its own now."""
+    """The record bound of `since` and the instants of `until`, which is now when it is
+    not sent. `read_at` is the instant the first page of a paged read used: a later
+    page of a read that sent no `until` reads that instant, settled, and not its own
+    now. A bound in the future is refused, and so is an `until` at or before `since`."""
     latest = record_bound_ns(now + timedelta(seconds=CLOCK_MARGIN_S))
-    for field, at in (("since", input.since), ("until", input.until)):
+    for field, at in (("since", since), ("until", until)):
         if at is not None and record_bound_ns(at) > latest:
             raise KnownAsOfInFutureError(
                 f"{field} is a record time in the future; send an instant at or before now"
             )
-    instants = resolve_instants(known_as_of=input.until, now=now)
+    instants = resolve_instants(known_as_of=until, now=now)
     if instants is None:
         instants = Instants("record", record_bound_ns(read_at or now), record_defaulted=True)
-    since_ns = record_bound_ns(input.since)
+    since_ns = record_bound_ns(since)
     if instants.record_ns <= since_ns:
         raise ValidationError(
             "until is at or before since; send a later until, or an earlier since"
@@ -250,13 +251,7 @@ def _coverage(
     return build_coverage(
         instants,
         namespace=namespace,
-        kinds=[
-            KindCoverage(
-                kind="memory",
-                level="exact",
-                retained_from=bound_time(history.oldest) if history.oldest else None,
-            )
-        ],
+        kinds=[kind_coverage("memory", retained_from=history.retained_from)],
         gaps=gaps,
         todays=["access"],
         retention_days=None if window is None else window.days,
@@ -305,7 +300,7 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
         read_at, extra = decode_bound_cursor(input.cursor, cursor_scope)
         position = _opened(extra)
         started_s = position.started_s
-    since_ns, instants = _bounds(input, now, read_at)
+    since_ns, instants = period_bounds(input.since, input.until, now, read_at)
     await _admit(input.org, input.namespace)
     scope = request_scope()
     with sequential_reads(), caller_shaped(narrow=_NARROW):

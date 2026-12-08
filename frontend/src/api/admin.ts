@@ -284,6 +284,9 @@ export interface NamespaceInfo {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  /** The task inbox the weekly reminder is posted to; "" when none is named. A server that
+   *  does not serve the setting sends no field. */
+  reminder_inbox?: string;
   consolidation_enabled: boolean;
   conflict_threshold: number | null;
   visibility?: "private" | "public";
@@ -333,6 +336,8 @@ export interface NamespaceRegisterFields {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  /** Omit to keep the stored inbox; "" turns the weekly reminder off. */
+  reminder_inbox?: string;
   consolidation_enabled?: boolean;
   conflict_threshold?: number | null;
   requires_approval?: boolean;
@@ -372,6 +377,9 @@ export async function registerNamespace(
   }
   if (opts.budget_alert_inbox !== undefined) {
     body["budget_alert_inbox"] = opts.budget_alert_inbox;
+  }
+  if (opts.reminder_inbox !== undefined) {
+    body["reminder_inbox"] = opts.reminder_inbox;
   }
   if (opts.conflict_threshold !== undefined) {
     body["conflict_threshold"] = opts.conflict_threshold;
