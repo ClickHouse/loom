@@ -2436,6 +2436,40 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
      not check this rule.
 
+135. **Schema checks** (`loom.knowledge_schema_checks`, migration
+     `157_knowledge_schema_checks.sql`): N-1 answers `knowledge.schema_checks.set` as an
+     unknown operation, reads and writes nothing in the table, and its erasure saga has
+     no step for it. So while any live replica's schema version is below 157, or no
+     heartbeat has been read, N refuses `knowledge.schema_checks.set` with a 503 and a
+     30-second retry; it reads the fleet before it takes the namespace's lease and again
+     under it. No row exists before the fleet is on N, so a roll forward leaves nothing
+     for N-1's erasure to miss. After a rollback the rows stay stored and nothing reads
+     them; an erasure N-1 runs leaves the namespace's rows, or the user as actor on
+     them: request it again once N serves alone
+     ([schema checks](schema-checks.md#rolling-upgrades), the
+     [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_schema_check_set.py` and the mixed-version gate check the refusal
+     while N-1 lacks the migration.
+
+136. **A source registered for schema checks only** (`query_log` on
+     `knowledge.query_history.add` and on `loom.query_history_sources`, migration
+     `158_query_history_sources_query_log.sql`): N-1 ignores `query_log` on an add and
+     names it in `ignored_args`. With `knowledge_query_history_enabled` off it refuses
+     the add, and with it on it registers a drafting source only if the credential reads
+     the query log. Its worker selects every live registration, so it would draft from
+     a source registered for checks only. So while any live replica's schema version is
+     below 158, or no heartbeat has been read, N refuses an add with `query_log` false
+     with a 503 and a 30-second retry; an add with `query_log` true is served as before.
+     N-1's `knowledge.query_history.remove` writes its tombstone without the column,
+     which reads 1 on a row no reader selects. A dashboard that sent `query_log` false
+     to a replica of N-1 reads `query_log` in `ignored_args`, tells the admin the source
+     was registered for drafting and offers to remove it. After a rollback N-1's worker
+     drafts from every stored registration: remove the sources registered for checks
+     only before an older worker starts
+     ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)).
+     `tests/unit/test_query_history_add_refusals.py` and the mixed-version gate check
+     the refusal while N-1 lacks the migration.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2459,6 +2493,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
+- while a base build without the migration serves, this build refuses
+  `knowledge.schema_checks.set`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and the base build answers
+  `knowledge.schema_checks.set` as 404 (rules 135 and 136);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
