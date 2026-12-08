@@ -141,7 +141,9 @@ The extractor's `constraint` tag is not stored on a fact of a session capture or
 trajectory replay, whether the fact is what the session worked out or a rule the user
 stated in it: the tag marks a rule that `memory.for_file` prints whole and first for its
 files, and only a caller's tag makes a row one. A rule for a file is written with
-`memory.set` and the tag, and a tag the caller sends with the capture is kept.
+`memory.set` and the tag, and a tag the caller sends in the capture's `extra_tags` is
+kept. A `constraint` tag the extractor was asked for through a namespace category or the
+request's `extraction_instructions` is dropped like any other of its tags.
 
 **The model calls of a session capture** are these:
 
