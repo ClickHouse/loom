@@ -4,7 +4,6 @@ the queue the listing and its page start from."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -92,9 +91,9 @@ async def test_order_oldest_lists_the_longest_waiting_first(
             answer: dict[str, Any] = r.json()
             return answer
 
-        for n, key in enumerate(written):
-            if n:
-                await asyncio.sleep(1.1)  # a proposal's created_at counts seconds
+        # Written within a second or so: `created_at` counts seconds, and the writes'
+        # versions order the ones it ties.
+        for key in written:
             wrote = await post(
                 "memory.set",
                 {
