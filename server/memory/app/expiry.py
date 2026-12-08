@@ -46,7 +46,7 @@ from server.core.hashing import sha256_value as _sha
 from server.core.shielded import to_its_end
 from server.memory.app import webhooks
 from server.memory.domain import lock as _lock
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON as _ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 
 log = logging.getLogger(__name__)
@@ -140,7 +140,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,
-        "redaction_reason": (f"{_ANONYMIZED_REASON}|{reason}" if reason else _ANONYMIZED_REASON)[
+        "redaction_reason": (f"{ANONYMIZED_REASON}|{reason}" if reason else ANONYMIZED_REASON)[
             :512
         ],
     }
@@ -466,7 +466,7 @@ def _is_anonymized_shell(head: Any) -> bool:
     """A head the sweep anonymized and nothing has rewritten since: its marker value
     and the sweep's redaction reason (a write of the marker text has no reason)."""
     reason = str(head.redaction_reason or "")
-    return head.content_sha256 == _ANONYMIZED_SHA and reason.startswith(_ANONYMIZED_REASON)
+    return head.content_sha256 == _ANONYMIZED_SHA and reason.startswith(ANONYMIZED_REASON)
 
 
 async def replay_mirror(recorded: list[MirrorItem], *, ch: Any | None = None) -> None:

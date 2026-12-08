@@ -63,6 +63,7 @@ from server.core.past_time import (
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import Decision, Verdict, decide
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
@@ -1271,7 +1272,7 @@ async def history_guard(
         anonymized[key] = (
             through,
             None if at is None else at.redacted_at,
-            str(at.redaction_reason) if at is not None else "expired:anonymize",
+            str(at.redaction_reason) if at is not None else ANONYMIZED_REASON,
         )
     guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)
     # A version at or below its key's newest delete is retained history of a deleted

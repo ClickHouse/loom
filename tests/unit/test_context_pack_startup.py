@@ -163,16 +163,16 @@ def _stored(
     namespace: str = "ns",
     status: str = "active",
     pinned: bool = False,
-    lapsed: bool = False,
+    expired: bool = False,
     ended: bool = False,
     anonymized: bool = False,
 ) -> str:
-    """One `loom.memory` row written `age_s` seconds ago; a `lapsed` one expired a day ago,
+    """One `loom.memory` row written `age_s` seconds ago; an `expired` one expired a day ago,
     an `ended` one stopped being valid a day ago, an `anonymized` one is the shell an
     `anonymize` expiry leaves."""
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 
-    expires_at = "now() - INTERVAL 1 DAY" if lapsed else "NULL"
+    expires_at = "now() - INTERVAL 1 DAY" if expired else "NULL"
     valid_to = "now() - INTERVAL 1 DAY" if ended else "NULL"
     reason = ANONYMIZED_REASON if anonymized else ""
     return (
@@ -227,8 +227,8 @@ def test_startup_listing_serves_no_lapsed_row(
     memories, meta = _startup_memories(
         monkeypatch,
         tmp_path,
-        _stored("pins/lapsed", "Lapsed pin.", 10, pinned=True, lapsed=True),
-        _stored("notes/lapsed", "Lapsed note.", 20, lapsed=True),
+        _stored("pins/expired", "Lapsed pin.", 10, pinned=True, expired=True),
+        _stored("notes/expired", "Lapsed note.", 20, expired=True),
         _stored("pins/ended", "Lapsed validity pin.", 30, pinned=True, ended=True),
         _stored("notes/ended", "Lapsed validity note.", 40, ended=True),
         _stored("pins/shell", "[Lapsed shell]", 50, pinned=True, anonymized=True),
@@ -286,7 +286,7 @@ def test_another_namespaces_pins_leave_out_what_the_home_listing_does(
     _listing_on(
         monkeypatch,
         tmp_path,
-        _stored("pins/lapsed", "Lapsed pin.", 10, namespace="other", pinned=True, lapsed=True),
+        _stored("pins/expired", "Lapsed pin.", 10, namespace="other", pinned=True, expired=True),
         _stored("pins/ended", "Ended pin.", 20, namespace="other", pinned=True, ended=True),
         _stored("pins/shell", "Shell.", 30, namespace="other", pinned=True, anonymized=True),
         _stored("pins/trial", "Trial.", 40, namespace="other", pinned=True, status="proposed"),

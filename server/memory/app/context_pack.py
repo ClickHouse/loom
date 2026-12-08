@@ -618,8 +618,8 @@ class _OtherNamespace:
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
     """The guide and the newest pinned rows of `namespace`, listed as the home
     namespace's startup recall lists its own (`_startup_listing`): no high-sensitivity
-    row, no transcript, no row a search never serves, inside the request's read scope.
-    The limit therefore counts `active` and `conflicted` rows only."""
+    row, no transcript, no duplicate, superseded, proposed or lapsed row, inside the
+    request's read scope. The limit therefore counts `active` and `conflicted` rows only."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
