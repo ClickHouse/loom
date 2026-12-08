@@ -652,7 +652,7 @@ def test_an_assistant_call_reads_the_namespace_its_token_names(
 
     monkeypatch.setattr(mcp_identity, "caller_org", lambda _: "acme")
     monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
-    monkeypatch.setattr(mcp_identity, "readable_named_claims", _claims)
+    monkeypatch.setattr(mcp_identity, "readable_claims", _claims)
     from server.operations.base import Role
     from tests.unit.principals import principal
 

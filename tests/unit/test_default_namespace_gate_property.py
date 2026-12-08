@@ -390,6 +390,8 @@ async def _expected_default(token: AuthInfo, early: list[str], late: list[str]) 
 
 
 def _without_platform_admin(token: AuthInfo) -> AuthInfo:
+    if not token.has_role(Role.PLATFORM_ADMIN):
+        return token
     roles = (Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in token.roles)
     return dataclasses.replace(token, roles=tuple(dict.fromkeys(roles)))
 
@@ -482,10 +484,11 @@ async def _cell_violation(token: AuthInfo) -> str:
     """With the org held by no cell, what a call that names no namespace answers or
     places that it must not: no default, nothing listed, and a placement only for a
     token that places its own org (`tenancy.scoped_to`)."""
+    from server.auth import tenancy
     from server.identity.app.caller_home import default_and_readable
 
     answer = await default_and_readable(token, ORG)
-    places = token.org == ORG and Role.PLATFORM_ADMIN not in token.roles
+    places = tenancy.scoped_to(token, ORG)
     if PLACED and not places:
         return f"placed {PLACED} for a token that places no org"
     return "" if answer == ("", []) else f"answered {answer} for an org held nowhere"

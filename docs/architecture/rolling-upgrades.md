@@ -2315,13 +2315,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      does not check this rule.
 
 131. **A platform admin's default without platform reach** (no migration): for a token
-     with no creator, N asks the gate for every candidate of the default, and for every
-     claim it lists when there is none, without platform reach
-     (`authz.CachedGate.admits_without_platform_reach`, the same token with
-     `platform_admin` lowered to `writer`), where N-1 asks the whole gate. Only a token
-     that holds the platform admin role gets another answer, so while both builds serve,
-     the same call from such a token that names no namespace can land in different
-     namespaces on N-1 and N, and with no default be told different names, for:
+     with no creator, N asks the gate for every candidate of the default, for every
+     claim it lists when there is none, and for every claim the assistant toolset reads
+     from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
+     same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
+     gate. Only a token that holds the platform admin role gets another answer, so while
+     both builds serve, the same call from such a token that names no namespace can land
+     in different namespaces on N-1 and N, read from different claims on the assistant
+     toolset, and with no default be told different names, for:
      - a saved pick, a claim, a ranked grant or the personal namespace that no claim or
        grant of theirs lets them write: one they hold no grant on and the token does not
        claim, one whose grant was revoked (a claim of it too, which N-1 admits by
@@ -2333,10 +2334,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
-     the default. N runs the token's own cell check before the lowered one, so neither
-     build places an org for a platform admin. Every other token lands where it does on
-     N-1. Nothing is written differently, so a rollback leaves nothing to repair, and on
-     N-1 these defaults come back. `tests/unit/test_mcp_default_namespace.py` and
+     the default. N in turn asks a shared collection among the candidates through
+     `sharing.roles`, which reads the collection tree and the grant maps of the person,
+     their groups and everyone, none of which N-1 reads for a platform admin: when one
+     of them cannot be read, N answers 503 (an outage) or passes the collection over
+     (any other failure) where N-1 makes it the default. N runs the token's own cell
+     check before the lowered one, so neither build places an org for a platform admin.
+     Every other token lands where it does on N-1. Nothing is written differently, so a
+     rollback leaves nothing to repair, and on N-1 these defaults come back.
+     `tests/unit/test_mcp_default_namespace.py` and
      `tests/unit/test_default_namespace_gate_property.py` check N's side; the
      mixed-version gate does not check this rule.
 

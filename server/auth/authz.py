@@ -993,7 +993,6 @@ class CachedGate:
         self.provisioned = provisioned
         self._maps: dict[str, GrantMap] = {}
         self._inherited: str | None | _Unknown = _UNKNOWN_GRANT
-        self._without_platform: AuthInfo | None = None  # lowered on first use
 
     async def grants(self, subject: str | None = None) -> GrantMap:
         """The grant map of `subject` (the token's own by default)."""
@@ -1012,23 +1011,20 @@ class CachedGate:
         with `platform_admin` lowered to `writer`, the role a sign-in carries without it
         (`login.platform_roles`), so every other rule applies as to any token. On a
         collection, the role the person's shares give, no further than the token's own
-        claim allows (`sharing.roles`); a claim alone admits to none. Elsewhere, the
+        claim allows (`sharing.roles`, read from the collection tree and the grant maps of
+        the person and their groups); a claim alone admits to none. Elsewhere, the
         token's claims capped at their grants, the person's grants, and what anyone of
         the org reads (an org-readable code namespace); the repository registry goes
         unread. The real token's cell check runs first: the lowered token is scoped to
         its own org (`tenancy.scoped_to`), so its own check could place an org there
         that the real token never places. The answer of `admits` for a token that does
         not hold the role."""
-        if self._without_platform is None:
-            self._without_platform = _without_platform_admin(self.auth)
-        if self._without_platform is not self.auth:
-            from server.auth import tenancy
+        if not self.auth.has_role(Role.PLATFORM_ADMIN):
+            return await self.admits(namespace, required_role)
+        from server.auth import tenancy
 
-            try:
-                await tenancy.ensure_held(self.org, self.auth)
-            except PermissionError:
-                return False
-        return await self._admits(self._without_platform, namespace, required_role)
+        await tenancy.ensure_held(self.org, self.auth)
+        return await self._admits(_without_platform_admin(self.auth), namespace, required_role)
 
     async def _admits(self, auth: AuthInfo, namespace: str, required_role: Role) -> bool:
         known: Role | None
@@ -1070,11 +1066,8 @@ class CachedGate:
 
 
 def _without_platform_admin(auth: AuthInfo) -> AuthInfo:
-    """`auth` with the `platform_admin` role it holds lowered to `writer`, the role a
-    sign-in carries without it, which reaches only what its claims and grants do;
-    `auth` itself when it holds no such role."""
-    if not auth.has_role(Role.PLATFORM_ADMIN):
-        return auth
+    """`auth` with its `platform_admin` role lowered to `writer`, the role a sign-in
+    carries without it, which reaches only what its claims and grants do."""
     lowered = (Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in auth.roles)
     return dataclasses.replace(auth, roles=tuple(dict.fromkeys(lowered)))
 

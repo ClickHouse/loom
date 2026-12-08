@@ -940,6 +940,23 @@ def test_a_platform_admin_with_no_default_is_told_no_claim_only_platform_reach_o
     assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
 
 
+def test_a_platform_admins_assistant_reads_the_first_claim_their_own_reach_opens(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the assistant toolset, an unaddressed read goes to the first claim the token may
+    read, for a platform admin's own sign-in by their claims and grants: a claim whose
+    grant was revoked is passed over, as for the default."""
+    import dataclasses
+
+    from server.transport import mcp_identity
+
+    _grants(monkeypatch, {"team": 0})
+    _inputs["kinds"].update({"team": "memory"})
+    token = dataclasses.replace(_platform_admin(), namespaces=("team", "alice"))
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=True))
+    assert defaults is not None and defaults["namespace"] == "alice"
+
+
 def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

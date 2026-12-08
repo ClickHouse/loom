@@ -4,15 +4,16 @@ The MCP transport fills it into unaddressed calls (`server/transport/mcp_identit
 and the token mint names it for the token it makes (`me_service_accounts.py`), so both ask this
 module and cannot disagree. The inputs are the token's claims, the home subject's saved
 dashboard pick and live grants (`caller_defaults`), and the namespace kinds. Every
-candidate, and every claim listed when there is no default, is checked against what the
-gate admits this token without platform reach, worked out once per call (`_gate_view`).
+candidate, every claim listed when there is no default, and every claim the assistant
+toolset reads from (`readable_claims`) is checked against what the gate admits this
+token without platform reach, worked out once per call (`_gate_view`).
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from server.auth.context import delegated_reach, named_claims, readable_named_claims
 from server.auth.personal_namespace import derive_personal_slug
@@ -20,9 +21,6 @@ from server.auth.sharing import is_collection
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.identity.app import caller_defaults
 from server.operations.base import Role
-
-if TYPE_CHECKING:
-    from server.auth.authz import CachedGate
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +127,6 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     Fails closed: a cached grant map ClickHouse cannot read reaches the
     transport as BackendUnavailableError (a retryable 503); any other failure
     is logged and answers no default and nothing readable."""
-    from server.auth.authz import CachedGate
     from server.settings import settings
 
     home = home_subject(auth) or "you"
@@ -137,10 +134,7 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
         if settings.effective_identity_provider() == "single-user":
             claimed = await readable_named_claims(auth, org)
             return (claimed[0] if claimed else settings.default_namespace), claimed
-        gate = None
-        if auth is not None:
-            gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
-        admits, extra = await _gate_view(auth, org, home, gate)
+        admits, extra = await _gate_view(auth, org, home)
         named = [] if auth is None else named_claims(auth, org)
         default = await _pick_default(auth, org, home, named, admits, extra)
         return default, [] if default else [ns for ns in named if await admits(ns, Role.VIEWER)]
@@ -153,6 +147,17 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     except Exception:  # a bug, logged: no default, so the call names its namespace
         log.warning("no default namespace for %s in %s", home, org, exc_info=True)
         return "", []
+
+
+async def readable_claims(auth: Any, org: str) -> list[str]:
+    """The namespaces `auth` names (no `*`), in claim order, that the default's view of
+    the gate lets it read (`_gate_view`): a platform admin's are the ones their claims
+    and grants open. The assistant toolset reads from the first."""
+    named = [] if auth is None else named_claims(auth, org)
+    if not named:
+        return []
+    admits, _ = await _gate_view(auth, org, home_subject(auth))
+    return [ns for ns in named if await admits(ns, Role.VIEWER)]
 
 
 async def _pick_default(
@@ -251,22 +256,23 @@ async def _ranked_subjects(auth: Any, org: str, home: str) -> list[str]:
     return subjects
 
 
-async def _gate_view(
-    auth: Any, org: str, home: str, gate: CachedGate | None
-) -> tuple[Admits, list[str]]:
+async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]:
     """What the gate admits this token on, worked out once for the call
-    (`gate`, which every step asks), and the namespaces to fall back to: a
+    (one `authz.CachedGate`, which every step asks), and the namespaces to fall back to: a
     delegated token's readable reach (`delegated_reach`), else its personal
     namespace. Platform reach counts at no step: the gate also admits a platform admin
     to namespaces and collections no claim or grant of theirs reaches, which is no reason
     to land a call that names no namespace there. No token (auth off): the gate admits
     anything."""
-    if auth is None or gate is None:
+    from server.auth.authz import CachedGate
+
+    if auth is None:
 
         async def _anything(ns: str, role: Role) -> bool:
             return True
 
         return _anything, [derive_personal_slug(home)]
+    gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
     if not auth.creator:
         fallback = [gate.provisioned or derive_personal_slug(auth.subject)]
         return gate.admits_without_platform_reach, fallback
@@ -320,5 +326,6 @@ __all__ = [
     "home_subject",
     "is_memory_home",
     "minted_home",
+    "readable_claims",
     "star_home",
 ]
