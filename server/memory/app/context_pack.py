@@ -458,9 +458,10 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
     )
     # Transcripts leave in the statement, before the limit: every session's tool calls
     # would otherwise fill the window. So do the rows a search never serves (a duplicate,
-    # a superseded row, one on trial, one past its expiry or its validity): each would
-    # take a listed row's place. Across sessions the recall also leaves out what an
-    # unfiltered memory.search does (session replays, profiles, reflections).
+    # a superseded row, one on trial, one past its expiry or its validity, the shell an
+    # expiry left): each would take a listed row's place. Across sessions the recall also
+    # leaves out what an unfiltered memory.search does (session replays, profiles,
+    # reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
@@ -716,12 +717,12 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     caller took up (`_PackState.taken_up_others`) that have either
     (`_other_namespaces_to_serve`): what a shared namespace's members agreed every
     session starts with. Pins only, never the newest rows, so the bytes change only when
-    someone pins, unpins or edits a guide. The section's budget is split evenly between
-    the namespaces served, and a guide takes at most half of its namespace's share; the
-    namespaces whose pinned rows did not all fit are named in the section's `pins_cut`.
-    Nothing for a request narrowed to one user or session. A failed guide or pin read
-    raises, and the section is left out whole. A failed guidance read leaves the pin's
-    guidance `unknown` and is named in `degraded`."""
+    someone pins, unpins or edits a guide, or a pin lapses. The section's budget is split
+    evenly between the namespaces served, and a guide takes at most half of its
+    namespace's share; the namespaces whose pinned rows did not all fit are named in the
+    section's `pins_cut`. Nothing for a request narrowed to one user or session. A failed
+    guide or pin read raises, and the section is left out whole. A failed guidance read
+    leaves the pin's guidance `unknown` and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input

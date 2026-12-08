@@ -21,7 +21,7 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
-from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
@@ -1353,7 +1353,8 @@ async def list_by_namespace(
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
       - include_lapsed: False leaves out a row past its `expires_at` or its `valid_to`,
-                     the way search does
+                     and the shell an `anonymize` expiry left, none of which
+                     search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
 
@@ -1398,6 +1399,8 @@ async def list_by_namespace(
     if not include_lapsed:
         where.append("(expires_at IS NULL OR expires_at > now())")
         where.append("(valid_to IS NULL OR valid_to > now())")
+        where.append("NOT startsWith(redaction_reason, {anonymized:String})")
+        params["anonymized"] = ANONYMIZED_REASON
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     if memory_type is not None:

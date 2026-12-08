@@ -1,4 +1,5 @@
-"""The `expire_reason` prefix a blacklist sweep stamps on its tombstones.
+"""The `expire_reason` prefix a blacklist sweep stamps on its tombstones, and the
+`redaction_reason` the expiry sweep stamps on an anonymized row.
 
 The write fence (server/memory/app/write_fence.py) tells a sweep's tombstone from a
 delete's by it, so it lives only on the sweep's tombstone: a caller may not send it, and
@@ -11,6 +12,9 @@ was, pass it to the builder as an override.
 from __future__ import annotations
 
 SWEEP_REASON_PREFIX = "blacklist.sweep:"
+# The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize`
+# expiry leaves; a new value clears it.
+ANONYMIZED_REASON = "expired:anonymize"
 
 
 def caller_reason(reason: str, field: str = "expire_reason") -> str:

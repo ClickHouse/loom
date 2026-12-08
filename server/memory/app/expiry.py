@@ -46,6 +46,7 @@ from server.core.hashing import sha256_value as _sha
 from server.core.shielded import to_its_end
 from server.memory.app import webhooks
 from server.memory.domain import lock as _lock
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON as _ANONYMIZED_REASON
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,6 @@ ACTIONS: tuple[str, ...] = ("tombstone", "demote", "anonymize")
 DEFAULT_ACTION = "tombstone"
 ANONYMIZED_VALUE = "[EXPIRED]"
 _ANONYMIZED_SHA = _sha(ANONYMIZED_VALUE)
-_ANONYMIZED_REASON = "expired:anonymize"
 
 # Which lock class each action is, for memory_lock.assert_unlocked.
 _LOCK_CLASS: dict[str, str] = {"tombstone": "delete", "demote": "value", "anonymize": "value"}

@@ -160,20 +160,27 @@ def _stored(
     value: str,
     age_s: int,
     *,
+    namespace: str = "ns",
     status: str = "active",
     pinned: bool = False,
     lapsed: bool = False,
     ended: bool = False,
+    anonymized: bool = False,
 ) -> str:
     """One `loom.memory` row written `age_s` seconds ago; a `lapsed` one expired a day ago,
-    an `ended` one stopped being valid a day ago."""
+    an `ended` one stopped being valid a day ago, an `anonymized` one is the shell an
+    `anonymize` expiry leaves."""
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+
     expires_at = "now() - INTERVAL 1 DAY" if lapsed else "NULL"
     valid_to = "now() - INTERVAL 1 DAY" if ended else "NULL"
+    reason = ANONYMIZED_REASON if anonymized else ""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, version, status, pinned, created_at, expires_at, valid_to) "
-        f"VALUES ('o', 'ns', 'a', '-', '-', '{key}', 'semantic', '{value}', 1, '{status}', "
-        f"{int(pinned)}, now() - INTERVAL {age_s} SECOND, {expires_at}, {valid_to})"
+        "memory_type, value, version, status, pinned, created_at, expires_at, valid_to, "
+        f"redaction_reason) VALUES ('o', '{namespace}', 'a', '-', '-', '{key}', 'semantic', "
+        f"'{value}', 1, '{status}', {int(pinned)}, now() - INTERVAL {age_s} SECOND, "
+        f"{expires_at}, {valid_to}, '{reason}')"
     )
 
 
@@ -208,9 +215,9 @@ def _startup_memories(
 def test_startup_listing_serves_no_lapsed_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A row past its `expires_at` stays live until the expiry sweep reaches it, and one
-    past its `valid_to` stays live for good. The listing leaves both out, pinned or not, as
-    a search does."""
+    """A row past its `expires_at` stays live until the expiry sweep reaches it, one past
+    its `valid_to` stays live for good, and an `anonymize` expiry leaves a live shell. The
+    listing leaves all three out, pinned or not, as a search does."""
     memories, meta = _startup_memories(
         monkeypatch,
         tmp_path,
@@ -218,6 +225,7 @@ def test_startup_listing_serves_no_lapsed_row(
         _stored("notes/lapsed", "Lapsed note.", 20, lapsed=True),
         _stored("pins/ended", "Lapsed validity pin.", 30, pinned=True, ended=True),
         _stored("notes/ended", "Lapsed validity note.", 40, ended=True),
+        _stored("pins/shell", "[Lapsed shell]", 50, pinned=True, anonymized=True),
         _stored("pins/standing", "Run make format before committing.", 3600, pinned=True),
         _stored("notes/live", "The server listens on 7777.", 7200),
     )
@@ -259,21 +267,32 @@ def test_startup_listing_counts_only_rows_it_may_serve(
     assert meta["source_count"] == 2
 
 
-def test_another_namespaces_pins_are_listed_as_the_home_rows(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_another_namespaces_pins_leave_out_what_the_home_listing_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Another namespace's pins are listed under the home recall's flags, so a row a
-    search never serves takes none of their places either."""
+    """Another namespace's pins are listed under the home recall's statement flags: a
+    lapsed pin, the shell an expiry left and a pin on trial take none of their places."""
     from server.identity.app import namespace_guide
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import _read_other_namespace
 
-    seen: list[dict[str, Any]] = []
+    ch = KeptCH(tmp_path, ddl("memory"))
+    rows = [
+        _stored("pins/lapsed", "Lapsed pin.", 10, namespace="other", pinned=True, lapsed=True),
+        _stored("pins/ended", "Ended pin.", 20, namespace="other", pinned=True, ended=True),
+        _stored("pins/shell", "Shell.", 30, namespace="other", pinned=True, anonymized=True),
+        _stored("pins/trial", "Trial.", 40, namespace="other", pinned=True, status="proposed"),
+        _stored(
+            "pins/standing", "Deploys go out on Tuesdays.", 3600, namespace="other", pinned=True
+        ),
+    ]
+    run(rows, "SELECT 1", path=tmp_path)
+    listing = memory_repo.list_by_namespace
 
     async def _list(ident: Any, **kw: Any) -> list[Any]:
-        seen.append(kw)
-        return []
+        return await listing(ident, ch=ch, **kw)
 
     async def _guide(org: str, namespace: str) -> None:
         return None
@@ -281,13 +300,9 @@ def test_another_namespaces_pins_are_listed_as_the_home_rows(
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
     monkeypatch.setattr(namespace_guide, "current_guide", _guide)
     input = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", top_k=5)
-    asyncio.run(_read_other_namespace(input, "other"))
+    read = asyncio.run(_read_other_namespace(input, "other"))
 
-    [kw] = seen
-    assert kw["pinned_only"] is True
-    for flag in ("include_duplicates", "include_superseded", "include_proposed"):
-        assert kw[flag] is False
-    assert kw["include_lapsed"] is False
+    assert [p.memory_key for p in read.pins] == ["pins/standing"]
 
 
 @pytest.mark.parametrize(
