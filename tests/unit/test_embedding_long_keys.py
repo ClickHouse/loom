@@ -4,15 +4,19 @@ each read sends a field of keys a statement and answers for every key."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import ch as ch_module
 from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
-from server.memory.store import bm25_stats, embeddings, sweeps
+from server.memory.store import bm25_stats, dedup, embeddings, sweeps
 from server.memory.store.rows import IDENTITY_COLUMNS
+from server.memory.workers import embedding as w
 
 # 500 identity keys of about 410 bytes: about 210 KB as one list.
 KEYS = [("o", "n", "a", "-", "-", "project/" + "x" * 400 + f"/{i}") for i in range(500)]
@@ -108,9 +112,6 @@ async def test_late_rows_of_long_keys_are_folded_a_form_field_at_a_time() -> Non
 async def test_the_entity_refresh_of_long_keys_reads_a_form_field_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.core import ch as ch_module
-    from server.memory.workers import embedding as w
-
     sent: list[list[str]] = []
 
     class _CH:
@@ -163,11 +164,6 @@ async def test_the_canonical_read_of_many_ids_binds_a_form_field_at_a_time() -> 
     """`memory.dedup_collapse` takes up to 5000 duplicates; more than about 3,276
     distinct canonical ids exceed one form field, so they go a field at a time and every
     id's canonical is answered."""
-    import uuid
-
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.store import dedup
-
     ids = [str(uuid.UUID(int=i + 1)) for i in range(5000)]
     sent: list[list[str]] = []
 
