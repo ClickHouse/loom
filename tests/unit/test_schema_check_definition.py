@@ -104,4 +104,3 @@ def test_the_same_objects_in_another_order_are_one_definition() -> None:
         '{"database":"sales","table":"orders","column":"total","type":"Float"}]'
     )
     assert [list(o) for o in json.loads(stored)] == [["database", "table", "column", "type"]] * 4
-    assert rules.decode(stored) == rules.canonical(sent, ALLOWED)

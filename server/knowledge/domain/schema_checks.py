@@ -17,13 +17,12 @@ import json
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Literal
 
 from server.core.errors import ValidationError
 from server.tracker.domain.contract import unwrap
 
 TargetKind = Literal["memory", "document"]
-TARGET_KINDS: tuple[TargetKind, ...] = get_args(TargetKind)
 
 DEFINE = "define"
 REMOVE = "remove"
@@ -105,11 +104,3 @@ def encode(objects: Sequence[DeclaredObject]) -> str:
         separators=(",", ":"),
         ensure_ascii=False,
     )
-
-
-def decode(stored: str) -> list[DeclaredObject]:
-    """The declaration a `define` row stores."""
-    return [
-        DeclaredObject(o["database"], o["table"], o["column"], o["type"])
-        for o in json.loads(stored)
-    ]
