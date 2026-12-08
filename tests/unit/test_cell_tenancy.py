@@ -1193,6 +1193,42 @@ def test_the_mcp_pre_checks_refusal_row_names_no_tenant(monkeypatch: pytest.Monk
     assert row.error_code == "WRONG_CELL"
 
 
+@pytest.mark.parametrize(
+    ("mode", "org"),
+    [("enforced", "placed-elsewhere"), ("enforced", "new"), ("recording", "new")],
+)
+def test_the_mcp_pre_check_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
+) -> None:
+    """A token whose subject the gate refuses (revoked, deprovisioned) gets the gate's
+    refusal over MCP, as over HTTP: it learns nothing of where its org is placed, and
+    places or records nothing for it."""
+    from server.auth import authz
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    ledgered: list[str] = []
+
+    async def _refused(auth: Any, org: Any) -> None:
+        raise authz.ActedForRefused("the subject is deprovisioned")
+
+    monkeypatch.setattr(authz, "check_acted_for", _refused)
+    monkeypatch.setattr(
+        mcp_call, "emit_token_refusal", lambda *_a, **k: ledgered.append(k["error_code"])
+    )
+    op = OPERATIONS_BY_NAME["memory.set"]
+    answer = asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth(org)))
+    assert answer is not None
+    result = answer["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(result)
+    assert calls == [] and cell_pg.writes == [] and ledgered == ["AUTH_INSUFFICIENT"]
+
+
 @pytest.mark.asyncio
 async def test_on_a_scim_route_the_middleware_answers_an_rfc_7644_error(
     monkeypatch: pytest.MonkeyPatch,

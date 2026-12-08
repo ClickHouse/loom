@@ -704,18 +704,25 @@ async def _another_cells_org(
     or the refusal of a new org's name past `cell.ORG_MAX_BYTES`, as a tool error before
     the caller's defaults are read: they live in that org, so reading them would only
     find none and refuse the call as a validation failure. A call naming another org is
-    the op gate's to check."""
+    the op gate's to check. As at the gate (`gates.authorize`), the subject the token acts
+    for is checked first: a refused one gets the gate's refusal, and learns nothing of
+    where the org is placed, nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
+    from server.auth.authz import check_acted_for
 
     # The org the op gate would check (a plane's own org for code.* and tracker.*).
     if gates.resolve_org(op, arguments.get("org"), auth) != auth.org:
         return None
     try:
+        await check_acted_for(auth, auth.org)
         await tenancy.ensure_held(auth.org, auth)
+    except PermissionError as e:
+        emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=auth.org)
+        return _ok(req_id, _forbidden_result(op, e, auth, auth.org, None))
     except (WrongCellError, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the token's
         # org, which the ledger blanks with the rest of the tuple (`events.for_this_cell`).
