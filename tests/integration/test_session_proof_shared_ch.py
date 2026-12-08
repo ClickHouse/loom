@@ -200,7 +200,6 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     assert measured["calls"] == measured["admitted"] == 100 * SECONDS
     # A proof for each call would be `calls` proofs.
     assert 1 <= measured["proofs"] < measured["calls"] / 2
-    assert measured["proof_seconds"] <= PROOF_SLOTS * measured["window_seconds"]
 
 
 _SATURATING = (
@@ -463,12 +462,15 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
     # Every call was answered by one proof, and no proof answered a call twice.
     assert sum(members for outcome, members, _ in proofs if outcome == "absent") == len(calls)
     assert relay.delayed > 0
+    # The proofs together held at most `PROOF_SLOTS` slots for the whole window.
+    proof_seconds = sum(seconds for _, _, seconds in proofs)
+    assert proof_seconds <= PROOF_SLOTS * window, (proof_seconds, window)
     return {
         "calls": len(calls),
         "admitted": sum(call.answer == "absent" for call in calls),
         "proofs": len(proofs),
-        "proof_seconds": sum(seconds for _, _, seconds in proofs),
-        "window_seconds": window,
+        "proof_seconds": round(proof_seconds, 2),
+        "window_seconds": round(window, 1),
         "most_calls_a_proof": max(members for _, members, _ in proofs),
         "delayed": relay.delayed,
     }
