@@ -91,6 +91,12 @@ def _sent(at: datetime | None) -> str:
     return "" if at is None else as_aware_utc(at).isoformat()
 
 
+def _axis(value: str | None) -> str | None:
+    """One identity axis of the request: `*` names every value, as on the other
+    memory reads, so a client that always sends its own agent can ask for all of them."""
+    return None if value in (None, "*") else value
+
+
 def _cursor_scope(input: MemoryChangesInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the namespace, the three axes,
     the bounds as sent and the kinds. A cursor reads back only under them."""
@@ -286,9 +292,9 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
     query = ChangeQuery(
         org=input.org,
         namespace=input.namespace,
-        agent=input.agent,
-        user_id=input.user_id,
-        session_id=input.session_id,
+        agent=_axis(input.agent),
+        user_id=_axis(input.user_id),
+        session_id=_axis(input.session_id),
         since_ns=since_ns,
         until_ns=instants.record_ns,
         retention_days=None if window is None else window.days,

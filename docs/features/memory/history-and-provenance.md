@@ -176,8 +176,9 @@ makes both pairs of calls from a memory's and a guide's **History**
 `memory.changes` lists the keys of a namespace whose newest version at `until` differs
 from the one at `since`. Both are record times: `since` is exclusive, `until` is
 inclusive and is the time of the read when it is not sent. `agent`, `user_id` and
-`session_id` keep the list to one agent, user or session; without them it holds every
-key the token may read. A key whose only event in the window is its expiry has no
+`session_id` keep the list to one agent, user or session; without them, or with `*`,
+it holds every key the token may read. A generated client sends its own agent unless
+the call names one, so it passes `agent: "*"` for the whole namespace. A key whose only event in the window is its expiry has no
 version there and is not listed.
 
 Each entry names the key and its identity, the `kind` of the change, the versions

@@ -167,6 +167,15 @@ async def test_the_page_and_the_counts_of_one_read(monkeypatch: pytest.MonkeyPat
     assert [name for name, _ in store.queries] == ["page", "counts", "page"]
 
 
+async def test_a_star_on_an_axis_names_every_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`*` on an axis reads every value of it, as an absent one does, and a name keeps
+    the read to that value: a `*` bound as a value would match no row."""
+    store = _Store(monkeypatch, [])
+    await changes.handle_memory_changes(_input(agent="*", user_id="*", session_id="s-1"))
+    for _, query in store.queries:
+        assert (query.agent, query.user_id, query.session_id) == (None, None, "s-1")
+
+
 async def test_kinds_narrow_the_page_and_never_the_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

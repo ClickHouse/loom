@@ -79,7 +79,7 @@ describe("ChangeList", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
-  it("reads the next page with the first page's until and cursor, and keeps the first counts", async () => {
+  it("reads the next page with the cursor and the bounds as first sent, and keeps the first counts", async () => {
     vi.mocked(memoryChanges)
       .mockResolvedValueOnce(page([change("a")], { truncated: true, next_cursor: "c-2", coverage: CUT }))
       .mockResolvedValueOnce(
@@ -90,13 +90,32 @@ describe("ChangeList", () => {
     expect(screen.getByTestId("change-list-coverage").textContent).toContain("incomplete");
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     await screen.findByRole("button", { name: "b" });
-    expect(vi.mocked(memoryChanges).mock.calls[1]?.[2]).toEqual({ until: "2030-01-01T09:00:00Z", cursor: "c-2" });
+    expect(vi.mocked(memoryChanges).mock.calls[1]?.[2]).toEqual({ cursor: "c-2" });
     expect(screen.getByRole("button", { name: "a" })).toBeTruthy();
     const list = screen.getByTestId("change-list");
     expect(list.textContent).toContain("added 1");
     expect(list.textContent).not.toContain("added 9");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
     expect(screen.getByTestId("change-list-coverage").textContent).toContain(COVERAGE.summary);
+  });
+
+  it("drops a later page that answers after the window changed", async () => {
+    let answer: (page: MemoryChangesResponse) => void = () => {};
+    vi.mocked(memoryChanges)
+      .mockResolvedValueOnce(page([change("old")], { truncated: true, next_cursor: "c-2", coverage: CUT }))
+      .mockImplementationOnce(() => new Promise<MemoryChangesResponse>((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce(page([change("new")]));
+    const view = render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    await screen.findByRole("button", { name: "old" });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    view.rerender(<ChangeList since="2029-12-15T00:00:00Z" />);
+    await screen.findByRole("button", { name: "new" });
+    answer(page([change("late")]));
+    // The late answer is handled on a later turn: wait one before looking.
+    await new Promise((turn) => setTimeout(turn, 0));
+    expect(screen.queryByRole("button", { name: "late" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "old" })).toBeNull();
+    expect(screen.getByRole("button", { name: "new" })).toBeTruthy();
   });
 
   it("says so when the read fails, and when no key changed", async () => {

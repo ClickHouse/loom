@@ -89,7 +89,8 @@ export async function listMemories(
 
 /** The keys of the namespace that changed after `since` (a record time), every agent's,
  *  user's and session's the caller may read: no agent is sent, so none narrows the list.
- *  `until` is the first page's when a later page is read, so every page reads one window. */
+ *  A later page sends the first page's `since` and `until` as they were sent, with the
+ *  cursor: the cursor holds the time of a read that sent no `until`. */
 export async function memoryChanges(
   id: Identity,
   since: string,

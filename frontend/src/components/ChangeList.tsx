@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { memoryChanges, type MemoryChange, type MemoryChangeKind, type MemoryChangesResponse } from "../api";
@@ -46,9 +46,13 @@ export function ChangeList({ since }: { since: string }) {
   const inspect = useStore((s) => s.inspect);
   const [read, setRead] = useState<Read>({ state: "loading" });
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  // The read the list shows: a page of an earlier window or namespace is dropped.
+  const shown = useRef(0);
   useAbortableEffect(
     async (signal, live) => {
+      shown.current += 1;
       setRead({ state: "loading" });
+      setMore({ busy: false, error: null });
       try {
         const first = await memoryChanges(identity, since, { signal });
         if (live()) setRead({ state: "answered", first, changes: first.changes, last: first });
@@ -68,14 +72,17 @@ export function ChangeList({ since }: { since: string }) {
   if (read.state === "failed") return <Alert role="alert" state="danger" size="small" text={read.message} />;
   const { first, changes, last } = read;
   const loadMore = async () => {
+    const mine = shown.current;
     setMore({ busy: true, error: null });
     try {
-      // The first page's `until` and cursor chain keep every page on one window.
-      const next = await memoryChanges(identity, since, { until: first.until, cursor: last.next_cursor ?? undefined });
+      // The cursor is bound to the bounds as sent, and holds the first page's time: the
+      // next page sends what the first sent, so no `until`.
+      const next = await memoryChanges(identity, since, { cursor: last.next_cursor ?? undefined });
+      if (shown.current !== mine) return;
       setRead({ state: "answered", first, changes: [...changes, ...next.changes], last: next });
       setMore({ busy: false, error: null });
     } catch (e) {
-      setMore({ busy: false, error: humanizeError(e, { read: true }) });
+      if (shown.current === mine) setMore({ busy: false, error: humanizeError(e, { read: true }) });
     }
   };
   return (
