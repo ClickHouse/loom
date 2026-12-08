@@ -1129,7 +1129,8 @@ describe("the credential a client picks", () => {
   it("reads no stored login and refuses to sign in where process.getBuiltinModule is missing", async () => {
     store("default");
     writeToken("file-token");
-    const missing = vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined as never);
+    const original = Object.getOwnPropertyDescriptor(process, "getBuiltinModule");
+    Object.defineProperty(process, "getBuiltinModule", { value: undefined, configurable: true });
     try {
       const srv = fakeServer();
       expect(() => readEnv({ profile: "default" })).toThrow(/needs Node/);
@@ -1138,7 +1139,7 @@ describe("the credential a client picks", () => {
       await t.post("memory.get", {});
       expect(srv.sent.map((c) => c.auth)).toEqual([null]);
     } finally {
-      missing.mockRestore();
+      if (original) Object.defineProperty(process, "getBuiltinModule", original);
     }
   });
 

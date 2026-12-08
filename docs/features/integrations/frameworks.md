@@ -989,8 +989,8 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
 The TypeScript service implements `@google/adk` 2.5's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`). It exposes
-`addSessionToMemory` and `searchMemory`;
+(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17
+or later). It exposes `addSessionToMemory` and `searchMemory`;
 that interface has no individual-memory deletion or event-append method. Both SDKs
 use the same derived Loom session for the same user and ADK session id. TypeScript
 options are `appName`, `topK`, `honourAbstain` and `defer`, with the Python defaults.
@@ -1126,7 +1126,7 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` 1.83.x is an
-optional peer dependency, and needs Node 22.13 or later. Install with
+optional peer dependency whose dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
@@ -1235,7 +1235,7 @@ goes on.
 `loomTools(agent, scope)` returns Loom's agent verbs as an AI SDK `ToolSet`, the record
 `generateText`, `streamText` and the SDK's agents take as `tools`: the same `AgentTools` as
 the [OpenAI Agents SDK](#openai-agents-sdk) adapter. `ai` 7.x is an optional peer
-dependency, and needs Node 22.12 or later (the package is ESM-only). Install with
+dependency (the package is ESM-only). Install with
 `npm install @clickhouse/loom@1.4.1 'ai@>=7.0.0 <8.0.0'`.
 
 ```ts
@@ -1460,7 +1460,7 @@ async with Agent(org="acme", namespace="support", agent="assistant") as loom_age
     await agent.invoke_async("Which seat should I pick for my trip?")
 ```
 
-For TypeScript, use Node.js 22 or later and install both SDKs:
+For TypeScript, use Node.js 22.13.0 or later and install both SDKs:
 
 ```sh
 npm install @clickhouse/loom@1.4.1 @strands-agents/sdk@1.27.0

@@ -10,9 +10,12 @@ it("the packed SDK installs without peers and makes requests from ESM and Common
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const npmCli = process.env.npm_execpath;
   if (!npmCli) throw new Error("run this test through npm (npm run test:dist), which names its CLI in npm_execpath");
+  // The parent `npm run` exports this package's npm settings; a consumer's install has none of them.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)));
   const npm = (args: string[], cwd: string) =>
     execFileSync(process.execPath, [npmCli, ...args], {
       cwd,
+      env,
       encoding: "utf8",
       timeout: 30_000,
     });

@@ -132,7 +132,7 @@ function nodeNow(): NodeModules | undefined {
 
 function nodeOrThrow(): NodeModules {
   const mods = nodeNow();
-  if (!mods) throw new LoomError("signing in with a stored login needs Node (node:fs)");
+  if (!mods) throw new LoomError("signing in with a stored login needs Node (process.getBuiltinModule)");
   return mods;
 }
 
@@ -585,7 +585,7 @@ async function exchange(
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Answer> {
   const fetchFn = f ?? (globalThis.fetch as FetchFn | undefined);
-  if (!fetchFn) throw new LoomError("no fetch available: pass `fetch` (Node 18 and later have one)");
+  if (!fetchFn) throw new LoomError("no fetch available: pass `fetch`");
   const headers: Record<string, string> = { Accept: "application/json", ...init.headers };
   if (init.form) headers["Content-Type"] = "application/x-www-form-urlencoded";
   try {
