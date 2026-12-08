@@ -777,10 +777,14 @@ class Transport:
         call = _CALL.get() or _Call(self.retry)
         policy = call.policy
         request_kwargs: dict[str, Any] = {}
-        if timeout_s is None and not self._timeout_set:
-            timeout_s = _declared_timeout_s(op_path) or None
+        read_s = self._timeout_s
         if timeout_s is not None:
+            read_s = timeout_s
             request_kwargs["timeout"] = httpx.Timeout(timeout_s)
+        elif not self._timeout_set and (declared := _declared_timeout_s(op_path)):
+            # The handler may take that long to answer; a connect still fails at the default.
+            read_s = declared
+            request_kwargs["timeout"] = httpx.Timeout(self._timeout_s, read=declared)
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
         deduplicated = idempotent and _replayed(op_path)
@@ -795,7 +799,7 @@ class Transport:
                 op_path,
                 attempt,
                 policy.max_attempts,
-                timeout_s if timeout_s is not None else self._timeout_s,
+                read_s,
                 redact_headers({**dict(self._client.headers), **sent}),
             )
             t0 = time.monotonic()

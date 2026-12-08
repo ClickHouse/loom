@@ -40,7 +40,7 @@ from typing import Any, Literal
 
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
-from loom.transport import Transport, consumer_label
+from loom.transport import Transport, _declared_timeout_s, consumer_label
 
 # Traffic classes `namespace.register` accepts as `traffic_class`.
 TRAFFIC_CLASSES: tuple[str, ...] = ("production", "interactive", "bench")
@@ -279,6 +279,10 @@ class ReferenceClient:
         header = run_header(self.run_id) if self._labels_calls else {}
         return {"extra_headers": header} if header else {}
 
+    def _timeout_for(self, op: str) -> float:
+        """The client's timeout, or the op's declared one where that is longer."""
+        return max(self.timeout_s, _declared_timeout_s(f"/v1/{op}"))
+
     def identity(self, op: str) -> dict[str, Any]:
         """The identity fields every request carries for this op."""
         ident: dict[str, Any] = {"org": self.org}
@@ -323,8 +327,9 @@ class ReferenceClient:
         with_identity: bool = True,
     ) -> CallResult:
         """POST /v1/<op> with the identity merged in (the transport adds the
-        consumer tag). The transport retries per its policy and waits out a
-        429 for at most `max_retry_wait_s`; a failure is a
+        consumer tag). Unset, `timeout_s` is the client's, or the op's declared
+        `client_timeout_s` where that is longer. The transport retries per its policy
+        and waits out a 429 for at most `max_retry_wait_s`; a failure is a
         `CallResult(ok=False)` unless `fail_soft=False`."""
         body: dict[str, Any] = dict(payload or {})
         if with_identity:
@@ -336,7 +341,7 @@ class ReferenceClient:
             r = await self._transport.post_with_meta(
                 f"/v1/{op}",
                 body,
-                timeout_s=timeout_s if timeout_s is not None else self.timeout_s,
+                timeout_s=timeout_s if timeout_s is not None else self._timeout_for(op),
                 **self._run_label(),
             )
         except Exception as e:  # noqa: BLE001 — fail-soft: never crash the host session

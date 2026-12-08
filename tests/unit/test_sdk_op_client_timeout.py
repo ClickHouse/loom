@@ -8,24 +8,34 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
-from loom import Agent
+from loom import Agent, Datapack, SyncAgent
 from loom.erasure import ErasureClient
 from loom.ops import OPS
+from loom.reference_client import ReferenceClient
 
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 from server.operations.registry import ALL_OPERATIONS
 
+_Sent = list[tuple[float, float]]
 
-def _read_timeouts(agent: Agent, send: Callable[[Agent], Awaitable[Any]]) -> list[float]:
-    """The read timeout each request `send` makes went out with."""
-    seen: list[float] = []
+
+def _recorder(seen: _Sent) -> httpx.MockTransport:
+    """A transport that records each request's (read, connect) timeout."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request.extensions["timeout"]["read"])
+        timeout = request.extensions["timeout"]
+        seen.append((timeout["read"], timeout["connect"]))
         return httpx.Response(200, json={})
 
+    return httpx.MockTransport(handler)
+
+
+def _timeouts(agent: Agent, send: Callable[[Agent], Awaitable[Any]]) -> _Sent:
+    """The (read, connect) timeout each request `send` makes went out with."""
+    seen: _Sent = []
+
     async def go() -> None:
-        agent.transport._client._transport = httpx.MockTransport(handler)
+        agent.transport._client._transport = _recorder(seen)
         await send(agent)
         await agent.close()
 
@@ -42,33 +52,55 @@ def _calls(*calls: tuple[str, float | None]) -> Callable[[Agent], Awaitable[None
 
 
 _BODIES = {"memory.redact": {"memory_id": "m", "version": 1}, "memory.get": {"memory_key": "k"}}
+_CLIENT = {"base_url": "http://x", "api_key": "k", "auto_run": False}
 
 
 def _agent(**kw: Any) -> Agent:
-    return Agent(
-        "acme", "support", "assistant", base_url="http://x", api_key="k", auto_run=False, **kw
-    )
+    return Agent("acme", "support", "assistant", **_CLIENT, **kw)
 
 
-def test_an_op_that_declares_a_timeout_gets_it_while_the_caller_set_none() -> None:
-    sent = _read_timeouts(_agent(), _calls(("memory.redact", None), ("memory.get", None)))
-    assert sent == [PUBLISHER_WAIT_TIMEOUT_S, 60]
+def test_an_op_that_declares_a_timeout_waits_that_long_for_its_answer() -> None:
+    sent = _timeouts(_agent(), _calls(("memory.redact", None), ("memory.get", None)))
+    assert sent == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (60, 60)]
 
 
 def test_a_timeout_the_caller_set_applies_to_every_op() -> None:
-    sent = _read_timeouts(
-        _agent(timeout_s=45), _calls(("memory.redact", None), ("memory.get", None))
-    )
-    assert sent == [45, 45]
-    assert _read_timeouts(_agent(), _calls(("memory.redact", 7.0))) == [7]
+    sent = _timeouts(_agent(timeout_s=45), _calls(("memory.redact", None), ("memory.get", None)))
+    assert sent == [(45, 45), (45, 45)]
+    assert _timeouts(_agent(), _calls(("memory.redact", 7.0))) == [(7, 7)]
 
 
 def test_an_erasure_request_takes_the_declared_or_the_callers_timeout() -> None:
     def erase(agent: Agent) -> Awaitable[Any]:
         return ErasureClient(agent).request(scope_type="user_id", scope_value="u", requester="r")
 
-    assert _read_timeouts(_agent(), erase) == [PUBLISHER_WAIT_TIMEOUT_S]
-    assert _read_timeouts(_agent(timeout_s=90), erase) == [90]
+    assert _timeouts(_agent(), erase) == [(PUBLISHER_WAIT_TIMEOUT_S, 60)]
+    assert _timeouts(_agent(timeout_s=90), erase) == [(90, 90)]
+
+
+def test_a_sync_agent_and_a_datapacks_agent_leave_an_unset_timeout_unset() -> None:
+    seen: _Sent = []
+    with SyncAgent("acme", "support", "assistant", **_CLIENT) as sync:
+        sync.transport._client._transport = _recorder(seen)
+        sync.memory.redact("m", 1)
+    assert seen == [(PUBLISHER_WAIT_TIMEOUT_S, 60)]
+    spawned = Datapack("acme", "support", **_CLIENT).agent("assistant")
+    assert _timeouts(spawned, _calls(("memory.redact", None))) == [(PUBLISHER_WAIT_TIMEOUT_S, 60)]
+
+
+def test_the_reference_client_waits_the_longer_of_its_own_and_the_declared_timeout() -> None:
+    seen: _Sent = []
+
+    async def go() -> None:
+        async with ReferenceClient(
+            "acme", "support", consumer="t", base_url="http://x", api_key="k", fail_soft=False
+        ) as client:
+            client._transport._client._transport = _recorder(seen)
+            await client.call("erasure.request", {"scope_type": "user_id", "scope_value": "u"})
+            await client.call("memory.get", {"memory_key": "k"})
+
+    asyncio.run(go())
+    assert seen == [(PUBLISHER_WAIT_TIMEOUT_S,) * 2, (30, 30)]
 
 
 def test_the_op_table_carries_every_declared_timeout() -> None:

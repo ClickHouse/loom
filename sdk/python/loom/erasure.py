@@ -16,9 +16,7 @@ if TYPE_CHECKING:
 
 
 class ErasureClient:
-    # An export, which declares no attempt timeout of its own, waits longer than the
-    # default; erasure.request declares one (`OpSpec.client_timeout_s`).
-    _ERASURE_TIMEOUT_S = 120.0
+    _EXPORT_TIMEOUT_S = 120.0
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -100,7 +98,7 @@ class ErasureClient:
                 "include_tombstoned": include_tombstoned,
                 "section_limit": section_limit,
             },
-            timeout_s=self._ERASURE_TIMEOUT_S,
+            timeout_s=self._EXPORT_TIMEOUT_S,
         )
 
     async def export_user_id(
