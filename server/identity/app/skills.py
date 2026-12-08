@@ -327,9 +327,10 @@ async def reach(
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
     does not ask. A published revision is its namespace's readers' to read; a draft, its
-    count and its existence are a writer's. One gate answers every role of a request,
-    and reads the org's repository registry once (`repositories_read_once`). With
-    sign-in off every namespace is the one user's."""
+    count and its existence are a writer's. One gate answers every role of a request.
+    It reads the org's repository registry at most once (`repositories_read_once`),
+    and only for a platform admin's check at writer or above that no claim or grant
+    covers. With sign-in off every namespace is the one user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth

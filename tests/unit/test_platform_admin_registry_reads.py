@@ -206,6 +206,24 @@ async def test_an_unreadable_registry_answers_the_rollup_a_retry(registry: _Regi
         await private_candidates_visible_in(ORG, NAMES)
 
 
+async def test_no_check_outside_the_rollup_answers_from_its_read(registry: _Registry) -> None:
+    """The org's set ends with the call: a check after it reads its row at the check, and
+    the next rollup reads the org again."""
+    from server.auth.directory import repositories_read
+    from server.memory.app.learning_access import (
+        private_candidates_visible,
+        private_candidates_visible_in,
+    )
+
+    with acting_as(_platform_admin()):
+        await private_candidates_visible_in(ORG, NAMES)
+        assert repositories_read() is None
+        assert await private_candidates_visible(ORG, "team-a")
+        await private_candidates_visible_in(ORG, NAMES)
+    point_reads = ["namespace = {ns:String}" in sql for sql in registry.reads]
+    assert point_reads == [False, True, False]  # the org read, the point read, the org read
+
+
 async def test_the_org_read_reads_no_registry_with_self_service_off(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
