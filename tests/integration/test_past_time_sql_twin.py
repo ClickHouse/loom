@@ -248,10 +248,12 @@ async def test_scope_too_large_refused_before_reading(
         ).result_rows
         return int(stored[0][0])
 
-    # A deleted ledger row of this org's own, which the statement reads until a merge
-    # removes it, whatever ran before.
+    # A ledger row, deleted: the statement reads it until a merge removes it, so every run
+    # measures a deleted row. Its org, this test's own, keeps the delete to it.
     _ledger_row(ch_client, {"org": org}, "user_id", "u-gone", "completed")
-    ch_client.command("DELETE FROM loom.erasure_requests WHERE org = {org:String}", {"org": org})
+    ch_client.command(
+        "DELETE FROM loom.erasure_requests WHERE org = {org:String}", parameters={"org": org}
+    )
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
     ledger = ledger_rows()
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
@@ -264,7 +266,7 @@ async def test_scope_too_large_refused_before_reading(
         parameters={"tag": tag},
     ).result_rows
     assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
-    # No row of the scope, which holds `rows` of them: only what the ledger stores.
+    # No row of the scope, which holds `rows` of them: only what the ledger's parts hold.
     assert max(read for _, read in logged) <= ledger < rows // 4, (logged, ledger)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
