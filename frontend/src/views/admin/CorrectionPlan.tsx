@@ -253,6 +253,10 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
           onClose={() => setRejecting(false)}
           onDone={() => {
             setRejecting(false);
+            // What an accept sent before left here is about the plan as it was.
+            setLine(null);
+            setChanged(false);
+            setAnswer(null);
             onChanged();
           }}
         />

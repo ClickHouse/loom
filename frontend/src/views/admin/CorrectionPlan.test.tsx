@@ -319,6 +319,60 @@ describe("A correction's plan", () => {
     expect(screen.getByText("bo")).toBeInTheDocument();
   });
 
+  // Fails if a rejected plan still shows the refusal of an accept sent before it, the
+  // sentence about a changed plan, or that accept's answer in place of the plan as read.
+  it("a rejection clears what an earlier accept left on the page", async () => {
+    const reject = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Reject plan…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Reject this plan" });
+      await userEvent.type(within(dialog).getByLabelText("Reason"), "Out of date.");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Reject plan" }));
+      expect(await screen.findByText("Rejected, 0 of 1 published")).toBeInTheDocument();
+    };
+    const rejected = planned({ plan_state: "rejected", decided_by: "bo", actions: [] });
+
+    await open(
+      planned(),
+      refused(503, { code: "OVERLOADED", message: "the citations could not all be checked; retry" }),
+      json({ correction: rejected }),
+      read(rejected),
+    );
+    await userEvent.click(accept());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await reject();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+    await open(
+      planned(),
+      refused(409, { code: "PRECONDITION_FAILED", message: "read the plan again", reason: "plan_sha256" }),
+      read(planned({ plan_sha256: NEXT_SHA })),
+      json({ correction: rejected }),
+      read(rejected),
+    );
+    await userEvent.click(accept());
+    expect(await screen.findByText(PLAN_CHANGED)).toBeInTheDocument();
+    await reject();
+    expect(screen.queryByText(PLAN_CHANGED)).toBeNull();
+
+    // The accept's answer gives way to the plan as read after the rejection.
+    cleanup();
+    const once = [{ item: NAME, state: "refused", code: "PRECONDITION_FAILED" }];
+    const held = planned({ outcomes: once });
+    await open(
+      planned(),
+      json({ correction: held, outcomes: once, reports: [] }),
+      read(held),
+      json({ correction: rejected }),
+      read({ ...rejected, outcomes: [{ item: NAME, state: "stale", reason: "target_changed" }] }),
+    );
+    await userEvent.click(accept());
+    expect(await screen.findByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
+    await reject();
+    expect(screen.getByText("Stale: the target changed since the plan was prepared")).toBeInTheDocument();
+    expect(screen.queryByText("Refused: PRECONDITION_FAILED")).toBeNull();
+  });
+
   // Fails if the answer of an accept is not shown, a refused item reads as published, or
   // a published row is named by anything but the head of its content hash; or if the row
   // an item published reads as a target that moved under the plan.
