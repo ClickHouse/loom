@@ -37,7 +37,8 @@ the answer covers (`loom history --help`).
 
 `loom corrections list` prints a namespace's corrections with the interrupted ones
 marked, `loom corrections show` prints one with its inputs and the review calls the
-caller may make, and `loom corrections cancel` ends an open one with a reason
+caller may make, `loom corrections cancel` ends an open one with a reason, and
+`loom corrections accept` publishes a change plan named by its hash
 (`loom corrections --help`).
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and

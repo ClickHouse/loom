@@ -68,6 +68,23 @@ _DECLARED_RE = re.compile(
 )
 
 
+# The `TYPE` expression of the index the table holds now, as ClickHouse reports it.
+DECLARED = (
+    "SELECT type_full FROM system.data_skipping_indices "
+    "WHERE database = currentDatabase() AND table = {table:String} AND name = {name:String}"
+)
+_WIDTH_RE = re.compile(
+    r"^vector_similarity\(\s*'hnsw'\s*,\s*'cosineDistance'\s*,\s*(\d+)\s*,", re.IGNORECASE
+)
+
+
+def declared_width(type_full: str) -> int:
+    """The vector width a declared index's `TYPE` expression names; 0 when it names
+    none. Pure."""
+    m = _WIDTH_RE.match(type_full.strip())
+    return int(m.group(1)) if m else 0
+
+
 def declares_index(stmt: str) -> bool:
     """Whether `stmt` creates the index table with its index."""
     return bool(_CREATE_RE.match(stmt) and _DECLARED_RE.search(stmt))

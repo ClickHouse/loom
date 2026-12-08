@@ -432,6 +432,34 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "instance.bundle.get_part": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.bundle.put_part": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.export": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.import": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.transfer.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.transfer.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "instance.transfer.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.add": (
         "sdk_method",
         "sdk_example",
@@ -447,6 +475,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.corrections.apply": ("sdk_method",),
     "knowledge.corrections.cancel": ("sdk_method",),
     "knowledge.corrections.checkpoint": ("sdk_method",),
     "knowledge.corrections.close": ("sdk_method",),

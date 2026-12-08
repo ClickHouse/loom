@@ -232,6 +232,7 @@
 //! }
 //! ```
 
+mod assistant;
 mod auth;
 mod call;
 mod capabilities;
@@ -253,6 +254,10 @@ pub mod blocking;
 #[cfg(feature = "blocking")]
 mod blocking_operations;
 
+pub use assistant::{
+    Assistant, AssistantAnswer, AssistantEvent, AssistantOptions, AssistantStep, AssistantStream,
+    AssistantStreamError, AssistantSupport,
+};
 pub use auth::{CredentialFuture, CredentialProvider};
 pub use call::{CallFailure, CallMetadata, CallOptions, CallResult, RateLimit};
 pub use capabilities::{Capabilities, ProbeReport, ProbeRequest};

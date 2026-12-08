@@ -117,7 +117,7 @@ def test_the_brief_holds_no_key_hash_or_content() -> None:
     brief = _brief(waiting={"reports_open": 2})
     assert brief == {
         "objective": (
-            "Waiting in private: 3 overdue, 1 due soon, 2 with nobody to act, 2 reports open."
+            "Waiting in private: 3 overdue, 1 due soon, 2 with nobody to act, 2 open reports."
         ),
         "namespace": NS,
         "week": WEEK,

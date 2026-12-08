@@ -334,6 +334,9 @@ pub enum Error {
     /// The call exceeded its time limit.
     #[display("call exceeded its time limit")]
     Timeout,
+    /// An accepted Assistant generation failed; partial text is not an answer.
+    #[display("assistant stream failed: {_0}")]
+    Stream(crate::AssistantStreamError),
     #[display("file I/O failed: {_0}")]
     FileIo(std::io::Error),
     #[display("file background task failed: {_0}")]
@@ -393,7 +396,7 @@ impl Error {
             | Self::Timeout
             | Self::FileIo(_)
             | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
-            Self::Protocol { .. } | Self::FileTask(_) => ErrorCategory::Internal,
+            Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
     }
@@ -421,6 +424,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(source) => Some(source),
+            Self::Stream(source) => Some(source),
             Self::Protocol { source, .. } => Some(source),
             Self::Api(error) => Some(error.as_ref()),
             Self::FileIo(source) => Some(source),

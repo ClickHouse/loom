@@ -8,6 +8,10 @@ use std::{fmt, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::mpsc;
 
+#[path = "blocking_assistant.rs"]
+mod assistant;
+pub use assistant::{Assistant, AssistantStream};
+
 use crate::{
     CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
     RouteResponse, TokenClaims,
