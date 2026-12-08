@@ -1263,7 +1263,15 @@ routes serve the dashboard; they are not an integration surface.
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
-  saved.
+  saved. The saved default steers those calls only where the token's claims and the
+  person's grants and shares reach it: a pick whose grant was revoked since is passed
+  over, and the call lands where it would with no pick saved. Platform reach decides no
+  step of a platform admin's default, in a namespace or a collection: their calls land
+  where a claim of the token or a grant or share of theirs lets them write, else where
+  one lets them read. On a token with no creator (one an operator mints, say), a `*`
+  claim names no namespace, so no grant caps it: its calls may land in a pick whose
+  grant was revoked, or where the person holds only a viewer grant, a platform admin's
+  as anyone's.
 - A platform admin's pick of a namespace no live claim or active grant names is saved in
   this browser only. The server-side default, which steers the person's agent calls that
   name no namespace, keeps the last pick saved there. A fresh `namespace.list_mine`, read

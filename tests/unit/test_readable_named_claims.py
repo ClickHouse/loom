@@ -1,8 +1,8 @@
-"""The namespaces the MCP transport tells a token to name are exactly the
-named claims the gate lets it read: `readable_named_claims` and
-`authz.check_authorized(VIEWER, ns)` agree for every kind of token. And the
-default an unaddressed call lands in is one the gate lets it write, whenever
-it may write any of its claims."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a
+token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
+token here. And the default an unaddressed call lands in is one the gate lets it
+write, whenever it may write any of its claims. A platform admin's default and the
+names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 

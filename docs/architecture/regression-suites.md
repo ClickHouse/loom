@@ -344,9 +344,10 @@ permit's 403.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.
 - **The read.** The commit function reads the suites before it takes its fences or
-  opens its transaction, once for each namespace of the batch, and hands the answer to
-  the admission: the selections of the namespace's suites, then the counts of the
-  deciding sets only when a required suite covers an asked key. Both statements are
+  opens its transaction, once for each namespace of the batch, through the client it
+  writes with (the process's own under Postgres, whose commit takes none), and hands the
+  answer to the admission: the selections of the namespace's suites, then the counts of
+  the deciding sets only when a required suite covers an asked key. Both statements are
   sequentially consistent. Nothing is cached: a process that remembered that a
   namespace has no required suite would write unchecked after another replica served the
   publish. A batch with no row that would be served makes no read. A requirement

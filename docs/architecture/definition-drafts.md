@@ -188,7 +188,7 @@ not protect a rollback: a request can pass its check before an older heartbeat a
 
 A registration for schema checks only waits for every live replica to hold the
 `query_log` column, since an older worker drafts from every live registration
-([rolling upgrades](rolling-upgrades.md), rule 134).
+([rolling upgrades](rolling-upgrades.md), rule 135).
 
 Rollback requires a maintenance window before any older reader starts:
 
