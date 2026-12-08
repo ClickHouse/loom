@@ -962,10 +962,7 @@ export async function whoami(profile?: string, opts: CredentialOptions = {}): Pr
  */
 export function signedInServer(profile: string): string | undefined {
   const n = nodeNow();
-  if (!n)
-    throw new LoomError(
-      "the `profile` option needs process.getBuiltinModule (Node 20.16 or later, 22.3 or later on Node 22)",
-    );
+  if (!n) throw new LoomError("the `profile` option needs Node (process.getBuiltinModule)");
   return read(n).profiles[profile]?.server;
 }
 
