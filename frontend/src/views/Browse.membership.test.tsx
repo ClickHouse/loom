@@ -1,14 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  browseNamespaces,
-  clearToken,
-  setToken,
-  type BrowseEntry,
-  type JoinResponse,
-  type MyNamespaceEntry,
-} from "../api";
+import { browseNamespaces, type BrowseEntry, type JoinResponse, type MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
@@ -74,15 +67,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  clearToken();
   useStore.setState({ identity: null });
 });
-
-/** A token whose payload is `payload`, as the dashboard reads it (unsigned: only its claims count). */
-function jwt(payload: Record<string, unknown>): string {
-  const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${b64(JSON.stringify({ alg: "HS256" }))}.${b64(JSON.stringify(payload))}.sig`;
-}
 
 describe("Namespaces in your org: a membership change reads list_mine again", () => {
   it("a withdrawn request leaves the row", async () => {
@@ -351,9 +337,11 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   it.each([
     ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
-    ["a delegated token, which its creator's grant decides", { is_service_account: true }, { creator: "ann" }],
-  ])("says nothing of the access of %s with no row", async (_, claims, payload?: Record<string, unknown>) => {
-    if (payload) setToken(jwt(payload));
+    [
+      "a service account, which may read through its creator's grant",
+      { subject: "sa:bot", roles: ["writer"], namespaces: ["alpha"], is_service_account: true },
+    ],
+  ])("says nothing of the access of %s with no row", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
@@ -396,22 +384,22 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   });
 
   it.each([
-    // The server decides a delegated token by its creator's live grant, which no row of its own caps.
-    ["a delegated token", { creator: "ann" }, false],
-    // A service account's undelegated token is capped by its own row, as a person's is.
-    ["a service account's undelegated token", {}, true],
+    ["a person's token", false, true],
+    // A service account reads through its creator's live grant, a delegated token always and an
+    // account that inherits its creator's grants where its own row grants nothing live, which no
+    // token shows.
+    ["a service account's token", true, false],
   ])(
     "shows %s beside its `jwt` row the cap notice only where a row caps it, in the join dialog and on the Request access card",
-    async (_, payload, capped) => {
-      setToken(jwt({ sub: "sa:bot", sa: true, ...payload }));
+    async (_, sa, capped) => {
       useStore.setState({
         whoami: {
           authenticated: true,
-          subject: "sa:bot",
+          subject: sa ? "sa:bot" : "alice",
           org: "acme",
           roles: ["writer"],
           namespaces: ["alpha", "secret-ops"],
-          is_service_account: true,
+          is_service_account: sa,
         },
       });
       listMine.mockResolvedValue([

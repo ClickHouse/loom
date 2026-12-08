@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { Alert } from "./ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
-import { storedToken, type MyNamespaceEntry } from "../api";
-import { isDelegatedToken } from "../lib/boot";
+import type { MyNamespaceEntry } from "../api";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -34,7 +33,7 @@ export function PendingRequestNotice({
   const admin = word("admin");
   // A member's request waits beside the role they hold; a pending row is the request itself.
   const held = entry.status !== "pending";
-  const { claimed, uncapped } = claimStanding(whoami, entry.namespace, isDelegatedToken(storedToken()));
+  const { claimed, uncapped } = claimStanding(whoami, entry.namespace);
   // Access no row caps (`claimStanding`) may give more than a grant, or than nothing; and a
   // repository may be readable by its org, which this row cannot tell. The notice then says
   // only what the request leaves held, or nothing of access.

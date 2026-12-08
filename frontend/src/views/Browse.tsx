@@ -5,8 +5,7 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { browseNamespaces, storedToken, type BrowseEntry, type MyNamespaceEntry } from "../api";
-import { isDelegatedToken } from "../lib/boot";
+import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { MembersDialog } from "../flows/MembersDialog";
@@ -229,7 +228,7 @@ export function Browse() {
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
         // Access no row caps (`claimStanding`) may give more than the role held.
-        const kept = claimStanding(whoami, ns, isDelegatedToken(storedToken())).uncapped ? "current" : r.role;
+        const kept = claimStanding(whoami, ns).uncapped ? "current" : r.role;
         toast(r.role !== asked ? `You keep your ${kept} access; your ${line}` : `Your ${line}`, "ok");
       } else if (r.joined) {
         toast(`Joined ${ns} as ${role}`, "ok");
@@ -365,7 +364,7 @@ export function Browse() {
         // The role map holds roles held only, so a row whose request is all the caller has is absent.
         message: withdrawWords({
           held: myRole.has(ns),
-          claimed: claimStanding(whoami, ns, isDelegatedToken(storedToken())).claimed,
+          claimed: claimStanding(whoami, ns).claimed,
         }),
         confirmLabel: "Withdraw",
       }))
@@ -1036,7 +1035,7 @@ function JoinDialog({
   if (!target) return null;
   // Access no row caps (`claimStanding`) may give more than nothing, which this page cannot
   // tell: the alert says nothing of its holder's access.
-  const { claimed, uncapped } = claimStanding(whoami, target.ns, isDelegatedToken(storedToken()));
+  const { claimed, uncapped } = claimStanding(whoami, target.ns);
   const capped = currentRole === "jwt" && claimed;
   const willPend = (r: JoinRole) => {
     // An elevation above the role held needs an admin's approval.
@@ -1109,8 +1108,8 @@ function JoinDialog({
 }
 
 /** For a caller whose access is their token's claim on the namespace: any grant row there,
- *  a join's or a request's, caps that claim. Not for a platform admin or a delegated token,
- *  whose access no row of theirs caps (`claimStanding`). */
+ *  a join's or a request's, caps that claim. Not for a platform admin or a service account,
+ *  whose access no row of theirs may cap (`claimStanding`). */
 function ClaimCapNotice() {
   return (
     <Alert
@@ -1227,9 +1226,7 @@ function RequestAccessCard({
               }
             />
           )}
-          {existingRole === "jwt" && claimStanding(whoami, typedName, isDelegatedToken(storedToken())).claimed && (
-            <ClaimCapNotice />
-          )}
+          {existingRole === "jwt" && claimStanding(whoami, typedName).claimed && <ClaimCapNotice />}
           {error && <div className="text-xs text-danger mt-3">{error}</div>}
         </div>
       </div>

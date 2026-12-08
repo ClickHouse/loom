@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelNamespaceRequest, clearToken, listMine, setToken, type MyNamespaceEntry } from "../api";
+import { cancelNamespaceRequest, listMine, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { confirmAction } from "./ConfirmDialog";
@@ -34,16 +34,7 @@ beforeEach(() => {
   vi.mocked(listMine).mockReset();
   useStore.setState({ identity: { org: "dev", namespace: "alerts", agent: "loom-ui" } });
 });
-afterEach(() => {
-  cleanup();
-  clearToken();
-});
-
-/** A token whose payload is `payload`, as the dashboard reads it (unsigned: only its claims count). */
-function jwt(payload: Record<string, unknown>): string {
-  const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${b64(JSON.stringify({ alg: "HS256" }))}.${b64(JSON.stringify(payload))}.sig`;
-}
+afterEach(() => cleanup());
 
 describe("PendingRequestBanner", () => {
   it("shows the request waiting on the namespace in use, until dismissed", async () => {
@@ -148,66 +139,50 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["*", "alerts"],
     ],
-    // The server decides a delegated token (it carries `creator`) by its creator's live grant,
-    // which no row of its own caps.
+    // A service account reads through its creator's live grant, a delegated token always and an
+    // account that inherits its creator's grants where its own row grants nothing live, which
+    // no token shows.
     [
-      "a delegated token's request beside its claim says nothing of its access",
+      "a service account's request beside its claim says nothing of its access",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
       "",
       "The admins stop seeing it. You can ask again any time.",
       ["alerts"],
       [],
-      { creator: "ann" },
+      true,
     ],
     [
-      "a delegated token member's request says it keeps its current access",
+      "a service account member's request says it keeps its current access",
       pending,
       "You keep your current access meanwhile.",
       "Keeps your current access; the request just leaves the admin queue.",
       ["alerts"],
       [],
-      { creator: "ann" },
+      true,
     ],
-    // A service account's undelegated token is capped by its own row, as a person's is.
-    [
-      "a service account's undelegated request beside its claim says there is no access yet, and that withdrawing gives none back",
-      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "The request itself gives no access until an admin approves it.",
-      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
-      ["alerts"],
-      [],
-      {},
-    ],
-  ])(
-    "%s",
-    async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = [], payload?: Record<
-      string,
-      unknown
-    >) => {
-      if (payload) setToken(jwt({ sub: "sa:bot", sa: true, ...payload }));
-      useStore.setState({
-        whoami: {
-          authenticated: true,
-          subject: "alice",
-          org: "dev",
-          roles,
-          namespaces: named,
-          is_service_account: !!payload,
-        },
-      });
-      vi.mocked(listMine).mockResolvedValue([entry]);
-      vi.mocked(confirmAction).mockResolvedValue(false);
-      const user = userEvent.setup();
-      render(<PendingRequestBanner />);
-      await settle();
-      const line = await screen.findByText(/request on/);
-      expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        `Your writer request on alerts is awaiting approval. ${said}`.trim(),
-      );
-      await user.click(screen.getByRole("button", { name: "Withdraw request" }));
-      expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
-    },
-  );
+  ])("%s", async (_, entry, said, onWithdraw, named: string[] = [], roles: string[] = [], sa = false) => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: sa ? "sa:bot" : "alice",
+        org: "dev",
+        roles,
+        namespaces: named,
+        is_service_account: sa,
+      },
+    });
+    vi.mocked(listMine).mockResolvedValue([entry]);
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    const user = userEvent.setup();
+    render(<PendingRequestBanner />);
+    await settle();
+    const line = await screen.findByText(/request on/);
+    expect(line.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      `Your writer request on alerts is awaiting approval. ${said}`.trim(),
+    );
+    await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(onWithdraw);
+  });
 
   it.each([
     ["", []],
