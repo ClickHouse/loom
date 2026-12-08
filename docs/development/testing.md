@@ -194,10 +194,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   that answers with another model fails the test. CI's isolation gates part runs it
   against its auth-on server, which runs the assistant on its offline provider.
 - `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
-  exercise with a well-formed body. It holds `namespace.inventory`, `namespace.audit`,
-  `mentor.brief`, `curator.status` and `facts.path`, each with a positive control: the
-  seeded namespace's administrator reads the canary through the body the suite sends as
-  another tenant.
+  exercise with a well-formed body. Among them are `namespace.inventory`,
+  `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
+  positive control: the seeded namespace's administrator reads the canary through the body
+  the suite sends as another tenant.
 - CI sets `LOOM_LATENCY_BUDGET_MULTIPLIER=10`: shared runners are noisy enough that the
   default per-op budgets fire violations.
 - Tests that depend on self-signup skip in CI, which has no `LOOM_SELF_SIGNUP=open`; prefer
