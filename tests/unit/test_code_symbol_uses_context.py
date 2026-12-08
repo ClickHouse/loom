@@ -237,7 +237,9 @@ class _FakeRepo:
             raise RuntimeError("edges table unavailable")
         return [e for e in self.edges if e["to_symbol_id"] in ids][:limit]
 
-    async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
+    async def live_call_misses_for_names(
+        self, org, ns, names, *, limit=2000, production_only=False
+    ):
         self.calls.append(("live_call_misses_for_names", (list(names), limit)))
         return [m for m in self.misses if m["callee_name"] in names][:limit]
 
@@ -852,3 +854,53 @@ def test_a_compact_uses_block_can_be_withheld_by_an_explicit_token_cap():
     unlimited = _run(_FakeRepo(ONE), name="DB::Foo::bar", token_budget=0)
     assert isinstance(unlimited.uses, dict) and unlimited.uses_tokens > 1
     assert unlimited.definitions and all(not unit.elided for unit in unlimited.definitions)
+
+
+def test_the_block_of_a_joined_row_reads_both_tiers_ids():
+    """A `path:line` answers a definition both tiers hold as the compiler row with the
+    parser id in `tier_ids`; parser-tier call edges point at that id, so the block reads
+    every id a walk from the row seeds, as the lead's callers leg does."""
+    from server.code.app import symbol_uses
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.asked: dict[str, list[str]] = {}
+
+        async def symbol_stats(self, org, ns, ids):
+            self.asked["stats"] = list(ids)
+            return {}
+
+        async def edges_for_symbols(self, org, ns, ids, *, direction, limit, production_only=False):
+            self.asked["callers"] = list(ids)
+            return [
+                {
+                    "from_symbol_id": "u",
+                    "to_symbol_id": "c1",
+                    "from_qualified_name": "DB::use",
+                    "to_qualified_name": "DB::executeQuery",
+                    "path": "src/Use.cpp",
+                    "line": 7,
+                    "tier": "scip",
+                    "edge_kind": "calls",
+                    "confidence": 1.0,
+                }
+            ]
+
+        async def live_call_misses_for_names(self, org, ns, names, *, limit, production_only=False):
+            return []
+
+    row = {
+        "symbol_id": "p",
+        "qualified_name": "DB::executeQuery",
+        "name": "executeQuery",
+        "kind": "function",
+        "path": "src/executeQuery.cpp",
+        "start_line": 20,
+        "end_line": 40,
+        "tier": "scip",
+        "tier_ids": ["p", "c1"],
+    }
+    repo = _Repo()
+    block, _ = asyncio.run(symbol_uses.uses_brief(repo, "o", "n", [row]))
+    assert repo.asked == {"stats": ["p", "c1"], "callers": ["p", "c1"]}
+    assert block["count"] == 1 and block["top"][0]["caller"] == "DB::use"

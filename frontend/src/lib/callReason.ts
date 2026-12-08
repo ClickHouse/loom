@@ -3,32 +3,182 @@ import { OP_MIN_ROLE, RANK, type MinRole, type NamespaceOp } from "./canCall";
 import { hasAdminClaim } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
-// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: only in-page
-// controls and the assistant's cards read it.
+// Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
+// the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
+// the boot chunk.
 
 export const ROLE_LOADING = "Your role on this namespace is still loading.";
 
 /** Before whoami is read, for an op that turns on the token's claim, not a namespace role. */
 export const ACCESS_LOADING = "Your access is still loading.";
 
-/** The namespace-gated writes only in-page controls gate, with the registry's role for each
+/** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
+ *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
+ *  Stewardship, Reports and Curator tabs, the Regression suites page, Health's Namespace tab,
+ *  the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
+  // The reads a view makes when it opens: the page's own content, or a second read of a
+  // memory the caller has already listed. Org-level ops whose gate the client cannot mirror
+  // (`namespace.list_mine`, `namespace.browse`) are absent; `code.repos` is not a role gate
+  // either (`canCallCodeRepos`).
+  "cost.summary": "viewer",
+  "erasure.list": "viewer",
+  "memory.get": "viewer",
+  "memory.bulk_get": "viewer",
+  "memory.history": "viewer",
+  "memory.changes": "viewer",
+  "namespace.history_coverage": "viewer",
+  "memory.related": "viewer",
+  "memory.lineage": "viewer",
+  "memory.provenance": "viewer",
+  "memory.search_trace_log": "viewer",
+  "conversation.threads": "viewer",
+  "conversation.list": "viewer",
+  "namespace.get": "viewer",
+  "namespace.taxonomy": "viewer",
+  "knowledge.list": "viewer",
+  "facts.list": "viewer",
+  "run.list": "viewer",
+  "run.get": "viewer",
+  "grants.list": "viewer",
+  "learnings.list": "viewer",
+  "policy.decisions": "viewer",
+  "consolidations.list": "viewer",
+  "conflicts.allowlist_list": "viewer",
+  "memory.proposals": "viewer",
+  // The Memories view's "Usage audit" panel offers the button only to a role that reaches
+  // `namespace.audit`; the mentor brief reads the ledger for one agent, and a viewer of the
+  // namespace may ask.
+  "namespace.audit": "viewer",
+  "mentor.brief": "viewer",
+  // The Assistant page's five reads.
+  "namespace.inventory": "viewer",
+  "memory.inspect": "viewer",
+  "knowledge.inspect": "viewer",
+  "namespace.tune": "viewer",
+  "namespace.worklist": "viewer",
+  // The Assistant page's chat: its route admits whom `assistant.ask` admits.
+  "assistant.ask": "viewer",
+  // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
+  // queue's Auto-resolved Undo.
+  "memory.move": "writer",
+  "memory.pin": "writer",
+  "memory.restore": "writer",
+  "memory.unpin": "admin",
+  // The inspector's lifecycle actions.
+  "memory.lock": "writer",
+  "memory.unlock": "admin",
+  "memory.reject": "writer",
+  "memory.promote": "admin",
+  "memory.demote": "admin",
+  "memory.redact": "admin",
+  "memory.outcome": "writer",
+  // The Record conversations switch: a namespace setting, ADMIN on the namespace.
+  "conversation.set_logging": "admin",
+  // The task inbox plane: the Tasks view shows each action, unavailable to a role that does
+  // not reach it (the handler still authorizes against the inbox's owner namespace).
+  "task.get": "viewer",
+  "task.list": "viewer",
+  "task.history": "viewer",
+  "inbox.list": "viewer",
+  "inbox.policy_list": "viewer",
+  "task.create": "writer",
+  "task.accept": "writer",
+  "task.defer": "writer",
+  "task.block": "writer",
+  "task.unblock": "writer",
+  "task.resume": "writer",
+  "task.wont_do": "writer",
+  "task.cancel": "writer",
+  "task.reopen": "writer",
+  "task.update": "writer",
+  "task.reassign": "writer",
+  "inbox.register": "admin",
+  "inbox.policy_set": "admin",
+  "inbox.principals": "admin",
+  // The Skills page: its list and a skill's own page read on open, and Check a folder
+  // stays in view with its reason.
+  "skill.list": "viewer",
+  "skill.get": "viewer",
+  "skill.check": "viewer",
+  "skill.usage": "viewer",
+  // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
+  "memory.exposure_summary": "admin",
+  "memory.clear": "admin",
+  // Setup's "Never save" panel and the Guardrails page: a pattern's Delete matches.
+  "blacklist.sweep": "writer",
+  // Settings → Memory's Webhooks section.
+  "webhook.list": "admin",
+  // A Conversations thread row's Rename and Delete.
+  "conversation.update": "writer",
+  "conversation.delete": "admin",
+  // A run's grade, and a session brief's Delete.
+  "run.grade": "writer",
+  "session.brief_delete": "writer",
+  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
+  // every role the repairs, unavailable to one below admin.
+  "memory.health": "viewer",
+  "memory.sweep_expired": "admin",
+  // Settings → Structure.
+  "memory_schema.list": "viewer",
+  "memory_schema.register": "admin",
+  "memory_schema.approve": "admin",
+  "profile_schema.set": "admin",
+  "profile_schema.clear": "admin",
+  "namespace.register_ontology": "admin",
+  "namespace.register_category": "writer",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
+  "memory.dedup_list": "admin",
+  "knowledge.dedup_list": "admin",
+  "memory.definitions.list": "admin",
+  "curator.status": "admin",
   "memory.set": "writer",
+  "memory.update_by_id": "writer",
   "memory.delete": "writer",
+  // The Memories list's Delete tombstones the listed revision of the row's own writer.
+  "memory.delete_version": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
   "policy.set": "admin",
   "policy.delete": "admin",
   "profile.set": "writer",
+  "memory.definitions.disputes": "viewer",
+  "knowledge.suites.list": "admin",
+  // A proposal's review reads its suite checks when it opens.
+  "knowledge.suites.results": "admin",
+  "knowledge.suites.get": "admin",
+  "skill.save": "writer",
+  "skill.delete": "admin",
+  // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
+  // an admin assigns from it; the review dialog records a writer's review, and files a
+  // correction request's words as a report first.
+  "stewardship.list": "viewer",
+  "stewardship.get": "viewer",
+  "stewardship.assign": "admin",
+  "stewardship.review": "writer",
+  "knowledge.reports.submit": "writer",
+  // The Review queue's Reports tab reads the list on open and one report when it is opened.
+  // An administrator acts on the opened report, which also tells the tab which caller reads
+  // only the reports they filed; its reporter adds evidence to it.
+  "knowledge.reports.list": "viewer",
+  "knowledge.reports.get": "viewer",
+  "knowledge.reports.update": "admin",
+  "knowledge.reports.evidence": "writer",
+  // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
+  // server also lets an admin delete any rule. A writer previews a rule, and the server
+  // lets only its owner run it.
+  "memory.copy_rule.list": "viewer",
+  "memory.copy_rule.set": "writer",
+  "memory.copy_rule.delete": "writer",
+  "memory.copy_rule.run": "writer",
 } as const satisfies Record<string, MinRole>;
 
-/** A namespace-gated op a control can be gated on: canCall.ts's table, or the page writes. */
+/** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
 export type GatedNamespaceOp = NamespaceOp | keyof typeof PAGE_OP_MIN_ROLE;
 
 function minOf(op: GatedNamespaceOp): MinRole {
@@ -116,6 +266,15 @@ export function roleGap(
   if (starOnly(whoami, namespace) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
     return serverDecides(name);
   return null;
+}
+
+/** Why the caller may not manage `name` once its grants are read and show it no admin: the
+ *  server decides for a scoped token with no direct grant row there (`direct`), else the role
+ *  managing takes. The members dialog, the namespace picker's Invite, the settings dialog and a
+ *  repository's Access tab say it. */
+export function manageLine(whoami: WhoAmI | null, direct: boolean, isCode: boolean, name: string): string {
+  if (scopedUnseen(whoami, direct)) return serverDecides(name);
+  return isCode ? needsMaintainer(name) : needsRole("admin", name);
 }
 
 /** `needsRole("admin")` for a repository, by its name: its admins are its maintainers, and a

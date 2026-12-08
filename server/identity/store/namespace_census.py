@@ -112,6 +112,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
     {
         "loom.events",
         "loom.memory_exposures",
+        "loom.read_receipts",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",

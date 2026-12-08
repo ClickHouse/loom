@@ -7,6 +7,7 @@ import type { Identity, RequestOpts, SearchScope } from "../api";
 // ===== memory.search =====
 
 export interface SearchHit {
+  use_guidance?: { next_step: string; reasons: string[] } | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -24,6 +25,11 @@ export interface SearchHit {
   created_at?: string;
   /** Writer identity; "" when the leg did not read it. */
   agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** The revision the hit (and its guidance) was made for. */
+  version?: number;
+  version_text?: string;
   /** Server provenance note for the hit ("fact hit from namespace x;
    *  similarity=0.62; ..."). Rides at k ≤ 15 by default and at any k under
    * `explain: true`. */
@@ -135,7 +141,13 @@ export interface SearchTraceLogRow {
 export async function listSearchTraceLog(
   id: Identity,
   opts: { since_hours?: number; agent?: string; run_id?: string; limit?: number } = {},
-): Promise<{ rows: SearchTraceLogRow[] }> {
+): Promise<{
+  rows: SearchTraceLogRow[];
+  /** Why `rows` is empty: `log_off` (the deployment does not record searches),
+   *  `own_rows_only` (the caller is not an admin of the namespace and sees only its own
+   *  searches) or "". A server one build behind sends none. */
+  empty_reason?: string;
+}> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,

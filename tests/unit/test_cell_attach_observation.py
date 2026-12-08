@@ -58,7 +58,7 @@ async def _readers_accept(row: dict) -> None:
         value=value,
     )
     verdict = cell_attach_beats.judge([beat], "first", (accepted,), "refuse")
-    assert (verdict.refusals, verdict.booting, verdict.live) == ([], [], 1)
+    assert (verdict.refusals, list(verdict.booting), verdict.live) == ([], [], 1)
     if value["serves"] is not True:
         return
     live = [{"instance_id": "p1", "serving": True}]

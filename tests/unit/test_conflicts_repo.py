@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core import ch_params
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store.conflicts import (
     allowlist_exists,
     allowlist_insert,
     allowlist_list,
     allowlist_remove,
+    ids_in_scope,
     list_conflicted,
-    lookup_keys_for_ids,
     lookup_target,
     mark_active_by_ids,
-    tombstone_ids,
+    settle,
 )
 
 
@@ -62,6 +64,39 @@ async def test_list_conflicted_filters_and_paginates() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ids_in_scope_reads_more_ids_than_one_parameter_carries() -> None:
+    """A page's contradicting ids have no cap, and ClickHouse refuses a parameter past
+    its field limit: every statement binds a slice that fits, under the same scope, and
+    the answer is the visible ids of all of them."""
+    ids = [str(uuid.UUID(int=i)) for i in range(2000)]
+    assert not ch_params.fits(ids)
+    inside = set(ids[::2])
+
+    class _Scoped(StubCH):
+        async def query_all(self, sql, params=None):
+            await super().query_all(sql, params)
+            return [{"mid": i} for i in params["ids"] if i in inside]
+
+    ch = _Scoped()
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    # Given twice and out of order: each id is bound once.
+    assert await ids_in_scope(ch, "o", "ns", [*reversed(ids), *ids], scope) == inside
+    sent = [params["ids"] for _, params in ch.query_all_calls]
+    assert len(sent) > 1 and all(ch_params.fits(part) for part in sent)
+    assert [i for part in sent for i in part] == ids
+    assert all("u" in params.values() for _, params in ch.query_all_calls)
+    assert len({sql for sql, _ in ch.query_all_calls}) == 1
+
+
+@pytest.mark.asyncio
+async def test_ids_in_scope_of_no_id_sends_no_statement() -> None:
+    ch = StubCH()
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    assert await ids_in_scope(ch, "o", "ns", [], scope) == set()
+    assert ch.query_all_calls == []
+
+
+@pytest.mark.asyncio
 async def test_lookup_target_returns_none_when_missing() -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)
@@ -72,14 +107,20 @@ async def test_lookup_target_returns_none_when_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tombstone_ids_empty_input_short_circuits() -> None:
+async def test_settle_empty_input_short_circuits() -> None:
     """Defensive: an empty IN list would tombstone every row in the
     table. Empty input must NOT touch CH."""
     ch = StubCH()
-    await tombstone_ids(
-        "clickhouse", [], "note", datetime(2026, 5, 17, tzinfo=UTC), namespace="ns", ch=ch
+    wrote = await settle(
+        "clickhouse",
+        namespace="ns",
+        tombstone=[],
+        activate=[],
+        audit_note="note",
+        when=datetime(2026, 5, 17, tzinfo=UTC),
+        ch=ch,
     )
-    assert ch.execute_calls == []
+    assert wrote is None and ch.execute_calls == []
 
 
 @pytest.mark.asyncio
@@ -92,7 +133,7 @@ async def test_tombstone_ids_empty_input_short_circuits() -> None:
         ("memory.delete_version:42", "resolve:revise:reason:by"),
     ],
 )
-async def test_tombstone_ids_writes_rmt_versions(
+async def test_settle_writes_rmt_versions(
     monkeypatch: pytest.MonkeyPatch, trace: str, written: str
 ) -> None:
     from server.memory import store as memory_repo
@@ -101,33 +142,12 @@ async def test_tombstone_ids_writes_rmt_versions(
     ch = StubCH()
     captured: dict[str, Any] = {}
 
-    async def fake_get_by_id(mid, *, org=None, namespace=None, ch=None, scope=None):
-        return memory_repo.MemoryRow(
-            memory_id=str(mid),
-            org=org or "o",
-            namespace="ns",
-            agent="agent",
-            user_id="-",
-            session_id="-",
-            memory_key="k",
-            memory_type="semantic",
-            value="value",
-            confidence=1.0,
-            version=1,
-            pinned=False,
-            created_at=datetime(2026, 5, 17),
-            updated_at=datetime(2026, 5, 17),
-            expires_at=None,
-            source_trace=trace,
-        )
-
-    monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
-
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False
+        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags
     ):
+        captured["flags"] = flags
         row = memory_repo.MemoryRow(
-            memory_id="11111111-2222-3333-4444-555555555555",
+            memory_id=memory_ids[0],  # a row of the side that is tombstoned
             org=org,
             namespace="ns",
             agent="agent",
@@ -150,16 +170,19 @@ async def test_tombstone_ids_writes_rmt_versions(
         return len(memory_ids)
 
     monkeypatch.setattr(lifecycle, "write_versions_by_ids", fake_write_versions_by_ids)
-    await tombstone_ids(
+    await settle(
         "clickhouse",
-        ["id-1", "id-2"],
-        "resolve:revise:reason:by",
-        datetime(2026, 5, 17, tzinfo=UTC),
         namespace="ns",
+        tombstone=["id-1", "id-2"],
+        activate=["id-3"],
+        audit_note="resolve:revise:reason:by",
+        when=datetime(2026, 5, 17, tzinfo=UTC),
         ch=ch,
     )
     assert captured["org"] == "clickhouse"
-    assert captured["ids"] == ["id-1", "id-2"]
+    # Both sides in one write, whole and over the heads it read.
+    assert captured["ids"] == ["id-1", "id-2", "id-3"]
+    assert captured["flags"] == {"exact": True, "whole": True}
     assert captured["update"]["status"] == "tombstoned"
     assert captured["update"]["source_trace"] == written
 
@@ -169,27 +192,6 @@ async def test_mark_active_by_ids_empty_input_skips_ch() -> None:
     ch = StubCH()
     await mark_active_by_ids("clickhouse", [], namespace="ns", ch=ch)
     assert ch.execute_calls == []
-
-
-@pytest.mark.asyncio
-async def test_lookup_keys_for_ids_returns_dict() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append(
-        [
-            {"memory_id": "id-1", "memory_key": "alpha"},
-            {"memory_id": "id-2", "memory_key": "beta"},
-        ]
-    )
-    out = await lookup_keys_for_ids("clickhouse", ["id-1", "id-2"], namespace="ns", ch=ch)
-    assert out == {"id-1": "alpha", "id-2": "beta"}
-
-
-@pytest.mark.asyncio
-async def test_lookup_keys_for_ids_empty_skips_ch() -> None:
-    ch = StubCH()
-    out = await lookup_keys_for_ids("clickhouse", [], namespace="ns", ch=ch)
-    assert out == {}
-    assert ch.query_all_calls == []
 
 
 @pytest.mark.asyncio

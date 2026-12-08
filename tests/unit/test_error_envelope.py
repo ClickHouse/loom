@@ -391,8 +391,8 @@ def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran(
         mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
     )
     tool = "loom_code_grep"
-    assert mcp_auth._not_accessible_result(tool, auth, "code-x", unverified=True) == (
-        mcp_auth._not_accessible_result(tool, auth, "code-x")
+    assert mcp_auth._not_accessible_result(tool, auth, "code-x", org="acme", unverified=True) == (
+        mcp_auth._not_accessible_result(tool, auth, "code-x", org="acme")
     )
 
 
@@ -522,9 +522,27 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
         roles=(Role.VIEWER,),
         is_service_account=False,
     )
-    out = mcp_auth._not_accessible_result("loom_memory_get", auth, ns, **kwargs)
+    out = mcp_auth._not_accessible_result("loom_memory_get", auth, ns, org="dev", **kwargs)
     body = out["structuredContent"]
     assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE" and "next" not in body
+
+
+@pytest.mark.parametrize("assistant", [False, True])
+def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant: bool) -> None:
+    """No default fills an omitted namespace in another org: omitting it would fail
+    validation, so the refusal there names only the grant."""
+    from server.transport import mcp_auth
+
+    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    home = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "x", org="dev", assistant=assistant
+    )
+    away = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "x", org="dev", assistant=assistant, away=True
+    )
+    assert "Omit the namespace argument" in home["structuredContent"]["error"]
+    text = away["structuredContent"]["error"]
+    assert "Omit" not in text and "Request a grant from the dashboard" in text
 
 
 def test_an_unverified_plain_namespace_refusal_is_answered_as_any_other() -> None:
@@ -534,8 +552,10 @@ def test_an_unverified_plain_namespace_refusal_is_answered_as_any_other() -> Non
     from server.transport import mcp_auth
 
     auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
-    checked = mcp_auth._not_accessible_result("loom_memory_get", auth, "other")
-    unverified = mcp_auth._not_accessible_result("loom_memory_get", auth, "other", unverified=True)
+    checked = mcp_auth._not_accessible_result("loom_memory_get", auth, "other", org="dev")
+    unverified = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "other", org="dev", unverified=True
+    )
     assert unverified == checked
 
 
@@ -636,7 +656,7 @@ def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() -> Non
     failed.unverified = True  # type: ignore[attr-defined]
     role = mcp_call._forbidden_result(OPERATIONS_BY_NAME["memory.set"], failed, auth, "dev", "a")
     collection = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "col-team-docs", unverified=True
+        "loom_memory_get", auth, "col-team-docs", org="dev", unverified=True
     )
     for out in (role, collection):
         body = out["structuredContent"]

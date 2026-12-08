@@ -457,6 +457,7 @@ async def test_both_transports_record_search_quality_inside_the_reads_mark(monke
         mcp_call = SimpleNamespace(
             op=op,
             input_obj=payload,
+            arguments={},
             auth=None,
             request_id="r",
             mcp_session_id="",

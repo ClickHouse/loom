@@ -57,6 +57,7 @@ from server.memory.app.ask.supersession import (
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
 from server.memory.domain.search_types import governed_after_computed
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,8 @@ def _full_scan_window(
 
     try:
         intent = _pqi(question, None)
-    except Exception:  # noqa: BLE001 — the grammar abstains, never blocks
+    except Exception as exc:  # noqa: BLE001 — the grammar abstains, never blocks
+        degradations.partial("memory.ask", "query_intent_unparsed", exc)
         intent = None
     if not (
         is_count_intent(intent) or _is_set_q(question) or _HOW_MANY_Q_RE.search(question or "")
@@ -187,7 +189,8 @@ def _ask_pool_size(
             from server.memory.domain.query_intent import parse_query_intent as _pqi
 
             _early = _pqi(question, getattr(search_input, "observation_date", None) or None)
-        except Exception:  # noqa: BLE001 — the grammar abstains, never blocks
+        except Exception as exc:  # noqa: BLE001 — the grammar abstains, never blocks
+            degradations.partial("memory.ask", "query_intent_unparsed", exc)
             _early = None
         if is_count_intent(_early):
             window = _count_window
@@ -292,7 +295,8 @@ async def _widen_by_question(
                 _sub = await handle_memory_search(_with(search_input, query=_part))
             except VectorInputTooLargeError:
                 raise
-            except Exception:  # noqa: BLE001 — additive
+            except Exception as exc:  # noqa: BLE001 — additive
+                degradations.partial("memory.ask", "compound_part_dropped", exc)
                 continue
             run.ranked.extend(h for h in _sub.results or [] if pooled.add(h))
     # Multi-hop decomposition: a question whose answer needs
@@ -350,7 +354,8 @@ async def _widen_by_question(
                     _sub_hits = list(_sub.results or [])
                 except VectorInputTooLargeError:
                     raise
-                except Exception:  # noqa: BLE001 — additive
+                except Exception as exc:  # noqa: BLE001 — additive
+                    degradations.partial("memory.ask", "entity_follow_dropped", exc)
                     continue
             added = 0
             for h in _sub_hits:
@@ -471,7 +476,8 @@ async def _complete_options(run: _AskRun) -> None:
         intent = parse_query_intent(
             run.query_text, getattr(search_input, "observation_date", None) or None
         )
-    except Exception:  # noqa: BLE001 — the grammar abstains, it never blocks
+    except Exception as exc:  # noqa: BLE001 — the grammar abstains, it never blocks
+        degradations.partial("memory.ask", "query_intent_unparsed", exc)
         intent = None
 
     # Option completion: a multiple-choice question

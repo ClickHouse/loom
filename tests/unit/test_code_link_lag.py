@@ -7,6 +7,7 @@ snapshot. The reads are faked and time goes through the manual clock.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -166,12 +167,27 @@ async def test_an_unread_registry_keeps_the_snapshot_as_it_was(
     assert code_link_lag.behind() is None and reads.asked == []
 
 
-async def test_the_unchecked_heads_are_the_configured_trunks_past_their_mark(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator's entries through the real configuration parse, an indexed head for
+    each, and one for a namespace no longer configured."""
     from server.code.app import memory_links
 
-    branch = ("o", "code-a-26-1")
+    # org `o`: four repositories of nine release branches and a trunk each; the trunk is
+    # neither the first nor the last entry of its repository, so the order the entries
+    # are written in does not choose it
+    entries = [
+        {
+            "org": "o",
+            "namespace": f"code-{i}",
+            "repo": f"acme/r{i % 4}",
+            "git_dir": f"var/r{i % 4}.git",
+            "git_branch": "main" if 20 <= i < 24 else f"26.{i}",
+        }
+        for i in range(40)
+    ]
+    # org `p` configures one release branch of a repository whose trunk only `o` does
+    entries.append(entries[0] | {"org": "p", "namespace": "code-p"})
 
     class _Store:
         def __init__(self, ch: Any = None) -> None:
@@ -179,18 +195,51 @@ async def test_the_unchecked_heads_are_the_configured_trunks_past_their_mark(
 
         async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[Any, str]]:
             assert keys == ["git_head", "memory_links_checked"]
-            heads = {A: "h2", B: "h9", ("o", "code-new"): "h1", ("o", "gone"): "h5", branch: "h7"}
+            heads = {("o", f"code-{i}"): f"h{i}" for i in range(40)}
             return {
-                "git_head": heads,
-                "memory_links_checked": {A: "h1", B: "h9", ("o", "gone"): "h4"},
+                "git_head": heads | {("p", "code-p"): "h0", ("o", "gone"): "h5"},
+                "memory_links_checked": {("o", "code-21"): "h21", ("o", "code-22"): "h0"},
             }
 
-    def trunk(org: str, namespace: str) -> str:
-        # `gone` is no longer configured; the release branch's links are its trunk's
-        return {"gone": "", branch[1]: "code-a"}.get(namespace, namespace)
-
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     monkeypatch.setattr(memory_links, "CodeRepo", _Store)
-    monkeypatch.setattr(memory_links, "trunk_namespace", trunk)
-    # behind its head, and never checked; not the one at its head, the branch namespace
-    # or the repository no longer configured
-    assert await memory_links.unchecked_heads() == {A: "h1", ("o", "code-new"): ""}
+
+
+@pytest.mark.usefixtures("configured")
+async def test_the_unchecked_heads_are_the_configured_trunks_past_their_mark() -> None:
+    from server.code.app import memory_links
+
+    # behind its head, and never checked; not the trunk at its head, a release branch or
+    # the namespace no longer configured. A repository's trunk is chosen within an org:
+    # the one branch `p` configures is that repository's trunk in `p`
+    assert await memory_links.unchecked_heads() == {
+        ("o", "code-20"): "",
+        ("o", "code-22"): "h0",
+        ("o", "code-23"): "",
+        ("p", "code-p"): "",
+    }
+
+
+@pytest.mark.usefixtures("configured")
+async def test_a_pass_derives_the_configured_entries_once_however_many_heads_are_indexed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lag read runs on the event loop of every serving process, on the registry's
+    refresh timer. A namespace that holds no memory link is never rechecked, so its head
+    stays past its mark and every pass examines it. Deriving the operator's entries for
+    each such head costs the entries times the heads, and no request is answered until
+    the pass is done."""
+    from server.code.app import memory_links
+    from server.code.domain.index import repos
+
+    derived = 0
+    derive = repos._configured_from_env
+
+    def counted(config: Any, errors: dict[str, str]) -> list[Any]:
+        nonlocal derived
+        derived += 1
+        return derive(config, errors)
+
+    monkeypatch.setattr(repos, "_configured_from_env", counted)
+    await memory_links.unchecked_heads()
+    assert derived == 1, f"the operator's entries were derived {derived} times in one pass"

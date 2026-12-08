@@ -67,17 +67,21 @@ def register_knowledge_cli(sub: Any) -> None:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
+    from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
     from server.knowledge.domain.sources import normalize_name
+    from server.settings import settings
 
     async def _run(_ch: Any) -> int:
         started = time.monotonic()
-        result = await run_sync(
-            org=args.org,
-            namespace=args.namespace,
-            only=normalize_name(args.source),
-            full=bool(args.full),
-        )
+        # A worker source's copy reads through the provisioned source workers.
+        async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
+            result = await run_sync(
+                org=args.org,
+                namespace=args.namespace,
+                only=normalize_name(args.source),
+                full=bool(args.full),
+            )
         print(
             f"{args.namespace}: {result.synced} of {result.sources} source(s) synced, "
             f"{result.changed} written, {result.removed + result.retired} retired, "

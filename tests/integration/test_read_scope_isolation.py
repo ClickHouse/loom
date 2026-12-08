@@ -37,11 +37,14 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.knowledge.api.models_suites import SuiteCaseDraft
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -60,11 +63,51 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has this container type (a schema's fields, a policy's rule).
-_SHAPED_HINTS: dict[str, tuple[type, Any]] = {
-    "fields": (list, [{"name": "canary"}]),
-    "actions": (list, ["memory.set"]),
-    "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
+# required field has one of these types (a schema's fields, a policy's rule, a skill
+# folder's files, a worker source's resources, an assigned source's selection word and
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type, a report's evidence references, a change list's earlier bound).
+_SHAPED_HINTS: dict[str, dict[type, Any]] = {
+    "fields": {list: [{"name": "canary"}]},
+    "actions": {list: ["memory.set"]},
+    "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
+    "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
+    "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
+    "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.suites.publish: the gate refuses it before any rule on the document.
+    "memory_key_prefixes": {list: []},
+    "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
+    # knowledge.corrections.apply: a plan's hash in the same shape. The gate refuses the
+    # apply before the hash is compared with any plan.
+    "approved_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
+    # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
+    # its preview's evidence, one string.
+    "evidence": {list: ["run:canary"], str: "canary"},
+    # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
+    # of the shape the server issues, so the answer is the gate's.
+    "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},
+    "case_ids": {list: ["draft-0123456789ab"]},
+    # memory.copy_rule.set: one condition that selects, so its model accepts the body
+    # and the answer is the gate's.
+    "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.schema_checks.set: an empty list detaches a check, so its model accepts
+    # the body and the answer is the gate's.
+    "objects": {list: []},
+    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
+    # of two types, so its model accepts the body and the answer is the gate's.
+    "text_sha256": {str: "a" * 64},
+    "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
 }
 
 
@@ -297,6 +340,25 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "queue_ids": [uuid.uuid4().hex],
         "conversation_id": seed.conversation_id,
         "message_ids": [_saved_message_id(seed.nonce_v)],
+        # The source worker setup ops: the gate refuses them before any lookup, so the
+        # worker, profile and account need not exist.
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+        "modes": ["live"],
+        "expected_generation": "0",
+        "connection_id": str(uuid.uuid4()),
+        "connection_generation": "1",
+        "fingerprint": "a" * 64,
+        # A worker's claim: the gate refuses it before its handler runs, so no source
+        # need be assigned.
+        "readers": ["pages"],
+        "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
+        # The corrections ops: a reference to V's fact, and an id of the shape the server
+        # issues, so each model accepts the body and the answer is the gate's.
+        "inputs": [f"memory:{seed.memory_ids_v[0]}"],
+        "correction_id": "cor-0123456789abcdef0123-01",
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
@@ -306,10 +368,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
-            shape, value = _SHAPED_HINTS[name]
-            if typing.get_origin(f.annotation) is not shape:
+            shape = typing.get_origin(f.annotation) or f.annotation
+            if shape not in _SHAPED_HINTS[name]:
                 return None
-            out[name] = value
+            out[name] = _SHAPED_HINTS[name][shape]
         elif f.is_required():
             ann = f.annotation
             if ann is str:
@@ -1462,3 +1524,107 @@ def test_automatic_retirements_list_only_the_callers_users(
     u_tok = _mint(seed.org, ns, read_scope="own_user", read_user_id=U)
     wait_until(lambda: keys(v_tok) == [key], description="V's retirement is recorded")
     assert keys(u_tok) == []
+
+
+def test_narrowed_token_checks_documents_as_knowledge_get_serves_them(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """A document is the namespace's, whoever wrote it: `knowledge.get` serves V's to a
+    token pinned to U, and `knowledge.citations.check` answers for the documents that
+    read serves. A namespace the token does not hold stays unreadable."""
+    uri = f"canary/doc-{uuid.uuid4().hex[:6]}"
+    text = f"The vault of {seed.entity} opens with a quarter turn to the left."
+    where = {"org": seed.org, "namespace": seed.ns}
+    _write(
+        control_plane_url,
+        tokens["pinned_v"],
+        "knowledge.add",
+        {**where, "source_uri": uri, "content": text},
+    )
+    got = _write(
+        control_plane_url, tokens["pinned_u"], "knowledge.get", {**where, "source_uri": uri}
+    )
+    assert got["found"] and got["content"] == text
+    quote = "opens with a quarter turn"
+    out = _write(
+        control_plane_url,
+        tokens["pinned_u"],
+        "knowledge.citations.check",
+        {
+            **where,
+            "citations": [
+                {"ref": {"key": uri, "version": got["revision"]}, "quote": quote},
+                {
+                    "ref": {"key": uri, "version": got["revision"]},
+                    "quote": "opens with a half turn",
+                },
+                {
+                    "ref": {"namespace": f"{seed.ns}-other", "key": uri, "version": 1},
+                    "quote": quote,
+                },
+            ],
+        },
+    )
+    served, altered, elsewhere = out["citations"]
+    assert served["verdict"] == "found"
+    assert (altered["verdict"], elsewhere["verdict"]) == ("not_in_cited_revision", "unchecked")
+    assert elsewhere["reason"] == "unreadable"
+
+
+def _record_contradictions(ch: Any, org: str, ns: str, memory_id: str, peers: list[str]) -> None:
+    """A newer loom.memory version of the row naming `peers` in `conflict_with`.
+    `memory.set` judges a write that names its user against that user's rows alone, so
+    the test stores the contradiction with another user's row itself."""
+    ch.command(
+        """
+        INSERT INTO loom.memory
+        SELECT * REPLACE ({peers:Array(UUID)} AS conflict_with, version + 1 AS version)
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
+        """,
+        parameters={"org": org, "ns": ns, "mid": memory_id, "peers": peers},
+    )
+
+
+def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_scope(
+    control_plane_url: str, seed: _Seed, ch_client: Any
+) -> None:
+    """U's proposal recorded a contradiction with U's fact and with V's, and one graded
+    run of each user relied on its key: memory.proposals under a token pinned to U names
+    U's fact alone and counts U's run alone."""
+    ns = f"rs-prop-{uuid.uuid4().hex[:8]}"
+    ns_tok = _mint(seed.org, ns)
+    base = {"org": seed.org, "namespace": ns, "agent": "a"}
+    key = "deploy_window"
+
+    def put(user: str, memory_key: str, value: str, **more: Any) -> str:
+        body = {**base, "user_id": user, "memory_key": memory_key, "value": value, **more}
+        return str(_write(control_plane_url, ns_tok, "memory.set", body)["memory_id"])
+
+    # The proposal first: a fact is never judged against a row on trial.
+    trial = put(U, key, "Deploys run on Tuesday mornings before ten", proposed=True)
+    u_fact = put(U, "u-fact", "Deploys run on Thursday afternoons")
+    v_fact = put(V, "v-fact", "Deploys run on Friday evenings")
+    _record_contradictions(ch_client, seed.org, ns, trial, [u_fact, v_fact])
+    for user, grade in ((U, "pass"), (V, "fail")):
+        begun = _write(
+            control_plane_url, ns_tok, "run.begin", {**base, "user_id": user, "goal": "deploy"}
+        )
+        run = {"org": seed.org, "namespace": ns, "run_id": begun["run_id"]}
+        _write(
+            control_plane_url,
+            ns_tok,
+            "run.complete",
+            {**run, "user_id": user, "status": "completed", "memories_used": [key]},
+        )
+        _write(control_plane_url, ns_tok, "run.grade", {**run, "grade": grade})
+
+    def listed(tok: str) -> tuple[list[str], int, int]:
+        out = _write(control_plane_url, tok, "memory.proposals", {"org": seed.org, "namespace": ns})
+        [row] = out["proposals"]
+        assert row["memory_id"] == trial, row
+        return row["conflict_with"], row["graded_passes"], row["graded_fails"]
+
+    # Control: a namespace-wide read names both contradictions and counts both runs.
+    assert listed(ns_tok) == ([u_fact, v_fact], 1, 1)
+    assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)

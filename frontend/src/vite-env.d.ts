@@ -1,5 +1,12 @@
 /// <reference types="vite/client" />
 
+/** Click UI's ClickHouse logo module, which its exports map does not expose (vite.config.ts). */
+declare module "click-ui-logo-clickhouse" {
+  import type { ComponentType, SVGAttributes } from "react";
+  const Clickhouse: ComponentType<SVGAttributes<SVGElement> & { theme?: "light" | "dark" }>;
+  export default Clickhouse;
+}
+
 /** Boot globals the server injects into the dashboard (server/identity/app/dashboard_routes.py). */
 interface Window {
   __LOOM_PROXY_AUTH?: boolean;

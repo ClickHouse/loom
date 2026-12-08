@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -116,11 +117,13 @@ async def mirror_commit_facts(
     *,
     timeout_s: float = 20.0,
 ) -> dict[str, Any] | None:
-    """The same facts for a merge commit named by sha (a `merge_sha`-only
-    read with no ledger row): None when the sha is not a commit or its
-    subject names no PR."""
+    """The same facts for a merge commit named by sha (a read or a stored row that
+    names the commit, when the ledger has no row): None when the mirror holds no such
+    commit or its subject names no PR. A mirror git cannot read raises."""
     from server.code.app.index import gitrepo
 
+    if not await gitrepo.holds_commit(git_dir, sha, timeout_s=timeout_s):
+        return None  # read, and no such commit: a miss, not a failed mirror
     text = await gitrepo.run(
         git_dir,
         "log",
@@ -165,15 +168,16 @@ async def tracker_pr_facts(org: str, ns: str, pr_number: int) -> tuple[str, dict
 
 async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[str, Any]:
     """The disclosure a mirror-built brief carries in its payload: where the
-    merge commit, files and title came from, the reviewers when the QA
-    record has them. The QA title, when there is one, replaces the merge
+    merge commit, files and title came from, the reviewers when the tracker
+    record has them. The tracker title, when there is one, replaces the merge
     commit's in `facts` (the body's first line is the title as the author
-    typed it at merge time; QA carries the PR's current one). QA failing is
-    a fact on the record, never a failed brief."""
+    typed it at merge time; the tracker carries the PR's current one). The
+    tracker failing is a fact on the record, never a failed brief."""
     try:
         tracker_status, tracker_row = await tracker_pr_facts(org, ns, int(facts["pr_number"]))
-    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers
-        logger.info("review_brief: qa facts for PR %s failed: %s", facts.get("pr_number"), e)
+    except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers, unstored
+        logger.info("review_brief: tracker facts for PR %s failed: %s", facts.get("pr_number"), e)
+        degradations.partial("code.review_brief", "reviewers_unread", e)
         tracker_status, tracker_row = FAILED, {}
     title_from = "tracker" if tracker_row.get("title") else "mirror"
     if title_from == "tracker":
@@ -181,7 +185,9 @@ async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[st
     return {
         "source": BUILT_FROM_MIRROR,
         "ledger": LEDGER_ABSENT,
-        "merge_commit": "mirror_first_parent",
+        # a commit the read or the stored row names is taken as named; a PR's number is
+        # placed on the mirror's first-parent chain
+        "merge_commit": "named_commit" if facts.get("named_commit") else "mirror_first_parent",
         "files": "mirror_diff",
         "title": title_from,
         "tracker": tracker_status,

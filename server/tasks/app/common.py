@@ -31,6 +31,7 @@ from fastapi import HTTPException
 
 from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
+from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.tasks.api.models_task import (
     InboxPayload,
@@ -39,6 +40,7 @@ from server.tasks.api.models_task import (
     TaskPayload,
 )
 from server.tasks.app import wakeups as task_wakeups
+from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, PolicyRow, TaskEventRow, TaskRow
 
@@ -225,7 +227,23 @@ async def _require_admin_side(org: str, namespace: str) -> None:
 
 
 def _is_poster(task: TaskRow, subject: str) -> bool:
+    # A reminder has no poster side: a token whose subject is spelled as the process
+    # that posts it reads and cancels nothing through the poster's way in.
+    if is_reminder(task):
+        return False
     return bool(subject) and task.get("from_subject") == subject
+
+
+def _poster_cursor_subject(fallback: str = "") -> str:
+    """The subject whose posted tasks a poster cursor follows. The cursor is keyed by the
+    subject alone and an event names no kind, so the reminder process's subject has none:
+    it would hold the events of every reminder in the org."""
+    subject = _caller_subject(fallback)
+    if not subject:
+        raise _invalid("no caller subject; name from_subject in dev mode")
+    if subject == REMINDER_SUBJECT:
+        raise _invalid(f"the subject {REMINDER_SUBJECT!r} has no poster cursor")
+    return subject
 
 
 # ============================================================
@@ -363,6 +381,7 @@ async def _record(
     reason: str = "",
     note: str = "",
     patch: dict[str, Any] | None = None,
+    source_class: str = "",
     **changes: Any,
 ) -> tuple[TaskRow, int]:
     """Apply ``changes`` as a new version row and log the transition. Returns
@@ -380,6 +399,7 @@ async def _record(
         reason=reason,
         note=note,
         patch=patch,
+        source_class=source_class,
     )
     return row, seq
 
@@ -414,29 +434,33 @@ async def _log_transition(
     reason: str = "",
     note: str = "",
     patch: dict[str, Any] | None = None,
+    source_class: str = "",
 ) -> None:
-    """The event for the move from ``task`` to the inserted ``row``, and the wakeups."""
-    await repo.insert_event(
-        {
-            "org": row["org"],
-            "inbox": row["inbox"],
-            "namespace": row["namespace"],
-            "task_id": row["task_id"],
-            "seq": seq,
-            "event": event,
-            "from_status": str(task.get("status") or ""),
-            "to_status": str(row["status"]),
-            "actor": actor,
-            "agent": agent,
-            "from_subject": row.get("from_subject") or "",
-            "fence": int(row.get("fence") or 0),
-            "version": seq,
-            "reason": reason,
-            "patch": json.dumps(patch or {}, sort_keys=True, default=str),
-            "note": note,
-            "ts": datetime.fromtimestamp(seq / 1_000_000, UTC).replace(tzinfo=None),
-        }
-    )
+    """The event for the move from ``task`` to the inserted ``row``, and the wakeups.
+    ``source_class`` is set by a write Loom itself makes; a caller's transition leaves
+    the column at its default."""
+    event_row: TaskEventRow = {
+        "org": row["org"],
+        "inbox": row["inbox"],
+        "namespace": row["namespace"],
+        "task_id": row["task_id"],
+        "seq": seq,
+        "event": event,
+        "from_status": str(task.get("status") or ""),
+        "to_status": str(row["status"]),
+        "actor": actor,
+        "agent": agent,
+        "from_subject": row.get("from_subject") or "",
+        "fence": int(row.get("fence") or 0),
+        "version": seq,
+        "reason": reason,
+        "patch": json.dumps(patch or {}, sort_keys=True, default=str),
+        "note": note,
+        "ts": datetime.fromtimestamp(seq / 1_000_000, UTC).replace(tzinfo=None),
+    }
+    if source_class:
+        event_row["source_class"] = source_class
+    await repo.insert_event(event_row)
     task_wakeups.notify(
         task_wakeups.inbox_key(row["org"], row["inbox"]),
         task_wakeups.poster_key(row["org"], row.get("from_subject") or ""),
@@ -480,10 +504,29 @@ def owner_subject(inbox: InboxRow) -> str:
     return ""
 
 
-async def _load_task_owner_side(org: str, task_id: str) -> TaskRow:
+def _hidden_reminder(task: TaskRow) -> bool:
+    """A reminder's brief names the accounts that should act: a request whose read scope
+    is one user or one session reads none, from a read or from the answer of a write."""
+    return is_reminder(task) and request_narrowed()
+
+
+def _hidden_kinds() -> list[str] | None:
+    """The kinds an inbox list or pull leaves out: the reminder, for a request
+    `_hidden_reminder` hides it from, so it is neither listed nor leased."""
+    return [REMINDER_KIND] if request_narrowed() else None
+
+
+async def _load_task(org: str, task_id: str) -> TaskRow:
+    """The row a write starts from, or the missing-task answer: for an unknown id, and for
+    a reminder the request may not read (`_hidden_reminder`)."""
     task = await repo.fetch_task(org, task_id)
-    if task is None:
+    if task is None or _hidden_reminder(task):
         raise _not_found()
+    return task
+
+
+async def _load_task_owner_side(org: str, task_id: str) -> TaskRow:
+    task = await _load_task(org, task_id)
     if not await _in_scope(org, task["namespace"], write=True):
         # A refusal must not confirm the id exists.
         raise _not_found()
@@ -523,6 +566,8 @@ async def _drop_lease(task: TaskRow) -> None:
 
 
 async def _readable(task: TaskRow) -> bool:
+    if _hidden_reminder(task):
+        return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
     if _is_poster(task, _caller_subject()):
         return True

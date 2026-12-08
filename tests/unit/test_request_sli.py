@@ -189,8 +189,10 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
         nr.unknown_result("nope", [])["structuredContent"]["code"],
-        _not_accessible_result("loom_memory_get", None, "n")["structuredContent"]["code"],
-        _not_accessible_result("loom_code_search", None, "code-x")["structuredContent"]["code"],
+        _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
+        _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
+            "code"
+        ],
     }
     assert {c: sli.status_class(False, c, None) for c in codes} == dict.fromkeys(codes, "client")
 
@@ -1197,21 +1199,31 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     namespace (one Loom adds on its own), the call filters a listing the
     caller did not scope, or another way in already admits the caller.
     Marking is the default, so a new call site counts an outage; this pins
-    the opt-outs by file and function, and whether each is unconditional."""
+    the opt-outs by file and function, and whether each is unconditional. A
+    direct `row_reach` or `restricted_verdict` call outside `authz` marks nothing
+    unless its function calls `note_answered_unverified`, on some path."""
     import ast
 
     from server.core.paths import REPO_ROOT
 
+    def _name(call: ast.Call) -> str:
+        return getattr(call.func, "id", getattr(call.func, "attr", ""))
+
     unmarked: set[tuple[str, str, str]] = set()
     for path in (REPO_ROOT / "server").rglob("*.py"):
         tree = ast.parse(path.read_text())
+        rel = str(path.relative_to(REPO_ROOT))
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            for call in ast.walk(fn):
-                if not isinstance(call, ast.Call):
+            calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)]
+            marks = any(_name(c) == "note_answered_unverified" for c in calls)
+            for call in calls:
+                name = _name(call)
+                if name in {"row_reach", "restricted_verdict"}:
+                    if rel != "server/auth/authz.py":  # where they are defined and wrapped
+                        unmarked.add((rel, fn.name, "conditional" if marks else "never"))
                     continue
-                name = getattr(call.func, "id", getattr(call.func, "attr", ""))
                 if name not in {
                     "row_in_scope",
                     "_in_scope",
@@ -1226,7 +1238,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                 for kw in call.keywords:
                     if kw.arg != "hides_answer":
                         continue
-                    rel = str(path.relative_to(REPO_ROOT))
                     if isinstance(kw.value, ast.Name) and kw.value.id == "hides_answer":
                         continue  # a gate passing its caller's choice through
                     if not isinstance(kw.value, ast.Constant):
@@ -1236,22 +1247,27 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     never, cond = "never", "conditional"
     assert unmarked == {
         # Namespaces Loom adds to the answer on its own.
-        ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
+        # ...whose grant, when it cannot be read, is named in `degraded` instead
+        # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
-        ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
+        # The memory is readable without guidance about its supporting source.
+        ("server/memory/app/use_guidance.py", "_readable_documents", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
-        # The wording of a refusal another check decided.
-        ("server/memory/app/decision_extract.py", "_readable_names", never),
+        ("server/code/app/answers.py", "_inject_memory_context", never),
+        ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
+        ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
+        # (a remote's indexed branches, naming only namespaces the caller reads)
+        ("server/code/app/repo_admin.py", "_indexed_branches", never),
+        # (a listing the caller did not scope; an unread restricted set marks)
+        ("server/auth/context.py", "restricted_hidden", cond),
+        # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
+        # unless the caller named the tracker's item or the namespace, which marks.
+        ("server/tracker/app/binding.py", "_gated", cond),
+        ("server/tracker/app/dupcheck_fanout.py", "_may_read_tracker", cond),
         ("server/tracker/app/dupcheck_fanout.py", "readable_tracker_namespaces", never),
         ("server/tracker/app/common.py", "linked_trackers", never),
-        ("server/auth/context.py", "restricted_namespaces_hidden_from", never),
-        # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
-        ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
-        # (the inbox is taken either way; this picks whether its owner is named)
-        ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
-        # A code answer the linked tracker only enriches.
         ("server/code/app/bisect_scan.py", "_linked_scan", never),
         ("server/code/app/blame.py", "_tracker_side", never),
         ("server/code/app/history.py", "_tracker_facts", never),
@@ -1259,18 +1275,106 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/ask/records.py", "_append_tracker_facts", never),
         ("server/tracker/app/ask_route.py", "_searched_everywhere", never),
         ("server/tracker/app/ask_route.py", "qa_route_answer", never),
-        # ...unless the caller named the tracker's item or the namespace.
         ("server/code/app/bisect.py", "_handle_bisect", cond),
+        # (the default code namespace a test's churn reads: `identity: churn_unverified`)
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
+        # An id's holder or an in-use name: an unverified verdict marks.
+        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
+        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        ("server/identity/app/registration.py", "refused_as_in_use", cond),
+        # The wording of a refusal another check decided.
+        ("server/memory/app/decision_extract.py", "_readable_names", never),
+        # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
+        ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
+        # (the inbox is taken either way; this picks whether its owner is named)
+        ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
-        # (a remote's indexed branches, naming only namespaces the caller reads)
-        ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
+        # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
+        # row already counts as the server's.
+        ("server/tasks/app/run.py", "_retract_run", never),
+        # (the report queue's role, which decides whose reports are listed)
+        ("server/knowledge/app/reports.py", "_administers", never),
+        # A worker registration the op's gate admitted the caller to read: list and
+        # inspect show it either way; this picks whether its binding is shown.
+        ("server/knowledge/app/sources.py", "_role", never),
     }
+
+
+@pytest.mark.parametrize("gate", ["readable_subset", "readable_namespaces", "restricted_hidden"])
+@pytest.mark.parametrize("unread", [True, False])
+def test_a_gate_over_namespaces_loom_adds_notes_a_grant_it_could_not_read(
+    monkeypatch, gate: str, unread: bool
+) -> None:
+    """A namespace whose grant could not be read is left out like a refused one, and the
+    answer, smaller for it, says so in `degraded` without naming it; a plain refusal is
+    no note. Neither marks the request the server's."""
+    from server.auth import authz, fail_closed
+    from server.auth import context as auth_context
+    from server.auth.jwt import AuthInfo
+    from server.code.app import search_fanout
+    from server.core import request_work
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    def _refuse(namespace: str) -> None:
+        if namespace == "mine":
+            return
+        e = PermissionError("refused")
+        e.unverified = namespace == "unread"  # type: ignore[attr-defined]
+        raise e
+
+    async def _check(auth: Any, *, namespace: str, **_: Any) -> None:
+        _refuse(namespace)
+
+    async def _restricted(auth: Any, role: Any, org: str, namespace: str, grants: Any) -> None:
+        _refuse(namespace)
+
+    names = ["mine", "theirs", *(["unread"] if unread else [])]
+
+    class _Directory:
+        def restricted_code_namespaces(self, org: str) -> set[str]:
+            return set(names[:2])
+
+        async def restricted_set(self, org: str) -> list[str]:
+            return names[2:]
+
+    monkeypatch.setattr(authz, "check_authorized", _check)
+    monkeypatch.setattr(authz, "_check_restricted", _restricted)
+    monkeypatch.setattr(auth_context, "directory", lambda: _Directory())
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+    async def _read() -> tuple[Any, list[str], bool]:
+        request_work.begin()
+        degradations.begin()
+        auth_context.set_current_auth(eve)
+        try:
+            if gate == "readable_subset":
+                answer: Any = (await search_fanout.readable_subset("o", names))[0]
+            elif gate == "readable_namespaces":
+                answer = sorted(await code_link_reads.readable_namespaces("o", set(names)))
+            else:
+                answer = sorted(
+                    set(names) - set(await auth_context.restricted_namespaces_hidden_from("o"))
+                )
+        finally:
+            auth_context.set_current_auth(None)
+        return answer, degradations.current(), fail_closed.answered_unverified()
+
+    readable, noted, marked = asyncio.run(_read())
+    note = {
+        "readable_subset": "identity: fanout_unverified",
+        "readable_namespaces": "identity: code_links_unverified",
+        "restricted_hidden": "identity: restricted_unverified",
+    }[gate]
+    assert readable == ["mine"]
+    assert noted == ([note] if unread else []) and not marked
 
 
 def test_a_task_op_refused_on_its_own_side_without_a_readable_grant_is_the_server_s(

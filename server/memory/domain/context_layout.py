@@ -23,6 +23,8 @@ DATA_NOTE = (
 # sections (namespace_health, mentor) are written by the server.
 RECALLED_SECTIONS = frozenset(
     {
+        "skills",
+        "other_namespaces",
         "namespace_guide",
         "memory_stack",
         "memories",
@@ -65,6 +67,16 @@ def author_label(actors: Any) -> str:
     return f" by={','.join(names[:3]) or 'unknown'}"
 
 
+def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: bool = False) -> str:
+    """The namespace's guide as the pack's one item of its section: a line naming its
+    revision, its writer (`writer`, a ` by=` label) and its summary, then its text. Every
+    line of the text is indented under that line, so a line of the stored text cannot pass
+    as an item with its own by=. `cut` names where the full text is, for a guide longer
+    than the section's budget."""
+    pointer = " (full text: namespace.guide_get)" if cut else ""
+    return one_item(f"- [guide/{revision}{writer}] {summary}{pointer}\n{content}")
+
+
 def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
     """One procedure in the pack. A mined procedure whose single step IS its situation (a fix
     recipe stored as one sentence) prints that sentence once, not as `when X: X`."""
@@ -93,7 +105,11 @@ def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
 # Query-independent sections lead, so the rendered pack starts with the
 # bytes that are the same for every question this identity asks (the
 # provider prompt-cache prefix); the query-shaped sections follow.
+# `skills` and `other_namespaces` are first: the pack's budget grows by their
+# length (`added_chars`), so the cut falls where it falls without them.
 _DEFAULT_SECTION_ORDER = [
+    "skills",
+    "other_namespaces",
     "working_memory",
     "profile",
     "namespace_health",
@@ -111,8 +127,12 @@ _DEFAULT_SECTION_ORDER = [
 # Per-mode default token budget of each section (chars = tokens * 4).
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
+# `skills` and `other_namespaces` have one budget each in every mode: together
+# they are the most a pack exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
+        "skills": 200,
+        "other_namespaces": 400,
         "working_memory": 500,
         "memory_stack": 900,
         "namespace_health": 100,
@@ -127,6 +147,8 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "task": {
+        "skills": 200,
+        "other_namespaces": 400,
         "working_memory": 500,
         "memory_stack": 700,
         "namespace_health": 100,
@@ -141,6 +163,8 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "debug": {
+        "skills": 200,
+        "other_namespaces": 400,
         "working_memory": 400,
         "memory_stack": 700,
         "namespace_health": 100,
@@ -155,6 +179,8 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "handoff": {
+        "skills": 200,
+        "other_namespaces": 400,
         "working_memory": 600,
         "memory_stack": 900,
         "namespace_health": 100,
@@ -176,6 +202,8 @@ _BLOCK_LABELS = {
     "profile": "core.profile",
     "namespace_health": "core.namespace_health",
     "namespace_guide": "core.namespace_guide",
+    "skills": "core.skills",
+    "other_namespaces": "core.other_namespaces",
     "memories": "recall.memories",
     "procedures": "skill.procedures",
     "decisions": "governance.decisions",
@@ -199,26 +227,70 @@ def _ordered_section_names(block_order: list[str]) -> list[str]:
     return ordered
 
 
+def tokens_of(chars: int) -> int:
+    """The token estimate of text `chars` characters long: 4 characters a token, and at
+    least one token for any text."""
+    return max(1, chars // 4) if chars else 0
+
+
 def _tokens_estimate(text: str) -> int:
-    return max(1, len(text) // 4) if text else 0
+    return tokens_of(len(text))
 
 
 def _stable_sections(input: Any) -> set[str]:
     """Sections whose content does not depend on `query` / `situation`.
 
-    working_memory, profile, namespace_health, namespace_guide and mentor never do.
+    skills, other_namespaces, working_memory, profile, namespace_health,
+    namespace_guide and mentor never do.
     memory_stack seeds its knowledge and procedure layers from the situation or
     query, so it is stable only when neither is given. The memories section is
     stable only for the zero-query startup recall (pins + recency); a query makes
     it a search.
     procedures, knowledge and conversations always need a query."""
-    stable = {"working_memory", "profile", "namespace_health", "namespace_guide", "mentor"}
+    stable = {
+        "skills",
+        "other_namespaces",
+        "working_memory",
+        "profile",
+        "namespace_health",
+        "namespace_guide",
+        "mentor",
+    }
     seeded = bool((input.situation or input.query or "").strip())
     if not seeded:
         stable.add("memory_stack")
     if not (input.query or "").strip() and input.mode == "startup":
         stable.add("memories")
     return stable
+
+
+# The sections served on top of the caller's `token_budget`: the listing of
+# published skills and the content of other namespaces, which a session is given
+# unasked and which spend none of the home sections' budget.
+ADDED_SECTIONS = frozenset({"skills", "other_namespaces"})
+
+
+def added_chars(
+    ordered: list[tuple[str, str]], names: frozenset[str], default_tokens: dict[str, int]
+) -> dict[str, int]:
+    """What each rendered section of `names` adds to the character budget the pack is
+    trimmed to: its body, its two tags and the blank line that separates it from the
+    next part. The body counts up to the section's default budget, so a
+    `section_token_budgets` value above the default is spent from `token_budget`."""
+    return {
+        name: min(len(body), default_tokens[name] * 4) + 2 * len(name) + 9
+        for name, body in ordered
+        if body and name in names
+    }
+
+
+def home_tokens(rendered: str, present: list[tuple[str, str]], added: dict[str, int]) -> int:
+    """The tokens of `rendered` that count against `token_budget`: every character but
+    the ones the `added` sections brought. 0 when no other section rendered, as for an
+    empty pack."""
+    if all(name in added for name, _body in present):
+        return 0
+    return max(1, (len(rendered) - sum(added.values())) // 4)
 
 
 def _render_pack(
@@ -274,20 +346,16 @@ def _own_bookmark(block: Any, mine: str) -> bool:
 STACK_ROW_LAYERS = frozenset({"pinned", "recent_recall", "procedure"})
 
 
-def served_rows(
-    rendered: str,
-    section_names: list[str],
-    item_rows: dict[str, list[tuple[str, str] | None]],
-) -> list[tuple[str, str]]:
-    """The stored rows the rendered pack shows. `rendered` is the answer every caller
-    gets (MCP's lean pack carries it alone); `sections` and `blocks` keep lines the pack's
-    own budget cut, so a row counts only where `rendered` holds it. What a client then
-    discards is its own; a section the answer marks as no answer records no rows (see
-    `_pack_memories`). Each section's item lines start with `- ` (`one_item` indents a
-    continuation), in the order of its `item_rows`; a trim keeps a prefix, so the first n
-    rows of a section whose n item lines `rendered` still holds were shown, a cut one
-    included. `section_names` are the present sections in pack order."""
-    shown: list[tuple[str, str]] = []
+def served_item_counts(
+    rendered: str, section_names: list[str], *, require_citation: bool = False
+) -> dict[str, int]:
+    """Count the rendered item lines that survived each section and pack budget.
+
+    Items are one '- ' bullet each, followed by optional continuation lines.
+    Trimming preserves a prefix and can leave part of its last item.
+    Guidance requires the item's closing citation bracket to survive the cut.
+    """
+    counts: dict[str, int] = {}
     cursor = 0
     for name in section_names:
         start = rendered.find(f"<{name}>\n", cursor)
@@ -296,7 +364,34 @@ def served_rows(
         start += len(name) + 3
         end = rendered.find(f"\n</{name}>", start)
         end = len(rendered) if end < 0 else end
-        lines = sum(1 for line in rendered[start:end].split("\n") if line.startswith("- "))
-        shown += [row for row in item_rows.get(name, [])[:lines] if row]
+        counts[name] = sum(
+            1
+            for line in rendered[start:end].split("\n")
+            if line.startswith("- ")
+            and (not require_citation or (line.startswith("- [") and "]" in line))
+        )
         cursor = end
-    return shown
+    return counts
+
+
+def served_rows[Row](
+    rendered: str,
+    section_names: list[str],
+    item_rows: dict[str, list[Row | None]],
+) -> list[Row]:
+    """The stored rows the rendered pack shows, as `item_rows` names each: its (namespace,
+    key), or the item a read receipt records for it. `rendered` is the answer every caller
+    gets (MCP's lean pack carries it alone); `sections` and `blocks` keep lines the pack's
+    own budget cut, so a row counts only where `rendered` holds it. What a client then
+    discards is its own; a section the answer marks as no answer names no served row and
+    still names its receipts (see `_pack_memories`). Each section's item lines start with
+    `- ` (`one_item` indents a continuation), in the order of its `item_rows`; a trim keeps
+    a prefix, so the first n rows of a section whose n item lines `rendered` still holds
+    (`served_item_counts`) were shown, a cut one included. `section_names` are the present
+    sections in pack order."""
+    return [
+        row
+        for name, lines in served_item_counts(rendered, section_names).items()
+        for row in item_rows.get(name, [])[:lines]
+        if row is not None
+    ]

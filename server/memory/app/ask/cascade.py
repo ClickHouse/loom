@@ -20,6 +20,7 @@ from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
+from server.observability import degradations
 
 
 @dataclass(slots=True)
@@ -608,11 +609,14 @@ async def _audit_answer(
     # window. The write hashes the window off the request path.
     if codes_only():
         return verdict, note, premise_text, None
+    # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
+    # Nor is one a cut read built (a code grounding search's literal read).
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
         and not ans.deep_fired
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
+        and degradations.keepable()
     )
     _prec_synth_model = _LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or "")
     _prec_cited, _prec_answer = list(ans.cited), ans.answer

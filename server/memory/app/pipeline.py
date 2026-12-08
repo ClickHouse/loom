@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import caller_text
 from server.core.hashing import hash_text
 from server.memory.api.models_bulk import (
     FORGOTTEN,
@@ -27,6 +28,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
     _merge_extractions,
@@ -47,6 +49,7 @@ from server.memory.domain.forget_requests import (
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -424,6 +427,7 @@ async def _fetch_for_forget_requests(
                 identity, [{"role": "user", "content": clause}], limit=limit
             )
         except Exception as e:  # noqa: BLE001 — a missed candidate, never a failed write
+            degradations.partial("memory.set_from_messages", "forget_candidates_unread", e)
             log.warning("forget request: candidate fetch failed (open): %s", e)
             continue
         for r in rows or []:
@@ -513,6 +517,7 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[st
         )
         found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
+        degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
         log.warning("recall-echo key lookup failed (non-fatal): %s", e)
     return found
 
@@ -528,23 +533,12 @@ async def _step_drop_recall_echoes(
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
-    # The keys the session itself named ("saved under `coffee_type`")
-    # — a paraphrased fact under a wider key is the same recall echoed.
-    said: set[str] = set()
-    for m in [*(state.messages or []), *(state.last_messages or [])]:
-        if str(m.get("role") or "") == "assistant":
-            said.update(key_tokens(str(m.get("content") or "")[:4000]))
-    # What the session's tools SERVED counts as named too — a session that
-    # answered "Espresso." without naming the key would still write
-    # `user_coffee_type` back.
-    said.update(k.strip() for k in (state.recalled_keys or []) if k and k.strip())
-    tokens |= said
     if not tokens:
         return state
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    drop = set(recall_echoes(facts, existing, recalled_keys=existing & said))
+    drop = set(recall_echoes(facts, existing))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)
@@ -613,7 +607,7 @@ async def _step_drop_activity_narration(
         log.info(
             "set_from_messages: dropped %d activity-narration fact(s) %s",
             len(dropped),
-            [str(f.get("memory_key") or "") for f in dropped][:6],
+            [str(f.get("key") or "") for f in dropped][:6],
         )
     return state
 
@@ -736,13 +730,17 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     user's in any session, of the capture's repository when its tags name one: what an
     earlier session may already have stored of this capture's claims. One `embed_many`
     call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_at`, `valid_to` or `foresight`:
-    the verifier compares text and sees no validity. The call's own `valid_at` default
-    is not read: a fact that takes its start from it is still compared. None under
+    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
+    other than the time of the latest timestamped turn it cites (`cited_turn_iso`): the
+    verifier compares text and sees no validity. A start equal to that turn's time says
+    when the fact was said, and the call's own `valid_at` default is not read: a fact
+    with either is still compared. None under
     `append_only`, where every write is its own event, or under a policy that could not
     be read. Fail-open: with none, no fact is dropped as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
+    from server.memory.app.extract import _message_stamp
+    from server.memory.app.extract.dates import cited_turn_iso
     from server.memory.app.handlers import nearest_existing_rows
     from server.memory.app.restore import served_now
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -757,11 +755,14 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         session_id=state.session_id,
     )
     tags = _repository_tags(state)
-    dated = ("valid_at", "valid_to", "foresight")
-    texts = [
-        "" if any(f.get(k) for k in dated) else str(f.get("value") or "").strip()[:1024]
-        for f in facts
-    ]
+    stamps = [_message_stamp(m) for m in state.messages or []]
+
+    def _dated(f: dict[str, Any]) -> bool:
+        said_at = cited_turn_iso(f.get("source_message_indices"), stamps)
+        own_start = f.get("valid_at") and f.get("valid_at") != said_at
+        return bool(own_start or f.get("valid_to") or f.get("foresight"))
+
+    texts = ["" if _dated(f) else str(f.get("value") or "").strip()[:1024] for f in facts]
     wanted = list(dict.fromkeys(t for t in texts if t))
     sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
 
@@ -780,6 +781,7 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         vectors = await get_embedder().embed_many(wanted)
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
+        degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
         log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
         return []
     return [found.get(t, []) for t in texts]
@@ -808,11 +810,13 @@ async def _step_verify_durable(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
-    """The durability verifier over a coding capture's
-    remaining facts but a session capture's fix record. Drops a fact every verifier
-    model calls non-durable, folds same-claim paraphrases into the most complete
-    member, and drops a fact a stored memory already states, reinforcing that memory.
-    `state.skipped_unverified` counts the drops. Fails open."""
+    """The durability verifier over a coding capture's remaining facts but a session
+    capture's fix record. Drops a fact every verifier model calls non-durable, folds a
+    fact into the fact of the capture that says the same more completely or that
+    replaces it, and drops a fact a stored memory already states, reinforcing that
+    memory. `state.skipped_unverified` counts the drops, and `loom.memory_drops` counts
+    them under stage `extract.verify` by reason: `non_durable`, `same_claim` (either
+    fold) or `already_stored`. Fails open."""
     del config
     from server.memory.domain import fix_record
 
@@ -854,6 +858,14 @@ async def _step_verify_durable(
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
     if result.dropped:
         state.skipped_unverified = len(result.dropped)
+        from server.memory.app.drops import record_drop
+
+        # The class alone: a non-durable verdict carries the model's own words after
+        # the colon, and a reason is a metric label. No item: a key would be held where
+        # a user's erasure does not reach.
+        reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in result.dropped)
+        for reason, n in reasons.items():
+            record_drop(state.org, state.namespace, "extract.verify", reason, n=n)
         log.info(
             "set_from_messages: verifier dropped %d fact(s) %s",
             len(result.dropped),
@@ -1016,12 +1028,16 @@ async def _step_bulk_write(
     entries: list[_BulkSetEntry] = []
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
+    # Only a caller's tag makes a coding capture's row a rule for its files; the
+    # extractor's word for a claim never does.
+    coding = _is_coding_capture(state)
     for fact in facts:
         # Merge extracted tags with caller's extra_tags
         seen: set[str] = set()
         merged: list[str] = []
         role_tags = _source_role_tags(state.messages, fact)
-        for t in list(fact.get("tags") or []) + list(state.extra_tags) + role_tags:
+        own_tags = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
+        for t in own_tags + list(state.extra_tags) + role_tags:
             ts = str(t)
             if ts and ts not in seen:
                 seen.add(ts)
@@ -1155,40 +1171,19 @@ async def _step_bulk_write(
     return state
 
 
-async def _any_deleted(ch: Any, scope: dict[str, Any], values: list[Any]) -> bool:
-    """Whether the write fence would refuse one of `values` because its writer deleted
-    it, or text it contains. A value too large to verify and an unfinished erasure that
-    may reach the write still raise."""
-    from server.memory.store.refusals import check_intake
-
-    try:
-        await check_intake(ch, scope, *values)
-    except ValidationError as e:
-        if e.extra.get("reason") != "forgotten":
-            raise
-        return True
-    return False
-
-
 async def drop_deleted_values(
     ch: Any, scope: dict[str, Any], entries: list[_BulkSetEntry]
 ) -> tuple[list[_BulkSetEntry], list[_RefusedFact]]:
     """The entries an extraction may write, and a `forgotten` refusal for each whose value
     its writer deleted. The write fence refuses a whole batch for one such value, with an
     error a queued capture retries; a deletion is a decision, so the fact is skipped here
-    and the rest are written. One policy read for the batch, then one per entry only when
-    it matches. The fence still checks what is written: a delete that lands after this
-    read raises there, and the next replay skips the fact."""
-    if not entries or not await _any_deleted(ch, scope, [e.value for e in entries]):
-        return entries, []
-    kept: list[_BulkSetEntry] = []
-    refused: list[_RefusedFact] = []
-    for entry in entries:
-        if await _any_deleted(ch, scope, [entry.value]):
-            refused.append(_RefusedFact(memory_key=entry.memory_key, verdict=FORGOTTEN))
-        else:
-            kept.append(entry)
-    return kept, refused
+    and the rest are written (`refusals.without_forgotten`). A delete that lands after
+    the split refuses the batch once, and the next replay skips the fact."""
+    from server.memory.store import refusals
+
+    policy = [refusals.content_policy_row(scope, e.value) for e in entries]
+    kept, gone = await refusals.without_forgotten(ch, entries, policy)
+    return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
 async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:

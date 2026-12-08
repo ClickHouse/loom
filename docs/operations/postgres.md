@@ -22,12 +22,12 @@ ClickHouse.
 
 ## Settings
 
-| Setting                                          | Value                                                                                                                                          |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_STORAGE_AUTHORITY`                         | `postgres`                                                                                                                                     |
-| `LOOM_PG_DSN`                                    | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler |
-| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE` | connections per Loom process (2 and 20); size `max_connections` for every process of every replica                                             |
-| `LOOM_PG_DURABILITY`                             | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                       |
+| Setting                                          | Value                                                                                                                                            |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LOOM_STORAGE_AUTHORITY`                         | `postgres`                                                                                                                                       |
+| `LOOM_PG_DSN`                                    | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler   |
+| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE` | connections per Loom process (2 and 20); size `max_connections` for every process of every replica, plus one for each document source lease held |
+| `LOOM_PG_DURABILITY`                             | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                         |
 
 Name the server's certificate authority and require `sslmode=verify-full`: it checks
 the certificate and the host name, so nothing on the path can pose as the authority and

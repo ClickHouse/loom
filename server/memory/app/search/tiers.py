@@ -8,8 +8,10 @@ import logging
 from typing import Any
 
 from server.core.error_summary import error_summary
+from server.core.hashing import hash_text
 from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
+from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
 from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
@@ -89,6 +91,7 @@ async def _prepend_tier(
             exclude_high_sensitivity=True,
         )
     except Exception as e:  # noqa: BLE001 — a tier never fails a search
+        degradations.partial("memory.search", f"{tier}_dropped", e)
         log.debug("%s tier read failed: %s", tier, e)
         return hits, 0
     if run_id:
@@ -113,12 +116,16 @@ async def _prepend_tier(
                 created_at=str(getattr(r, "created_at", "") or ""),
                 score_components={tier: 1.0},
             )
-        except Exception:  # noqa: BLE001 — a row the hit model refuses is left out
+        except Exception as exc:  # noqa: BLE001 — a row the hit model refuses is left out
+            degradations.partial("memory.search", "tier_row_dropped", exc)
             continue
         who = [getattr(r, c, None) for c in ("agent", "user_id", "session_id")]
         if None not in who:
             hit._row_identity = (str(who[0]), str(who[1]), str(who[2]))
         hit._row_version = int(getattr(r, "version", 0) or 0)
+        # The body served: guidance takes the head's review only for this one.
+        hit._row_content_sha256 = hash_text(getattr(r, "content_sha256", ""))
+        note_row(r)  # the row this tier read, for a receipt
         # `_apply_bodies` reads them: a constraint keeps its excerpt.
         tier_rows.append(stamp_row_tags(hit, getattr(r, "tags", None)))
     try:
@@ -126,7 +133,7 @@ async def _prepend_tier(
     except Exception as e:  # noqa: BLE001 — a tier never fails a search
         # Its rows are left out, none of them checked; the response says so.
         log.warning("%s tier check failed: %s", tier, error_summary(e))
-        degradations.note("memory.search", f"{tier}_unchecked", error_summary(e), health=False)
+        degradations.partial("memory.search", f"{tier}_unchecked", error_summary(e))
         return hits, 0
     # the tiers join after the pool's code annotation: theirs is read here
     from server.memory.app.code_link_reads import annotate_hits

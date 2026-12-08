@@ -4,12 +4,13 @@ first other one, are served directly after the first unit of the ranking, never 
 it. The innermost frames of a pasted Python traceback are read by file and name and
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
-sends the report for the leg to read. A plain word is never looked up, an owner is
-kept as written, an ambiguous name is dropped, a name the text only calls from pasted
-Python names no method, and the fusion, every stage that orders the ranking and the
-confidence of the other units are those of the same search without the leg. The
-functions that hold a hyphenated literal or a long option the text marks as code,
-read from chunk content as whole tokens, take the places the frames and names leave."""
+sends the report for the leg to read, and a name a long report writes without an owner
+places no class. A plain word is never looked up, an owner is kept as written, an
+ambiguous name is dropped, a name the text only calls from pasted Python names no
+method, and the fusion, every stage that orders the ranking and the confidence of the
+other units are those of the same search without the leg. The functions that hold a
+hyphenated literal or a long option the text marks as code, read from chunk content as
+whole tokens, take the places the frames and names leave."""
 
 from __future__ import annotations
 
@@ -41,7 +42,10 @@ from server.code.app.search.definitions import (
     literal_definitions,
     named_definitions,
 )
+from server.code.app.search.rerank import _PICK_SYSTEM
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
+from server.code.domain.extract.lang_typescript import parse_typescript
+from server.code.domain.extract.treesitter import parse_cpp
 from server.code.domain.idents import (
     _MAX_LITERAL_CHARS,
     marked_literals,
@@ -295,8 +299,8 @@ def test_what_a_python_block_holds_besides_its_code_is_no_pasted_python() -> Non
 # ---- the definitions read for them --------------------------------------------------
 
 
-def _sym(name: str, qualified: str, path: str) -> dict[str, Any]:
-    return {"name": name, "qualified_name": qualified, "path": path}
+def _sym(name: str, qualified: str, path: str, kind: str = "function") -> dict[str, Any]:
+    return {"name": name, "qualified_name": qualified, "path": path, "kind": kind}
 
 
 _SYMBOLS = [
@@ -359,6 +363,7 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
                 "m",
                 query=query,
                 report=report,
+                long_report=False,  # as `search()` says of these short queries
                 run=True,
                 work={},
                 path_prefix="",
@@ -560,12 +565,13 @@ def _reindexed(live: list[dict[str, Any]], dead: list[dict[str, Any]]) -> CodeRe
     def write(rows: list[dict[str, Any]], version: int, tombstoned_at: str) -> str:
         values = ", ".join(
             f"('o', 'n', '{r.get('tier', 'treesitter')}', '{r['qualified_name']}', "
-            f"'{r['symbol_id']}', '{r['name']}', '{r['path']}', {tombstoned_at}, {version})"
+            f"'{r['symbol_id']}', '{r['name']}', '{r['path']}', '{r['kind']}', "
+            f"{tombstoned_at}, {version})"
             for r in rows
         )
         return (
             "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, "
-            f"name, path, tombstoned_at, version) VALUES {values}"
+            f"name, path, kind, tombstoned_at, version) VALUES {values}"
         )
 
     return CodeRepo(  # type: ignore[arg-type]
@@ -1031,6 +1037,7 @@ class _Framed:
                 "name": c["scope"].rsplit("::", 1)[-1],
                 "qualified_name": c["scope"],
                 "path": c["path"],
+                "kind": "function",
             }
             for c in _CHUNKS
             if c["scope"].rsplit("::", 1)[-1] in names and not c["content"].startswith("# …")
@@ -1040,7 +1047,9 @@ class _Framed:
         return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
 
 
-def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[str, int]]:
+def _framed_leg(
+    repo: _Framed | _Defined, query: str = _REPORT, *, long_report: bool = False
+) -> tuple[list[str], dict[str, int]]:
     from server.code.app.search.definitions import _definition_leg
 
     work: dict[str, int] = {}
@@ -1051,6 +1060,7 @@ def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[st
             "n",
             "m",
             query=query,
+            long_report=long_report,
             run=True,
             work=work,
             path_prefix="",
@@ -1079,12 +1089,13 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
 
 
 def test_one_lookup_failing_leaves_the_other_served() -> None:
+    # and counts the failure, which makes the answer partial
     assert _framed_leg(_Framed(fail="name")) == (
         ["pkg.query::Query::_merge", "pkg.query::Query::combine"],
-        {"frame_definitions": 2},
+        {"frame_definitions": 2, "definition_leg_failed": 1},
     )
     served, work = _framed_leg(_Framed(fail="frame"))
-    assert work == {"named_definitions": 3}
+    assert work == {"named_definitions": 3, "definition_leg_failed": 1}
     assert sorted(served) == [
         "pkg.query::Query::combine",
         "pkg.query::RawQuery::combine",
@@ -1115,16 +1126,18 @@ def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -
 
 
 class _Defined:
-    """The leg's reads over definitions given as `(path, qualified name)`."""
+    """The leg's reads over definitions given as `(path, qualified name)`, each a
+    function unless `kinds` names its symbol kind."""
 
-    def __init__(self, *definitions: tuple[str, str]) -> None:
+    def __init__(self, *definitions: tuple[str, str], kinds: dict[str, str] | None = None) -> None:
         self.rows = [
             {
                 "chunk_id": f"{path}:{name}",
                 "path": path,
                 "scope": name,
-                "name": name.rsplit("::", 1)[-1],
+                "name": name.replace(".", "::").rsplit("::", 1)[-1],
                 "qualified_name": name,
+                "kind": (kinds or {}).get(name, "function"),
                 "content": "",
             }
             for path, name in definitions
@@ -1142,7 +1155,7 @@ class _Defined:
 
 def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -> None:
     def served(repo: _Defined, report: str) -> list[str]:
-        return [scope.split("::", 1)[1] for scope in _framed_leg(repo, report)[0]]  # type: ignore[arg-type]
+        return [scope.split("::", 1)[1] for scope in _framed_leg(repo, report)[0]]
 
     # the reproduction calls `union()` first; the report says where the fault is, with its owner
     django = _Defined(
@@ -1205,15 +1218,263 @@ def test_a_builtin_called_in_a_pasted_reproducer_takes_no_place() -> None:
     # the reproducer's `len` is not the accessor's method, and the function it calls
     # is the first name with a definition
     report = f"Concatenating runs out of memory.\n\n```python\n{reproducer}```\n"
-    assert _framed_leg(repo, report) == (["pkg.concat::concat"], {"named_definitions": 1})  # type: ignore[arg-type]
+    assert _framed_leg(repo, report) == (["pkg.concat::concat"], {"named_definitions": 1})
     # with no other name defined, the leg serves nothing in the method's place
     only = _Defined(("pkg/accessor.py", "pkg.accessor::StringAccessor::len"))
-    assert _framed_leg(only, report) == ([], {})  # type: ignore[arg-type]
+    assert _framed_leg(only, report) == ([], {})
     # the same lines outside a Python block are read as before
-    assert _framed_leg(only, f"Concatenating runs out of memory.\n{reproducer}") == (  # type: ignore[arg-type]
+    assert _framed_leg(only, f"Concatenating runs out of memory.\n{reproducer}") == (
         ["pkg.accessor::StringAccessor::len"],
         {"named_definitions": 1},
     )
+
+
+def test_a_long_report_places_no_class_for_a_name_written_without_an_owner() -> None:
+    repo = _Defined(
+        ("pkg/core/dataset.py", "pkg.core.dataset::Dataset"),
+        ("pkg/core/dataset.py", "pkg.core.dataset::Dataset::interp"),
+        ("pkg/backends/store.py", "pkg.backends.store::encode_variable"),
+        ("pkg/timing.py", "pkg.timing::Timer"),
+        ("pkg/compat.py", "pkg.compat::Timer"),
+        kinds={"pkg.core.dataset::Dataset": "class", "pkg.timing::Timer": "class"},
+    )
+
+    def served(text: str, *, long_report: bool = True) -> list[str]:
+        return _framed_leg(repo, text, long_report=long_report)[0]
+
+    report = "Writing a `Dataset` with a string variable fails in encode_variable()."
+    # the report names the class as a noun: the function it names next takes the place
+    assert served(report) == ["pkg.backends.store::encode_variable"]
+    # as it does when the report only constructs the class in a pasted block
+    pasted = "```python\nds = Dataset()\n```\nThat fails in encode_variable()."
+    assert served(pasted) == ["pkg.backends.store::encode_variable"]
+    # with no function named, the leg serves nothing in the class's place
+    mention = "Writing a `Dataset` with a string variable fails."
+    assert _framed_leg(repo, mention, long_report=True) == ([], {})
+    # a name two files define, one of them as a class, keeps its function
+    assert served("A `Timer` started twice reports a negative time.") == ["pkg.compat::Timer"]
+    # a class spelled with an owner, and a member spelled with its class, are placed
+    assert served("`dataset.Dataset` loses its encoding in `Dataset.interp`.") == [
+        "pkg.core.dataset::Dataset",
+        "pkg.core.dataset::Dataset::interp",
+    ]
+    # any other text gets the class it names
+    assert served(report, long_report=False) == ["pkg.core.dataset::Dataset"]
+    assert served(pasted, long_report=False) == ["pkg.core.dataset::Dataset"]
+    assert served("A `Timer` started twice reports a negative time.", long_report=False) == [
+        "pkg.compat::Timer",
+        "pkg.timing::Timer",
+    ]
+
+
+def test_a_class_counts_among_the_definitions_of_a_name_before_a_long_report_drops_it() -> None:
+    repo = _Defined(
+        ("pkg/timing.py", "pkg.timing::Timer"),
+        ("pkg/compat.py", "pkg.compat::Timer"),
+        ("pkg/legacy.py", "pkg.legacy::Timer"),
+        ("pkg/shim.py", "pkg.shim::Timer"),
+        ("pkg/timing.py", "pkg.timing::stop_timer"),
+        kinds={"pkg.timing::Timer": "class"},
+    )
+    text = "A `Timer` started twice reports a negative time in stop_timer()."
+    # four definitions say nothing about where, and the three that are functions do
+    # not start to once the class is set aside: the name stays dropped
+    assert _framed_leg(repo, text, long_report=True)[0] == ["pkg.timing::stop_timer"]
+    assert _framed_leg(repo, text, long_report=False)[0] == ["pkg.timing::stop_timer"]
+
+
+def test_a_long_report_places_a_constant_and_a_macro_but_no_struct_and_no_constructor() -> None:
+    repo = _Defined(
+        ("src/retry.ts", "src.retry::DEFAULT_RETRY_OPTIONS"),
+        ("src/log.rs", "crate::log::my_macro"),
+        ("src/Storages/StorageS3Queue.h", "DB::StorageS3Queue"),
+        ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::StorageS3Queue"),
+        ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::processFiles"),
+        ("app/Store.java", "app.Store::Outer.Queue"),
+        ("app/Store.java", "app.Store::Outer.Queue.Queue"),
+        ("app/Store.java", "app.Store::Outer.Queue.drain"),
+        ("quota/limiter.go", "quota.quota::Limiter"),
+        ("quota/limiter.go", "quota.quota::Limiter::Allow"),
+        kinds={
+            "src.retry::DEFAULT_RETRY_OPTIONS": "const",
+            "crate::log::my_macro": "macro",
+            "DB::StorageS3Queue": "class",
+            "app.Store::Outer.Queue": "class",
+            "quota.quota::Limiter": "struct",
+        },
+    )
+
+    def served(text: str, *, long_report: bool = True) -> list[str]:
+        return _framed_leg(repo, text, long_report=long_report)[0]
+
+    # a constant and a macro are chunked as skeletons, and that chunk is the definition
+    assert served("DEFAULT_RETRY_OPTIONS is too aggressive.") == [
+        "src.retry::DEFAULT_RETRY_OPTIONS"
+    ]
+    assert served("my_macro! expands twice.") == ["crate::log::my_macro"]
+    # a constructor is a function named after its class: the same word reaches it
+    table = "A StorageS3Queue table loses rows in processFiles()."
+    assert served(table) == ["DB::StorageS3Queue::processFiles"]
+    assert served("A `Queue` loses rows in drain().") == ["app.Store::Outer.Queue.drain"]
+    # a struct is the class of its language
+    limiter = "A `Limiter` with no burst blocks in Allow()."
+    assert served(limiter) == ["quota.quota::Limiter::Allow"]
+    assert served(limiter, long_report=False) == ["quota.quota::Limiter"]
+    assert served(table, long_report=False) == [
+        "DB::StorageS3Queue::StorageS3Queue",
+        "DB::StorageS3Queue",
+    ]
+
+
+def _parsed(sources: dict[str, str]) -> _Defined:
+    """The leg's reads over the symbols the parser writes for `sources`, by path: the
+    TypeScript parser for a `.ts` file, the C++ parser for any other."""
+    symbols = [
+        (path, symbol)
+        for path, text in sources.items()
+        for symbol in (parse_typescript if path.endswith(".ts") else parse_cpp)(
+            path, text.encode()
+        ).symbols
+    ]
+    repo = _Defined(*((path, symbol.qualified_name) for path, symbol in symbols))
+    for row, (_, symbol) in zip(repo.rows, symbols, strict=True):
+        row["name"], row["kind"] = symbol.name, symbol.kind
+    return repo
+
+
+def test_a_long_report_places_no_constructor_of_a_class_template() -> None:
+    # a member defined outside its class template keeps the template argument list in
+    # its owner, and one of a partial specialisation a nested list
+    repo = _parsed(
+        {
+            "src/Quota.h": "#include <vector>\nnamespace DB {\n"
+            "template <typename T> struct Quota { Quota(); int limit(); };\n"
+            "template <typename T> Quota<T>::Quota() {}\n"
+            "template <typename T> int Quota<T>::limit() { return 1; }\n"
+            "template <typename T> struct Quota<std::vector<T>> { Quota(); };\n"
+            "template <typename T> Quota<std::vector<T>>::Quota() {}\n"
+            "}\n"
+        }
+    )
+    text = "A `Quota` is wrong in limit()."
+    assert _framed_leg(repo, text, long_report=True)[0] == ["DB::Quota<T>::limit"]
+    assert sorted(_framed_leg(repo, text, long_report=False)[0]) == [
+        "DB::Quota",
+        "DB::Quota<T>::Quota",
+        "DB::Quota<std::vector<T>>::Quota",
+    ]
+
+
+def test_a_long_report_places_no_constructor_of_a_class_nested_in_a_specialisation() -> None:
+    # the class has the argument list of the specialisation in its own qualified name
+    nested = _parsed(
+        {
+            "src/Outer.h": "template <typename T> struct Outer;\ntemplate <> struct Outer<int> {\n"
+            "  struct Inner {\n    Inner() {}\n    int get() { return 1; }\n  };\n};\n"
+        }
+    )
+    text = "An `Inner` is wrong in get()."
+    assert _framed_leg(nested, text, long_report=True)[0] == ["Outer<int>::Inner::get"]
+
+
+def test_a_long_report_places_no_constructor_defined_under_using_namespace() -> None:
+    # the file opens the namespace of the class, so the owner of each member is the
+    # class without it
+    repo = _parsed(
+        {
+            "src/Quota.h": "namespace DB { class Quota { public: Quota(int); int limit(); }; }\n",
+            "src/Quota.cpp": '#include "Quota.h"\nusing namespace DB;\n'
+            "Quota::Quota(int) {}\nint Quota::limit() { return 1; }\n",
+        }
+    )
+    text = "A `Quota` is wrong in limit()."
+    assert _framed_leg(repo, text, long_report=True)[0] == ["Quota::limit"]
+    assert sorted(_framed_leg(repo, text, long_report=False)[0]) == ["DB::Quota", "Quota::Quota"]
+    # with the outer of two namespaces opened, the owner keeps the inner one
+    inner = _parsed(
+        {
+            "src/Quota.h": "namespace DB { namespace Access {\n"
+            "class Quota { public: Quota(int); int limit(); };\n} }\n",
+            "src/Quota.cpp": '#include "Quota.h"\nusing namespace DB;\n'
+            "Access::Quota::Quota(int) {}\nint Access::Quota::limit() { return 1; }\n",
+        }
+    )
+    assert _framed_leg(inner, text, long_report=True)[0] == ["Access::Quota::limit"]
+
+
+def test_template_argument_lists_are_removed_and_a_sign_with_no_partner_stays() -> None:
+    from server.code.app.search.definitions import _untemplated
+
+    assert _untemplated("DB::Quota<std::vector<T>>::Quota") == "DB::Quota::Quota"
+    # a `<` or `>` with no partner is no list
+    assert _untemplated("Quota<T>::operator<") == "Quota::operator<"
+    assert _untemplated("a>b<c") == "a>b<c"
+    assert _untemplated("Q<" * 50 + "int" + ">" * 50 + "::Quota") == "Q::Quota"
+
+
+def test_a_long_report_places_a_function_named_as_a_class_under_no_owner_or_another() -> None:
+    others = _Defined(
+        ("src/Quota.h", "DB::Quota"),
+        ("src/make.cpp", "Quota"),
+        ("pkg/Quota.py", "pkg.Quota::Quota"),
+        kinds={"DB::Quota": "class"},
+    )
+    assert sorted(_framed_leg(others, "A `Quota` is wrong.", long_report=True)[0]) == [
+        "Quota",
+        "pkg.Quota::Quota",
+    ]
+    # an owner that ends the class's name inside one of its parts is another owner
+    inside = _Defined(
+        ("src/Quota.h", "DB::Quota"), ("src/b.cpp", "B::Quota::Quota"), kinds={"DB::Quota": "class"}
+    )
+    assert _framed_leg(inside, "A `Quota` is wrong.", long_report=True)[0] == ["B::Quota::Quota"]
+
+
+def test_a_long_report_places_an_interface_named_after_its_file() -> None:
+    # it is spelled as a constructor of the struct and is no function
+    typed = _parsed(
+        {
+            "src/Quota.h": "namespace DB { struct Quota {}; }\n",
+            "Quota.ts": "export interface Quota {\n  limit: number;\n  window: number;\n}\n",
+        }
+    )
+    assert _framed_leg(typed, "A `Quota` is wrong.", long_report=True)[0] == ["Quota::Quota"]
+
+
+def test_a_long_report_places_no_java_record_and_no_constructor_of_it() -> None:
+    # the rows the Java parser writes for `record Point(int x, int y)` and a constructor
+    repo = _Defined(
+        ("app/Point.java", "app.Point::Point"),
+        ("app/Point.java", "app.Point::Point.Point"),
+        ("app/Point.java", "app.Point::Point.len"),
+        kinds={"app.Point::Point": "record"},
+    )
+    text = "A `Point` is wrong in len()."
+    # a record is a type the report names as a noun, like a class of the same shape
+    assert _framed_leg(repo, text, long_report=True)[0] == ["app.Point::Point.len"]
+    assert _framed_leg(repo, text, long_report=False)[0] == [
+        "app.Point::Point",
+        "app.Point::Point.Point",
+    ]
+
+
+def test_a_long_report_places_no_struct_whose_chunk_is_a_function_chunk() -> None:
+    class _Schema(_Defined):
+        # the rows of `message Quota`: the symbols of a proto, Thrift or GraphQL file
+        # are cut as function chunks, those of a FlatBuffers or Prisma file as skeletons
+        async def definition_chunks(self, org, ns, model, definitions, *, scope):
+            rows = await super().definition_chunks(org, ns, model, definitions, scope=scope)
+            return [{**row, "kind": "function"} for row in rows]
+
+    repo = _Schema(
+        ("api/quota.proto", "api.quota::Quota"),
+        ("api/check.py", "api.check::check_quota"),
+        kinds={"api.quota::Quota": "struct"},
+    )
+    text = "A `Quota` with no limit is rejected in check_quota()."
+    # a noun is read from the kind of its symbol, whatever kind its chunk has
+    assert _framed_leg(repo, text, long_report=True)[0] == ["api.check::check_quota"]
+    assert _framed_leg(repo, text, long_report=False)[0] == ["api.quota::Quota"]
 
 
 def _unit(cid: str, score: float) -> CodeUnit:
@@ -1413,8 +1674,13 @@ def test_a_literal_held_by_too_many_functions_is_dropped() -> None:
 class _Literal(_Defined):
     """The leg's reads over definitions and the functions that hold a literal."""
 
-    def __init__(self, held: list[dict[str, Any]], *definitions: tuple[str, str]) -> None:
-        super().__init__(*definitions)
+    def __init__(
+        self,
+        held: list[dict[str, Any]],
+        *definitions: tuple[str, str],
+        kinds: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(*definitions, kinds=kinds)
         self.held = held
         self.read: dict[str, Any] = {}
 
@@ -1432,7 +1698,7 @@ def test_the_function_that_reads_a_long_option_is_served_by_its_underscore_form(
     report = (
         "Options are ignored\n\n```shell\ntool --enable=C0411 --known-third-party=re a.py\n```\n"
     )
-    assert _framed_leg(repo, report) == (  # type: ignore[arg-type]
+    assert _framed_leg(repo, report) == (
         ["pkg.imports::Imports::__init__"],
         {"literal_definitions": 1},
     )
@@ -1442,11 +1708,11 @@ def test_the_function_that_reads_a_long_option_is_served_by_its_underscore_form(
     assert repo.read["seconds"] == _LITERAL_SECONDS
     # a text that marks no literal adds no read
     repo = _Literal([_READS_OPTION])
-    assert _framed_leg(repo, "why is known-third-party ignored") == ([], {})  # type: ignore[arg-type]
+    assert _framed_leg(repo, "why is known-third-party ignored") == ([], {})
     assert repo.read == {}
     # and no more literals are read than the bound
     repo = _Literal([])
-    _framed_leg(repo, " ".join(f"`rule-number-{i}`" for i in range(20)))  # type: ignore[arg-type]
+    _framed_leg(repo, " ".join(f"`rule-number-{i}`" for i in range(20)))
     assert len(repo.read["literals"]) == _MAX_LITERALS
 
 
@@ -1459,11 +1725,11 @@ def test_a_literal_quoted_only_inside_a_traceback_is_not_read() -> None:
         "pkg.errors.QuotaError: 'quota-exceeded' for the tenant\n"
     )
     repo = _Literal(held)
-    assert _framed_leg(repo, trace) == ([], {})  # type: ignore[arg-type]
+    assert _framed_leg(repo, trace) == ([], {})
     assert repo.read == {}
     # the prose around the traceback is read
     report = f"`quota-exceeded` is raised under the limit\n\n{trace}"
-    assert _framed_leg(_Literal(held), report) == (  # type: ignore[arg-type]
+    assert _framed_leg(_Literal(held), report) == (
         ["pkg.quota::check"],
         {"literal_definitions": 1},
     )
@@ -1477,13 +1743,13 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
     named = [("pkg/a.py", "pkg.a::Query::combine"), ("pkg/b.py", "pkg.b::Raw::combine")]
     report = "combine() raises `unnecessary-lambda` on a rebound name"
     # the two definitions of the name first, then the first function that holds the literal
-    assert _framed_leg(_Literal(emits, *named), report) == (  # type: ignore[arg-type]
+    assert _framed_leg(_Literal(emits, *named), report) == (
         ["pkg.a::Query::combine", "pkg.b::Raw::combine", "pkg.base::Checker::visit_lambda"],
         {"named_definitions": 2, "literal_definitions": 1},
     )
     # a function the name already placed is not counted twice
     same = [{**emits[0], "chunk_id": "pkg/a.py:pkg.a::Query::combine"}, emits[1]]
-    assert _framed_leg(_Literal(same, *named), report) == (  # type: ignore[arg-type]
+    assert _framed_leg(_Literal(same, *named), report) == (
         ["pkg.a::Query::combine", "pkg.b::Raw::combine", "pkg.lint::report"],
         {"named_definitions": 2, "literal_definitions": 1},
     )
@@ -1497,20 +1763,44 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
             raise RuntimeError("read failed")
 
     # each lookup adds to the answer and neither gates the other
-    assert _framed_leg(_NoNames(emits, *named), report) == (  # type: ignore[arg-type]
+    assert _framed_leg(_NoNames(emits, *named), report) == (
         ["pkg.base::Checker::visit_lambda", "pkg.lint::report"],
-        {"literal_definitions": 2},
+        {"literal_definitions": 2, "definition_leg_failed": 1},
     )
-    assert _framed_leg(_NoLiterals(emits, *named), report) == (  # type: ignore[arg-type]
+    assert _framed_leg(_NoLiterals(emits, *named), report) == (
         ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
-        {"named_definitions": 2},
+        {"named_definitions": 2, "definition_leg_failed": 1},
+    )
+
+
+def test_a_literal_takes_the_place_a_class_leaves_in_a_long_report() -> None:
+    emits = [
+        _held("quota-exceeded", "pkg/api.py", "pkg.api::send", 12),
+        _held("quota-exceeded", "pkg/limits.py", "pkg.limits::check", 3),
+        _held("quota-exceeded", "pkg/retry.py", "pkg.retry::backoff", 40),
+    ]
+    repo = _Literal(
+        emits, ("pkg/quota.py", "pkg.quota::Quota"), kinds={"pkg.quota::Quota": "class"}
+    )
+    report = "A `Quota` with no interval raises `quota-exceeded` under the limit."
+    # the class takes a place, and the third function that holds the literal none
+    assert _framed_leg(repo, report) == (
+        ["pkg.quota::Quota", "pkg.api::send", "pkg.limits::check"],
+        {"named_definitions": 1, "literal_definitions": 2},
+    )
+    # a long report places no class: the place it leaves goes to that function
+    assert _framed_leg(repo, report, long_report=True) == (
+        ["pkg.api::send", "pkg.limits::check", "pkg.retry::backoff"],
+        {"literal_definitions": 3},
     )
 
 
 def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_names(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.app.search import definitions
     from server.code.app.search.definitions import _definition_leg
+    from server.observability import degradations
 
     class _Slow(_Framed):
         """A literal read that never returns, under the client's own wait."""
@@ -1540,6 +1830,7 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
             "n",
             "m",
             query=f"`quota-exceeded` is raised under the limit\n\n{_REPORT}",
+            long_report=False,
             run=True,
             work=work,
             path_prefix="",
@@ -1560,6 +1851,7 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
         ]
     assert result.legs_timed_out == [] and "legs_timed_out" not in work
     assert (work["frame_definitions"], work["named_definitions"]) == (2, 1)
+    assert work["literal_read_cut"] == 1  # so the run is not memoised
     assert repo.seconds == 0.2 and work["leg_phase_ms"] < 400
     # the read reaching its bound is an answer: the client's wait did not end, and
     # nothing is logged as a fault
@@ -1570,6 +1862,18 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
     # without a window, and under a long one, the bound is the read's own
     assert _literal_seconds(None) == _literal_seconds(5000) == _LITERAL_SECONDS
     assert _literal_seconds(1) == 0.0005
+
+    # cut by that fixed bound, the read is still an answer: nothing in `degraded`; the
+    # run counts the cut, since a slow store can cut a rare literal's read too
+    async def noted() -> list[str]:
+        degradations.begin()
+        await served(_Slow(), 5000)
+        return degradations.current()
+
+    monkeypatch.setattr(definitions, "_LITERAL_SECONDS", 0.05)
+    repo, result, work = _Slow(), _Result(), {}
+    assert asyncio.run(noted()) == []
+    assert work["literal_read_cut"] == 1
 
 
 # ---- the leg inside search() --------------------------------------------------------
@@ -1674,6 +1978,62 @@ def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
     assert res.retrieval_confidence == plain.retrieval_confidence
     # no report: the query is the text the leg reads
     assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
+
+
+class _QuotaClass(_Repo):
+    """A namespace where `Quota` is a class, its skeleton the chunk `d`."""
+
+    async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [_sym("Quota", "DB::Quota", "src/d.cpp", "class")]
+
+    async def definition_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        unit = {**_UNIT, "kind": "class_skeleton"}
+        return [{"chunk_id": "d", "path": "src/d.cpp", "scope": "DB::Quota", **unit}]
+
+
+def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_report(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+
+    def served(query: str, report: str = "") -> tuple[list[str], int]:
+        res = _search(_QuotaClass(), query, report=report)
+        return [u.unit_id for u in res.units], res.retrieval_work.get("named_definitions", 0)
+
+    mention = "A `Quota` with no interval is never enforced."
+    body = " ".join(f"word{i}" for i in range(50))  # as long as an issue body
+    pasted = "```python\nquota = load()\n```"
+
+    def sent(text: str) -> tuple[list[str], int]:
+        # as a plugin sends a text of several lines
+        return served(" ".join(text.split()), text)
+
+    # a bug report, long and with a pasted block: the class it names takes no place
+    assert sent(f"{body}\n\n{mention}\n\n{pasted}") == (["a", "c", "b"], 0)
+    # a task of that length written in prose names the class it changes, and gets it
+    assert sent(f"Add a timeout to `Quota`.\n\n{body}") == (["a", "d", "c", "b"], 1)
+    # as does a short question, with a pasted block or without
+    assert sent(f"What does `Quota` hold?\n\n{pasted}") == (["a", "d", "c", "b"], 1)
+    assert sent("What does `Quota` hold?\nI need to extend it.") == (["a", "d", "c", "b"], 1)
+    # as does a text that is the whole query, at either length
+    assert served(mention) == (["a", "d", "c", "b"], 1)
+    assert served(f"{body} {mention}") == (["a", "d", "c", "b"], 1)
+
+
+def test_a_long_text_with_a_pasted_block_sent_as_the_query_alone_keeps_its_class(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    body = " ".join(f"word{i}" for i in range(50))  # as long as an issue body
+    text = f"{body}\n\nA `Quota` with no interval is never enforced.\n\n```python\nq = load()\n```"
+    # the block is read from `report`: a caller that sends the query alone, as the SDKs
+    # do, sent no report, whatever the query holds
+    res = _search(_QuotaClass(), text)
+    assert [u.unit_id for u in res.units] == ["a", "d", "c", "b"]
+    assert res.retrieval_work["named_definitions"] == 1
+    # the same text sent as `report` beside its one-line query is the long report
+    res = _search(_QuotaClass(), " ".join(text.split()), report=text)
+    assert [u.unit_id for u in res.units] == ["a", "c", "b"]
 
 
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:
@@ -1802,9 +2162,12 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         provider, model = "stub", "pick-model"
 
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            self.user = user
+            # the call after the pick's, for the cause sentence, is answered NONE
+            pick = system == _PICK_SYSTEM
+            if pick:
+                self.user = user
             return LLMResult(
-                text='{"picks": [3, 1], "confidence": "high"}',
+                text='{"picks": [3, 1], "confidence": "high"}' if pick else "NONE",
                 tokens_in=1,
                 tokens_out=1,
                 provider="stub",
@@ -1828,7 +2191,7 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         "src/b.cpp:1-5",
     ]
     assert [u.unit_id for u in res.units] == ["b", "d", "a", "c"]
-    assert res.pick_confidence == "high"
+    assert (res.pick_confidence, res.pick_cause) == ("high", "")
 
 
 def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:

@@ -153,6 +153,18 @@ def test_a_test_beside_its_source_is_not_reach(tmp_path):
     assert "memory.unpin" not in derived
 
 
+def test_a_plugin_eval_stand_in_is_not_reach(tmp_path):
+    """An eval case's fixed reply names ops the plugin does not call; only a file
+    the integration runs is reach."""
+    plugin = tmp_path / "integrations" / "plugin"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "hooks" / "start.mjs").write_text('call("memory.pin");\n')
+    fixtures = plugin / "evals" / "mocks" / "loom" / "fixtures"
+    fixtures.mkdir(parents=True)
+    (fixtures / "help.json").write_text('{"ops": [{"op": "memory.unpin"}]}\n')
+    assert derive_static_reach(tmp_path) == {"memory.pin": ("plugin_hook",)}
+
+
 def test_a_dashboard_call_site_is_a_quoted_path(tmp_path):
     """A quoted `/v1/<op>` posts the op; a bare op name (an audit label, a
     comment) and the test helpers do not."""
@@ -193,6 +205,22 @@ def test_the_census_sources_add_no_reach(tmp_path):
     assert derive_static_reach(tmp_path) == {}
 
 
+def test_the_copy_rules_page_calls_the_four_ops_it_gives_no_reason_to_be_off():
+    """The Copy rules page lists, saves, deletes, previews and runs a rule
+    (frontend/src/api/copyRules.ts). Fails when one of the four still names a reason for
+    having no dashboard control, or when the page no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in (
+        "memory.copy_rule.set",
+        "memory.copy_rule.list",
+        "memory.copy_rule.delete",
+        "memory.copy_rule.run",
+    ):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 def test_manifest_finds_the_known_reach_paths():
     # SDK wrapper: sdk/python/loom/memory.py posts /v1/memory.pin
     assert "sdk_method" in op_reach("memory.pin")
@@ -202,6 +230,48 @@ def test_manifest_finds_the_known_reach_paths():
     assert "plugin_hook" in op_reach("working_memory.append")
     # dashboard: frontend/src/api/admin.ts posts ops.health
     assert "dashboard" in op_reach("ops.health") and "plugin_hook" not in op_reach("ops.health")
+
+
+def test_the_skills_page_decides_so_skill_decide_gives_no_reason_to_be_off_it():
+    """The Skills page's decision bar and its Archive confirmation post `skill.decide`
+    (frontend/src/api/skills.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the page no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("skill.decide")
+    assert "skill.decide" not in NOT_IN_DASHBOARD
+
+
+def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The Ask AI panel's worklist card posts `namespace.worklist`
+    (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.worklist")
+    assert "namespace.worklist" not in NOT_IN_DASHBOARD
+
+
+def test_the_reports_tab_reads_reports_so_they_give_no_reason_to_be_off_the_dashboard():
+    """The Review queue's Reports tab lists reports and opens one
+    (frontend/src/api/reports.ts). Fails when either read still names a reason for having
+    no dashboard control, or when the tab no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.reports.list", "knowledge.reports.get"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
+def test_an_opened_report_is_acted_on_so_its_writes_give_no_reason_to_be_off_the_dashboard():
+    """The report dialog holds a maintainer's acts and the reporter's evidence
+    (frontend/src/views/admin/ReportActions.tsx). Fails when either write still names a
+    reason for having no dashboard control, or when the dialog no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.reports.update", "knowledge.reports.evidence"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
 
 
 # ------------------------------------------------------------------ the exposed verbs

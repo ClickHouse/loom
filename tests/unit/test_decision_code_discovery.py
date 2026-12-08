@@ -196,12 +196,15 @@ async def test_candidates_outside_current_code_evidence_are_rejected(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "change", ["partial", "failed_leg", "unknown", "stale", "branch", "commit", "tier"]
+    "change",
+    ["partial", "failed_leg", "literal_cut", "unknown", "stale", "branch", "commit", "tier"],
 )
 @pytest.mark.asyncio
 async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, index, change):
     if change == "partial":
         index.result.retrieval_work["vector_leg_failed"] = 1
+    elif change == "literal_cut":  # names nothing, but a later pass may read the literal
+        index.result.retrieval_work["literal_read_cut"] = 1
     elif change == "failed_leg":
         index.result.epistemic = "partial"
     elif change == "tier":
@@ -214,6 +217,39 @@ async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, i
         index.branch = "release"
     else:
         index.commit = "b" * 40
+    report, _ = await preview(monkeypatch)
+    discovery = report.records[0].code_discovery
+    assert discovery.status == "deferred" and discovery.candidates == []
+
+
+@pytest.mark.parametrize("lookup", ["frame", "name", "literal"])
+@pytest.mark.asyncio
+async def test_a_failed_definition_lookup_defers_discovery(monkeypatch, index, lookup):
+    """The search answered without that lookup's definitions: a later pass may read the
+    code it missed."""
+    from server.code.app.search import definitions
+
+    async def answers(*_a, **_k):
+        return []
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("read failed")
+
+    for leg in ("frame", "name", "literal"):
+        monkeypatch.setattr(definitions, f"_{leg}_leg", fails if leg == lookup else answers)
+    await definitions._definition_leg(
+        None,  # type: ignore[arg-type]
+        "o",
+        "ns",
+        "m",
+        query="`retry_delay()` waits",
+        long_report=False,
+        run=True,
+        work=index.result.retrieval_work,
+        path_prefix="",
+        scope=None,
+    )
+    assert index.result.partial_reason == "retrieval unavailable: definition"
     report, _ = await preview(monkeypatch)
     discovery = report.records[0].code_discovery
     assert discovery.status == "deferred" and discovery.candidates == []
@@ -428,6 +464,7 @@ async def test_source_quotations_never_persist_in_code_namespace_telemetry(monke
             embedding_model="fake-ngram-3072",
             memo_key=None,
             scope=search._scope_of(inp),
+            pool_noted=[],
         )
 
     async def retrieve(*args, **kwargs):

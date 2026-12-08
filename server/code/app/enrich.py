@@ -33,6 +33,7 @@ from server.code.domain.index.test_conventions import (
 from server.code.domain.symbol_body import retained_source_window
 from server.code.store.index import CodeRepo
 from server.embedding.embedder import served_model_label
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -102,15 +103,27 @@ async def share_edit_example_reads() -> AsyncIterator[None]:
             reads.close()
 
 
-async def bounded[T](coro: Awaitable[T], fallback: T, seconds: float | None = None) -> T:
+async def bounded[T](
+    coro: Awaitable[T], fallback: T, seconds: float | None = None, *, cut_noted: bool = False
+) -> T:
     """`coro`'s answer within `seconds` (`code_enrich_timeout_s` when None), else
-    `fallback`."""
+    `fallback`. A read that fails is named in `degraded`, and so is one cut by the fixed
+    `code_enrich_timeout_s`: the store answered slowly. One cut by the `seconds` a caller
+    passes is not, since that is what is left of the caller's budget (often nothing) and
+    the cut is the budget working, like a token cut; `cut_noted` when `seconds` is a share
+    of the fixed bound, so the cut is noted too."""
     try:
         return await asyncio.wait_for(
             coro, timeout=settings.code_enrich_timeout_s if seconds is None else seconds
         )
+    except TimeoutError as e:
+        logger.debug("code enrich cut by its bound")
+        if seconds is None or cut_noted:
+            degradations.partial("code_index", "enrichment_skipped", e)
+        return fallback
     except Exception as e:  # noqa: BLE001 — enrichment degrades, never fails
         logger.debug("code enrich degraded: %s", e)
+        degradations.partial("code_index", "enrichment_skipped", e)
         return fallback
 
 

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core import pg
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.store.rows import MemoryRow, _hydrate
+from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
 _NOT_TTL_MANAGED = (
@@ -166,8 +167,14 @@ async def find_embedding_stubs(
     for part in parts:
         rows.extend(await _stub_rows(ch, part, params, extra_where))
     if len(parts) > 1:
-        rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
+        _oldest_first(rows)
     return rows[: int(batch_size)]
+
+
+def _oldest_first(rows: list[dict[str, Any]]) -> None:
+    """Sort the rows of several sliced reads by `created_at`, oldest first, as each
+    slice's statement ordered its own."""
+    rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
 
 
 def _stub_key(r: dict[str, Any]) -> tuple[str, ...]:
@@ -327,14 +334,15 @@ async def find_memories_to_reindex(
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that
-    # lands meanwhile fences above it. One keyed read for the batch. That read can
+    # lands meanwhile fences above it. Keyed reads, a form field of keys each. They can
     # also see a high write's fence landing after the row read; the reindex re-reads
     # the heads after its insert for that (`memory.reindex`).
     keys: list[tuple[str, str, str, str]] = [
         (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
         for r in rows
     ]
-    newest = await ch.query_all(
+    newest = await query_all_sliced(
+        ch,
         """
         SELECT agent, user_id, session_id, memory_key, max(version) AS ev
         FROM loom.memory_embeddings
@@ -344,7 +352,8 @@ async def find_memories_to_reindex(
               IN {keys:Array(Tuple(String, String, String, String))}
         GROUP BY agent, user_id, session_id, memory_key
         """,
-        params={"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        {"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        "keys",
     )
     ev = {
         (str(n["agent"]), str(n["user_id"]), str(n["session_id"]), str(n["memory_key"])): int(
@@ -362,15 +371,28 @@ async def find_memories_to_reindex(
     ]
 
 
+def in_flight_cutoff(version: int) -> int:
+    """The version below which a repair scan drawn at `version` judges a row:
+    `orphan_vector_reconcile_grace_seconds` below it, in the version's nanoseconds. The
+    orphan scan judges a row at the bound too; the drift scan does not. A write stores
+    its memory rows and then their embedding rows, so a younger row may have its other
+    insert in flight: it is neither an orphan nor drift yet."""
+    from server.settings import settings
+
+    grace = max(0, int(settings.orphan_vector_reconcile_grace_seconds))
+    return max(0, int(version) - grace * 1_000_000_000)
+
+
 async def find_memories_without_embedding_rows(
     *,
     batch_size: int,
+    embedding_model: str,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
     since_seconds: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Live memories with NO `memory_embeddings` row at all — unfindable by search.
+    """Live memories whose key holds no live `memory_embeddings` row: unfindable by search.
 
     `since_seconds` narrows the scan to memories created in
     that window and to the embedding keys of the namespaces those memories
@@ -379,19 +401,35 @@ async def find_memories_without_embedding_rows(
     without FINAL: a version row of any age names the namespace, and a
     superset there only widens the pruned side.
 
+    The windowed form also returns a memory whose key holds live embedding rows, none
+    of which, in the served slot (scope `private`, under `embedding_model`), carries
+    the head's content hash: search serves that key by the vector and excerpt of
+    another text. The full form joins on the identity alone, so a vector of other text
+    under a memory created before the window stays until the key is written again or
+    `memory.reindex` replaces it.
+
+    Only a head written more than the grace ago is an orphan (`in_flight_cutoff`): a
+    write between its memory insert and its embedding insert reads the same as one that
+    lost the second, and a stub for it would land at the version of the vector the
+    writer is about to store, with a fill above it that carries no conflict mark. The
+    predicate is on the head's version, the writer's clock, in both forms of the scan
+    and in the read of the rows; a rewrite of a key carries `created_at` forward. A
+    delivery of the Postgres authority publishes a revision at any age: a head whose
+    search document one still owes is no orphan either (`_not_owed_a_document`).
+
     Distinct from `find_embedding_stubs`, which returns rows with
     `embedding_dim = 0`: those are queued and the worker drains them. These have no
     row to queue, so nothing would ever pick them up: stored, permanently
     unsearchable, while the embed backlog reads 0.
 
-    Reconciliation rather than chasing write paths: any current or future path that
-    inserts a memory without its embedding sibling is repaired here, instead of
-    needing every writer to remember. The worker turns these into ordinary stubs and
-    the existing embed loop does the rest.
+    The repair, not the path: a writer that stores a memory without its vector queues
+    the stub itself (`queue_for_embedding`), and a write that failed between its memory
+    insert and its stub is found here. The worker turns these into ordinary stubs
+    (`queue_heads_for_embedding`) and the existing embed loop does the rest.
     """
     ch = ch or _default_client()
     extra_where = ""
-    params: dict[str, Any] = {"lim": int(batch_size)}
+    params: dict[str, Any] = {"lim": int(batch_size), "cutoff": in_flight_cutoff(next_version())}
     if org_filter is not None:
         extra_where += " AND m.org = {org_filter:String}"
         params["org_filter"] = org_filter
@@ -412,9 +450,12 @@ async def find_memories_without_embedding_rows(
     # the right side only the embedding keys of the namespaces they live in
     # — the primary index prunes the rest (2.5 MB for a ten-minute window).
     with_recent = ""
+    e_hash = ""
     e_where = ""
+    on_hash = ""
     if since_seconds is not None and since_seconds > 0:
         params["since_s"] = int(since_seconds)
+        params["model"] = embedding_model
         with_recent = """
         WITH recent AS (
             SELECT DISTINCT org, namespace
@@ -422,7 +463,18 @@ async def find_memories_without_embedding_rows(
             WHERE created_at > now() - toIntervalSecond({since_s:UInt32})
               AND tombstoned_at IS NULL
         )"""
-        e_where = " AND (org, namespace) IN recent"
+        # The right side is the served slot alone, each row with the hash of the text
+        # it mirrors, and the join compares that hash with the head's (loom.memory pads
+        # its own with zero bytes): a key whose served slot holds another text's row,
+        # or none beside a row of another scope or model, comes back with the orphans.
+        # The hash columns are read for every row of the recent namespaces: 21 MB
+        # against 8 MB for one namespace of 100,000 memories and as many vectors.
+        e_hash = ", content_sha256"
+        e_where = (
+            " AND (org, namespace) IN recent"
+            " AND scope = 'private' AND embedding_model = {model:String}"
+        )
+        on_hash = "\n        AND toStringCutToZero(m.content_sha256) = e.content_sha256"
     # The window clause belongs to phase 1 only: `recent` is a CTE of that
     # statement, and phase 2 addresses exact keys, so a window there would be
     # redundant at best and at worst a reference to a CTE that statement does
@@ -438,7 +490,7 @@ async def find_memories_without_embedding_rows(
         SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
         FROM loom.memory AS m FINAL
         LEFT ANTI JOIN (
-            SELECT org, namespace, agent, user_id, session_id, memory_key
+            SELECT org, namespace, agent, user_id, session_id, memory_key{e_hash}
             FROM loom.memory_embeddings FINAL
             WHERE tombstoned_at IS NULL{e_where}
         ) AS e
@@ -447,7 +499,7 @@ async def find_memories_without_embedding_rows(
         AND m.agent      = e.agent
         AND m.user_id    = e.user_id
         AND m.session_id = e.session_id
-        AND m.memory_key = e.memory_key
+        AND m.memory_key = e.memory_key{on_hash}
         WHERE m.tombstoned_at IS NULL
           -- A 'high' row has no embedding row BY DESIGN; without this filter
           -- the reconcile would re-embed one right after the sensitivity
@@ -457,6 +509,9 @@ async def find_memories_without_embedding_rows(
           -- Episodic and profile rows are never embedded (is_embedded()); a
           -- missing embedding row is their normal state, not an orphan.
           AND m.memory_type NOT IN {{unsearchable:Array(String)}}
+          -- Under FINAL this is the head's version: a key whose head is younger
+          -- than the grace is left alone, whatever the age of its older versions.
+          AND m.version <= {{cutoff:UInt64}}
           {extra_where}{window_where}
         ORDER BY m.created_at ASC
         LIMIT {{cand_lim:UInt32}}
@@ -482,7 +537,9 @@ async def find_memories_without_embedding_rows(
     ]
     # The memory row's version rides along as the stub's: a 'high' write that lands
     # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
-    return await ch.query_all(
+    # The cutoff again: a key rewritten since phase 1 has a head in flight.
+    heads = await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -491,12 +548,33 @@ async def find_memories_without_embedding_rows(
           AND m.tombstoned_at IS NULL
           AND m.sensitivity != 'high'
           AND length(m.value) > 0
+          AND m.version <= {{cutoff:UInt64}}
           {extra_where}
         ORDER BY m.created_at ASC
         LIMIT {{lim:UInt32}}
         """,
-        params={**{k: v for k, v in params.items() if k != "since_s"}, "keys": keys},
+        {**{k: v for k, v in params.items() if k not in ("since_s", "model")}, "keys": keys},
+        "keys",
     )
+    # A form field of keys at a time, each its own oldest: the oldest of them all.
+    _oldest_first(heads)
+    return await _not_owed_a_document(heads[: params["lim"]])
+
+
+async def _not_owed_a_document(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The orphan scan's heads less those a delivery of the Postgres authority still owes
+    a search document (`pg_memory.keys_owed_document`); all of them on the ClickHouse
+    authority. A delivery stores a revision's memory row, embeds its text, then stores
+    its document, however long ago the revision's version was drawn: the grace does not
+    cover it, and a stub between the two inserts is filled above that document, without
+    the conflict mark it carries. Read after the scan: a document stored since is found
+    by the queue's own keyed read (`queue_heads_for_embedding`)."""
+    from server.memory.store import pg_memory
+
+    if not heads or not pg.enabled():
+        return heads
+    owed = await pg_memory.keys_owed_document([identity_key(h) for h in heads])
+    return [h for h in heads if identity_key(h) not in owed]
 
 
 async def memory_mirror_rows_for_keys(
@@ -507,11 +585,10 @@ async def memory_mirror_rows_for_keys(
 ) -> list[dict[str, Any]]:
     """The live, embeddable memory rows of the given identity keys as embedding-mirror
     rows (`_EMBEDDING_MIRROR_COLUMNS` plus `version`): what a stub for the embed worker
-    is built from."""
-    if not keys:
-        return []
+    is built from, a form field of keys a statement."""
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -523,7 +600,8 @@ async def memory_mirror_rows_for_keys(
           AND length(m.value) > 0
         {_SEQUENTIAL if sequential else ""}
         """,
-        params={"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        {"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        "keys",
     )
 
 

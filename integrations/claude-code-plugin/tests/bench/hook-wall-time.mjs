@@ -6,7 +6,8 @@
 // the event over when the last process exits; the MCP entry's headers helper
 // beside the SessionStart hook) through a scripted session, against a stub
 // server that answers every op after a fixed delay and reports the checkout
-// as indexed. Half the session's shell commands only read; the rest run tests.
+// as indexed, with the headers a Loom op answer carries. Half the session's
+// shell commands only read; the rest run tests.
 // A preload (proclog.cjs) logs every node process at its start and exit,
 // detached ones included, which gives the process counts.
 //
@@ -46,6 +47,23 @@ const TOKEN = [
   "sig",
 ].join(".");
 
+// What a default Loom op answer carries beside its date and content-length
+// (server/main.py and server/transport/http.py): 13 headers in all. A client
+// may treat an answer with many headers differently from one with few.
+const ANSWER_HEADERS = {
+  server: "uvicorn",
+  "content-type": "application/json",
+  "x-request-id": "0190f1c2-7b1a-7c3e-9f00-3a5d2e1b4c6d",
+  "x-schema-version": "1",
+  "x-loom-traffic-class": "interactive",
+  "server-timing": 'app;dur=300, ch;dur=233.0;desc="3 statements, 1.2 MB"',
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
+  "referrer-policy": "same-origin",
+  "strict-transport-security": "max-age=31536000",
+};
+
 async function stub(latencyMs) {
   const ops = [];
   const server = http.createServer((req, res) => {
@@ -67,8 +85,11 @@ async function stub(latencyMs) {
       else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "code.test_gate") answer = { tests: [], untested: [] };
       setTimeout(() => {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(answer));
+        // The server sends no Connection or Keep-Alive header; without them node adds both.
+        res.removeHeader("connection");
+        const text = JSON.stringify(answer);
+        res.writeHead(200, { ...ANSWER_HEADERS, "content-length": Buffer.byteLength(text) });
+        res.end(text);
       }, latencyMs);
     });
   });
@@ -125,21 +146,19 @@ function runOne(h, plugin, env, stdin) {
 async function session(o, manifest, server) {
   const box = sandbox();
   const sid = `bench-${process.pid}-${Date.now()}`;
+  const endpoint = new URL("/mcp?toolset=coding&schema_profile=plugin", server.url);
+  if (o.mode) endpoint.searchParams.set("mode", o.mode);
   const env = {
     PATH: process.env.PATH,
     HOME: box.home,
     TMPDIR: box.tmp,
     BENCH_CWD: box.cwd,
     CLAUDE_PLUGIN_ROOT: o.plugin,
-    // The folder the client was started in, which its MCP headers helper reads too.
-    CLAUDE_PROJECT_DIR: box.cwd,
-    CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint.href,
     LOOM_AUTO_SIGNUP: "off",
     NODE_OPTIONS: `--require ${path.join(here, "proclog.cjs")}`,
     LOOM_BENCH_PROCLOG: box.proclog,
     ...(o.settle === "" ? {} : { LOOM_CONV_SETTLE_MS: o.settle }),
-    // The install's `mode` option, as Claude Code hands it to a hook.
-    ...(o.mode ? { CLAUDE_PLUGIN_OPTION_MODE: o.mode } : {}),
   };
   const events = []; // {event, tool, ms, hooks: [{script, ms}]}
   let n = 0;
@@ -191,10 +210,7 @@ async function session(o, manifest, server) {
   // runs: the entry's headers helper starts beside the hook.
   const helper = new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(o.plugin, "bin", "loom-mcp-headers.mjs")], {
-      env: {
-        ...env,
-        CLAUDE_CODE_MCP_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=${o.mode || "both"}#${box.cwd}`,
-      },
+      env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint.href },
       cwd: o.plugin,
       stdio: "ignore",
     });

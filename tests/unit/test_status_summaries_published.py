@@ -168,3 +168,48 @@ def test_the_status_handler_reads_the_state_before_the_summaries() -> None:
     assert "_state_for_status(" in b
     assert 'published=state.get("symbol_stats_summary")' in b
     assert 'published=state.get("unit_risk_summary")' in b
+
+
+@pytest.mark.asyncio
+async def test_a_failed_count_is_kept_briefly_and_named_on_each_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pollers do not rerun a failing count on every call, and no answer served from the
+    failure reads as whole."""
+    from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
+    from server.observability import degradations
+
+    counts = 0
+
+    async def count(self: Any, org: str, ns: str) -> tuple[int, datetime | None]:
+        nonlocal counts
+        counts += 1
+        raise TimeoutError("count timed out")
+
+    monkeypatch.setattr(cr.CodeRepo, "symbol_stats_summary", count)
+    note = ["code_index: symbol_stats_summary_unread (TimeoutError)"]
+    for _ in range(2):
+        degradations.begin()
+        assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+        assert degradations.current() == note
+    assert counts == 1
+    # a published row in hand answers while the failure is kept, with no note
+    degradations.begin()
+    got = await index_status.symbol_stats_summary_cached("o", "n", published=_row(4, "x"))
+    assert got == (4, "x") and degradations.current() == [] and counts == 1
+    index_status._SYMBOL_STATS_CACHE.clear()
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 2
+    # past PROBE_ERROR_TTL_S the count runs again, though the ten-minute memo has not run out
+    at, rows, stamp, kind = index_status._SYMBOL_STATS_CACHE[("o", "n")]
+    index_status._SYMBOL_STATS_CACHE[("o", "n")] = (at - PROBE_ERROR_TTL_S - 1, rows, stamp, kind)
+    await index_status.symbol_stats_summary_cached("o", "n")
+    assert counts == 3
+    # a full memo keeps the failure: eviction runs only before a write
+    for i in range(300):
+        index_status._SYMBOL_STATS_CACHE[("o", f"other-{i}")] = (at, 1, "", "")
+    degradations.begin()
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 3 and degradations.current() == note
+    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
+    assert counts == 3, "the next poll still finds the failure"

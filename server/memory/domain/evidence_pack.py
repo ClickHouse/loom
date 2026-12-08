@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
+from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.use_guidance import UseGuidance
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class EvidenceItem:
     # there (`code_change.label`); "" for one that names none. The line shows it as
     # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
+    use_guidance: UseGuidance | None = None
     # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
     # "" with no link.
     code_rev: str = ""
@@ -46,6 +49,10 @@ class EvidenceItem:
     # commit that holds that change, or `unknown` (` changed_in=…` on the line,
     # `session_change.changed_in`).
     changed_in: str = ""
+    # For a text that is the head of a longer record (a summary served short): the call
+    # that reads the whole record (the hit's `next`), which a mark at the line's end names.
+    # The citation alone does not name another user's row. "" for a whole text.
+    rest_call: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,6 +62,9 @@ class PackedEvidence:
     source_count: int
     truncated: bool
     groups: list[str] = field(default_factory=list)
+    # The item printed for each of `citations`, in their order: of the items that share a
+    # citation one is printed.
+    kept: list[EvidenceItem] = field(default_factory=list)
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -93,7 +103,8 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}")
+    rest = cut_mark(item.rest_call) if item.rest_call else ""
+    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 
 def _opening(states: list[str], changed: bool) -> list[str]:
@@ -148,7 +159,7 @@ def pack_evidence(
     ordered = primary + overflow
 
     lines: list[str] = []
-    citations: list[str] = []
+    kept: list[EvidenceItem] = []
     groups: list[str] = []
     truncated = False
     served: list[str] = []
@@ -164,7 +175,7 @@ def pack_evidence(
         lines.append(line)
         served.append(_state(item))
         changed = changed or bool(item.changed_in)
-        citations.append(item.citation)
+        kept.append(item)
         if group not in groups:
             groups.append(group)
     lines[:0] = _opening(served, changed)
@@ -172,8 +183,9 @@ def pack_evidence(
     rendered, trim_truncated = _trim("\n".join(lines), char_budget)
     return PackedEvidence(
         rendered=rendered,
-        citations=citations,
-        source_count=len(citations),
+        citations=[item.citation for item in kept],
+        source_count=len(kept),
         truncated=truncated or trim_truncated,
         groups=groups,
+        kept=kept,
     )

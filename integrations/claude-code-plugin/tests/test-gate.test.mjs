@@ -1265,11 +1265,37 @@ test("a run's paths are read from the directory its command moved to", () => {
     answered([edit(), bash("pytest tests -q", "3 passed in 0.10s", { cwd: ROOT })], RUN_GATE, "/r/sub"),
     true,
   );
+  // The word `cd` at the end of an argument is no move before a separator.
+  assert.equal(answered([edit(), bash("ls /media/cd; pytest tests -q", "3 passed in 0.10s")]), true);
   // A move this reader does not follow, and a run outside the checkout.
+  const inPython = {
+    ...RUN_GATE,
+    tests: [{ test_path: "python/tests/test_a.py", run: "pytest python/tests/test_a.py" }],
+  };
   for (const elsewhere of [
     "pushd sub && pytest tests -q",
     "(cd sub && make build); pytest tests -q",
     "cd a && cd sub && pytest tests -q",
+    // A `cd` with no folder goes to the home folder: the word on the line
+    // under it is the next command, not its folder.
+    "cd; pytest tests -q",
+    "cd&& pytest tests -q",
+    "cd|| pytest tests -q",
+    "(make build; cd); pytest tests -q",
+    "cd\npython -m pytest tests -q",
+    // So does one after a shell keyword or a word the shell runs `cd` under.
+    "if [ -d sub ]; then cd\nfi\npytest tests -q",
+    "[ -d sub ] || { cd\n}\npytest tests -q",
+    "builtin cd; pytest tests -q",
+    "command cd\npytest tests -q",
+    // An argument that is the word alone is not told apart from those.
+    "echo cd; pytest tests -q",
+    // The shell reads no carriage return as a blank between a separator and `cd`.
+    "make build;\r cd sub && pytest tests -q",
+    // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
+    "\\cd\npytest tests -q",
+    "\\cd; pytest tests -q",
+    "ls /media/cd\npytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
     "ssh host 'cd repo; pytest tests -q'",
@@ -1277,6 +1303,7 @@ test("a run's paths are read from the directory its command moved to", () => {
   ]) {
     assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")]), false, elsewhere);
     assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")], nested), false, elsewhere);
+    assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")], inPython), false, elsewhere);
   }
   // A PowerShell run is not read: its moves are not ones the reader knows.
   for (const command of ["pytest tests -q", "Set-Location sub; pytest tests -q"]) {

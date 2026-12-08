@@ -22,8 +22,9 @@ The `loom-optimize` skill in the [Claude Code](../features/integrations/claude-c
 
 It returns `summary` (`live_rows`, `live_bytes`, `excerpt_bytes`, `version_rows`,
 `version_bytes`, `unembedded_rows`, `gets`, `searches`, `sets`, `get_search_ratio`, and
-`inspector_calls`: the dashboard's and the assistant toolset's gets and searches, left
-out of the counts; a write from the dashboard is counted in `sets`),
+`inspector_calls`: the gets and searches of the dashboard, the assistant toolset and the
+command line's inspection commands, left out of the counts; a write from the dashboard
+is counted in `sets`),
 `findings[]` (`code`, `severity`, `count`, `share`, `bytes`, `samples[]`, `detail`,
 `remedy`), `skipped` (rules that could not run: checks, summary reads, the evidence
 read; the rest still return), `coverage`, `healthy` ("no critical finding"), and the
@@ -63,7 +64,11 @@ namespace is not healthy. From anywhere else, call `namespace.audit` over HTTP o
 Read `summary` first:
 
 - a `get_search_ratio` in the hundreds means the namespace is used as a key-value store
-  (reads of procedures, which are read back by key on purpose, are left out of it);
+  (reads of procedures, which are read back by key on purpose, are left out of it, and
+  `gets` leaves out the reads of a repository's test cost row, key
+  `repo:<id>/test-cost/pytest`, and command conventions row, key
+  `repo:<id>/command-flags/shell`, which a coding-agent plugin's prompt hook sends in a
+  session whatever its agent does);
 - `unembedded_rows` above zero means rows search can never find.
 
 Then read the findings. Stop when `healthy` is true and nothing is `warning` or

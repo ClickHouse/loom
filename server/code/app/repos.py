@@ -7,7 +7,7 @@ import asyncio
 import functools
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
 from server.code.app.common import require_code_intel
@@ -16,7 +16,11 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
+from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
+from server.observability import degradations
+from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -34,18 +38,21 @@ def repo_slug(value: str) -> str:
 
 
 async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
-    """Every configured repo entry in the org the caller can read. The
-    transport only role-gated this call (skip_namespace_authz); each entry is
-    checked here against the caller's own claims/grants and silently omitted
-    on failure — a viewer with no code grant sees an empty list, not a 403.
+    """Every configured repo entry in the org the caller can read, and the request-only and
+    adoption rows `_listing_gate` permits for those it may not; never a 403. The transport
+    only role-gated this call (skip_namespace_authz); each entry is checked here against
+    the caller's own claims/grants.
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
     code host (`_resolve_candidates`)."""
+    from server.code.domain.index.repos import derived_once
+
     require_code_intel()
     slugs = _candidate_slugs(input)
-    out = await _code_repo_rows(input, set(slugs) if slugs else None)
-    if slugs and input.repos:
-        out = await _resolve_candidates(input, slugs, out)
+    with derived_once():  # the gate and the classification are asked of every entry
+        out = await _code_repo_rows(input, set(slugs) if slugs else None)
+        if slugs and input.repos:
+            out = await _resolve_candidates(input, slugs, out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     # tier_health always: a caller asking for it by name would get a 422 from a replica
     # of the build before it during a rolling upgrade
@@ -121,7 +128,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import configured_repos, docs_namespaces
+    from server.code.domain.index.repos import configured_repos, repo_members
 
     await refresh_db_repos()
     auth = current_auth()
@@ -132,9 +139,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # row carries its org; the per-entry check below is the real gate.
     # The directory's join policy and the caller's standing
     # ride every row so the Code view can offer Join / Request / Cancel.
-    policies, standing, roles, maintained = await _repo_directory_state(auth)
-    from server.identity.app.namespace_classification import is_restricted_cached
-
+    state = await _repo_directory_state(auth)
     entries = list(configured_repos())
     # A caller that names its repository gets that one's
     # entries; filter before the status prefetch so nothing else is warmed.
@@ -145,9 +150,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # reads and snapshot writes below run only for the readable entries.
     gated: list[tuple[Any, bool]] = []
     for cfg in entries:
-        readable = await _listing_gate(
-            auth, cfg, policies=policies, roles=roles, grants_read=maintained is not None
-        )
+        readable = await _listing_gate(auth, cfg, state)
         if readable is not None:
             gated.append((cfg, readable))
     readable_entries = [c for c, readable in gated if readable]
@@ -171,19 +174,21 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         ),
         return_exceptions=True,
     )
-    docs_ns = docs_namespaces()  # every entry, not only the listed ones
+    every = list(configured_repos())  # every entry, not only the listed ones
     bound = await _bound_trackers()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
         # the class rides every row (readable or not): the view's pill and
         # request copy read it, never the viewer's own standing
-        restricted = is_restricted_cached(cfg.org, cfg.namespace)
+        restricted = _is_restricted(state, cfg)
         # Fail-open — a failed grants read (maintained is
         # None) says "maintained" so the page never offers adopt on a guess.
-        has_maintainer = maintained is None or key in maintained
+        has_maintainer = state.maintained is None or key in state.maintained
         if readable:
             st = await _repo_status_cached(cfg)
             stage = st.state.get(STAGE_KEY) or {}
+            members = repo_members(cfg.org, cfg.repo, every)
+            trunk_ns = members[0].namespace if members else ""
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -203,10 +208,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     indexed_at=(st.state.get("git_head") or {}).get("updated_at", ""),
                     last_refresh_at=st.last_refresh_at,
                     counts=st.counts,
-                    join_policy=policies.get((cfg.org, cfg.namespace), "approval"),
+                    join_policy=state.policies.get(key, "approval"),
                     classification="restricted" if restricted else "standard",
-                    my_status=standing.get((cfg.org, cfg.namespace), "none"),
-                    my_role=roles.get((cfg.org, cfg.namespace), ""),
+                    my_status=state.standing.get(key, "none"),
+                    my_role=state.roles.get(key, ""),
                     source=cfg.source,
                     stage=_s(stage.get("value")),
                     stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
@@ -215,11 +220,13 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     embedding_coverage=st.embedding_coverage,
                     searchable=is_searchable(st.embedding_coverage),
                     has_maintainer=has_maintainer,
-                    docs_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
-                    primary_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
+                    docs_namespace=trunk_ns,
+                    primary_namespace=trunk_ns,
                     # The links as they are, said only to the maintainer
                     bound_trackers=(
-                        bound(cfg.org, cfg.namespace) if roles.get(key, "") == "admin" else None
+                        bound(cfg.org, cfg.namespace)
+                        if state.roles.get(key, "") == "admin"
+                        else None
                     ),
                 )
             )
@@ -231,13 +238,16 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=cfg.repo,
                     branch=cfg.git_branch,
                     readable=False,
-                    join_policy=policies.get(key, "approval"),
+                    # The gate lists a refused entry only once its rule is read.
+                    join_policy=state.policies[key],
                     classification="restricted" if restricted else "standard",
-                    my_status=standing.get(key, "none"),
-                    my_role=roles.get(key, ""),
+                    my_status=state.standing.get(key, "none"),
+                    my_role=state.roles.get(key, ""),
                     source=cfg.source,
                     has_maintainer=has_maintainer,
-                    unreadable_reason=_unreadable_reason(auth, cfg, restricted, roles.get(key, "")),
+                    unreadable_reason=_unreadable_reason(
+                        auth, cfg, restricted, state.roles.get(key, "")
+                    ),
                 )
             )
     return out
@@ -278,21 +288,38 @@ _Keyed = dict[tuple[str, str], str]
 _KeySet = set[tuple[str, str]]
 
 
-async def _listing_gate(
-    auth: Any,
-    cfg: Any,
-    *,
-    policies: dict[tuple[str, str], str],
-    roles: dict[tuple[str, str], str],
-    grants_read: bool,
-) -> bool | None:
-    """How `code.repos` lists one entry to this caller: True readable, False
-    request-only, None hidden. The grants were read once for the whole listing
-    (`_repo_directory_state`); the gate takes that answer instead of one grants
-    read per repository. A failed grants read leaves the gate to its own."""
-    from server.auth.authz import check_authorized
+class _DirectoryState(NamedTuple):
+    """The listing's one directory read, per configured (org, namespace): the resolved join
+    policy, the directory row's kind, the caller's standing (`member` or `pending`; absent,
+    none), the caller's active role, the entries that HAVE an active admin (None when any
+    of the directory reads failed, which the caller renders as "maintained"), and the
+    entries whose directory row says `restricted` (`_is_restricted` reads the entry too)."""
+
+    policies: _Keyed
+    kinds: _Keyed
+    standing: _Keyed
+    roles: _Keyed
+    maintained: _KeySet | None
+    restricted_rows: frozenset[tuple[str, str]] = frozenset()
+
+
+def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
+    """Restricted by its entry or the classification snapshot (`is_restricted_cached`), or by
+    the directory row this listing read, which the snapshot may lag or not hold yet."""
     from server.identity.app.namespace_classification import is_restricted_cached
-    from server.operations.base import Role
+
+    return (cfg.org, cfg.namespace) in state.restricted_rows or is_restricted_cached(
+        cfg.org, cfg.namespace
+    )
+
+
+async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | None:
+    """How `code.repos` lists one entry to this caller: True readable, False
+    request-only (name, branch, rule, own standing; no counts, no freshness), None
+    hidden. The grants were read once for the whole listing (`_repo_directory_state`);
+    the gate takes that answer instead of one grants read per repository. A failed
+    grants read leaves the gate to its own."""
+    from server.auth.authz import check_authorized
 
     if auth is None:
         return True
@@ -303,25 +330,30 @@ async def _listing_gate(
             Role.VIEWER,
             org=cfg.org,
             namespace=cfg.namespace,
-            **_known_grant_kw(roles, key, grants_read=grants_read),
+            **_known_grant_kw(state.roles, key, grants_read=state.maintained is not None),
         )
         return True
-    except Exception:  # noqa: BLE001 — PermissionError / IdentityIncomplete
-        # A principal of the same org sees every
-        # repository it may ask to join — open (one click) or
-        # approval (a maintainer decides) — as a request-only entry:
-        # name, branch, rule, own standing; no counts, no freshness.
-        # Closed repositories, and every repository to a caller from
-        # another org, stay hidden. Flat-ADMIN callers still see a
-        # standard closed entry flagged unreadable (the adopt path).
-        # A restricted entry is listed only when its
-        # rule is approval — the request path the user asked for —
-        # and never to another org.
-        policy = policies.get(key, "approval")
-        if getattr(auth, "org", None) not in ("*", cfg.org):
+    except Exception as exc:  # noqa: BLE001 — PermissionError / IdentityIncomplete
+        if not isinstance(exc, (PermissionError, IdentityIncompleteError)):
+            # a refusal is the answer; a check that could not run (a failed grant or
+            # SCIM read) lists the entry request-only without knowing
+            degradations.partial("identity", "listing_gate_unchecked", exc)
+        # A caller of another org sees nothing, nor does anyone where the rule is unread:
+        # with no directory row the join takes nothing there, and after a failed read the
+        # rule is unknown.
+        policy = state.policies.get(key)
+        if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
-        restricted = is_restricted_cached(cfg.org, cfg.namespace)
-        if policy == "closed" and (restricted or not auth.has_role(Role.ADMIN)):
+        # Its members and requesters see their own row whatever the rule.
+        if key in state.standing:
+            return False
+        # A restricted entry, only where its row is a repository's and its rule is
+        # approval: namespace.browse lists it and the join takes a stranger's request
+        # there, both deciding from the row's kind.
+        if _is_restricted(state, cfg):
+            return False if listed_when_restricted(state.kinds[key], policy) else None
+        # A closed one only to a flat admin, flagged unreadable (the adopt path).
+        if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False
 
@@ -333,33 +365,33 @@ def _known_grant_kw(
     principal's granted role on `key` from the listing's one grants read, or
     None when that read found none; nothing (the gate reads for itself) when
     the grants read failed."""
-    from server.operations.base import Role  # the ops package imports this module
+    from server.auth.authz import grant_role
 
     if not grants_read:
         return {}
-    by_name = {"viewer": Role.VIEWER, "writer": Role.WRITER, "admin": Role.ADMIN}
-    return {"known_grant": by_name.get(str(roles.get(key, "")).lower())}
+    return {"known_grant": grant_role(roles.get(key))}
 
 
-async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _KeySet | None]:
-    """(org, namespace) → resolved join policy, → the caller's standing
-    (`member` / `pending` / `none`), → the caller's active role, and the set
-    of entries that HAVE an active admin (None when that read
-    failed, which the caller renders as "maintained"), for every configured
-    code namespace. Three statements, fail-open to defaults: the repo list
-    must never fail because the directory could not be read."""
+async def _repo_directory_state(auth: Any) -> _DirectoryState:
+    """The `_DirectoryState` of every configured code namespace, from the directory rows
+    still active (a deleted namespace's row reads as none). Up to four statements: the
+    policies, the maintainers and, on a cache miss, the caller's aliases together, then the
+    caller's grants. A failed policies or maintainers read lists only what the caller
+    reads; a failed grants read leaves the gate its own read; the listing fails on none of
+    them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
-    from server.identity.domain import join_policy as _jp
 
     keys = [(c.org, c.namespace) for c in configured_repos()]
     if not keys:
-        return {}, {}, {}, set()
+        return _DirectoryState({}, {}, {}, {}, set())
     policies: _Keyed = {}
+    kinds: _Keyed = {}
     standing: _Keyed = {}
     roles: _Keyed = {}
     maintained: _KeySet | None = None
+    restricted_rows: _KeySet = set()
     try:
         ch = get_client()
         # A delegated token reads as its creator, whose grants its gate checks.
@@ -375,9 +407,10 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 return []
             # The login handle and the verified email
             # are one person; a grant under either spelling is the caller's
-            from server.auth.aliases import subject_aliases
+            from server.auth.aliases import lowered, subject_aliases
 
-            return await subject_aliases(org, subject, ch=ch) if org else [subject]
+            # Lowered, as the gate's own grant read matches any case.
+            return lowered(await subject_aliases(org, subject, ch=ch) if org else [subject])
 
         # The three independent reads leave together
         # (policies, maintainers, the caller's aliases); only the grants read
@@ -386,9 +419,10 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
             ch.query_all(
                 """
                 SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
-                       ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy
+                       ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+                       toString(classification) AS classification
                 FROM loom.namespaces FINAL
-                WHERE (org, namespace) IN {keys:Array(Tuple(String, String))}
+                WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
                 """,
                 params={"keys": keys},
             ),
@@ -396,30 +430,45 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
             _aliases(),
         )
         for r in rows:
-            policies[(str(r["org"]), str(r["namespace"]))] = _jp.effective_join_policy(r)
+            key = (str(r["org"]), str(r["namespace"]))
+            policies[key] = effective_join_policy(r)
+            kinds[key] = str(r["kind"])
+            if str(r["classification"]) == "restricted":
+                restricted_rows.add(key)
         if subject:
             grants = await ch.query_all(
                 """
-                SELECT org, namespace, ifNull(status, '') AS status, toString(role) AS role
+                SELECT org, namespace, status, toString(role) AS role
                 FROM loom.namespace_grants FINAL
-                WHERE subject IN {subs:Array(String)} AND revoked_at IS NULL
+                WHERE lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
                 params={"subs": subs, "keys": keys},
             )
+            # One person may hold rows under several spellings. As the gate's own read
+            # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
+            # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
+            # Only `active` grants and `pending` requests count (`LIVE_GRANT`).
+            ranks: dict[tuple[str, str], int] = {}
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
-                if str(g.get("status") or "active") in ("", "active"):
-                    roles[key] = str(g.get("role") or "")
-                pending = str(g.get("status") or "active") == "pending"
-                standing[key] = "pending" if pending else "member"
+                status = str(g.get("status") or "")
+                role = str(g.get("role") or "")
+                rank = grant_rank(role)
+                if status == "active" and (key not in ranks or rank > ranks[key]):
+                    ranks[key] = rank
+                    roles[key] = role.strip().lower()
+                if status == "pending":
+                    standing.setdefault(key, "pending")
+                elif status == "active":
+                    standing[key] = "member"
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
         maintained = maintained_now
-    except Exception:  # noqa: BLE001 — directory state is an affordance, not a gate
-        return policies, standing, roles, maintained
-    return policies, standing, roles, maintained
+    except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
+        degradations.partial("identity", "directory_state_unread", err)
+    return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

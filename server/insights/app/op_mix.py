@@ -30,6 +30,9 @@ _CREATE = {
     "memory.import",
     "memory.import_curated",
     "memory.copy_to",
+    "memory.copy_rule.set",
+    # A run proposes each new match; its default is a preview that writes no memory.
+    "memory.copy_rule.run",
     "memory.demonstrate",
     "context.offload",
 }
@@ -41,6 +44,7 @@ _READ = {
     "memory.get_by_id",
     "memory.statuses",
     "memory.auto_retirements",
+    "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.bulk_get",
     "memory.search",
@@ -51,6 +55,8 @@ _READ = {
     "memory.timeline",
     "memory.related",
     "memory.history",
+    "memory.changes",
+    "namespace.history_coverage",
     "memory.lineage",
     "memory.provenance",
     "memory.stack",
@@ -72,6 +78,7 @@ _READ = {
     "memory.backlinks",
     # The facts on trial and their graded counts
     "memory.proposals",
+    "memory.copy_rule.list",
 }
 _UPDATE = {
     "memory.update",
@@ -106,6 +113,7 @@ _DELETE = {
     "memory.demote",
     "memory.redact",
     "memory.reject",
+    "memory.copy_rule.delete",
     "facts.expire_by_adapter",
 }
 _MAINTAIN = {

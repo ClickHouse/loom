@@ -67,6 +67,7 @@ from server.memory.api.ops_inspect import memory_inspect
 from server.memory.api.ops_lifecycle import (
     memory_copy_to,
     memory_cross_promote,
+    memory_definitions_disputes,
     memory_definitions_list,
     memory_demote,
     memory_evidence,
@@ -86,6 +87,7 @@ from server.memory.api.ops_search import (
 )
 from server.memory.api.ops_temporal import (
     memory_backlinks,
+    memory_changes,
     memory_digests,
     memory_history,
     memory_outcome,
@@ -124,6 +126,7 @@ OPERATIONS: list[Operation] = [
     memory_promote,
     memory_demote,
     memory_definitions_list,
+    memory_definitions_disputes,
     memory_bulk_set,
     memory_append_batch,
     memory_set_from_messages,
@@ -145,6 +148,7 @@ OPERATIONS: list[Operation] = [
     memory_outline,
     memory_backlinks,
     memory_history,
+    memory_changes,
     memory_recall,
     memory_export_evidence,
     memory_import_evidence,

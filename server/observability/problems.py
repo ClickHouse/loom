@@ -892,8 +892,8 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query) run as the reader user, so they all
-    fail while ClickHouse refuses it."""
+    memory.aggregate, memory.record.query, run.reliance, run.revision_runs) run as the
+    reader user, so they all fail while ClickHouse refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -914,8 +914,8 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "ch_reader_user_failing",
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
-            "code.grep, code.search with a pattern or globs, memory.aggregate and "
-            "memory.record.query fail while it does.",
+            "code.grep, code.search with a pattern or globs, memory.aggregate, "
+            "memory.record.query, run.reliance and run.revision_runs fail while it does.",
             fix,
             source="runtime",
         )
@@ -968,7 +968,8 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
             or "Act on the cause above; the server log names what it refers to. Where "
             "it names a write the analyst user needs, give LOOM_CH_USER access management (the "
             "bundled ClickHouse's loom user has it), which the next probe uses, or run "
-            "`loom ch-setup --apply-analyst-sql` with existing access-management credentials.",
+            "`loom ch-setup --apply-analyst-sql` in a server's environment with LOOM_CH_USER and "
+            "LOOM_CH_PASSWORD set to a user with access management.",
             source="runtime",
         )
     ]

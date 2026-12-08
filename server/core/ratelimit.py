@@ -58,6 +58,23 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # One model-backed answer each, its tool calls a handful of reads: its own bucket,
     # so answers never spend the budget of the ops filed under default.
     "assistant.ask": "assistant.ask",
+    # A read, but one call reads up to 50 documents and holds the interpreter for the
+    # compared form of up to 2 MiB of text: its own bucket, which is the request's
+    # namespace's whatever its references name, so checks never spend the budget of the
+    # namespace's other knowledge reads.
+    "knowledge.citations.check": "knowledge.citations.check",
+    # One call can queue a mutation that rewrites every part of `loom.skills` holding a
+    # row of the skill, and a part holds every org's skills: its own bucket, sized by
+    # that rewrite and not by the request.
+    "skill.delete": "skill.delete",
+    # A worker subject's reads (its poll for a turn, a page of what its source holds)
+    # and its writes (an upload, a commit): their own buckets, so a fleet of workers
+    # never spends a namespace's knowledge.add budget, and a poll storm never refuses a
+    # commit.
+    "knowledge.source.worker.claim": "source.worker.poll",
+    "knowledge.source.worker.stored": "source.worker.poll",
+    "knowledge.source.worker.put": "source.worker.write",
+    "knowledge.source.worker.commit": "source.worker.write",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -80,13 +97,18 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
     }
 )
 
-# Knowledge reads other than search and query: a document, a listing, a job's status. A
-# dashboard page or an agent polling an ingest issues several in a row, which the
-# write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst would then
-# refuse the namespace's next write. knowledge.inspect stays in knowledge.add: it reports
-# on the whole namespace, so the tight bucket bounds it.
+# Knowledge reads other than search, query and a citation check: a document, a listing, a
+# job's status. A dashboard page or an agent polling an ingest issues several in a row,
+# which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
+# would then refuse the namespace's next write. knowledge.inspect stays in knowledge.add:
+# it reports on the whole namespace, so the tight bucket bounds it. Every op named here is
+# `read_only` except five that change nothing and read above the viewer floor: the three
+# knowledge.suites reads (admin) and knowledge.corrections.get and
+# knowledge.corrections.list (writer).
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.corrections.get",
+        "knowledge.corrections.list",
         "knowledge.dataset_get",
         "knowledge.formats",
         "knowledge.get",
@@ -94,9 +116,15 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.list",
         "knowledge.outline",
         "knowledge.reads",
+        "knowledge.reports.get",
         "knowledge.source.inspect",
         "knowledge.source.list",
+        "knowledge.source.live",
         "knowledge.source.parse_links",
+        "knowledge.source.worker_accounts",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
+        "knowledge.suites.results",
     }
 )
 
@@ -139,6 +167,12 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "knowledge.query": Limit(capacity=20, rate=3),  # ~200/min
     "knowledge.add": Limit(capacity=10, rate=2),  # ~100/min (embedding is downstream-limited)
     "knowledge.read": Limit(capacity=50, rate=10),  # ~600/min, as default: no embedding call
+    # Sized by the interpreter time of a call at its bounds, not by its statements, so
+    # that one caller at the sustained rate holds the interpreter for well under half of
+    # each second: the compared form of the 2 MiB one call may read took about 0.2 s in
+    # bench/knowledge_citations_cost.py, a fifth of each second at this rate. One call
+    # carries up to 50 citations.
+    "knowledge.citations.check": Limit(capacity=10, rate=1),  # ~60/min
     "memory.import": Limit(capacity=10, rate=2),  # each call up to 200 embedded items
     # Read-shaped code-intelligence ops; agents burst on session start.
     "code": Limit(capacity=60, rate=10),  # ~600/min
@@ -147,6 +181,15 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
+    # One mutation per delete. The burst covers an administrator who removes several
+    # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
+    "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
+    # One worker subject's polls: an agent's draw on its own namespace, any other
+    # subject's on a slot of its own. A claim names no namespace, so its handler draws
+    # these buckets, not the transport; a fleet shares the org's (`DEFAULT_ORG_LIMITS`).
+    "source.worker.poll": Limit(capacity=20, rate=2),
+    # A turn commits a checkpoint every few seconds at most and ends within its bound.
+    "source.worker.write": Limit(capacity=40, rate=0.5),
     "default": Limit(capacity=50, rate=10),
 }
 
@@ -156,6 +199,11 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
     op_class: Limit(capacity=lim.capacity * 3, rate=lim.rate * 3)
     for op_class, lim in DEFAULT_LIMITS.items()
 }
+# One org is a fleet of worker subjects spread over many namespace buckets: its buckets
+# are sized by the fleet, not by three namespaces. 40 polls a second serve 24,000
+# workers that each poll every ten minutes.
+DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
+DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)

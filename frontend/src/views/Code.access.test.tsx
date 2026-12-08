@@ -125,7 +125,10 @@ describe("AccessTab for a reader who is no maintainer", () => {
     unavailable(screen.getByRole("button", { name: "Description & more" }));
     unavailable(screen.getByRole("button", { name: "Retire…" }));
     expect(screen.queryByRole("button", { name: "Remove dave" })).toBeNull();
-    expect(screen.getByLabelText("Subject to add")).toBeDisabled();
+    const field = screen.getByLabelText("Login handle or email of the reader to add");
+    expect(field).toBeDisabled();
+    // The members dialog's help, shared.
+    expect(field).toHaveAccessibleDescription(/^A login handle is the name a person signs in with/);
     for (const b of [
       screen.getByRole("button", { name: "Description & more" }),
       within(screen.getByRole("form", { name: "Add a reader" })).getByRole("button", { name: "Add" }),

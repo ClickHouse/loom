@@ -21,6 +21,7 @@ served and reported — a client a release behind the server keeps working.
 from __future__ import annotations
 
 import difflib
+import json
 from functools import lru_cache
 from typing import Any
 from urllib.parse import quote
@@ -39,6 +40,15 @@ TRANSPORT_KEYS: frozenset[str] = frozenset(
 IDENTITY_KEYS: frozenset[str] = frozenset(
     {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
 )
+
+
+def asks_namespace(op_name: str) -> bool:
+    """Whether MCP asks a call of `op_name` for its `namespace` instead of filling it: a
+    tracker op's names a tracker index, which no default fills (a code op's comes from the
+    connection's code scope or the code plane). The listed schema, `loom_op` help, the
+    validation feedback and the defaults fill read it."""
+    return op_name.startswith("tracker.")
+
 
 # difflib ratio at or above which an unknown key is read as a misspelling of
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
@@ -61,11 +71,15 @@ def _alias_names(alias: Any) -> list[str]:
 
 
 @lru_cache(maxsize=2048)
-def known_fields(model: type[BaseModel]) -> frozenset[str] | None:
+def known_fields(
+    model: type[BaseModel], *, include_forbidden: bool = False
+) -> frozenset[str] | None:
     """Every key `model` reads at the top level — field names and their
     aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``), where nothing is silently lost."""
-    if model.model_config.get("extra") in ("allow", "forbid"):
+    or refuses them (``extra='forbid'``, unless ``include_forbidden`` is set),
+    where nothing is silently lost."""
+    extra = model.model_config.get("extra")
+    if extra == "allow" or (extra == "forbid" and not include_forbidden):
         return None
     names: set[str] = set()
     for name, info in model.model_fields.items():
@@ -84,6 +98,41 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
         return []
     skip = TRANSPORT_KEYS | IDENTITY_KEYS
     return sorted(k for k in args if isinstance(k, str) and k not in known and k not in skip)
+
+
+# Reserve a fixed share of a private op's response for argument names.
+_PRIVATE_IGNORED_ARGUMENT_BYTES = 1024
+PRIVATE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
+
+
+def bounded_json_string_size(value: str, budget: int) -> int | None:
+    """The value's escaped JSON size, or None if it cannot be echoed."""
+    if len(value) > budget:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    size = len(json.dumps(value, ensure_ascii=True))
+    return size if size <= budget else None
+
+
+# The ", " between echoed names, counted for each name.
+_NAME_SEPARATOR_BYTES = 2
+
+
+def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Bound the unknown names echoed in a private op's response by their escaped JSON
+    size. A name's `did_you_mean` copy and its percent-encoded header form can each add
+    about as much again, so the budget limits the echo's order of size, not its exact
+    bytes."""
+    budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
+    for name in unknown_args(model, args):
+        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
+        if size is None:
+            return False
+        budget -= size + _NAME_SEPARATOR_BYTES
+    return True
 
 
 # Synonyms models send for a field the op has (seen in session transcripts
@@ -203,21 +252,52 @@ class ArgumentRefused:
         return dict(self._detail)
 
 
+# The fields that ask for an answer at another time. An op without one of them would
+# serve today's state and only name the field in `ignored_args`.
+PAST_TIME_FIELDS: tuple[str, ...] = ("known_as_of", "as_of", "as_of_basis")
+
+
+def past_time_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call that carries a non-null time field the op's input has no
+    field for, else None. Read and write ops alike: a time the op cannot honour is
+    refused, never dropped."""
+    if not isinstance(args, dict):
+        return None
+    known = known_fields(op.input_model, include_forbidden=True)
+    if known is None:
+        return None
+    named = [k for k in PAST_TIME_FIELDS if args.get(k) is not None and k not in known]
+    if not named:
+        return None
+    return {
+        "code": "PAST_TIME_UNSUPPORTED",
+        "message": (
+            f"{op.name} cannot answer for another time: it has no argument "
+            f"{', '.join(repr(k) for k in named)}. Send the call without "
+            f"{'it' if len(named) == 1 else 'them'} to read today's state."
+        ),
+        "unsupported_args": named,
+    }
+
+
 def named_argument_error(op: Any, args: Any) -> Any:
-    """The 422 a call must answer before validation, or None: a write's
-    misspelled argument."""
-    refused = refusal(op, ignored_block(op, args))
+    """The 422 a call must answer before validation, or None: a time field the op
+    cannot honour, or a write's misspelled argument."""
+    refused = past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
     return ArgumentRefused(refused) if refused is not None else None
 
 
 _NOTED: set[tuple[str, str]] = set()
 
 
-def _note(op_name: str, keys: list[str]) -> None:
+def _note(op: Any, keys: list[str]) -> None:
     """One INFO line per (op, key) per process: the operator sees which
     clients lose which fields without a line per call."""
     import logging
 
+    if op.retains_no_payload:
+        return
+    op_name = op.name
     fresh = [k for k in keys if (op_name, k) not in _NOTED]
     if not fresh:
         return
@@ -230,16 +310,18 @@ def _note(op_name: str, keys: list[str]) -> None:
 
 def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read."""
+    `did_you_mean` when the call carried keys the op does not read, and `degraded`
+    when the request served a fallback or a partial read."""
     from server.core.request_work import flag_response
+    from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
 
     body = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
     body = scrub(op.output_model, body)  # a zero date is "never"
     block = ignored_block(op, args)
     if block:
-        _note(op.name, block["ignored_args"])
-    body = attach(body, block)
+        _note(op, block["ignored_args"])
+    body = on_response(attach(body, block))
     return flag_response(body) if isinstance(body, dict) else body
 
 

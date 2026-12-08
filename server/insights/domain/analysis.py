@@ -34,7 +34,7 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 7
+ENTITY_VERSION = 8
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -274,6 +274,11 @@ TABLES: tuple[Table, ...] = (
             _c("version", "UInt64", "the version; higher is newer"),
             _c("revision", "UInt64", "the source's revision number"),
             _c("ingested_at", "DateTime", "when this version was ingested"),
+            # What a count of documents groups by. The text stays out: `metadata`,
+            # `content_preview` and the chunks are not granted.
+            _c("tags", "Array(LowCardinality(String))", "the tags; ARRAY JOIN to count per tag"),
+            _c("source_link", "String", "the link to the document at its source, '' for none"),
+            _c("dated_at", "DateTime", "the source's date; ingested_at when it gave none"),
             _c("blob_size", "UInt64", "the original's size in bytes"),
             _c("blob_content_type", "LowCardinality(String)", "the original's media type"),
             _c("format", "LowCardinality(String)", "the parsed format"),

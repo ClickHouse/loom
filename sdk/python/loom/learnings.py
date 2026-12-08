@@ -59,6 +59,7 @@ class LearningsClient:
         destination: str | None = None,
         reason: str = "",
         approver: str = "learnings-reviewer",
+        approved_sha256: str = "",
     ) -> dict[str, Any]:
         """Promote or reject one candidate.
 
@@ -73,6 +74,10 @@ class LearningsClient:
         On 'reject' the queue row's status flips and nothing else runs.
         Idempotent: re-reviewing a decided candidate returns its state, except
         a bot's rule whose last supporter was erased, which answers 404.
+
+        A curator's draft (`source_kind` 'curator_draft') is promoted by a person
+        who administers the namespace and passes `approved_sha256`: the
+        `content_sha256` `list()` returned for it. Another hash answers 409.
         """
         return await self._agent.transport.post(
             "/v1/learnings.review",
@@ -84,5 +89,6 @@ class LearningsClient:
                 **({"destination": destination} if destination is not None else {}),
                 "reason": reason,
                 "approver": approver,
+                **({"approved_sha256": approved_sha256} if approved_sha256 else {}),
             },
         )

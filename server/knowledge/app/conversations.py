@@ -75,6 +75,7 @@ from server.memory.domain.sensitivity import (
     reads_high,
     without_high,
 )
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.observability.otel import traced
@@ -905,7 +906,8 @@ async def _search_conversations(
 
     Embed the query, rank `loom.conversation_embeddings` by cosine
     distance with recency tiebreak. Falls back to substring search when
-    the embedder is unavailable so the endpoint never 5xx's.
+    the embedder is unavailable so the endpoint never 5xx's, and names it in
+    `degraded`.
     """
     import asyncio
 
@@ -918,6 +920,7 @@ async def _search_conversations(
         query_vec = await embedder.embed(input.query[:EMBEDDED_EXCERPT_CHARS])
     except Exception as e:  # noqa: BLE001 — embed failure falls back to substring search
         log.warning("conversation embed query failed; falling back to substring: %s", e)
+        degradations.partial("embedder", "conversation_substring_fallback", e)
         query_vec = None
 
     scope = _conversation_read_scope()

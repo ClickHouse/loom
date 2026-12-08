@@ -13,6 +13,7 @@ from server.code.app.bisect_facts import _MAX_PATHS, IssueFacts, Widening
 from server.code.app.spans import code_span
 from server.code.domain.index.remote import pr_web_url
 from server.core.datetimes import naive_utc_now_seconds
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 
@@ -232,6 +233,7 @@ async def _linked_scan(
     out: list[dict[str, Any]] = []
     for t, got in zip(extra, found, strict=True):
         if isinstance(got, BaseException):
+            degradations.partial("tracker", "linked_tracker_dropped", got)
             logger.info("bisect: linked tracker %s failed: %s", t, got)
             continue
         for r in got[0]:
@@ -264,6 +266,7 @@ async def _code_history_rows(
                 org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
             )
     except Exception as e:  # noqa: BLE001 — a failed history read is no candidates
+        degradations.partial("code_index", "history_candidates_dropped", e)
         logger.info("bisect: code history of %s/%s unavailable: %s", org, ns, e)
         return []
     cfg = repo_for_namespace(org, ns)

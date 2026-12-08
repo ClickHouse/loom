@@ -22,11 +22,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CLICKHOUSE = shutil.which("clickhouse")
 
 
-def ddl(table: str) -> str:
-    """The `CREATE TABLE` for `loom.<table>` as schema.sql has it."""
+def ddl(table: str, database: str = "loom") -> str:
+    """The `CREATE TABLE` for `<database>.<table>` as schema.sql has it."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
-    body = schema.split(f"CREATE TABLE IF NOT EXISTS loom.{table}\n", 1)[1]
-    return f"CREATE TABLE loom.{table}\n" + body.split(";", 1)[0]
+    body = schema.split(f"CREATE TABLE IF NOT EXISTS {database}.{table}\n", 1)[1]
+    return f"CREATE TABLE {database}.{table}\n" + body.split(";", 1)[0]
+
+
+def migration(name: str) -> list[str]:
+    """The statements of `schemas/migrations/<name>`, split as the runner splits them."""
+    from server.core.schema.journal import split_statements
+
+    return split_statements((ROOT / "schemas" / "migrations" / name).read_text())
 
 
 def view(name: str) -> str:
@@ -157,7 +164,15 @@ class KeptCH:
         )
         run([sql], "SELECT 1", params, path=self.path)
 
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+    async def insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: Any = None,
+        *,
+        required_columns: Any = frozenset(),
+    ) -> None:
+        # Every column a row names is inserted: there is no projection to keep them from.
         if table in _UNREAD and table not in self.tables:
             return
         for r in rows:

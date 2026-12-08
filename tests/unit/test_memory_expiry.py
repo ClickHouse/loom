@@ -218,8 +218,9 @@ async def test_update_by_id_refuses_an_expired_row_unless_revived(
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
             self.inserts.append((table, rows))
 
-        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-            return []
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            # The revision goes in over the head it read: the key's head is that row.
+            return [row.model_dump()] if "PREWHERE (org, namespace" in sql else []
 
         async def execute(self, *_: Any, **__: Any) -> None:
             return None

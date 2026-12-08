@@ -159,6 +159,10 @@
       "issue": false
     }
   ],
+  "deadline_min_ms": 200,
+  "deadline_max_ms": 60000,
+  "pick_start_floor_ms": 2600,
+  "cause_max_chars": 600,
   "definition_kinds": ["class_skeleton", "function", "symbol"],
   "test_intent_kinds": ["other"],
   "definition_source_paths": [

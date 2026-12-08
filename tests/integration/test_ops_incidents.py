@@ -1,0 +1,86 @@
+"""ops.incidents over the transport against the real store: the caller org's failing
+document sources, read from their sync states, and nothing of another org's; under auth,
+nothing for a member and no collection the caller holds no grant for."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._resources import unique_org
+from tests.integration._sources import seed_source
+
+NS = "team-incidents"
+BOARD = "col-board"
+
+
+def _sync_state(ch: Any, org: str, name: str, status: str, synced_at: str, ns: str = NS) -> None:
+    detail = json.dumps({"status": status, "last_synced_at": synced_at}, sort_keys=True)
+    ch.insert(
+        "loom.code_index_state",
+        [[org, ns, f"knowledge_source:{name}", detail]],
+        column_names=["org", "namespace", "state_key", "detail"],
+    )
+
+
+def _sources(url: str, org: str, token: str) -> dict[str, Any]:
+    resp = httpx.post(
+        f"{url}/v1/ops.incidents",
+        json={"org": org},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["sources"]
+
+
+def test_the_answer_lists_the_callers_failing_sources_only(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    org, other = unique_org("incidents"), unique_org("incidents")
+    for each in (org, other):
+        for name in ("decks", "notes", "wiki"):
+            seed_source(ch_client, each, NS, name)
+    _sync_state(ch_client, org, "decks", "credential_invalid", "2026-01-02T00:00:00+00:00")
+    _sync_state(ch_client, org, "wiki", "rate_limited", "2026-01-03T00:00:00+00:00")
+    _sync_state(ch_client, org, "notes", "ok", "2026-01-04T00:00:00+00:00")
+    _sync_state(ch_client, other, "notes", "failed", "2026-01-05T00:00:00+00:00")
+    admin = mint_test_token(org=org, roles=["org_admin"], subject="incidents-admin")
+
+    assert _sources(control_plane_url, org, admin) == {
+        "failing": 2,
+        "sample": [
+            {"namespace": NS, "name": "wiki", "status": "rate_limited"},
+            {"namespace": NS, "name": "decks", "status": "credential_invalid"},
+        ],
+        "read": "read",
+    }
+
+
+def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if httpx.post(f"{control_plane_url}/v1/ops.incidents", json={}, timeout=30).status_code != 401:
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org = unique_org("incidents")
+    seed_source(ch_client, org, NS, "wiki")
+    seed_source(ch_client, org, BOARD, "minutes")
+    _sync_state(ch_client, org, "wiki", "failed", "2026-01-02T00:00:00+00:00")
+    _sync_state(ch_client, org, "minutes", "failed", "2026-01-03T00:00:00+00:00", ns=BOARD)
+    admin = mint_test_token(org=org, roles=["org_admin"], subject="incidents-admin")
+    member = mint_test_token(org=org, roles=["viewer"], subject="incidents-member")
+
+    # An org admin reaches a collection only through a grant, and holds none on the board.
+    assert _sources(control_plane_url, org, admin) == {
+        "failing": 1,
+        "sample": [{"namespace": NS, "name": "wiki", "status": "failed"}],
+        "read": "read",
+    }
+    assert _sources(control_plane_url, org, member) == {
+        "failing": 0,
+        "sample": [],
+        "read": "not_permitted",
+    }

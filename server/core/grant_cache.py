@@ -29,7 +29,7 @@ import itertools
 import logging
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -98,9 +98,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     # watermark move superseded; while the watermark is stale, one read at the
     # last mark seen still may (no move since was seen).
     current = hit if hit is not None and _may_stand_in(hit, (org, GRANTS), writes) else None
-    loaded: GrantMap = await _shared_load(
-        _loading, key, writes, lambda: _load(key, current, writes)
-    )
+    loaded: GrantMap = await shared_load(_loading, key, writes, lambda: _load(key, current, writes))
     return loaded
 
 
@@ -115,7 +113,7 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
         _org_values.move_to_end(key)
         served: T = hit[2]
         return served
-    loaded: T = await _shared_load(
+    loaded: T = await shared_load(
         _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
     )
     return loaded
@@ -126,8 +124,11 @@ def _served(hit: _Entry, writes: int | None) -> bool:
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
 
 
-async def _shared_load(
-    loading: _Loading, key: _Key, writes: int | None, start: Callable[[], Awaitable[Any]]
+async def shared_load[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    writes: int | None,
+    start: Callable[[], Coroutine[Any, Any, Any]],
 ) -> Any:
     """One read per key at a time. A request joins the read in flight when it
     began at the mark the request reads at; a stale watermark (a negative mark)
@@ -138,14 +139,19 @@ async def _shared_load(
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        task = asyncio.ensure_future(start())
+        from server.core.ch import shared_context
+
+        # shared: the read runs outside the starter's best-effort block
+        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
         loading[key] = (task, writes)
         _running.add(task)
         task.add_done_callback(functools.partial(_loaded, loading, key))
     return await asyncio.shield(task)
 
 
-def _loaded(loading: _Loading, key: _Key, task: asyncio.Task[Any]) -> None:
+def _loaded[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]], key: K, task: asyncio.Task[Any]
+) -> None:
     _running.discard(task)
     if loading.get(key, (None, None))[0] is task:
         del loading[key]

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.background import TaskSet
+from server.core.ch_writes import encodable_row
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ def to_event(kind: str, row: dict[str, Any]) -> dict[str, Any]:
         consumed.add(col)
     payload = {k: v for k, v in row.items() if k not in consumed}
     ev["payload"] = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
-    return ev
+    return encodable_row(ev)
 
 
 def record(kind: str, row: dict[str, Any]) -> dict[str, Any]:

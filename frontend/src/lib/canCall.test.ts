@@ -51,7 +51,7 @@ describe("canCall", () => {
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
-    // Setup's "Don't save these" panel — the deploy-delta's ten
+    // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.
     expect(canCall("blacklist.list", null, user(["VIEWER"]))).toBe(false);
     expect(canCall("blacklist.list", "viewer", user(["VIEWER"]))).toBe(true);
@@ -190,34 +190,10 @@ describe("canCallCodeRepos", () => {
 });
 
 describe("OP_MIN_ROLE mirrors the registry", () => {
-  it("carries every op the dashboard reads on mount", () => {
-    for (const op of [
-      "blacklist.list",
-      "blacklist.add",
-      "blacklist.remove",
-      "memory.list",
-      "memory.get",
-      "memory.bulk_get",
-      "memory.history",
-      "memory.related",
-      "memory.lineage",
-      "memory.provenance",
-      "memory.search_trace_log",
-      "conversation.threads",
-      "conversation.list",
-      "conversation.set_logging",
-      "namespace.get",
-      "namespace.taxonomy",
-      "knowledge.list",
-      "facts.list",
-      "run.list",
-      "run.get",
-      "grants.list",
-      "learnings.list",
-      "policy.decisions",
-      "consolidations.list",
-      "conflicts.allowlist_list",
-    ]) {
+  // The reads a view makes when it opens are pinned in callReason.test.ts, on the map that
+  // loads with the pages.
+  it("carries the ops Setup's panels read in the background", () => {
+    for (const op of ["blacklist.list", "blacklist.add", "blacklist.remove", "memory.list"]) {
       expect(OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
     }
   });

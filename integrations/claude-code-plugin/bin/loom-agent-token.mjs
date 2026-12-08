@@ -3,14 +3,22 @@
 // outlives the workload token) and save it, 0600, where resolveToken reads it
 // (lib/loom-client.mjs, agent mode). resolveToken runs this when it is due.
 // Exits 1 when the exchange did not happen; writes nothing else.
-import { agentTokenPath, proofHash, resolveServerUrl, workloadToken, writePrivateFile } from "../lib/loom-client.mjs";
+import {
+  agentTokenPath,
+  httpFetch,
+  proofHash,
+  resolveServerUrl,
+  workloadToken,
+  writePrivateFile,
+} from "../lib/loom-client.mjs";
 
 const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 
-export async function exchange({ env = process.env, fetchImpl = fetch, now = Date.now() / 1000 } = {}) {
+export async function exchange({ env = process.env, fetchImpl = httpFetch, now = Date.now() / 1000 } = {}) {
   const workload = workloadToken(env);
   if (!workload) return false;
   const server = resolveServerUrl();
+  // httpFetch follows no redirect: one would carry the workload's proof elsewhere.
   const r = await fetchImpl(`${server}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -19,10 +27,8 @@ export async function exchange({ env = process.env, fetchImpl = fetch, now = Dat
       client_id: env.LOOM_CLIENT_ID,
       subject_token: workload,
       subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
-    }),
+    }).toString(),
     signal: AbortSignal.timeout(2500),
-    // Never followed: a redirect would carry the workload's proof elsewhere.
-    redirect: "manual",
   });
   const body = r.ok ? await r.json() : {};
   if (!body.access_token) return false;

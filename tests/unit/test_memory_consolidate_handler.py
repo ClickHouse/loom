@@ -32,6 +32,7 @@ from server.memory.store import (
     MEMORY_PERSISTED_COLS,
     MemoryRow,
 )
+from tests.unit.memory_store import heads_from
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -273,7 +274,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
         return _existing(mid, memory_key) if mid is not None else None
 
     ch_rows_by_id = ch.rows
-    monkeypatch.setattr(lifecycle, "get_by_id", _get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
 
 
@@ -565,6 +566,85 @@ async def test_consolidate_results_follow_cluster_order_not_completion_order(
     out = await handle_memory_consolidate(_input(dry_run=True))
     assert len(started) == 3 and finished == started[::-1]
     assert [r.canonical_key for r in out.consolidated] == started
+
+
+# --- a preview costs the model calls of a merge and leaves no run ------
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the op's description and its `dry_run` field say. A preview that skips the
+    model call, writes a memory row or records a consolidation run fails here, and so
+    does either text when it stops saying what a preview costs and leaves."""
+    from server.memory import store as _mr
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    def _rows() -> list[dict[str, Any]]:
+        cat = {"entities": ["mog"]}
+        food, name = "44444444-4444-4444-4444-444444444444", "33333333-3333-3333-3333-333333333333"
+        return [
+            *_two_row_cluster(),
+            _cand("cat_food", food, age_days=2, emb=[0, 1.0, 0, 0], **cat),
+            _cand("cat_name", name, age_days=9, emb=[0, 0.99, 0.01, 0], **cat),
+        ]
+
+    class _Asked(_LLM):
+        """Merges the dog cluster and answers the cat cluster with no JSON object."""
+
+        def __init__(self) -> None:
+            super().__init__("")
+            self.asked: list[str] = []
+
+        async def complete(self, system, user, max_tokens=256):
+            dog = "dog_name" in user
+            self.asked.append("dog" if dog else "cat")
+            merged = {"canonical_key": "dog", "canonical_value": "Bowie eats Acana kibble."}
+            self.text = json.dumps(merged) if dog else "Sorry, I cannot merge these."
+            return await super().complete(system, user, max_tokens)
+
+    async def _no_emb_tomb(*a, **k):  # the stub answers every read with the cluster rows
+        return 0
+
+    monkeypatch.setattr(_mr, "tombstone_embeddings_for_key", _no_emb_tomb)
+
+    # A merging call first: the stub records the rows and the runs a preview must not leave.
+    llm = _Asked()
+    merging = _CH(_rows())
+    _wire(monkeypatch, merging, llm)
+    written = await handle_memory_consolidate(_input())
+    assert sorted(llm.asked) == ["cat", "dog"]
+    assert len(written.consolidated) == 1 and written.clusters_failed == 1
+    assert {"loom.memory", "loom.consolidation_runs"} <= {table for table, _ in merging.inserts}
+    runs = [r for t, rows in merging.inserts if t == "loom.consolidation_runs" for r in rows]
+    assert sorted(r["status"] for r in runs) == ["failed", "written"]
+
+    llm = _Asked()
+    preview = _CH(_rows())
+    _wire(monkeypatch, preview, llm)
+    out = await handle_memory_consolidate(_input(dry_run=True))
+    # one model call per cluster, the cluster the merge fails on included, and its tokens
+    assert sorted(llm.asked) == ["cat", "dog"]
+    assert (out.tokens_in, out.tokens_out) == (22, 14)
+    assert out.clusters_found == 2 and out.clusters_failed == 1
+    assert [(r.canonical_key, r.merged_keys) for r in out.consolidated] == [
+        ("dog", ["dog_name", "dog_food"])
+    ]
+    # no canonical row, no tombstone, and no run for the merged cluster or the failed one
+    assert preview.inserts == [] and preview.executes == []
+
+    texts = {
+        "description": TOOL_DESCRIPTIONS["memory.consolidate"],
+        "dry_run": MemoryConsolidateInput.model_fields["dry_run"].description or "",
+    }
+    for name, text in texts.items():
+        assert "one model call per cluster" in text, (name, text)
+        assert "no consolidation run" in text, (name, text)
+        # the op's audit row is left by a preview too
+        assert "no record" not in text and "writes nothing" not in text, (name, text)
+    # the description ties the cost to the preview; the field is about the preview already
+    assert "also under `dry_run`" in texts["description"]
 
 
 def test_canonical_row_inherits_the_most_sensitive_source() -> None:
@@ -1481,3 +1561,139 @@ async def test_a_cluster_that_cannot_be_embedded_leaves_its_key_to_the_other(
     summaries = [r["memory_key"] for r in written if r.get("tombstoned_at") is None]
     assert embedded == ["a merged", "b merged"]  # the failing cluster went first
     assert (out.clusters_failed, summaries) == (1, ["pets"])
+
+
+# ---------------------------------------------------------------- a required suite
+
+
+def _dog_and_cat_rows() -> list[dict[str, Any]]:
+    cat = {"entities": ["mog"]}
+    food, name = "44444444-4444-4444-4444-444444444444", "33333333-3333-3333-3333-333333333333"
+    return [
+        *_two_row_cluster(),
+        _cand("cat_food", food, age_days=2, emb=[0, 1.0, 0, 0], **cat),
+        _cand("cat_name", name, age_days=9, emb=[0, 0.99, 0.01, 0], **cat),
+    ]
+
+
+class _PerCluster(_LLM):
+    """Answers each cluster with its own summary key and records what it was asked."""
+
+    def __init__(self, dog_key: str = "dog") -> None:
+        super().__init__("")
+        self.dog_key = dog_key
+        self.asked: list[str] = []
+
+    async def complete(self, system, user, max_tokens=256):
+        dog = "dog_name" in user
+        self.asked.append("dog" if dog else "cat")
+        key = self.dog_key if dog else "cat"
+        self.text = json.dumps({"canonical_key": key, "canonical_value": f"{key} merged"})
+        return await super().complete(system, user, max_tokens)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.asyncio
+async def test_a_cluster_with_a_covered_key_makes_no_model_call(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when the model is asked to merge a cluster one of whose keys a required
+    regression suite covers (the call is paid and its summary is then refused), when the
+    cluster is counted as failed, or when a dry run answers differently."""
+    from server.knowledge.app.suite_checks import Cover
+    from server.knowledge.domain import suites
+    from server.memory.app import consolidate
+
+    cover = Cover(suites.coverage([("pets", ["dog_name"], [])]), frozenset({"pets"}))
+    reads: list[tuple[str, str]] = []
+
+    async def _cover(org: str, namespace: str, *, ch: Any) -> Cover:
+        reads.append((org, namespace))
+        return cover
+
+    monkeypatch.setattr(consolidate.suite_holds, "required_cover", _cover)
+    ch, llm = _CH(_dog_and_cat_rows()), _PerCluster()
+    _wire(monkeypatch, ch, llm)
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        consolidate, "record_drop", lambda _org, _ns, _stage, why, **_: dropped.append(why)
+    )
+
+    out = await handle_memory_consolidate(_input(dry_run=dry_run))
+
+    assert llm.asked == ["cat"] and reads == [("o", "n")]
+    assert (out.clusters_found, out.clusters_checks_required, out.clusters_failed) == (2, 1, 0)
+    assert [r.canonical_key for r in out.consolidated] == ["cat"] and dropped == ["checks_required"]
+    written = {r["memory_key"] for t, rows in ch.inserts if t == "loom.memory" for r in rows}
+    assert not written & {"dog_name", "dog_food"}
+    skipped = [
+        (r["status"], r["failure_reason"], r["source_memory_keys"], r["tokens_in"])
+        for t, rows in ch.inserts
+        if t == "loom.consolidation_runs"
+        for r in rows
+        if r["status"] != "written"
+    ]
+    reason = "checks_required: a required regression suite covers dog_name"
+    assert skipped == ([] if dry_run else [("skipped", reason, ["dog_name", "dog_food"], 0)])
+    assert consolidate._shown_failure(reason) == reason
+
+
+@pytest.mark.asyncio
+async def test_a_consolidation_with_no_cluster_reads_no_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass that found nothing to merge still pays the suites' read."""
+    from server.memory.app import consolidate
+
+    async def _cover(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the cover was read with no cluster to merge")
+
+    monkeypatch.setattr(consolidate.suite_holds, "required_cover", _cover)
+    far = [
+        _cand("dog_food", "22222222-2222-2222-2222-222222222222", age_days=1, emb=[1.0, 0, 0, 0]),
+        _cand("tax_year", "11111111-1111-1111-1111-111111111111", age_days=9, emb=[0, 0, 1.0, 0]),
+    ]
+    _wire(monkeypatch, _CH(far), _LLM(""))
+    out = await handle_memory_consolidate(_input())
+    assert (out.examined, out.clusters_found) == (2, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_canonical_key_is_counted_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the commit's refusal of a summary key the model made up under a covered
+    prefix ends the pass, retires the cluster's sources, or goes uncounted."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory import store as memory_repo
+    from server.memory.app import consolidate
+    from tests.unit.test_suite_write_gate import _held
+
+    ch, llm = _CH(_dog_and_cat_rows()), _PerCluster(dog_key="deploy_pets")
+    _wire(monkeypatch, ch, llm)
+    insert = memory_repo.insert_versions_over_heads
+
+    async def _commit(rows: list[dict[str, Any]], heads: Any, **kwargs: Any) -> Any:
+        if rows[0]["memory_key"] == "deploy_pets":
+            raise ChecksRequiredError([_held("deploy_pets")])
+        return await insert(rows, heads, **kwargs)
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _commit)
+
+    out = await handle_memory_consolidate(_input())
+
+    assert sorted(llm.asked) == ["cat", "dog"]
+    assert (out.clusters_checks_required, out.clusters_failed) == (1, 1)
+    assert [r.canonical_key for r in out.consolidated] == ["cat"]
+    written = [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
+    assert not [r for r in written if r["memory_key"] in ("dog_name", "dog_food", "deploy_pets")]
+    [failed] = [
+        r
+        for t, rows in ch.inserts
+        if t == "loom.consolidation_runs"
+        for r in rows
+        if r["status"] == "failed"
+    ]
+    reason = "checks_required: a required regression suite covers the summary's key"
+    assert (failed["failure_reason"], failed["tokens_in"]) == (reason, 11)
+    assert consolidate._shown_failure(reason) == reason

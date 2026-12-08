@@ -4,9 +4,10 @@ loom.conflict_allowlist.
 Conflict semantics: when memory.set writes a row that's
 semantically close to an existing row in the same scope, both get
 `status='conflicted'` and link to each other via `conflict_with`.
-Operators resolve in the dashboard's Review queue; the three decisions are
-`revise` (target wins), `contract` (target loses), `allow`
-(both legit; remember the pair via loom.conflict_allowlist).
+The namespace's admin resolves in the dashboard's Review queue or with
+`conflicts.resolve`, as does an agent of a workload trust on its own
+namespace; the three decisions are `revise` (target wins), `contract` (target
+loses), `allow` (both legit; remember the pair via loom.conflict_allowlist).
 
 This repo carries the SQL for:
   - listing conflicted rows for the operator surface
@@ -18,14 +19,17 @@ This repo carries the SQL for:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.delete_marks import carried_trace
+
+if TYPE_CHECKING:
+    from server.memory.store.rows import MemoryRow
 
 
 async def list_conflicted(
@@ -76,7 +80,7 @@ async def list_conflicted(
         return []
     if scope.narrowed:
         # A peer outside the scope is not named, not even by its id.
-        visible = await _ids_in_scope(
+        visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
@@ -109,24 +113,20 @@ async def list_conflicted(
     return out
 
 
-async def _ids_in_scope(
+async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`."""
-    if not memory_ids:
-        return set()
+    """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
+    has no cap, so the ids are bound a slice at a time; no id, no statement."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
-    rows = await ch.query_all(
-        f"""
+    sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        """,
-        params=params,
-    )
-    return {str(r["mid"]) for r in rows}
+        """
+    return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
 async def count_review(
@@ -211,8 +211,8 @@ async def lookup_target(
     """Fetch one target row's id + conflict_with set + status, in `namespace` (a
     namespace restored from another's snapshot keeps its memory ids).
 
-    Used by resolve as the precheck: if None, the target is already
-    tombstoned and we return resolved=False.
+    Used by `conflicts.propose_revision`. A resolve reads the authority's head
+    instead (`conflicts_ops._sides`): its answer decides a tombstone.
     """
     ch = ch or _default_client()
     r = await ch.query_one(
@@ -228,24 +228,46 @@ async def lookup_target(
     return None if r is None else ConflictTarget.from_row(r)
 
 
-async def tombstone_ids(
+async def settle(
     org: str,
-    memory_ids: list[str],
-    audit_note: str,
-    when: datetime,
     *,
     namespace: str,
+    tombstone: list[str],
+    activate: list[str],
+    audit_note: str,
+    when: datetime,
+    skip: Callable[[MemoryRow], bool] | None = None,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """Tombstone N rows of `namespace` by memory_id. `audit_note` is appended to
-    source_trace so the resolution-audit trail is queryable.
-    Empty list short-circuits (an empty IN would mutate every row).
+) -> list[dict[str, Any]] | None:
+    """A resolve's one write to `namespace`: the `tombstone` rows are tombstoned, with
+    `audit_note` appended to source_trace so the resolution-audit trail is queryable, and
+    the `activate` rows are set status='active'. Every head is read current and judged
+    before a row is written, and the rows go in one insert, committed only over the
+    heads read: a head that moves in between answers 503. `skip(head)` raises to refuse
+    the write, or leaves a head, which leaves them all: the write is whole or not made.
+    The ids are the rows' own, as stored.
 
-    Returns each tombstoned row's identity tuple, memory_key, memory_id and
-    tombstone version, for the handler's webhook events."""
-    if not memory_ids:
-        return []
+    Returns each tombstoned row's identity tuple, memory_key, memory_id and tombstone
+    version, for the handler's webhook events; None when nothing was written."""
     import server.memory.store as memory_repo
+
+    if set(tombstone) & set(activate):
+        raise ValueError("a row is on both sides of the write")
+    if not tombstone:
+        if not activate:
+            return None
+        written = await memory_repo.write_versions_by_ids(
+            org,
+            activate,
+            lambda _row: {"status": "active"},
+            ch=ch,
+            namespace=namespace,
+            skip=skip,
+            strong=True,
+            exact=True,
+            whole=True,
+        )
+        return [] if written else None
 
     def _note(row: memory_repo.MemoryRow) -> dict[str, Any]:
         trace = carried_trace(row.source_trace)  # the delete_version marker is not carried
@@ -253,14 +275,20 @@ async def tombstone_ids(
 
     # The tombstone must reach memory_embeddings too, or the losing side of a
     # conflict keeps surfacing in search.
-    return await memory_repo.tombstone_cascade_by_ids(
+    tombstoned = await memory_repo.tombstone_cascade_by_ids(
         org,
-        memory_ids,
+        tombstone,
         when=when,
         update=_note,
         ch=ch,
         namespace=namespace,
+        skip=skip,
+        strong=True,
+        beside={memory_id: {"status": "active"} for memory_id in activate},
+        exact=True,
+        whole=True,
     )
+    return tombstoned or None
 
 
 async def mark_active_by_ids(
@@ -284,30 +312,6 @@ async def mark_active_by_ids(
     )
 
 
-async def lookup_keys_for_ids(
-    org: str,
-    memory_ids: list[str],
-    *,
-    namespace: str,
-    ch: _CHClient | None = None,
-) -> dict[str, str]:
-    """Resolve memory_id → memory_key for the listed rows of `namespace`. Used by
-    the resolve(allow) path to canonicalize allowlist pairs."""
-    if not memory_ids:
-        return {}
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT memory_id, memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id IN {ids:Array(UUID)}
-          AND tombstoned_at IS NULL
-        """,
-        params={"org": org, "ns": namespace, "ids": memory_ids},
-    )
-    return {str(r["memory_id"]): r["memory_key"] for r in rows}
-
-
 async def allowlist_list(
     org: str,
     namespace: str,
@@ -315,11 +319,13 @@ async def allowlist_list(
     limit: int = 100,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Active (non-tombstoned) allowlist entries for one namespace."""
+    """Active (non-tombstoned) allowlist entries for one namespace. `bound` says the
+    pair holds a content hash: it exempts only the texts it was allowed for."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
-        SELECT memory_key_a, memory_key_b, allowed_at, allowed_by, reason
+        SELECT memory_key_a, memory_key_b, allowed_at, allowed_by, reason,
+               (content_sha256_a != '' OR content_sha256_b != '') AS bound
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
@@ -345,6 +351,73 @@ async def allowlist_insert(
         rows,
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
+
+
+async def allowlist_pairs(
+    org: str,
+    namespace: str,
+    pairs: list[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """The content hashes each live pair of `pairs` holds, by pair: ('', '') for an
+    exception by key. Each pair is in canonical (min, max) order. No pair, no
+    statement."""
+    if not pairs:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
+        FROM loom.conflict_allowlist FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND tombstoned_at IS NULL
+          AND (memory_key_a, memory_key_b) IN {pairs:Array(Tuple(String, String))}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+    )
+    return {
+        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
+        for r in rows
+    }
+
+
+async def pair_still_held(
+    org: str,
+    namespace: str,
+    key_a: str,
+    sha256_a: str,
+    key_b: str,
+    sha256_b: str,
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether one writer identity's live rows under the two keys hold the two texts
+    with these stored content hashes. A row stored without a content hash matches no
+    text."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT 1 FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN ({a:String}, {b:String})
+          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
+        GROUP BY agent, user_id, session_id
+        HAVING countIf(memory_key = {a:String} AND content_sha256 = {sha_a:String}) > 0
+           AND countIf(memory_key = {b:String} AND content_sha256 = {sha_b:String}) > 0
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "a": key_a,
+            "b": key_b,
+            "sha_a": sha256_a,
+            "sha_b": sha256_b,
+        },
+    )
+    return row is not None
 
 
 async def allowlist_exists(
@@ -421,12 +494,14 @@ async def namespace_write_row(
 
 async def allowlisted_peers(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
-) -> set[str]:
-    """The keys a live allowlist pair joins to `memory_key`."""
+) -> dict[str, tuple[str, str]]:
+    """The keys a live allowlist pair joins to `memory_key`, each with the content
+    hashes the pair holds: the one kept for `memory_key`, then the one kept for the
+    peer. Both are '' on an exception by key."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key_a, memory_key_b
+        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
@@ -434,6 +509,11 @@ async def allowlisted_peers(
         """,
         params={"org": org, "ns": namespace, "k": memory_key},
     )
-    return {
-        r["memory_key_b"] if r["memory_key_a"] == memory_key else r["memory_key_a"] for r in rows
-    }
+    peers: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
+        if r["memory_key_a"] == memory_key:
+            peers[r["memory_key_b"]] = (a, b)
+        else:
+            peers[r["memory_key_a"]] = (b, a)
+    return peers

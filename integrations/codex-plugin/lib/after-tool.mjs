@@ -13,11 +13,13 @@ import { commandText, normalizeToolName, planeEnabled } from "./loom-client.mjs"
 // A call to loom's own tools is not observed — its input IS a
 // memory (observing loom_memory_set copies the value outside the key the
 // user can delete), and the harness's meta tools say nothing about the task.
-// The server applies the same rule (setting observe_skip_tools); skipping
-// here saves the request. LOOM_OBSERVE_SKIP_TOOLS overrides
-// the list (comma-separated names; a trailing * matches a prefix).
+// The server applies the same rule, and this list is its default (setting
+// observe_skip_tools): the tools of the server this plugin installs arrive as
+// `mcp__plugin_loom_loom__*`. Skipping here saves the request.
+// LOOM_OBSERVE_SKIP_TOOLS overrides the list (comma-separated names; a
+// trailing * matches a prefix).
 const DEFAULT_SKIP_TOOLS =
-  "mcp__loom__*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
+  "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
   "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool," +
   "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode," +
   "EnterWorktree,ExitWorktree";

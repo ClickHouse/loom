@@ -6,6 +6,7 @@ from typing import Any
 
 from server.core import bm25
 from server.memory.domain.search_types import _CHClient
+from server.observability import degradations
 from server.settings import settings
 
 _BM25_CORPUS_CACHE: dict[tuple[str, str], tuple[float, int, float]] = {}
@@ -246,6 +247,7 @@ async def _bm25_df_and_corpus(
                 return None
             _BM25_CORPUS_CACHE[cache_key] = (_time.time(), n_total, avgdl)
     except Exception as e:  # noqa: BLE001 — a failed BM25 stats read disables BM25 scoring
+        degradations.partial("memory.search", "bm25_unweighted", e)
         bm25.record_stats_failure("memory", e)
         return None
 

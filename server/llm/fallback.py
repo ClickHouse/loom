@@ -21,7 +21,8 @@ and each provider client reports its own tokens to the cost accumulator,
 so spend is attributed to the model that earned it. The fallback itself is
 counted in `loom.llm.fallback` and logged once per call, so an operator
 sees "opus was down for 40 minutes, 312 asks answered by gpt-4o-mini"
-rather than an unexplained cost dip.
+rather than an unexplained cost dip, and named in the answer's `degraded`
+(`llm: fallback_model_answered`), so a caller knows another model answered.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import httpx
 
 from server.llm._retry import is_provider_outage
 from server.llm.client import LLMClient, LLMResult
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -106,9 +108,11 @@ class FallbackLLMClient:
                 )
             except Exception:  # noqa: BLE001 — telemetry must not block the answer
                 pass
-        return await self.secondary.complete(
+        result = await self.secondary.complete(
             system, user, max_tokens=max_tokens, response_format=response_format, **kw
         )
+        degradations.partial("llm", "fallback_model_answered", reason)
+        return result
 
 
 def _reason(exc: BaseException) -> str:

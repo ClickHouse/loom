@@ -48,6 +48,9 @@ mod onboarding_review;
 #[path = "routes/mod.rs"]
 mod routes;
 
+#[path = "assistant_stream/mod.rs"]
+mod assistant_stream;
+
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
@@ -59,6 +62,9 @@ mod auth_retry_review;
 
 #[path = "builder_compatibility/mod.rs"]
 mod builder_compatibility;
+
+#[path = "knowledge_files/mod.rs"]
+mod knowledge_files;
 
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
@@ -861,6 +867,68 @@ async fn precondition_and_wrong_cell_answers_expose_their_details() {
     assert_eq!((error.org(), error.cell()), (Some("acme"), Some("eu")));
     assert_eq!(error.current_sha256(), None);
     server.request().await;
+}
+
+#[tokio::test]
+async fn client_raises_when_coverage_missing() {
+    use clickhouse_loom::CallOptions;
+    // An older build serves today's row and names the field in `ignored_args`.
+    let today = json!({"found": true, "value": "today's text", "ignored_args": ["known_as_of"]});
+    let server = Server::new(vec![response(200, today, "")]);
+    let asked = json!({"memory_key": "key", "known_as_of": "2030-01-01T00:00:00Z", "as_of": null});
+    let failure = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(failure.metadata.is_some());
+    assert_eq!(failure.error.category(), ErrorCategory::Dependency);
+    assert!(failure.error.retryable());
+    match failure.error {
+        Error::PastTimeNotAnswered { op, fields, .. } => {
+            assert_eq!(
+                (op.as_str(), fields.as_str()),
+                ("memory.get", "known_as_of")
+            );
+        }
+        other => panic!("{other}"),
+    }
+
+    let answer =
+        json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
+    let server = Server::new(vec![response(200, &answer, "")]);
+    let asked = json!({"memory_key": "key", "version": 7});
+    let served = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(served.data, answer);
+}
+
+#[tokio::test]
+async fn op_without_coverage_does_not_raise() {
+    use clickhouse_loom::CallOptions;
+    // No time field: today's read carries no coverage. An operation whose answer has
+    // no coverage block keeps its `as_of`.
+    for (op, asked) in [
+        (
+            "memory.get",
+            json!({"memory_key": "key", "known_as_of": null}),
+        ),
+        (
+            "memory.search",
+            json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+        ),
+    ] {
+        let server = Server::new(vec![response(200, json!({"found": true}), "")]);
+        let served = server
+            .client()
+            .call::<Value>(op, &asked, CallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(served.data, json!({"found": true}));
+    }
 }
 
 #[tokio::test]

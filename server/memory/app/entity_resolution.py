@@ -19,6 +19,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import canonical_entity_text
+from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
 _MAX_NORMALIZED_ENTROPY = 0.55
@@ -418,9 +419,8 @@ async def resolve_entities_for_write(
             self_evidence[m_text] = max(
                 self_evidence.get(m_text, 0), int(row.get("evidence_count") or 0)
             )
-    # The rows are normalized once; ranking still receives the same sorted,
-    # distinct names and uses the same length and character-overlap indexes.
-    prepared_candidates = _prepare_canonical_candidates(candidates)
+    # Existing mappings need no candidate indexes. Prepare once for the first unseen mention.
+    prepared_candidates: PreparedCandidates | None = None
 
     decisions: list[EntityResolutionDecision] = []
     redirects: dict[str, str] = {}  # flipped canonical -> new canonical
@@ -447,6 +447,8 @@ async def resolve_entities_for_write(
                 )
             )
             continue
+        if prepared_candidates is None:
+            prepared_candidates = _prepare_canonical_candidates(candidates)
         decision = choose_canonical_candidate(mention, prepared_candidates)
         if decision.strategy == "fuzzy" and self_evidence.get(decision.canonical_text, 0) < 1:
             # The matched canonical was never directly observed as a
@@ -567,7 +569,8 @@ async def lookup_canonical_entities(
         )
     except VectorInputTooLargeError:
         raise
-    except Exception:  # noqa: BLE001 — a failed alias read keeps the given entities
+    except Exception as err:  # noqa: BLE001 — a failed alias read keeps the given entities
+        degradations.partial("memory.search", "entity_aliases_dropped", err)
         return ordered
     # A full sentinel page cannot prove that omitted aliases fit the bound.
     if len(rows) > _MAX_EFFECTIVE_ENTITY_FILTER:

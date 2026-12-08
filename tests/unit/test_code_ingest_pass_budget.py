@@ -455,7 +455,12 @@ def test_the_bootstrap_slice_stops_starting_rounds_at_the_budget_and_its_cursor_
     monkeypatch.setattr(bs, "bootstrap_embedder", lambda: None)
     repo = _Repo()
     cfg = SimpleNamespace(
-        org="o", namespace="n", git_dir="/nowhere.git", path_prefixes=(), label="o/n"
+        org="o",
+        namespace="n",
+        git_dir="/nowhere.git",
+        path_prefixes=(),
+        label="o/n",
+        embed_reuse_from="",
     )
     progress = asyncio.run(bs.index_slice(cfg, repo, "f" * 40, stop_after=clock.now + 15.0))
     # round one at t=0 (→10), round two at t=10 < 15 (→20), round three not started

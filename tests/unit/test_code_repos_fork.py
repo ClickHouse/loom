@@ -18,6 +18,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import index_status
 from server.code.app import repos as repos_mod
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -86,7 +87,7 @@ def plane(monkeypatch):
     monkeypatch.setattr(authz, "check_authorized", _gate)
 
     async def _state(auth):
-        return {}, {}, {}, None
+        return repos_mod._DirectoryState({}, {}, {}, {}, None)
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()
@@ -180,8 +181,11 @@ async def test_non_fork_error_or_timeout_is_not_indexed(plane, github, monkeypat
     answers, calls = github
     answers["someone/clickhouse"] = answer
     monkeypatch.setattr(settings, "code_fork_upstream_budget_s", 0.05)
-    assert await _repos(repos=[_GH + "someone/ClickHouse"]) == []
-    assert await _repos(repos=[_GH + "someone/ClickHouse"]) == []
+    for _ in range(2):  # the second answer is served from the kept miss, noted again
+        degradations.begin()
+        assert await _repos(repos=[_GH + "someone/ClickHouse"]) == []
+        noted = [n for n in degradations.current() if "fork_upstream_unread" in n]
+        assert len(noted) == (0 if answer == [] else 1)
     assert calls == ["someone/clickhouse"]  # the miss is cached too
 
 

@@ -9,6 +9,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.resolve import _innermost
 from server.code.store.index import CodeRepo
 from server.embedding.embedder import served_model_label
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,8 @@ async def extend_decorated_spans(
                 org, ns, served_model_label(settings.embedding_model), keys, revisions=revisions
             )
             span_attrs(span, rows=len(starts))
-    except Exception:  # Optional ownership evidence can be absent while exact matches still work.
+    except Exception as err:  # exact matches answer without the extents
+        degradations.partial("code_index", "decorator_extents_unread", err)
         logger.warning("code.enclosing could not read declaration extents", exc_info=True)
         return set()
     widened: set[tuple[str, str]] = set()

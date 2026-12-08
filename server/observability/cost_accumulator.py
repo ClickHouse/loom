@@ -45,8 +45,10 @@ _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (0.003, 0.015),
     "claude-opus-4-8": (0.005, 0.025),
     # Claude 5 family, Anthropic first-party list prices (per 1k tokens:
-    # fable/mythos 5.x $10/$50 per M, opus 5.5 $4/$20, opus 5 $5/$25,
-    # sonnet 5 $2/$10).
+    # fable/mythos 5.2 $8/$40 per M, fable 5 and fable/mythos 5.1 $10/$50,
+    # opus 5.5 $4/$20, opus 5 $5/$25, sonnet 5 $2/$10).
+    "claude-fable-5-2": (0.008, 0.040),
+    "claude-mythos-5-2": (0.008, 0.040),
     "claude-fable-5-1": (0.010, 0.050),
     "claude-mythos-5-1": (0.010, 0.050),
     "claude-fable-5": (0.010, 0.050),
@@ -142,30 +144,39 @@ def embed_cost_usd(model: str, tokens: int) -> float:
 
 
 # Prompt-cache pricing relative to the input rate: a 5-minute cache write is
-# 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.1 read at a flat
-# $0.25 per M ($0.00025 per 1k) rather than 0.1x. OpenAI's automatic prefix
-# cache bills a cached prompt token at 0.5x and has no write charge. Pricing
-# cached tokens at the full input rate overstates spend (opus by ~9%,
+# 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.2 and 5.1 read at
+# 0.025x ($0.20 and $0.25 per M) rather than 0.1x, and Opus 5.5 and Sonnet 5.5
+# at 0.05x ($0.20 and $0.10 per M). OpenAI's automatic prefix cache bills a
+# cached gpt-4o(-mini) prompt token at 0.5x, the rate an OpenAI model with no
+# flat entry below gets. The OpenAI clients report no cache write, so a
+# written token counts at the input rate; the GPT-6 family charges more for one.
+# Pricing cached tokens at the full input rate overstates spend (opus by ~9%,
 # gpt-4o-mini by ~34% over a week).
 CACHE_WRITE_5M_MULT = 1.25
 CACHE_WRITE_1H_MULT = 2.0
 CACHE_READ_MULT = 0.1
 OPENAI_CACHE_READ_MULT = 0.5
 CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
+    "claude-fable-5-2": 0.0002,
+    "claude-mythos-5-2": 0.0002,
     "claude-fable-5-1": 0.00025,
     "claude-mythos-5-1": 0.00025,
-    # OpenAI's 0.5x cached-input rate holds for gpt-4o(-mini) only: the 4.1
-    # family reads cached tokens at 0.25x and the 5.x family at 0.1x of the
-    # input rate (list page) — flat per-1k figures here.
+    "claude-opus-5-5": 0.0002,
+    "claude-sonnet-5-5": 0.0001,
+    # GPT-4.1 reads cached tokens at 0.25x and GPT-5.x at 0.1x of the input
+    # rate (list page) — flat per-1k figures here.
     "gpt-4.1": 0.0005,
     "gpt-4.1-mini": 0.0001,
     "gpt-4.1-nano": 0.000025,
     "gpt-5.4": 0.00025,
     "gpt-5.5": 0.0005,
     "gpt-5.4-mini": 0.000075,
-    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20.
+    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20,
+    # 6 luna at $0.01, 6 astra at $1.00.
     "gpt-6.1-sol": 0.0001,
     "gpt-6-sol": 0.0002,
+    "gpt-6-luna": 0.00001,
+    "gpt-6-astra": 0.001,
 }
 _OPENAI_PREFIXES = ("gpt-", "o1", "o3", "o4", "chatgpt-", "text-embedding")
 

@@ -354,7 +354,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
                     "memory_id": "00000000-0000-0000-0000-0000000000ff",
                 },
             ],
-            "IN {identities:Array(Tuple(String, String, String, String))}": [revision],
+            "toString(memory_id) AS id, version, sensitivity": [revision],
         }
     )
     monkeypatch.setattr(nv, "get_client", lambda: ch)

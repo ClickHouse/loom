@@ -8,18 +8,21 @@ import {
   inspectMemories,
   mentorBrief,
   namespaceInventory,
+  namespaceWorklist,
   storedToken,
   tuneNamespace,
   type MentorBriefResult,
   type NamespaceAuditResult,
   type NamespaceInventory,
   type NamespaceTune,
+  type NamespaceWorklist,
 } from "../../../api";
 import { announceAssistant } from "../../../lib/assistantDockRuntime";
 import { chatOff, useDock } from "../../../lib/assistantDock";
 import { callReason } from "../../../lib/callReason";
 import { humanizeError } from "../../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
+import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
@@ -29,6 +32,9 @@ import type { CardArgs, CardOp, TurnCard } from "./types";
 
 /** The audit's samples per finding. */
 const SAMPLE_LIMIT = 5;
+
+/** What the worklist card says in front of a server that does not serve its op. */
+const WORKLIST_ABSENT = "The worklist is not available on this deployment yet.";
 
 /** The cards read in this tab, by turn: a card restored from a stored conversation was not,
  *  so what it shows is from its own time, and Apply waits for a read again. */
@@ -49,9 +55,9 @@ export function lastInventory(turns = useChat.getState().turns): NamespaceInvent
 /** Why a card's read cannot run for this person, or null. Each read is gated on its own op:
  *  all are viewer reads, so a refusal says why the role is missing (`callReason`: still
  *  loading, a request waiting, list_mine failed, a `*` claim the server decides, or no
- *  access). The server refuses memory.inspect and namespace.tune to a token pinned to one
- *  user or session, and a scoped read that needs its user or session in the request, which a
- *  card does not send. */
+ *  access). The server refuses memory.inspect, namespace.tune and namespace.worklist to a
+ *  token pinned to one user or session, and a scoped read that needs its user or session in
+ *  the request, which a card does not send. */
 export function useCardGate(namespace: string): (op: CardOp) => string | null {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(namespace);
@@ -70,6 +76,8 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
       return "Your token needs each request to name its user or session, which a card does not send.";
     if (narrowed && (op === "memory.inspect" || op === "namespace.tune"))
       return "Your token is limited to one user or session; inspecting memories and drafting need a token for the whole namespace.";
+    if (narrowed && op === "namespace.worklist")
+      return "Your token is limited to one user or session; the worklist needs a token for the whole namespace.";
     return null;
   };
 }
@@ -89,6 +97,8 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
       return inspectKnowledge(scope, { signal });
     case "namespace.tune":
       return tuneNamespace(scope, { signal });
+    case "namespace.worklist":
+      return namespaceWorklist(scope, { signal });
     case "graph":
       return Promise.resolve(null);
   }
@@ -118,6 +128,11 @@ function lineOf(op: CardOp, data: unknown): string {
       return `Mentor: ${plural((data as MentorBriefResult).hints.length, "hint")}.`;
     case "namespace.tune":
       return `Improvements: ${plural((data as NamespaceTune).proposals.length, "draft")}.`;
+    case "namespace.worklist": {
+      // Every waiting row, listed or not; a row under two kinds counts in both, as it shows.
+      const waiting = (data as NamespaceWorklist).kinds.reduce((n, k) => n + k.total, 0);
+      return waiting === 0 ? "Worklist: nothing waiting." : `Worklist: ${waiting} waiting.`;
+    }
     case "graph":
       return "Relationships: open the graph from the card.";
     default:
@@ -146,7 +161,7 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
   const namespace = st.namespace ?? "";
   if (!turn?.card || !org || !namespace) return;
   cardReads.get(turnId)?.abort();
-  const { again: _again, ...was } = turn.card;
+  const { again: _again, absent: _absent, ...was } = turn.card;
   const card = { ...was, ...(args ? { args: { ...was.args, ...args } } : {}) };
   if (gate) {
     patchCard(turnId, () => ({ ...card, error: gate, failed: false, busy: false }));
@@ -175,6 +190,11 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
       settle((c) => ({ ...c, data, readAt: Date.now(), busy: false, error: undefined }), cardLine(card.op, data), true),
     (e: unknown) => {
       if (mine.signal.aborted) return;
+      // A build that does not serve the op yet: a stated result with no read to repeat.
+      if (card.op === "namespace.worklist" && isOpAbsent(e)) {
+        settle((c) => ({ ...c, busy: false, error: WORKLIST_ABSENT, failed: false, absent: true }), WORKLIST_ABSENT);
+        return;
+      }
       const text = `Couldn't read the ${starterOf(card.op).title.toLowerCase()}: ${humanizeError(e, { bare: true, read: true })}`;
       settle(
         (c) => ({ ...c, busy: false, error: text, failed: true }),

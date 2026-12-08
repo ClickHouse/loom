@@ -143,6 +143,7 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "code_query_expand",
         "code_hyde",  # The hypothetical-answer passage
         "code_pick",  # code.search's listwise pick over the ranking's header lines
+        "code_cause",  # After a confident pick, the sentence that states the cause
         # memory.ask's auxiliary legs, each its own stage so the ask spend can be split by
         # helper instead of lumped under "other". A stage literal that is not in this set
         # fails tests/unit/test_llm_stage_registry.py.
@@ -153,6 +154,11 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "ask_synthesize_deep",
         # The background conflict resolver's one call per marked row.
         "conflict_resolver",
+        # The curator's `assist` pass: the namespace's guide and one pending proposal.
+        "curator_advice",
+        # The curator's `assist` pass: one repeated question and passages of one shared
+        # document that answers it.
+        "curator_answer",
         # `loom decisions extract`: per window of a document, the read of its decisions
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",

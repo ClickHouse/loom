@@ -5,13 +5,17 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { resolveServerUrl, useHooksBase } from "../lib/loom-client.mjs";
 import os from "node:os";
 import path from "node:path";
 import {
   applyPluginOptions,
   helperEnvHidden,
+  endpointModeNotice,
+  useHooksServer,
   hooksServerUrl,
   installContext,
+  installMode,
   installPointers,
   installRecall,
   installServerUrl,
@@ -55,7 +59,7 @@ test("planMaterialize: only when no token is saved, and LOOM_API_KEY only where 
   const hidden = { configExists: false, fileToken: "", envHidden: true };
   assert.deepEqual(planMaterialize({ LOOM_API_KEY: "e", LOOM_BASE_URL: "https://h/" }, hidden), {
     write: true,
-    url: "https://h",
+    url: "https://h/",
     reason: "no config",
   });
   assert.equal(planMaterialize({ LOOM_API_KEY: "  " }, hidden).reason, "no token to save");
@@ -74,14 +78,18 @@ test("planMaterialize: only when no token is saved, and LOOM_API_KEY only where 
     "token file has a token",
   );
   const p = planMaterialize(
-    { CLAUDE_PLUGIN_OPTION_TOKEN: "t", CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h/" },
+    { CLAUDE_PLUGIN_OPTION_TOKEN: "t", CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h/mcp?toolset=coding" },
     { configExists: false, fileToken: "" },
   );
   assert.deepEqual(p, { write: true, url: "https://h", reason: "no config" });
   // the url saved beside the token is the MCP entry's: the option outranks LOOM_BASE_URL
   assert.equal(
     planMaterialize(
-      { CLAUDE_PLUGIN_OPTION_TOKEN: "t", LOOM_BASE_URL: "https://env", CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://opt" },
+      {
+        CLAUDE_PLUGIN_OPTION_TOKEN: "t",
+        LOOM_BASE_URL: "https://env",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://opt/mcp?toolset=coding",
+      },
       { configExists: false, fileToken: "" },
     ).url,
     "https://opt",
@@ -92,7 +100,10 @@ test("applyPluginOptions writes token + url once, 0600, merging other keys", () 
   const dir = tmp();
   const configPath = path.join(dir, ".loom", "config.json");
   const tokenPath = path.join(dir, ".loom", "token");
-  const env = { CLAUDE_PLUGIN_OPTION_TOKEN: "opt.tok", CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test/" };
+  const env = {
+    CLAUDE_PLUGIN_OPTION_TOKEN: "opt.tok",
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test/mcp?toolset=coding",
+  };
   const r1 = applyPluginOptions(env, { configPath, tokenPath });
   assert.equal(r1.write, true);
   const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -257,7 +268,7 @@ test("installTokenNotice: LOOM_API_KEY the helper will not send", () => {
 
 test("installTokenNotice: when the helper will send a config token saved for another server", () => {
   const stale = { write: false, reason: "no option", configUrl: "https://old", configHasToken: true };
-  const named = { CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://new/" };
+  const named = { CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://new/mcp?toolset=coding" };
   const line = installTokenNotice(stale, named);
   assert.ok(line.includes("saved for https://old, which the loom MCP tools send to https://new."), line);
   assert.ok(line.includes("put a https://new token in that file"), line);
@@ -268,7 +279,12 @@ test("installTokenNotice: when the helper will send a config token saved for ano
   // nothing names the entry's server: it fell back to localhost, and the fix is to name the config's server
   const fallback = installTokenNotice(stale, {});
   assert.ok(fallback.includes("send to http://localhost:7777, the MCP entry's default"), fallback);
-  assert.ok(fallback.includes("--config server_url=https://old, or export LOOM_BASE_URL=https://old"), fallback);
+  assert.ok(
+    fallback.includes(
+      '--config "server_url=https://old/mcp?toolset=coding&schema_profile=plugin", or export LOOM_BASE_URL=https://old',
+    ),
+    fallback,
+  );
   assert.equal(fallback.includes("localhost:7777 token"), false);
   assert.equal(installTokenNotice({ ...stale, configUrl: "https://new" }, named), "");
   assert.equal(installTokenNotice({ ...stale, configUrl: "" }, named), "");
@@ -282,46 +298,51 @@ test("installTokenNotice: when the helper will send a config token saved for ano
 
 test("mcpServerUrl follows the MCP entry: the option, then LOOM_BASE_URL, then localhost", () => {
   assert.equal(
-    mcpServerUrl({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://opt/", LOOM_BASE_URL: "https://env" }),
+    mcpServerUrl({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://opt/mcp?toolset=coding", LOOM_BASE_URL: "https://env" }),
     "https://opt",
   );
-  assert.equal(mcpServerUrl({ LOOM_BASE_URL: "https://env/" }), "https://env");
+  assert.equal(mcpServerUrl({ LOOM_BASE_URL: "https://env/" }), "https://env/");
   assert.equal(mcpServerUrl({}), "http://localhost:7777");
 });
 
-test("sameServer compares origins and folds the loopback spellings", () => {
-  assert.equal(sameServer("http://127.0.0.1:7777", "http://localhost:7777/"), true);
-  assert.equal(sameServer("https://a.example/", "https://A.example"), true);
+test("sameServer compares proxy paths and folds the loopback spellings and trailing slashes", () => {
+  assert.equal(sameServer("http://127.0.0.1:7777/proxy/", "http://localhost:7777/proxy/"), true);
+  assert.equal(sameServer("https://a.example/", "https://A.example/"), true);
+  assert.equal(sameServer("https://a.example", "https://a.example/"), true);
+  assert.equal(sameServer("https://a.example/proxy", "https://a.example/proxy/"), true);
+  assert.equal(sameServer("https://a.example/proxy", "https://a.example/other"), false);
   assert.equal(sameServer("https://a.example", "https://a.example:8443"), false);
   assert.equal(sameServer("https://a.example", "http://a.example"), false);
   assert.equal(sameServer("not a url", "not a url/"), true); // unparsable: string compare
   assert.equal(sameServer("", "http://localhost:7777"), false);
 });
 
+const ENDPOINT_ENV = {
+  CLAUDE_PLUGIN_ROOT: "/plugin",
+  CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test/mcp?toolset=coding",
+};
+
 test("the hook saves the setting of the prompt's code pointers, for the setup script", () => {
   const state = { tmp: tmp() };
   try {
     assert.equal(installPointers(state), undefined, "no session saved an install");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    saveInstall(ENDPOINT_ENV, state);
     assert.equal(installPointers(state), "auto", "auto by default");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }, state);
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }, state);
     assert.equal(installPointers(state), "auto");
     // `true` and `false` read as `on` and `off`.
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, state);
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, state);
     assert.equal(installPointers(state), "off");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
     assert.equal(installPointers(state), "on");
     // Turning off everything a prompt gets, by the option or for one session, is not a
     // change of the pointers setting: the answer the committed block follows stays.
     for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
-      saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced }, state);
+      saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced }, state);
       assert.equal(installPointers(state), "on");
     }
     // the environment outranks the option, as for the hooks
-    saveInstall(
-      { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", LOOM_PROMPT_PACK: "off" },
-      state,
-    );
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", LOOM_PROMPT_PACK: "off" }, state);
     assert.equal(installPointers(state), "off");
     // a hand-wired hook saves nothing: the setup script reads the environment itself
     saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
@@ -331,17 +352,45 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
   }
 });
 
+test("the token mismatch notice names the saved base without its trailing slash, and a trailing slash is no other server", () => {
+  const dir = tmp();
+  const configPath = path.join(dir, "config.json");
+  try {
+    for (const [saved, configured, warns] of [
+      ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+      ["https://loom.test/proxy", "https://loom.test/proxy/", false],
+      ["https://loom.test/", "https://loom.test", false],
+      ["https://loom.test/proxy/", "https://loom.test/other", true],
+    ]) {
+      fs.writeFileSync(configPath, JSON.stringify({ url: saved, token: "cfg.tok" }));
+      const env = { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${configured}/mcp` };
+      const plan = applyPluginOptions(env, { configPath, tokenPath: path.join(dir, "absent-token") });
+      assert.equal(plan.configUrl, saved);
+      const notice = installTokenNotice(plan, env);
+      if (!warns) {
+        assert.equal(notice, "", `${saved} ${configured}`);
+        continue;
+      }
+      assert.ok(notice.includes(`saved for ${saved.replace(/\/+$/, "")},`), notice);
+      assert.ok(notice.includes(`send to ${configured}.`), notice);
+      assert.ok(!notice.includes("//mcp"), notice);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the hook saves the prompt_context option as written, for the status script's pointers check", () => {
   const state = { tmp: tmp() };
   try {
     assert.equal(installContext(state), "", "no session saved an install");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    saveInstall(ENDPOINT_ENV, state);
     assert.equal(installContext(state), "");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, state);
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, state);
     assert.equal(installContext(state), "false");
     // The option, not the variable: one session's LOOM_PROMPT_CONTEXT is not another's,
     // and the status script's shell has its own.
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_PROMPT_CONTEXT: "off" }, state);
+    saveInstall({ ...ENDPOINT_ENV, LOOM_PROMPT_CONTEXT: "off" }, state);
     assert.equal(installContext(state), "");
     // a hand-wired hook saves nothing: the script reads the environment itself
     saveInstall({ LOOM_PROMPT_CONTEXT: "off" }, state);
@@ -351,24 +400,38 @@ test("the hook saves the prompt_context option as written, for the status script
   }
 });
 
-test("a script in the agent's shell names the hooks' server: the variable, else the saved install URL, else theirs", () => {
+test("a script in the agent's shell names the hooks' server: the saved endpoint, else theirs", () => {
   const state = { tmp: tmp() };
-  const saved = { base: process.env.LOOM_BASE_URL, option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL };
+  const saved = {
+    base: process.env.LOOM_BASE_URL,
+    option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL,
+    config: process.env.LOOM_CONFIG_FILE,
+  };
   try {
     delete process.env.LOOM_BASE_URL;
     delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
     // Nothing saved or set: the hooks' own default.
     assert.equal(hooksServerUrl(state), "http://localhost:7777");
-    // The option reaches hooks alone; the URL the SessionStart hook saved stands in for it.
-    saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://install.example/" }, state);
-    assert.equal(hooksServerUrl(state), "https://install.example");
-    // LOOM_BASE_URL outranks the option for the hooks, so it does here.
+    // LOOM_BASE_URL is the hooks' server where no endpoint was saved.
     process.env.LOOM_BASE_URL = "https://env.example/";
     assert.equal(hooksServerUrl(state), "https://env.example");
+    // The option reaches hooks alone; the endpoint the SessionStart hook saved stands in
+    // for it and outranks LOOM_BASE_URL, as the endpoint does for the hooks.
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://install.example/mcp" }, state);
+    assert.equal(hooksServerUrl(state), "https://install.example");
+    // Without the option the hooks use the default endpoint, never config.json's url,
+    // and so does the shell.
+    delete process.env.LOOM_BASE_URL;
+    const config = path.join(state.tmp, "config.json");
+    fs.writeFileSync(config, JSON.stringify({ url: "https://team.example", token: "cfg.tok" }));
+    process.env.LOOM_CONFIG_FILE = config;
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    assert.equal(hooksServerUrl(state), "http://localhost:7777");
   } finally {
     for (const [name, value] of [
       ["LOOM_BASE_URL", saved.base],
       ["CLAUDE_PLUGIN_OPTION_SERVER_URL", saved.option],
+      ["LOOM_CONFIG_FILE", saved.config],
     ]) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -377,17 +440,39 @@ test("a script in the agent's shell names the hooks' server: the variable, else 
   }
 });
 
-test("the hook saves the prompt_recall option as written, for the status script", () => {
+test("saved install options keep the endpoint mode and prompt pointers independent", () => {
   const state = { tmp: tmp() };
+  const env = {
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test/proxy/mcp?toolset=coding&schema_profile=plugin&mode=code",
+  };
   try {
+    assert.equal(installPointers(state), undefined);
     assert.equal(installRecall(state), "", "no session saved an install");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
-    assert.equal(installRecall(state), "");
+    saveInstall(env, state);
+    assert.equal(installPointers(state), "auto");
+    assert.equal(installMode({}, state), "code");
+    assert.equal(installServerUrl(state), "https://loom.test/proxy");
+
+    const enabled = { ...env, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "on" };
+    saveInstall(enabled, state);
+    assert.equal(installPointers(state), "on");
+    assert.equal(installMode({}, state), "code");
     // The option, not the variable: the status script's shell has the variable itself.
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }, state);
+    saveInstall({ ...enabled, LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }, state);
+    assert.equal(installPointers(state), "off");
     assert.equal(installRecall(state), "always");
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_PROMPT_RECALL: "on" }, state);
+    assert.equal(installMode({}, state), "code");
+
+    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on" }, state);
     assert.equal(installRecall(state), "");
+    assert.throws(() => saveInstall({ ...enabled, CLAUDE_PLUGIN_OPTION_SERVER_URL: "not an endpoint" }, state), {
+      name: "EndpointError",
+    });
+    assert.equal(installMode({}, state), null);
+    assert.equal(installPointers(state), undefined);
+    saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
+    assert.equal(installPointers(state), undefined);
   } finally {
     fs.rmSync(state.tmp, { recursive: true, force: true });
   }
@@ -399,22 +484,22 @@ test("the hook saves the install URL and whether it ran as the plugin's for the 
   try {
     assert.equal(installServerUrl(state), "");
     assert.equal(ranAsPlugin(state), false);
-    saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://b/" }, state);
+    saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://b/mcp?toolset=coding" }, state);
     assert.equal(installServerUrl(state), "https://b");
     assert.equal(ranAsPlugin(state), false);
     // the MCP entry's order: the saved option first, then LOOM_BASE_URL
     process.env.LOOM_BASE_URL = "https://env/";
     assert.equal(statusServerUrl(state), "https://b");
-    // the plugin's hook without the option: no URL, and the record that it ran
+    // the plugin's hook without the option: the default endpoint's base, and the record that it ran
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
-    assert.equal(installServerUrl(state), "");
+    assert.equal(installServerUrl(state), "http://localhost:7777");
     assert.equal(ranAsPlugin(state), true);
     // a hand-wired hook with neither removes the file
     saveInstall({}, state);
     assert.deepEqual(fs.readdirSync(state.tmp), []);
     assert.equal(ranAsPlugin(state), false);
     assert.equal(installServerUrl(state), "");
-    assert.equal(statusServerUrl(state), "https://env");
+    assert.equal(statusServerUrl(state), "https://env/");
     delete process.env.LOOM_BASE_URL;
     // nothing saved or set: the MCP entry's default, never the config's url
     assert.equal(statusServerUrl(state), mcpServerUrl(process.env));
@@ -426,7 +511,7 @@ test("the hook saves the install URL and whether it ran as the plugin's for the 
   }
 });
 
-test("resolvers: the option ranks after the env var and before the files, the named file before the config", async () => {
+test("the installed endpoint wins for the server while credentials follow token precedence", async () => {
   const dir = tmp();
   fs.mkdirSync(path.join(dir, ".loom"));
   fs.writeFileSync(path.join(dir, ".loom", "config.json"), JSON.stringify({ token: "cfg.tok", url: "https://cfg" }));
@@ -437,7 +522,7 @@ test("resolvers: the option ranks after the env var and before the files, the na
     delete process.env.LOOM_API_KEY;
     delete process.env.LOOM_BASE_URL;
     process.env.CLAUDE_PLUGIN_OPTION_TOKEN = "opt.tok";
-    process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL = "https://opt/";
+    process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL = "https://opt/mcp?toolset=coding";
     const m = await import(`../lib/loom-client.mjs?t=${Date.now()}`);
     assert.equal(m.resolveToken(), "opt.tok");
     assert.equal(m.tokenLookup().kind, "option");
@@ -454,26 +539,94 @@ test("resolvers: the option ranks after the env var and before the files, the na
     process.env.LOOM_BASE_URL = "https://env";
     assert.equal(m.resolveToken(), "env.tok");
     assert.equal(m.tokenLookup().kind, "env");
-    assert.equal(m.resolveServerUrl(), "https://env");
+    assert.equal(m.resolveServerUrl(), "https://opt");
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
   }
 });
 
-test("the manifest declares the options and the MCP url takes the server and mode ones", () => {
+test("the manifest declares one complete endpoint for roster and mode", () => {
   const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
-  assert.equal(m.userConfig.server_url.default, "${LOOM_BASE_URL:-http://localhost:7777}");
+  assert.equal(
+    m.userConfig.server_url.default,
+    "${LOOM_BASE_URL:-http://localhost:7777}/mcp?toolset=coding&schema_profile=plugin",
+  );
   assert.equal(m.userConfig.token.sensitive, true);
   assert.equal(m.userConfig.token.required, undefined);
-  // The listing is the coding roster; the mode picks the planes it carries
-  assert.equal(m.userConfig.mode.default, "both");
-  for (const mode of ["both", "memory", "code"]) assert.ok(m.userConfig.mode.description.includes(`\`${mode}\``), mode);
   assert.equal(m.userConfig.toolset, undefined);
+  assert.equal(m.userConfig.mode, undefined);
+  for (const mode of ["memory", "code"]) assert.ok(m.userConfig.server_url.description.includes(`mode=${mode}`));
   const mcp = JSON.parse(fs.readFileSync(new URL("../.mcp.json", import.meta.url), "utf8"));
-  assert.equal(
-    mcp.mcpServers.loom.url,
-    "${user_config.server_url}/mcp?toolset=coding&schema_profile=plugin&mode=${user_config.mode}#${CLAUDE_PROJECT_DIR}",
-  );
+  assert.equal(mcp.mcpServers.loom.url, "${user_config.server_url}");
   assert.match(mcp.mcpServers.loom.headersHelper, /loom-mcp-headers\.mjs/);
+});
+
+test("the primer says when LOOM_MODE does not change a Claude Code install's planes", () => {
+  const at = (query, mode) =>
+    endpointModeNotice({
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: `https://loom.test/mcp?toolset=coding&schema_profile=plugin${query}`,
+      LOOM_MODE: mode,
+    });
+  assert.match(
+    at("", "code"),
+    /^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects both;/,
+  );
+  assert.match(at("&mode=memory", "Both"), /LOOM_MODE=both .* selects memory;/);
+  for (const [query, mode] of [
+    ["&mode=code", "code"],
+    ["", "both"],
+    ["", ""],
+    ["", "typo"],
+  ]) {
+    assert.equal(at(query, mode), "", `${query} ${mode}`);
+  }
+  // Not the plugin's entry (a hand-wired client), or an invalid endpoint: nothing.
+  assert.equal(endpointModeNotice({ LOOM_MODE: "code" }), "");
+  assert.equal(
+    endpointModeNotice({
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
+      LOOM_MODE: "code",
+    }),
+    "",
+  );
+});
+
+test("a command in the agent's shell takes the hooks' saved server and mode", () => {
+  const state = { tmp: tmp() };
+  const names = ["LOOM_BASE_URL", "CLAUDE_PLUGIN_OPTION_SERVER_URL", "LOOM_MODE"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
+    process.env.LOOM_BASE_URL = "https://env.example";
+    process.env.LOOM_MODE = "both";
+    // Nothing saved (a hand-wired client): the variables stay.
+    useHooksServer(state);
+    assert.deepEqual([process.env.LOOM_BASE_URL, process.env.LOOM_MODE], ["https://env.example", "both"]);
+    const endpoint = "https://h.example/proxy/mcp?toolset=coding&schema_profile=plugin&mode=code";
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint }, state);
+    useHooksServer(state);
+    // The saved mode too: a replay in a code-mode install captures no memory.
+    assert.deepEqual([process.env.LOOM_BASE_URL, process.env.LOOM_MODE], ["https://h.example/proxy", "code"]);
+    assert.equal(resolveServerUrl(), "https://h.example/proxy");
+    // A base with a trailing slash stays exact, as the hooks use it.
+    saveInstall(
+      { ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example/proxy//mcp?toolset=coding" },
+      state,
+    );
+    useHooksServer(state);
+    assert.equal(resolveServerUrl(), "https://h.example/proxy/");
+    // A saved invalid endpoint refuses.
+    assert.throws(() => saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example" }, state));
+    assert.throws(() => useHooksServer(state), { name: "EndpointError" });
+  } finally {
+    useHooksBase("");
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
 });

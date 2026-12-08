@@ -465,6 +465,13 @@ async def test_attach_with_two_live_api_replicas(
                         )
                         == 0
                     )
+                    # Attach returns only once both replicas report `enforced`: one read.
+                    reported = await stores["ch"].query_all(
+                        f"SELECT tenancy_mode FROM {instances.CELL_TABLE} "
+                        "WHERE has({ids:Array(String)}, instance_id)",
+                        {"ids": [i["instance"] for i in identities]},
+                    )
+                    assert [r["tenancy_mode"] for r in reported] == ["enforced", "enforced"]
                     assert json.loads(capsys.readouterr().out)["state"] == "serving"
                     assert await _mode() == "enforced"
                     row = await _row()

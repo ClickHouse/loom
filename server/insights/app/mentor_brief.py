@@ -25,6 +25,7 @@ from server.insights.api.models_mentor import (
 from server.insights.app import mentor as svc
 from server.insights.app import mentor_rules
 from server.insights.store import mentor as mentor_store
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ def _caller_agent(inp: MentorBriefInput) -> str:
 async def _top_writers(org: str, namespace: str, window_seconds: int) -> list[str]:
     """The namespace's writers in the window, most active first — the agents
     a brief is about. Anonymous names and the dashboard are left out. One
-    bounded read; a failure is an empty list."""
+    bounded read; a failure is an empty list, noted."""
     try:
         return await mentor_store.top_writers(
             org,
@@ -74,6 +75,7 @@ async def _top_writers(org: str, namespace: str, window_seconds: int) -> list[st
         )
     except Exception as exc:  # noqa: BLE001 — the brief omits writers
         log.warning("mentor top writers read failed: %s", exc)
+        degradations.partial("mentor.brief", "writers_unread", exc)
         return []
 
 
@@ -128,13 +130,14 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     before a `duplicates_written` hint and again after it followed it).
     Only client-named sessions count: the placeholder ids ('-', '*') a
     client sends when it names none are one bucket, not a session.
-    Two bounded reads; a failure is an empty list."""
+    Two bounded reads; a failure is an empty list, noted."""
     ch = get_client()
     who = (profile.org, profile.namespace, profile.agent, int(profile.window_seconds))
     try:
         shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption read failed: %s", exc)
+        degradations.partial("mentor.brief", "adoption_unread", exc)
         return []
     if not shown:
         return []
@@ -143,6 +146,7 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
         later = await mentor_store.last_calls(*who, sessions=sessions, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption follow-up read failed: %s", exc)
+        degradations.partial("mentor.brief", "adoption_unread", exc)
         return []
     last_call: dict[tuple[str, str], Any] = {
         (str(r["session_id"]), str(r["operation"])): r["last_ts"] for r in later
@@ -202,7 +206,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
     """The evidence ladder, the oldest ledger row in the window, how long the ledger keeps
     this namespace's rows, and the reads that failed ("step: reason"). Read at each brief,
     not from the cached profile; the five reads run at once and stand alone: a failed one
-    leaves its rungs without a count."""
+    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`)."""
     if agent in ANONYMOUS_AGENTS:
         # No agent in particular: the ledger's `-` and `*` rows are everyone's unattributed
         # calls, not one agent's.
@@ -234,6 +238,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
             return await coro, ""
         except Exception as exc:  # noqa: BLE001 — a failed read leaves its rungs uncounted
             log.warning("mentor %s read failed: %s", step, exc)
+            degradations.partial("mentor.brief", f"{step}_unread", exc)
             return None, type(exc).__name__
 
     outcomes = await asyncio.gather(*(read(step, coro) for step, coro in reads))
@@ -273,8 +278,11 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         inp.org, inp.namespace, agent, profile.window_seconds if profile else window
     )
     if profile is None:
-        # The mentor is off (TTL 0) or the read failed and is remembered:
-        # an honest empty brief, not an error.
+        # The mentor is off (TTL 0), the scope is empty (nothing is read), or the
+        # read failed and is remembered: an honest empty brief, not an error. Only
+        # the failure is a fallback.
+        if svc.profile_read_applies(inp.org, inp.namespace):
+            degradations.partial("mentor.brief", "profile_unread")
         return MentorBriefOutput(
             org=inp.org,
             namespace=inp.namespace,

@@ -71,7 +71,7 @@ M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
 M_EPI = "length(value) > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
 # The one read after the checks: the live revision of every sampled row.
-M_CITE = "IN {identities:Array(Tuple(String, String, String, String))}"
+M_CITE = "toString(memory_id) AS id, version, sensitivity"
 M_VALUE = "IN {keys:Array(Tuple(String, String, String, String))}"
 
 
@@ -719,7 +719,9 @@ def test_cli_table_renders_from_a_sample_output() -> None:
             update={"summary": _sample_output().summary.model_copy(update={"inspector_calls": 9})}
         )
     )
-    assert shown.splitlines()[1].endswith("; 9 dashboard and assistant calls not counted")
+    assert shown.splitlines()[1].endswith(
+        "; 9 dashboard, assistant and command-line inspection calls not counted"
+    )
     assert "live 786 rows / 21,500,000 B; versions 1687 rows / 51,400,000 B" in lines[1]
     header = next(line for line in lines if line.strip().startswith("code"))
     assert header.split() == ["code", "severity", "kind", "count", "share", "first", "sample"]
@@ -840,7 +842,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     # One citation read for the whole report, bound to the sampled rows' ids only.
     cites = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_CITE in sql]
     assert len(cites) == 1 and cites[0]["ids"] == sorted([_mid("a"), _mid("b")])
-    assert cites[0]["identities"] == []
+    assert "identities" not in cites[0]
     # Summary reads are rules the findings depend on.
     assert out.coverage.complete
     assert out.coverage.rules_run == [*na._SUMMARY_STEPS, *na.FINDING_CODES, "evidence"]
@@ -1150,16 +1152,27 @@ async def test_hot_key_completeness_compares_counts_of_one_statement(
 # code: (rule version, its built-in thresholds now, the thresholds at that version)
 _THRESHOLDS = {
     "exact_key_store": (
-        2,
+        4,
         (
             na.EXACT_KEY_STORE_RATIO,
             na.EXACT_KEY_STORE_MIN_GETS,
             na.HOT_KEY_READS,
             tuple(sorted(na.STRUCTURED_TYPES)),
+            na.HOOK_READ_KEYS,
         ),
-        (20.0, 200, 20, ("procedural",)),
+        (
+            20.0,
+            200,
+            20,
+            ("procedural",),
+            r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$",
+        ),
     ),
-    "intentional_exact_key_reads": (1, (tuple(sorted(na.STRUCTURED_TYPES)),), (("procedural",),)),
+    "intentional_exact_key_reads": (
+        3,
+        (tuple(sorted(na.STRUCTURED_TYPES)), na.HOOK_READ_KEYS),
+        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$"),
+    ),
     "hand_rolled_index_rows": (
         1,
         (na.INDEX_ROW_MIN_KEYS, na.INDEX_ROW_VALUE_CLIP, na._TOKEN_SPLIT_RE.pattern),
@@ -1221,13 +1234,13 @@ _THRESHOLDS = {
         ),
     ),
     "telemetry_unavailable": (
-        3,
+        4,
         (na.TELEMETRY_LAG_SECONDS, na._REPORT_OPS),
         (
             60,
             "('namespace.audit', 'namespace.validate', 'namespace.summary', "
             "'namespace.inventory', 'namespace.tune', 'memory.inspect', 'knowledge.inspect', "
-            "'mentor.brief')",
+            "'mentor.brief', 'namespace.worklist')",
         ),
     ),
 }
@@ -1262,7 +1275,7 @@ async def test_inspector_calls_are_left_out_of_every_ledger_count(
     assert ledger_sqls
     for sql in ledger_sqls:
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
-    assert ch.params[0]["inspectors"] == ["loom-ui", "loom-assistant"]
+    assert ch.params[0]["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1667,6 +1680,51 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
     # The hot key the gauge samples is the plain fact, named from args.
     exact = _finding(audit, "exact_key_store")
     assert exact.count == 21 and exact.samples == [{"memory_key": "team/fact", "reads": 21}]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge() -> None:
+    cost = "repo:315f533aed/test-cost/pytest"
+    flags = "repo:315f533aed/command-flags/shell"
+    typed = "repo:4be07d21c6/test-cost/pytest"
+    rows = [
+        _memory_row(cost, minutes_ago=10, value="a whole run of tests/test_big.py takes 140 s"),
+        # A cost row of a structured type: its reads are no typed reads either.
+        _memory_row(
+            typed, minutes_ago=10, memory_type="procedural", value="a whole run takes 90 s"
+        ),
+        # One read a session, over HTTP: the key in the column, a hit or a miss alike.
+        *(_ledger_row("memory.get", key=cost) for _ in range(100)),
+        *(_ledger_row("memory.get", key=flags) for _ in range(50)),
+        *(_ledger_row("memory.get", key=typed) for _ in range(30)),
+        *(_ledger_row("memory.get", key="repo:9f3c2a71be/test-cost/pytest") for _ in range(100)),
+        *(_ledger_row("memory.get", key="team/fact") for _ in range(3)),
+        # A read of several keys names none, and stays counted.
+        _ledger_row("memory.bulk_get"),
+    ]
+    audit = na.new_audit(
+        _inp(window_seconds=3600),
+        ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
+    )
+    await audit.summary_ledger()
+    await audit.exact_key_store()
+    s = audit.summary
+    assert (s.gets, s.typed_gets, s.searches) == (4, 0, 0)
+    # The window's calls were recorded all the same.
+    assert s.ledger_calls == 284
+    exact = _finding(audit, "exact_key_store")
+    assert exact.count == 4 and exact.severity == "info" and exact.samples == []
+    # Counted, the same reads are an object store: 254 gets beside the typed 30, no search.
+    counted = na.new_audit(
+        _inp(window_seconds=3600),
+        ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
+    )
+    counted.params["hook_keys"] = "no/such/key"
+    await counted.summary_ledger()
+    await counted.exact_key_store()
+    assert (counted.summary.gets, counted.summary.typed_gets) == (284, 30)
+    assert _finding(counted, "exact_key_store").severity == "critical"
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,7 @@ from server.memory.app.extract.models import ExtractedFact, ExtractionError
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.turns import _format_indexed_turns
 from server.memory.domain.extraction_policy import with_policy
+from server.observability import degradations
 from server.observability.genai import generation_attrs, llm_stage
 from server.settings import settings
 
@@ -283,6 +284,7 @@ async def _coverage_sweep(
         except customer.HOLDS:
             raise  # a held call is not a provider failure: the extract waits
         except Exception as e:  # noqa: BLE001 — the first pass's facts stand
+            degradations.partial("memory.set_from_messages", "coverage_sweep_dropped", e)
             log.warning("coverage sweep call failed (non-fatal): %s", e)
             return None
 

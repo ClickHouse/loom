@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
+from loom.ops import UseGuidance
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -40,7 +42,7 @@ SearchableMemoryType = str
 Scope = Literal["private", "shared"]
 SENTINEL = "-"
 
-from loom.errors import from_response  # noqa: E402
+from loom.errors import LoomError, from_response  # noqa: E402
 from loom.records import MemoryRecordClient, MemorySchemaClient  # noqa: E402
 from loom.run import credit_answer, current_run_id  # noqa: E402  (after the module constants)
 from loom.session_protection import (  # noqa: E402
@@ -271,6 +273,9 @@ class _SetCoalescer:
         rows_by_key: dict[str, list[dict[str, Any]]] = {}
         for written_row in res.get("written") or []:
             rows_by_key.setdefault(str(written_row.get("memory_key")), []).append(written_row)
+        held_by_key: dict[str, list[dict[str, Any]]] = {}
+        for listed in res.get("skipped_checks_required") or []:
+            held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -283,6 +288,8 @@ class _SetCoalescer:
             # unstamped row (unchecked, or a restatement skipped) is clear.
             row["conflict_verdict"] = row.get("conflict_verdict") or "clear"
             row["noop"] = int(row.get("version") or 0) == 0
+            # taken even for a caller gone: the key's next held entry keeps its own
+            held = _next_held(held_by_key, row)
             if row["conflict_verdict"] == "blacklist_unchecked":
                 unchecked.append((entry, fut))
                 continue
@@ -300,6 +307,9 @@ class _SetCoalescer:
             refusal = _COALESCED_REFUSALS.get(row["conflict_verdict"])
             if refusal is not None:
                 status, detail = _refusal_detail(row, *refusal)
+                if detail["code"] == "CHECKS_REQUIRED":
+                    # The suite and the hash to record results under, as the 409 lists them.
+                    detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
             fut.set_result(row)
@@ -330,14 +340,30 @@ class _SetCoalescer:
                 await asyncio.wait(list(self._inflight))
 
 
+def _next_held(
+    held_by_key: dict[str, list[dict[str, Any]]], row: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The entry of `skipped_checks_required` that belongs to `row`, as a list, or [] for
+    a row no required regression suite holds. The server lists a key's held entries in
+    the order of the key's `checks_required` rows, so each row takes the next one: two
+    held texts of one key each get their own content hash."""
+    if row["conflict_verdict"] != "checks_required":
+        return []
+    listed = held_by_key.get(str(row["memory_key"])) or []
+    return [listed.pop(0)] if listed else []
+
+
 def _value_bytes(entry: dict[str, Any]) -> int:
     """The bytes of an entry's value as the server checks it: its JSON, which is ASCII."""
     return len(json.dumps(entry.get("value")))
 
 
 # Verdicts of a row the server answered before the blacklist read its value: unchanged
-# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one.
-_NOT_CHECKED_VERDICTS = frozenset({"clear", "pinned", "locked", "blacklist_unchecked"})
+# (a restatement, an identity duplicate), a pinned or locked key, an unchecked one, a
+# text a required regression suite holds.
+_NOT_CHECKED_VERDICTS = frozenset(
+    {"clear", "pinned", "locked", "blacklist_unchecked", "checks_required"}
+)
 
 
 def _entries_within(
@@ -361,6 +387,11 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
+    "checks_required": (
+        409,
+        "CHECKS_REQUIRED",
+        "the value is held by a required regression suite",
+    ),
 }
 
 
@@ -460,6 +491,8 @@ class MemorySearchHit:
     # hidden `duplicate` row, that row's memory_key; None otherwise.
     resolved_from: str | None = None
     version: int = 0
+    # The exact decimal revision, when the server sent one; "" otherwise.
+    version_text: str = field(default="", kw_only=True)
     # Ingest time (ISO); "" when unknown.
     created_at: str = ""
     # Provenance class (asserted | extracted | observed | derived | imported |
@@ -467,6 +500,7 @@ class MemorySearchHit:
     source_class: str = ""
     source_resource_id: str = ""
     verified: bool = False
+    use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -476,7 +510,11 @@ class MemorySearchHit:
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
-    # bodies="unit": the whole value did not fit; `next` fetches it.
+    # True on a row served short: a bodies "unit" or "source" value over the body budget
+    # or one no read returned, or a summary served by its head (`short_summaries`).
+    # `next` is the call that reads the rest: for a shared row over the body budget the
+    # `memory.search` hint, and empty for a shared row whose copy no read returned or that
+    # the same search at the largest body budget does not serve whole.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when
@@ -490,6 +528,14 @@ class MemorySearchHit:
     evidence_count: int | None = None
     acted_count: int | None = None
     pinned: bool | None = None
+
+
+class HistoryRows(list[dict[str, Any]]):
+    """One page of `MemoryClient.history`: the revisions, newest first (it IS a
+    ``list`` of rows), plus ``next_cursor``, which reads the page of older revisions
+    and is None when none remain."""
+
+    next_cursor: str | None = None
 
 
 class MemorySearchResult(list[MemorySearchHit]):
@@ -515,8 +561,9 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``pending_extraction`` — deferred ``set_from_messages`` batches not yet
         extracted in the searched scope; above 0, an empty or thin result is
         not evidence of absence.
-      • ``degraded`` — providers that fell back on this read and what the
-        response did instead (``rerank: input_order_kept (ReadTimeout)``).
+      • ``degraded`` — what this read fell back on or left out (a provider, a
+        store read or a gate), each ``source: effect (kind)``, such as
+        ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
     """
 
@@ -659,10 +706,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         version=int(r.get("version") or 0),
+        version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
         source_class=str(r.get("source_class") or ""),
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
+        use_guidance=r.get("use_guidance"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -704,8 +753,8 @@ class MemoryClient:
         # Typed records: `agent.memory.record.write / query /
         # history / conflicts` and the schemas they validate against,
         # `agent.memory.schema.register / list` — see loom/records.py.
-        self.record = MemoryRecordClient(agent)
-        self.schema = MemorySchemaClient(agent)
+        self.record: MemoryRecordClient = MemoryRecordClient(agent)
+        self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
         if not bool(getattr(self._agent, "coalesce_sets", False)):
@@ -787,7 +836,10 @@ class MemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        version: int | None = None,
+        stated_dates_only: bool = False,
         if_version: int | None = None,
         fields: builtins.list[str] | None = None,
         follow: bool = False,
@@ -800,9 +852,15 @@ class MemoryClient:
         served). Default False: the exact row, with `canonical_key` naming
         the canonical when the row is a duplicate.
 
-        `as_of` replays valid time (not transaction time): the row that was
-        true at that real-world moment, filtered by
-        `coalesce(valid_at, created_at) <= as_of`.
+        A time field reads the key's version history. `known_as_of` is a record
+        time: the answer a read with no time field would have given at that
+        instant. `as_of` is a world time: the version whose content held on that
+        date, among those held at `known_as_of` (now when it is not sent).
+        `version` asks for one exact revision and excludes the other two.
+        `stated_dates_only` withholds a version whose world start its writer did
+        not state. With a time field the whole answer is returned, never None:
+        `verdict` says what the key answers and `coverage` what the answer covers.
+        `follow` and `if_version` read today's state and are refused with one.
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
@@ -812,8 +870,7 @@ class MemoryClient:
             user_id, session_id, run_id=run_id, agent_id=agent_id
         )
         payload["memory_key"] = memory_key
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, version, stated_dates_only)
         if fields:
             payload["fields"] = list(fields)
         if if_version is not None:
@@ -824,7 +881,7 @@ class MemoryClient:
         if follow:
             payload["follow"] = True
         result = await self._agent.transport.post("/v1/memory.get", payload)
-        if not result.get("found"):
+        if not result.get("found") and not at_a_time:
             return None
         return result
 
@@ -873,9 +930,11 @@ class MemoryClient:
         detection; [] clears them. Linking runs asynchronously after the write.
 
         `valid_at`: real-world time when this fact became true. Distinct
-        from `created_at` (when Loom records the row). Read paths accept
-        an `as_of` kwarg that filters by
-        `coalesce(valid_at, created_at) <= as_of` for replay queries.
+        from `created_at` (when Loom records the row). `list` and `search`
+        accept an `as_of` kwarg that filters today's rows by
+        `coalesce(valid_at, created_at) <= as_of`; `get`, `get_by_id` and
+        `bulk_get` answer about a time from the version history (see the time
+        arguments of `get`).
         Most callers leave this NULL; `set_from_messages` auto-fills it on
         past-tense state changes ("user moved to NYC in 2023").
 
@@ -1107,6 +1166,7 @@ class MemoryClient:
         actor: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        if_match_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Attest to one memory as the calling identity (or revoke).
 
@@ -1117,6 +1177,11 @@ class MemoryClient:
         by a dev-mode server with no auth context.
 
         Address by `memory_key` (with this Agent's identity) or `memory_id`.
+        Pass `if_match_sha256`, the `content_sha256` that `get()` or `get_by_id()`
+        returned for the content being attested or revoked, and the server raises
+        `PreconditionFailed` (409) when the row holds other content. On
+        `PreconditionFailed` read the row again and attest what it says; never
+        resend `.current_sha256` unread.
         Returns the server's `MemoryVerifyOutput` dict: `found`, `changed`,
         `verified_by`, `verified_at`, `verification`
         (human | process | stale | none), `content_sha256`.
@@ -1131,6 +1196,8 @@ class MemoryClient:
             payload["memory_key"] = memory_key
         if actor:
             payload["actor"] = actor
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
         return await self._agent.transport.post("/v1/memory.verify", payload)
 
     async def touch(
@@ -1364,8 +1431,11 @@ class MemoryClient:
         """Read per-query recall telemetry (loom.search_trace_log) for this
         namespace — query, returned keys+scores, abstain/risk, latency — to
         correlate recalled memories with downstream outcomes over the wire.
-        Requires LOOM_SEARCH_TRACE_LOG_ENABLED on the server. Returns
-        {"rows": [...]}.
+        Rows are recorded only with LOOM_SEARCH_TRACE_LOG_ENABLED on the
+        server. Returns {"rows": [...], "empty_reason": str}: when `rows` is
+        empty, `empty_reason` is "log_off" (the server does not record
+        searches), "own_rows_only" (you are not an admin of the namespace, so
+        only your own searches are listed) or "" (nothing matched).
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -1482,6 +1552,9 @@ class MemoryClient:
         tags: builtins.list[str] | None = None,
         tags_every: bool = False,
         fields: builtins.list[str] | None = None,
+        known_as_of: datetime | None = None,
+        stated_dates_only: bool = False,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         """List memory entries under this identity tuple.
 
@@ -1492,7 +1565,18 @@ class MemoryClient:
             DESC. The "hot memory" view. Optional `quotas: dict[memory_type, int]`
             caps per-type slot counts.
 
-        `as_of` replays valid time — see `get(as_of=...)`.
+        A time field reads the version history, as on `get`. `known_as_of` is a
+        record time: the keys a list at that instant would have returned. `as_of`
+        is a world time: for each key the version whose content held on that
+        date, among those held at `known_as_of` (now when it is not sent).
+        `stated_dates_only=True` leaves out an entry whose writer stated no date.
+        Such a list is in key order, carries a `coverage` block and no counts,
+        and is paged by `cursor`: while the answer has a `next_cursor`, call
+        again with the same time fields and filters and `cursor=next_cursor`.
+        Every page then reads the record time of the first, so an export is one
+        instant. `offset`, `sort_by="score"` and `quotas` are refused with a
+        time field. `PastTimeNotAnswered` is raised when the server's answer
+        carries no `coverage`.
         `include_duplicates=True` also lists `status='duplicate'` rows, which
         are skipped by default (their canonical is listed).
 
@@ -1519,8 +1603,9 @@ class MemoryClient:
             payload["memory_type"] = memory_type
         if quotas:
             payload["quotas"] = quotas
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
+        if cursor is not None:
+            payload["cursor"] = cursor
         if include_duplicates:
             payload["include_duplicates"] = True
         if tags:
@@ -1693,7 +1778,9 @@ class MemoryClient:
         self,
         memory_id: str,
         *,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        stated_dates_only: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -1701,16 +1788,17 @@ class MemoryClient:
         user_id, session_id) without the caller knowing which.
         Returns None when no live row matches.
 
-        `as_of` replays valid time — see `get(as_of=...)`.
+        `known_as_of`, `as_of` and `stated_dates_only` read the version history
+        of the id's key, as on `get`: with one the whole answer is returned,
+        never None, with its `verdict` and `coverage`.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         result = await self._agent.transport.post(
             "/v1/memory.get_by_id",
             payload,
         )
-        if not result.get("found"):
+        if not result.get("found") and not at_a_time:
             return None
         return result
 
@@ -1826,18 +1914,99 @@ class MemoryClient:
         run_id: str | None = None,
         agent_id: str | None = None,
         limit: int = 50,
-    ) -> builtins.list[dict[str, Any]]:
+        since: datetime | None = None,
+        until: datetime | None = None,
+        cursor: str | None = None,
+    ) -> HistoryRows:
         """Enumerate the version history of `memory_key`. Includes
         tombstoned + redacted rows so the timeline is complete — the
         natural complement of memory.redact (find the version to redact)
         and a full audit trail surface for compliance flows.
+
+        `since` and `until` are record times: only the revisions recorded after
+        `since` and at or before `until` are returned. Each row says what the
+        revision asserted and for how long it stood: `valid_from`, `valid_to`
+        and `valid_basis`, `retired_at`, `amend`, and `held_for` (`start` when
+        it was recorded, `end` when the next listed revision was). The return
+        is the page's rows, a list whose `next_cursor` is set while older
+        revisions remain: call again with the same key, identity, `since` and
+        `until` and `cursor=rows.next_cursor`. Raises `LoomError` when the
+        server names `since`, `until` or `cursor` in `ignored_args`: it did not
+        read the bound and answered the newest revisions.
+
+        To compare two revisions, read each text with `get(key, version=...)`.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
         )
         payload.update({"memory_key": memory_key, "limit": limit})
+        if since is not None:
+            payload["since"] = since.isoformat()
+        if until is not None:
+            payload["until"] = until.isoformat()
+        if cursor is not None:
+            payload["cursor"] = cursor
         r = await self._agent.transport.post("/v1/memory.history", payload)
-        return list(r.get("rows", []))
+        ignored = [f for f in ("since", "until", "cursor") if f in (r.get("ignored_args") or ())]
+        if ignored:
+            raise LoomError(
+                f"memory.history: this server does not read {', '.join(ignored)}: it "
+                "answered the newest revisions, not the ones asked for"
+            )
+        rows = HistoryRows(r.get("rows", []))
+        rows.next_cursor = r.get("next_cursor")
+        return rows
+
+    async def changes(
+        self,
+        since: datetime,
+        *,
+        until: datetime | None = None,
+        agent: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        kinds: builtins.list[str] | None = None,
+        limit: int = 500,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List the keys of this namespace that changed between two record times.
+
+        `since` is exclusive and `until` inclusive (now when it is not sent). A
+        key is listed when its newest version differs between the two: `kind` is
+        `added`, `revised`, `retired`, `deleted` or `restored`, with
+        `version_before` and `version_after`, `changed_at`, and the `actor`,
+        `source_class` and `source_trace` of the after version. No entry carries
+        a value: read the two texts with `get(key, version=...)`.
+
+        `agent`, `user_id` and `session_id` keep the list to one agent, user or
+        session; left out, the list holds every one the token may read. `kinds`
+        keeps the page to those kinds. `counts` holds the number of changed keys
+        by kind for the whole window, on every page, whatever `kinds` and
+        `limit` say.
+
+        The answer carries a `coverage` block that names every reason it may be
+        incomplete. While `truncated` is true, call again with the same `since`,
+        `until`, `agent`, `user_id`, `session_id` and `kinds` and
+        `cursor=next_cursor`; a read that sent no `until` keeps the first
+        page's time on every page.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "since": since.isoformat(),
+            "limit": limit,
+        }
+        if until is not None:
+            payload["until"] = until.isoformat()
+        for name, value in (("agent", agent), ("user_id", user_id), ("session_id", session_id)):
+            if value is not None:
+                payload[name] = value
+        if kinds:
+            payload["kinds"] = list(kinds)
+        if cursor is not None:
+            payload["cursor"] = cursor
+        result: dict[str, Any] = await self._agent.transport.post("/v1/memory.changes", payload)
+        return result
 
     async def redact(
         self,
@@ -1875,6 +2044,7 @@ class MemoryClient:
         char_limit: int | None = None,
         tags: Sequence[str] | None = None,
         concepts: Sequence[str] | None = None,
+        entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
     ) -> dict[str, Any]:
@@ -1894,6 +2064,9 @@ class MemoryClient:
         to rewrite the row's facets (the whole row is re-emitted and the
         embedding refreshed, so a key-facet vector follows the tags).
         `relations`: the facts the new value states, as `set()` takes them.
+        `entities`: the entities the new value names, as `set()` takes them
+        (`[]` names none); unset, the row keeps its entities the new value
+        still names.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -1911,6 +2084,8 @@ class MemoryClient:
             payload["tags"] = list(tags)
         if concepts is not None:
             payload["concepts"] = list(concepts)
+        if entities is not None:
+            payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
         return await self._agent.transport.post(
@@ -1933,6 +2108,7 @@ class MemoryClient:
         concepts: Sequence[str] | None = None,
         confidence: float | None = None,
         reason: str = "",
+        entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
         revive: bool = False,
         run_id: str | None = None,
@@ -1949,7 +2125,7 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s.
+        `run_scope`'s. `entities`: as `update_by_id()` takes them.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -1975,6 +2151,8 @@ class MemoryClient:
             payload["confidence"] = confidence
         if reason:
             payload["reason"] = reason
+        if entities is not None:
+            payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
         run_id = run_id or current_run_id()
@@ -2054,11 +2232,14 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` / `skipped_locked` (the live
         row is pinned or locked), `skipped_blacklisted`, `merged`,
-        `rejected_pinned`. A row not written has version 0, and its
-        `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked`
-        (too long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked` or `rejected` (close to a pinned row), with
-        `pinned_blocker_id` naming the pinned row for the last two.
+        `rejected_pinned`, and `skipped_checks_required` (entries whose text a
+        required regression suite holds, each with its suite and the
+        `content_sha256` to record results under). A row not written has
+        version 0, and its `conflict_verdict` says why: `blacklisted`,
+        `blacklist_unchecked` (too long for this request's blacklist regexes:
+        send it in a smaller request), `pinned`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
+        `rejected`) or `checks_required`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2081,6 +2262,9 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         fields: builtins.list[str] | None = None,
+        known_as_of: datetime | None = None,
+        as_of: datetime | None = None,
+        stated_dates_only: bool = False,
     ) -> dict[str, Any]:
         """Fetch many memory entries in one round-trip.
 
@@ -2089,9 +2273,14 @@ class MemoryClient:
         `found.found` against each entry's own `found: bool`.
 
         `fields` whitelists the fields of every entry
-        (each keeps `found`); None = every field."""
+        (each keeps `found`); None = every field.
+
+        `known_as_of`, `as_of` and `stated_dates_only` read each key's version
+        history, as on `get`: `results` then holds an entry for every key asked,
+        each with its `verdict`, and the answer carries one `coverage`."""
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["memory_keys"] = list(memory_keys)
+        _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if fields:
             payload["fields"] = list(fields)
         return await self._agent.transport.post("/v1/memory.bulk_get", payload)
@@ -2547,3 +2736,22 @@ class MemoryClient:
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
         return await self._agent.transport.post("/v1/memory.link", payload)
+
+
+def _time_fields(
+    payload: dict[str, Any],
+    known_as_of: datetime | None,
+    as_of: datetime | None,
+    version: int | None,
+    stated_dates_only: bool,
+) -> bool:
+    """Add the time fields a caller set to `payload`; whether any names a time."""
+    if known_as_of is not None:
+        payload["known_as_of"] = known_as_of.isoformat()
+    if as_of is not None:
+        payload["as_of"] = as_of.isoformat()
+    if version is not None:
+        payload["version"] = int(version)
+    if stated_dates_only:
+        payload["stated_dates_only"] = True
+    return known_as_of is not None or as_of is not None or version is not None

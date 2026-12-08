@@ -252,8 +252,9 @@ Who can read an index is governed by the namespace's join policy and grants ([to
 grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
 authenticated org members read standard code namespaces without a grant; the default is
 off. Restricted namespaces still need a token naming the namespace and a live direct
-grant, except for a platform administrator's own unscoped authority; see [restricted
-namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+grant, except for a token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
+[restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -403,8 +404,10 @@ Then:
   without its own calibration (`calibration.get` reads `source: cluster`) reads code
   on the embedder's boot calibration, which is derived from prose. On an embedding
   model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and the coding-agent plugins send no search
-  pointers for them.
+  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
+  coding-agent plugins send one search pointer there, the first pick, only for a bug
+  report whose answer the pick model words `high` or `medium`
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
@@ -475,23 +478,28 @@ index does.
 
 | Language   | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
 | ---------- | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| C / C++    | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 21, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
+| C / C++    | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
 | TypeScript | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
-An entry that names no `scip_producer` gets every tier whose build file its tree
-carries: `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or
-`package.json` at the root for TypeScript; a root `CMakeLists.txt` for C/C++;
-`pyproject.toml`, `setup.py` or `requirements.txt` at the root for Python.
-`code.index_status` lists them as `compiler_candidates`. Name the producer where a build
-file is incidental, such as a C++ repository whose `pyproject.toml` only serves its test
-tooling; `scip_extra_producers` adds tiers beside a named one. Each tier works in its own
-tree: the named producer (C/C++ when the entry names none) in `scip_checkout_dir`, every
-other one in `<scip_checkout_dir>.<producer>`.
+An entry that names no `scip_producer` gets every tier whose build file its tree carries:
+`go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
+root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
+`requirements.txt` at the root for Python. `code.index_status` lists them as
+`compiler_candidates`. Name the producer where a build file is incidental, such as a C++
+repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
+producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
+does not select and that has no watermark, is noted in `quality_warnings` with how to select
+it, and keeps that note when it is left out on purpose. A repository added from the
+dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
+note says that selecting the tiers means removing the repository, which purges its index,
+and adding it again with no producer. Each tier works in its own tree: the named producer
+(C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`.
 
 All the workers are enabled by default, and the Docker image carries every indexer:
-scip-python, scip-typescript, scip-go, and for C/C++ clang 21, lld, CMake, ninja and
+scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja and
 scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
 the rest of the C/C++ toolchain but no scip-clang: point `LOOM_CODE_SCIP_CLANG_PATH` at
 your own build, or the C/C++ tier records `scip-clang missing` as a skip. Each worker
@@ -528,17 +536,19 @@ smaller reads within the default ClickHouse HTTP form-field limit. A symbol key
 larger than one field is reconstructed from bounded parameters; names and identifiers
 remain exact.
 
-The C/C++ harness runs the repository's CMake configure (compile database only, no
-build) on the first run in a tree, or when its `CMakeCache.txt` is missing, was made in
-another directory, or names a compiler the host no longer has. It runs the configure
-again on the existing cache before a full index and for a delta whose window adds a
-`.cpp`, `.cc` or `.cxx` file or adds, changes or deletes a `CMakeLists.txt` or `.cmake`
-file, because the compile database lists only the translation units of the tree it was
-configured on. A reconfigure that fails fails the run with CMake's last lines, and the
-entry's `clang` record (`clang_full` for a full index) reads failing with kind `cmake`
-(`disk` when the disk is full). A failed delta moves no watermark, so its window, with
-the translation units it adds, is retried every pass; a full index is retried 6 hours
-later, as any failed full run is.
+The C/C++ harness runs the repository's CMake configure (compile database only, no build)
+on the first run in a tree, or when its `CMakeCache.txt` is missing, was made in another
+directory, or names a compiler other than the one it picks: the first of `clang-22`,
+`clang-21`, `clang-18` and `clang` on the workers' `PATH`
+(`/usr/bin:/bin:/usr/local/bin`), so a host that installs a clang earlier in that list
+configures each tree again once. It runs the configure again on the existing cache before
+a full index and for a delta whose window adds a `.cpp`, `.cc` or `.cxx` file or adds,
+changes or deletes a `CMakeLists.txt` or `.cmake` file, because the compile database lists
+only the translation units of the tree it was configured on. A reconfigure that fails
+fails the run with CMake's last lines, and the entry's `clang` record (`clang_full` for a
+full index) reads failing with kind `cmake` (`disk` when the disk is full). A failed delta
+moves no watermark, so its window, with the translation units it adds, is retried every
+pass; a full index is retried 6 hours later, as any failed full run is.
 
 A large C++ tree is the heavy case: a ClickHouse-sized checkout with its submodules
 and build tree is about 30 GB beside the mirror, and scip-clang holds a translation
@@ -662,22 +672,30 @@ memory the workers process has. The full index of such a tree takes about an hou
   batch for `scip_apply`. With `--tier <producer>` it also records the command's exit as
   that compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
   command's output, stderr included, to stdout.
-- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies
-  before compiler indexing, including development dependencies containing type
-  definitions. Loom uses npm, pnpm, Yarn (classic or modern) or Bun according to the
-  lockfile, enforces existing lockfiles and disables lifecycle scripts and executable
-  package-manager hooks. Plain scripts without a package manifest need no install.
-  Dependency manifest/lockfile changes trigger a refresh before the next index; a failed
-  or interrupted install is retried without advancing the compiler watermark.
+- **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
+  compiler indexing, including development dependencies containing type definitions. Loom
+  uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
+  lifecycle scripts and executable package-manager hooks. npm, pnpm, Yarn classic and Bun
+  enforce an existing lockfile. Modern Yarn keeps each locked resolution that `package.json`
+  still matches, resolves each range no locked entry matches, and may rewrite the lockfile's
+  format version and builtin patch hashes, so a lockfile from another Yarn release installs.
+  It checks the locked checksums only when their cache key matches the shipped Yarn's
+  (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
+  install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
+  failed or interrupted install is retried without advancing the compiler watermark.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
-  project-specific configuration. `workers.status` names the failed installer and its
-  exit code, and the entry's tier-health record (`code.index_status`) holds the end of
-  the installer's output. Server credentials are not passed into the installer environment,
+  project-specific configuration. `workers.status` names the failed installer and its exit
+  code, and the entry's tier-health record (`code.index_status`) holds the end of the
+  installer's output. Server credentials are not passed into the installer environment,
   except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names for an operator's repository.
   The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
   `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
-  fails the TypeScript pass even when the link points inside the repository.
+  fails the TypeScript pass even when the link points inside the repository. The indexer
+  also runs Yarn to list a yarn workspace's projects, with the repository's Yarn binary
+  ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
+  file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
+  found only through a relative PATH entry.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
@@ -736,13 +754,35 @@ memory the workers process has. The full index of such a tree takes about an hou
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `scip_to_delta.py`; see its README).
 
+### Disk reserve
+
+The C/C++ full index needs more than `code_min_free_disk_gb` GiB (default 5) free on both
+the checkout's filesystem and the scratch filesystem (`code_scip_work_dir`, or the system
+temporary directory when it is empty). The worker checks both before it moves the
+checkout and again before the harness starts, every `code_disk_check_interval_s` seconds
+(default 0.5) while the harness runs, and once when it returns. The checkout move is not
+sampled, so a git step is never stopped midway. Free space at or below the reserve, or a
+check that cannot read it, stops the run: the harness and its children end through the
+repository job's cleanup, the temporary output is removed, and the last published index
+and `scip_commit` stay as they were. The tier's health record names the path it checked
+(the checkout or the scratch directory) and reads `disk`, or `unknown` when the free
+space could not be read; the full index is retried after `code_scip_full_retry_s`. The
+delta tiers and the mirrors do not check the reserve.
+
+The check samples free space; it does not reserve it. Leave room above the reserve for
+the index output, the checkout and anything else writing to the same filesystems: the
+per-file size limit of a repository job does not bound the total size of compiler shards.
+It reads the free space of the filesystem under each path, which does not show an
+`emptyDir` `sizeLimit` or a quota: on such a volume, size the limit for the index output
+as well.
+
 ### Repository-job sandbox
 
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, and the TypeScript tier installs the packages its
-lockfile names. Treat every compiler-tier run as running code the repository's authors
-wrote, on the host that runs it.
+manifest and lockfile name. Treat every compiler-tier run as running code the repository's
+authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary built on
@@ -1270,6 +1310,10 @@ bare clone. Set `embed_reuse_from` to the main branch's namespace so identical c
 reuse embeddings, whether they are embedded during the index or later by `--phase embed`
 and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
+
+A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
+registry row records the namespace it was added from (`base_namespace`), which is its
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
 
 ## Repairs
 

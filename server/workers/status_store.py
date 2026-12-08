@@ -529,11 +529,16 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 """
 
 
+# The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
+# isolated or a bench server sharing the tables carries another.
+DEPLOY_SEGMENT = "deploy"
+
+
 def label_family(label: str) -> str:
     """`deploy:workers:green` → `deploy:workers:` (every colour of the
     deployment); any other label is its own family, exactly."""
     parts = str(label or "").split(":")
-    if len(parts) >= 3 and parts[0] == "deploy":
+    if len(parts) >= 3 and parts[0] == DEPLOY_SEGMENT:
         return ":".join(parts[:-1]) + ":"
     return str(label or "")
 
@@ -594,6 +599,61 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
+# The {workers} (a prefix of the key) whose freshest pass within the window, in this
+# process's deployment, left a failure streak of at least {min_failures}: the class of
+# its last error, never its text or namespace, which can name an org. The deployment's
+# processes carry no label or one whose first segment is DEPLOY_SEGMENT; any other
+# process (an isolated or a bench server sharing the table) reads only its own label's
+# rows.
+FAILING_STREAKS_SQL = f"""
+SELECT worker,
+       argMax(failures, finished) AS consecutive_failures,
+       argMax(error_class, finished) AS error_class,
+       max(finished) AS last_finished
+FROM (
+    SELECT worker, instance_label,
+           argMax(consecutive_failures, version) AS failures,
+           argMax(error_class, version) AS error_class,
+           argMax(pass_finished, version) AS finished
+    FROM {TABLE}
+    WHERE worker IN {{workers:Array(String)}}
+      AND pass_started > now() - toIntervalHour({{hours:UInt32}})
+      AND if({{deployment:Bool}},
+             instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}',
+             instance_label = {{label:String}})
+    GROUP BY worker, instance_label
+)
+GROUP BY worker
+HAVING consecutive_failures >= {{min_failures:UInt32}}
+ORDER BY worker
+LIMIT 50
+"""
+
+
+def is_deployment_label(label: str) -> bool:
+    """Whether a process labelled `label` is the deployment's (`deploy:<role>[:<colour>]`,
+    or no label), not an isolated or a bench server sharing its tables."""
+    return not label or label.split(":", 1)[0] == DEPLOY_SEGMENT
+
+
+async def failing_streaks(
+    workers: list[str], label: str, min_failures: int, hours: int, *, ch: Any = None
+) -> list[dict[str, Any]]:
+    """`FAILING_STREAKS_SQL` rows for `workers` in the deployment of a process labelled
+    `label`. Raises what the read raises."""
+    if not workers:
+        return []
+    client = ch if ch is not None else _client()
+    params = {
+        "workers": list(workers),
+        "deployment": is_deployment_label(label),
+        "label": label,
+        "min_failures": int(min_failures),
+        "hours": int(hours),
+    }
+    return list(await client.query_all(FAILING_STREAKS_SQL, params))
+
+
 # --------------------------------------------------------------------------- merge
 
 
@@ -646,6 +706,10 @@ def _merge_one(
     reg_at = _parse(row.get("last_run_at"))
     store_at = _parse(store.get("pass_finished")) if store else None
     row["reporters"] = sorted(labels)
+    # How long one pass may run before it reports again: the deadline the process that
+    # ran the last pass enforced. None with no row, or a row that states none (an
+    # operator's pass, a pass on a private source).
+    row["max_pass_seconds"] = (float(store.get("deadline_s") or 0.0) or None) if store else None
     if store is not None and store_at is not None and (reg_at is None or store_at > reg_at):
         started = _parse(store.get("pass_started"))
         row["last_run_at"] = _iso(store_at)

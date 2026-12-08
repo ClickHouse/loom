@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, get_args
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -48,8 +48,8 @@ class OpFacts:
     # Changes nothing a reader could observe (`Operation.read_only`): the SDKs
     # send it no Idempotency-Key, and the server keeps no replay for it.
     read_only: bool
-    # `Operation.client_timeout_s`: the attempt timeout the TypeScript SDK gives the op
-    # while its caller set none, 0 for the SDK's default.
+    # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
+    # the op while its caller set none, 0 for their default.
     client_timeout_s: int
 
     @classmethod
@@ -64,6 +64,42 @@ class OpFacts:
             read_only=op.read_only,
             client_timeout_s=int(op.client_timeout_s),
         )
+
+
+# The request fields that ask an op to answer for another time.
+_TIME_FIELDS = ("known_as_of", "as_of")
+
+
+def _is_coverage(annotation: Any) -> bool:
+    from server.core.past_time import Coverage
+
+    return annotation is Coverage or Coverage in get_args(annotation)
+
+
+def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
+    """Each served op whose answer carries the shared `Coverage` block, by name: the
+    request fields that ask it for another time (`known_as_of`, `as_of`, and `version`
+    where the input also has `known_as_of`) and the output field that holds the block.
+    The block is found by its type, since other outputs use the name `coverage` for
+    something else. Every client raises when a request sent one of the fields and the
+    answer has no block: a server that did not read the time fields served today's
+    state. An op whose output has no block is absent and keeps its `as_of` unchecked."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    out: dict[str, tuple[tuple[str, ...], str]] = {}
+    for op in sorted(ALL_OPERATIONS, key=lambda o: o.name):
+        asked = op.input_model.model_fields
+        fields = [name for name in _TIME_FIELDS if name in asked]
+        block = next(
+            (n for n, f in op.output_model.model_fields.items() if _is_coverage(f.annotation)),
+            None,
+        )
+        if block is None or not fields:
+            continue
+        if "known_as_of" in fields and "version" in asked:
+            fields.append("version")
+        out[op.name] = (tuple(fields), block)
+    return out
 
 
 def running_checkout() -> Path | None:

@@ -86,6 +86,15 @@ export interface RunListPage {
   paged: boolean;
 }
 
+/** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
+export const PASS_AGENT = "loom-curator";
+
+/** Whether a run row is a curator pass's: the server's record that a scheduled pass ran, no
+ *  agent's work. A caller's run can carry the agent's name, so the id's shape decides with it. */
+export function isPassRun(r: Pick<RunRow, "agent" | "run_id">): boolean {
+  return r.agent === PASS_AGENT && /^cur-[0-9]{10}$/.test(r.run_id);
+}
+
 // The largest `offset` run.list serves (its `le`); a larger one is a 422.
 export const RUN_LIST_MAX_OFFSET = 100_000;
 // The longest search run.list takes (its `q` max_length): a longer one is cut, not a 422.
@@ -130,7 +139,46 @@ export async function getRun(id: { org: string; namespace: string }, runId: stri
   return post<RunGetResponse>("/v1/run.get", { org: id.org, namespace: id.namespace, run_id: runId });
 }
 
-/** A proposal an owner's auto policy accepted or rejected on a grade. */
+/** One item a run was served or its agent reported. `state` is a string the server derives:
+ *  the section's label map is the only place the dashboard spells one. */
+export interface RunRelianceItem {
+  // The namespace that holds the item: the run's, or one the read named. Absent from a
+  // server a release behind, where every item is the run's.
+  namespace?: string;
+  kind: string; // "memory" or "document"
+  key: string;
+  state: string;
+  // Highest version first; a revision held by its hash alone has no version. Versions are
+  // decimal text: a memory's is above 2^53.
+  revisions: { versions: string[] }[];
+  last_served_at: string; // "" for a report with no record
+}
+
+export interface RunRelianceResponse {
+  found: boolean;
+  items: RunRelianceItem[];
+  truncated: boolean;
+  // Holds `namespaces` when the server read the run's namespace alone.
+  ignored_args?: string[];
+}
+
+/** What a run was served, at which revisions, and what its agent reported relying on, in
+ *  the run's namespace and in the other `namespaces` named. The server refuses the read
+ *  (403) when the caller may not read one of them. */
+export async function getRunReliance(
+  id: { org: string; namespace: string },
+  runId: string,
+  namespaces: readonly string[],
+): Promise<RunRelianceResponse> {
+  return post<RunRelianceResponse>("/v1/run.reliance", {
+    org: id.org,
+    namespace: id.namespace,
+    run_id: runId,
+    ...(namespaces.length > 0 ? { namespaces } : {}),
+  });
+}
+
+/** A proposal an owner's `auto` policy rejected on a grade. No policy accepts one, so `decision` is `reject`. */
 export interface RunGradeProposal {
   memory_key: string;
   decision: "accept" | "reject";

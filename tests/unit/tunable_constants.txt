@@ -57,7 +57,6 @@ server/clients/_http_errors.py::_MAX_DETAIL_CHARS
 server/clients/github.py::ITEMS_PAGE_PACE_S
 server/code/api/models_common.py::PR_DIFF_MAX_CHARS
 server/code/api/models_common.py::PR_FILES_MAX
-server/code/api/models_common.py::PR_FILE_MAX_CHARS
 server/code/api/models_outcome.py::_SPAN_MAX_LEN
 server/code/api/models_search.py::QUERY_MAX_CHARS
 server/code/app/answers_cache.py::_MAX_RETRIEVAL_PATHS
@@ -120,7 +119,6 @@ server/code/app/index/mirrors.py::_SWEEP_MIN_AGE_S
 server/code/app/index/packs.py::_DEFAULT_BUDGET_TOKENS
 server/code/app/index/pr_overlay.py::MAX_DIFF_BYTES
 server/code/app/index/pr_overlay.py::MAX_FILES
-server/code/app/index/pr_overlay.py::MAX_FILE_BYTES
 server/code/app/index/pr_overlay.py::MAX_NAMES
 server/code/app/index/pr_overlay.py::_CACHE_MAX
 server/code/app/index/pr_reviews.py::MAX_PER_PR
@@ -174,7 +172,6 @@ server/code/app/symbol/verify.py::BFS_MAX_VISITED
 server/code/app/symbol/verify.py::_BFS_READ_LIMIT
 server/code/app/symbol_context.py::MAX_NEAR_PATHS
 server/code/app/symbol_history.py::_COMMENT_WINDOW
-server/code/app/symbol_history.py::_PR_WINDOW
 server/code/app/symbol_uses.py::READ_CAP
 server/code/app/unit_risk.py::COMMIT_CALLEE_PATHS_MAX
 server/code/app/unit_risk.py::INSERT_BATCH
@@ -609,6 +606,6 @@ server/workers/status_store.py::_DETAIL_LIMIT
 server/workers/status_store.py::_ERROR_LIMIT
 server/workers/status_store.py::_NAMESPACE_LIMIT
 server/workers/supervisor.py::OVERDUE_SPREAD_SECONDS
-server/workers/supervisor.py::_ALERT_THRESHOLD
+server/workers/supervisor.py::ALERT_THRESHOLD
 server/workers/supervisor.py::_OUTCOME_ARGS_MAX
 server/workers/supervisor.py::_STALE_LEASE_RECHECK_SECONDS

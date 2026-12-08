@@ -8,12 +8,15 @@ from typing import Any
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.connected_restore import offline_refusal
+from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
+    # Connected restore runs first and refuses any worker source history in the
+    # deployment, so no row reaching here carries a worker marker.
     async with source_ops.sources_lease(source.org, source.namespace):
         pending = await source_ops._queue_retirement(source)
         current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
@@ -31,17 +34,17 @@ async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
 async def restore_all(*, apply: bool, ch: Any) -> None:
     """No restored crawl approval survives: an administrator registers the source again."""
     if ch is not get_client():
-        raise RuntimeError("crawl_restore_target_mismatch")
+        raise RestoreRefused("crawl_restore_target_mismatch")
     set_query_tag("knowledge.crawl.restore")
     if why := await offline_refusal(ch):
-        raise RuntimeError(why)
+        raise RestoreRefused(why)
     maximum = settings.knowledge_crawl_registry_scan_limit
     for org in await source_store.crawl_orgs(maximum=maximum, ch=ch):
         history = await source_store.crawl_history(org, maximum=maximum, ch=ch)
         if not apply:
             continue
         if why := await offline_refusal(ch):
-            raise RuntimeError(why)
+            raise RestoreRefused(why)
         seen = set()
         for source in history:
             identity = source.namespace, source.source_id

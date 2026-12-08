@@ -17,7 +17,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import stored_caller_text
+from server.core.errors import ChecksRequiredError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -29,9 +29,10 @@ from server.memory.api.models_admin import (
     MemoryConsolidateOutput,
     MemoryConsolidateResult,
 )
-from server.memory.app import blacklist_guard
+from server.memory.app import blacklist_guard, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
+from server.memory.app.triple_projections import link_carried_facts
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.proposal_review import pending_review
@@ -56,7 +57,17 @@ _NO_JSON = "no JSON object in merge response"
 _NOT_OBJECT = "merge response JSON is not an object"
 _NO_CANONICAL = "merge response lacked canonical_key/value"
 _LEFT_LIVE = "merged rows left live: "
-_OWN_REASONS = (_LOSSY_MERGE, _NO_JSON, _NOT_OBJECT, _NO_CANONICAL, _LEFT_LIVE)
+# A cluster left alone, or a summary refused, because a required regression suite covers
+# a key: an automatic writer does not revise such a key.
+_CHECKS_REQUIRED = "checks_required: a required regression suite covers "
+_OWN_REASONS = (
+    _LOSSY_MERGE,
+    _NO_JSON,
+    _NOT_OBJECT,
+    _NO_CANONICAL,
+    _LEFT_LIVE,
+    _CHECKS_REQUIRED,
+)
 # `error_summary`'s shape: a kind and a code, never a message.
 _SUMMARY = re.compile(r"[A-Za-z_]\w*(?: (?:code|status|sqlstate) \w+)*")
 _UNSHOWN_FAILURE = "the merge failed; the error is in the server log"
@@ -511,6 +522,13 @@ class _KeyTaken(_Unmerged):
     drop, reason = "key_taken", "no key was free for the summary"
 
 
+class _ChecksRequired(_Unmerged):
+    """The commit refused the summary: the model named a key a required regression suite
+    covers, and the suite holds no passing results for the summary's text."""
+
+    drop, reason = "checks_required", f"{_CHECKS_REQUIRED}the summary's key"
+
+
 class _VectorOwed(Exception):
     """A committed summary's vector failed: under Postgres the delivery worker writes it.
     Raised out of `then`, not logged there, so the commit leaves it owed."""
@@ -709,9 +727,23 @@ async def _write_canonical(
             )
     except (AdmissionContendedError, MemoryErased) as e:
         raise _HeldSince(canonical_key) from e
+    except ChecksRequiredError as e:
+        raise _ChecksRequired(canonical_key) from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
+    if _canonical_member(cluster, canonical_key) is not None:
+        await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
+
+
+async def _link_carried(ch: Any, input: MemoryConsolidateInput, memory_id: str) -> None:
+    """The summary took a merged row's key, so that row holds a new value: the facts it
+    carries from the value it replaced are linked to the summary's. Fail-open: without
+    the link the row still holds them by the link at the replaced value."""
+    try:
+        await link_carried_facts(input, [memory_id], ch=ch)
+    except Exception as e:  # noqa: BLE001 — a projection; the summary stands
+        log.warning("consolidate: carried facts not linked: %s", error_summary(e))
 
 
 def _canonical_embedding_row(
@@ -869,6 +901,47 @@ async def _retire_merged(
     return not held
 
 
+async def _left_alone(
+    ch: Any,
+    input: MemoryConsolidateInput,
+    out: MemoryConsolidateOutput,
+    cluster: list[dict[str, Any]],
+    cover: suite_holds.Cover,
+) -> bool:
+    """Whether a required regression suite covers a key of `cluster`, which is then left
+    as it is before the model is asked, in a dry run too: counted, recorded in the drop
+    ledger and, outside a dry run, as a `skipped` run that names the covered key."""
+    keys = [str(r["memory_key"]) for r in cluster]
+    covered = next((k for k in keys if cover.covers(k)), None)
+    if covered is None:
+        return False
+    out.clusters_checks_required += 1
+    record_drop(
+        input.org,
+        input.namespace,
+        "consolidate.merge",
+        "checks_required",
+        item=",".join(keys),
+        n=len(cluster),
+    )
+    if not input.dry_run:
+        await _record_consolidation_run(
+            ch,
+            input,
+            merged_keys=keys,
+            cluster_size=len(cluster),
+            cluster_cohesion=_cluster_cohesion(cluster, _cos),
+            output_memory_key="",
+            memory_type=cluster[-1].get("memory_type", "semantic"),
+            llm=None,  # no model was asked
+            llm_result=None,
+            duration_ms=0,
+            status="skipped",
+            failure_reason=f"{_CHECKS_REQUIRED}{covered}",
+        )
+    return True
+
+
 @staged("consolidate_merge")
 async def handle_memory_consolidate(
     input: MemoryConsolidateInput,
@@ -922,6 +995,8 @@ async def handle_memory_consolidate(
     out.clusters_found = len(merge_clusters)
     if not merge_clusters:
         return out
+    # Read once a call, and only with a cluster to merge. A failed read ends the call.
+    cover = await suite_holds.required_cover(input.org, input.namespace, ch=ch)
 
     consolidated: list[MemoryConsolidateResult] = []
     tokens_in = tokens_out = 0
@@ -943,6 +1018,8 @@ async def handle_memory_consolidate(
             # LAST entry, and the canonical row inherits cluster[-1]'s memory_type.
             # Candidates arrive DESC, so this re-sort is required.
             cluster.sort(key=lambda r: r["created_at"])
+            if cover and await _left_alone(ch, input, out, cluster, cover):
+                return
             merged_keys = [r["memory_key"] for r in cluster]
             cluster_cohesion = _cluster_cohesion(cluster, _cos)
             (
@@ -1022,6 +1099,8 @@ async def handle_memory_consolidate(
                 )
             except _Unmerged as e:  # the next pass merges what the rows hold then
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
+                if isinstance(e, _ChecksRequired):
+                    out.clusters_checks_required += 1
                 await _failed(status="failed", reason=e.reason, drop=e.drop)
                 return
             canonical_key = str(canonical_row["memory_key"])  # the key written

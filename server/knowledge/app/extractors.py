@@ -34,6 +34,7 @@ from server.knowledge.domain.extract import (
     parse_artifact,
     refuse_past_source,
 )
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.knowledge.extractors")
@@ -222,6 +223,7 @@ async def _formats_within(url: str, timeout_s: float) -> frozenset[str] | None:
         async with asyncio.timeout(timeout_s):
             return (await capabilities(url)).formats
     except (ExtractorUnavailable, TimeoutError) as e:
+        degradations.partial("knowledge", "extractor_formats_unread", e)
         logger.warning("document extractor %s: %s", _origin(url), str(e) or "timed out")
         return None
 

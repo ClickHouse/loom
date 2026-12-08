@@ -20,6 +20,18 @@ export const COLLECTIONS_PAGE = 500;
 export const COLLECTIONS_PAGES = 20;
 export const COLLECTIONS_LISTED = COLLECTIONS_PAGE * COLLECTIONS_PAGES;
 
+/** What a dialog listing the Library's collections says of that list: it is still being
+ *  read, it could not be read, or it holds more than the Library reads. Null: it is whole. */
+export type CollectionsListState = "loading" | "failed" | "truncated" | null;
+
+/** The state of the Library's whole-list read: its last answer and its failure. */
+export function collectionsListState(read: {
+  kept: { truncated: boolean } | null;
+  error: unknown;
+}): CollectionsListState {
+  return read.kept ? (read.kept.truncated ? "truncated" : null) : read.error ? "failed" : "loading";
+}
+
 /** The person's role in a collection, in words. */
 export function roleLabel(role: string): string {
   return ROLE_LABEL[role] ?? role;

@@ -245,8 +245,6 @@ class FakeLLMClient:
                     "term": "Example metric",
                     "aliases": [],
                     "body": "Metric described by the supplied evidence.",
-                    "tables": [],
-                    "columns": [],
                 }
             )
         elif _PROFILE_ANCHOR in system:

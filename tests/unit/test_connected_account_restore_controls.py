@@ -10,7 +10,8 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import connected_restore
+from server.knowledge.app import connected_restore, crawl_restore
+from server.knowledge.domain.restore import RestoreRefused
 from tests.unit.test_connected_account_restore import (
     _RestoreWorld,
     _unrelated_restore_participants,
@@ -110,6 +111,30 @@ async def test_dry_run_discovers_history_without_changing_any_authority(world):
     assert world.writes == world.source_writes == world.retirement_rows == world.revokes == []
 
 
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+async def test_worker_history_holds_native_restore_before_any_retirement(world, apply):
+    native = world.source
+    worker_history = replace(
+        native,
+        kind="mcp",
+        credential_mode="worker",
+        active=False,
+        connection_id="dcba0000-1234-4abc-8000-0000ffffffff",
+        credential_enc="",
+    )
+    world.source_history.append(worker_history)
+    rows = dict(world.rows)
+    fences = dict(world.fences)
+
+    # The CLI and the script show a RestoreRefused's message; this one must be shown.
+    with pytest.raises(RestoreRefused, match="worker source history requires worker-aware restore"):
+        await connected_restore.restore_all(apply=apply, ch=world)
+
+    assert world.rows == rows and world.fences == fences
+    assert world.source_history == [native, worker_history]
+    assert world.writes == world.source_writes == world.retirement_rows == world.revokes == []
+
+
 async def test_legacy_live_override_does_not_override_connection_offline_check(monkeypatch, world):
     query_one = world.query_one
 
@@ -148,3 +173,10 @@ async def test_failed_final_residue_verification_holds_publication_and_remote_re
     assert result != 0 and not published
     assert not world.rows and not world.source_history
     assert world.retirement_rows and not world.revokes
+
+
+@pytest.mark.asyncio
+async def test_a_restore_against_another_target_is_a_shown_refusal() -> None:
+    for restore in (connected_restore.restore_all, crawl_restore.restore_all):
+        with pytest.raises(RestoreRefused, match="restore_target_mismatch"):
+            await restore(apply=False, ch=object())

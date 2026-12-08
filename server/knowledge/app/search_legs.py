@@ -12,6 +12,7 @@ from server.knowledge.app import pg_serving, search
 
 if TYPE_CHECKING:
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.domain.search_cursor import Position
     from server.knowledge.store.source_candidates import Leg
 
 
@@ -21,6 +22,9 @@ class LegPools:
     pools: dict[Leg, list[ChunkHit]]
     top_k: int
     lexical_weight: float
+    # Where the order statement of a search ordered by date stopped at its limit
+    # (`search.RecentPage.cut_at`); None when it reached the end, and for any other leg.
+    cut_at: Position | None = None
 
     def ranked(self) -> list[ChunkHit]:
         if len(self.pools) == 1:
@@ -62,6 +66,10 @@ async def collect(
 ) -> LegPools:
     """Preserve ordinary leg widths, cold-statistics behavior and fusion scales."""
     top_k = query.top_k
+    if query.recent:
+        # Ordered by date, not by BM25: the leg reads no corpus statistics.
+        page = await search.recent_page(query)
+        return LegPools(query, {"recent": page.hits}, top_k, lexical_weight, page.cut_at)
     if mode == "semantic" or not query.tokens:
         if not query.keys:
             semantic = await search.hybrid_search(query)

@@ -76,6 +76,7 @@ from server.knowledge.store import inspect as store
 from server.knowledge.store import pg_documents
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -510,6 +511,9 @@ class _Inspect:
         except BACKEND_NOT_NOW:
             raise
         except Exception as exc:  # noqa: BLE001 — a read-only report; one section must not sink the rest
+            degradations.partial(
+                "knowledge", "inspect_section_skipped", f"{section}: {type(exc).__name__}"
+            )
             log.warning("knowledge.inspect %s skipped: %s", section, exc)
             self.skipped.append(f"{section}: {type(exc).__name__}")
             return default
@@ -555,6 +559,7 @@ class _Inspect:
         except BACKEND_NOT_NOW:
             raise
         except Exception as exc:  # noqa: BLE001 — a read-only report; the job sections stand as read
+            degradations.partial("knowledge", "ingestion_jobs_uncompared", exc)
             log.warning("knowledge.inspect %s skipped: %s", INGESTIONS_PROJECTION, exc)
             self.jobs_not_compared(type(exc).__name__)
             return
@@ -863,6 +868,7 @@ class _Inspect:
         except BACKEND_NOT_NOW:
             raise
         except Exception as exc:  # noqa: BLE001 — a read-only report; the listing stands as read
+            degradations.partial("knowledge", "listed_heads_unchecked", exc)
             log.warning("knowledge.inspect listed.heads skipped: %s", exc)
             self.skipped.append(f"{LISTED_HEADS}: {type(exc).__name__}")
             self.documents_whole = False

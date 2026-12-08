@@ -66,11 +66,24 @@ async def agent_signup_tokens(org: str, namespace: str, *, ch: Any | None = None
     return {str(r["sa_subject"]) for r in rows}
 
 
+class RegistryUnreadable(Exception):
+    """The service-account registry could not be read."""
+
+
 async def sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SACreator | None:
     """The creator of the unrevoked service account `sa_subject` in `org`;
     None for a subject that is not one, a row with no creator, or a failed
-    read (fail closed: no inheritance). A found row is cached for the
-    revocation refresh interval; a miss or a failed read is not."""
+    read (fail closed: no inheritance)."""
+    try:
+        return await read_sa_creator(org, sa_subject, ch=ch)
+    except RegistryUnreadable:
+        return None
+
+
+async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SACreator | None:
+    """`sa_creator`, raising `RegistryUnreadable` where the read fails, for a caller that
+    records a person and must not take a failed read for an account with no creator. A
+    found row is cached for the revocation refresh interval; a miss or a failed read is not."""
     if not sa_subject.startswith("sa:"):
         return None
     key = (org, sa_subject)
@@ -79,7 +92,7 @@ async def sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SAC
         return hit[1]
     try:
         row = await _creator_row(org, sa_subject, ch=ch)
-    except Exception as e:  # noqa: BLE001 — a failed read inherits nothing (fail closed)
+    except Exception as e:  # every read failure reaches the caller as RegistryUnreadable
         log.warning(
             "service_accounts lookup failed for %s/%s: %s",
             log_value(org),
@@ -87,7 +100,7 @@ async def sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SAC
             log_value(e),
         )
         note_unreadable()
-        return None
+        raise RegistryUnreadable("the service-account registry could not be read") from e
     if row is not None and row["revoked_at"] is not None:
         return None
     creator = str((row or {}).get("created_by") or "")
@@ -392,9 +405,11 @@ async def _revoke_all(
 
 
 __all__ = [
+    "RegistryUnreadable",
     "SACreator",
     "hand_down_lineage",
     "inheriting_creator",
+    "read_sa_creator",
     "revoke_created_by",
     "revoked_row",
     "sa_creator",

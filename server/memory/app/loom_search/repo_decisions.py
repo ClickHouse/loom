@@ -19,6 +19,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.domain import code_change
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("loom.loom_search")
@@ -78,6 +79,7 @@ async def search_repo_decisions(
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
+        degradations.partial("loom_search", "repo_decisions_dropped", e)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )
@@ -147,11 +149,15 @@ async def memory_with_repo_decisions(
     """`loom_search`'s memory leg: the memory search, and — when the code
     scope names a repository the caller may read (`repo_namespace`) — its
     decisions, merged into the one section. Base failures and typed input
-    refusals from either read propagate."""
+    refusals from either read propagate. It marks `mem_input` as taking no
+    `body_budget_tokens` (`_no_larger_budget`), so a shared row the body budget
+    cut is named no larger budget: the leg is what every page of loom_search
+    runs, and loom_search takes none."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.request import apply_explain_default
     from server.memory.app.search.telemetry import credit_merged_hits
 
+    mem_input._no_larger_budget = True
     if not repo_namespace:
         return await handle_memory_search(mem_input)
     extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace))

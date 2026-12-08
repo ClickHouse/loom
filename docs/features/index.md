@@ -18,6 +18,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
   Ingest files and document sources, then retrieve cited passages.
 - [Index repositories](code-index/overview.md)
   Find definitions, callers, and code revisions. Link memory to the source it describes.
+- [List and read skills](skills.md)
+  See the skills a server holds, read one, and check a skill folder.
 
 ## Track work across sessions
 
@@ -31,7 +33,9 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 
 - [Namespaces and sharing](namespaces-and-sharing.md) explains what readers and writers can access.
 - [History and provenance](memory/history-and-provenance.md) shows who wrote a memory and how it changed.
+- [Past-time reads](memory/past-time-reads.md) answer what a key held at an earlier time, with what the answer covers.
 - [Retention and erasure](memory/retention-and-erasure.md) covers expiry and scoped deletion.
+- [Regression suites](regression-suites.md) keep the cases a change to selected memory keys must not break, for administrators only.
 - [Audit](observability/audit.md), [cost and usage](observability/cost-and-usage.md), and [telemetry](observability/telemetry.md) show what the server did and what model calls cost.
 
 Connect via an [integration](integrations/index.md) or review activity and records in the [dashboard](dashboard.md).

@@ -10,7 +10,10 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_ledgers
 from server.erasure.store import steps_memory as memory_steps
+from server.erasure.store.predicates import STEWARD_OR_ACTOR, label_actors
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
 class StubCH:
@@ -507,3 +510,110 @@ async def test_tombstone_outside_purge_is_untouched_by_the_wide_table_delete() -
     )
     assert "ALTER TABLE loom.memory_embeddings" in ch.execute_calls[0][0]
     assert "UPDATE tombstoned_at" in ch.execute_calls[0][0]
+
+
+def _stewardship_row(key: str, event: str, steward: str, actor: str, ns: str = "team") -> str:
+    return (
+        "INSERT INTO loom.stewardship_events (org, namespace, target_kind, target_key, at, "
+        "event, steward, review_every_days, result, actor) VALUES "
+        f"('o', '{ns}', 'memory', '{key}', '2026-01-01 00:00:00.000', '{event}', '{steward}', "
+        f"{90 if event == 'assign' else 0}, '{'' if event == 'assign' else 'confirmed'}', "
+        f"'{actor}')"
+    )
+
+
+async def _stewardship_rows(kept: KeptCH) -> list[tuple[str, str, str, str, int]]:
+    rows = await kept.query_all(
+        "SELECT namespace, target_key, steward, actor, review_every_days "
+        "FROM loom.stewardship_events ORDER BY namespace, target_key, event"
+    )
+    return [
+        (r["namespace"], r["target_key"], r["steward"], r["actor"], r["review_every_days"])
+        for r in rows
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_stewardship_scrub_blanks_the_user_as_steward_and_actor(tmp_path: Any) -> None:
+    """A user erasure leaves each item in place: the user is blanked as its steward (the
+    item then reads unassigned), and as the principal that assigned or reviewed takes the
+    sentinel, in every namespace of the org. Nobody else's rows change, a group whose id
+    is the user's spelling is not the user, and the census predicate counts none after."""
+    kept = KeptCH(tmp_path, ddl("stewardship_events"))
+    kept.create(
+        _stewardship_row("k1", "assign", "ana@example.com", "human:lead@example.com"),
+        _stewardship_row("k1", "review", "", "human:ana@example.com"),
+        _stewardship_row("k2", "assign", "bo@example.com", "human:ana@example.com", ns="other"),
+        _stewardship_row("k3", "assign", "bo@example.com", "human:lead@example.com"),
+        _stewardship_row("k4", "assign", "group:ana@example.com", "process:sa:bot"),
+    )
+    spellings = ["ana", "ana@example.com"]
+    params = {"spellings": spellings, "label_actors": label_actors(spellings)}
+    residue = (
+        f"SELECT count() AS n FROM loom.stewardship_events WHERE org = 'o' AND {STEWARD_OR_ACTOR}"
+    )
+    assert (await kept.query_all(residue, params=params))[0]["n"] == 3
+    assert await steps_ledgers.scrub_stewardship_by_user("o", spellings, ch=kept) == 3  # type: ignore[arg-type]
+    assert (await kept.query_all(residue, params=params))[0]["n"] == 0
+    assert await _stewardship_rows(kept) == [
+        ("other", "k2", "bo@example.com", "<erased>", 90),
+        ("team", "k1", "", "human:lead@example.com", 90),
+        ("team", "k1", "", "<erased>", 0),
+        ("team", "k3", "bo@example.com", "human:lead@example.com", 90),
+        ("team", "k4", "group:ana@example.com", "process:sa:bot", 90),
+    ]
+    # A second run finds nothing to count and issues no mutation.
+    assert await steps_ledgers.scrub_stewardship_by_user("o", spellings, ch=kept) == 0  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_stewardship_scrub_reaches_a_mixed_case_user_id(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The steward is stored lower-cased and the principal case-folded, so an erasure
+    asked under `Ana@Example.com` reaches both through the saga's own step; a namespace
+    erasure deletes that namespace's rows only."""
+    from server.auth import aliases
+    from server.erasure.app import saga_steps
+
+    kept = KeptCH(tmp_path, ddl("stewardship_events"))
+    kept.create(
+        _stewardship_row("k1", "assign", "ana@example.com", "human:ana@example.com"),
+        _stewardship_row("k2", "assign", "bo@example.com", "human:bo@example.com", ns="other"),
+    )
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: kept)
+    monkeypatch.setattr(steps_ledgers, "_default_client", lambda: kept)
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    monkeypatch.setattr(aliases, "spellings", spellings)
+    assert await saga_steps._step_scrub_stewardship_by_user("o", "Ana@Example.com") == 1
+    assert await _stewardship_rows(kept) == [
+        ("other", "k2", "bo@example.com", "human:bo@example.com", 90),
+        ("team", "k1", "", "<erased>", 90),
+    ]
+    assert await steps_ledgers.delete_stewardship_by_namespace("o", "other", ch=kept) == 1  # type: ignore[arg-type]
+    assert [r[0] for r in await _stewardship_rows(kept)] == ["team"]
+
+
+async def test_stewardship_steps_bind_the_scope_and_never_format_it() -> None:
+    """The user step counts and rewrites by the bound spellings and principals; the
+    namespace step deletes by the bound namespace."""
+    ch = StubCH()
+    ch.query_one_returns.append({"n": 2})
+    assert await steps_ledgers.scrub_stewardship_by_user("o", ["b", "a"], ch=ch) == 2  # type: ignore[arg-type]
+    sql, params = ch.execute_calls[0]
+    assert "ALTER TABLE loom.stewardship_events" in sql
+    assert "UPDATE steward = if(has({spellings:Array(String)}, steward), '', steward)" in sql
+    assert "actor = if(actor IN {label_actors:Array(String)}, '<erased>', actor)" in sql
+    assert "has({spellings:Array(String)}, steward) OR actor IN {label_actors:Array(String)}" in sql
+    assert (params["org"], params["spellings"]) == ("o", ["a", "b"])
+    assert params["label_actors"] == label_actors(["a", "b"])
+
+    ch = StubCH()
+    ch.query_one_returns.append({"n": 4})
+    assert await steps_ledgers.delete_stewardship_by_namespace("o", "team", ch=ch) == 4  # type: ignore[arg-type]
+    sql, params = ch.execute_calls[0]
+    assert "ALTER TABLE loom.stewardship_events" in sql and "DELETE" in sql
+    assert "namespace = {ns:String}" in sql and params["ns"] == "team"

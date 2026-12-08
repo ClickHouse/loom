@@ -1,0 +1,995 @@
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MyNamespaceEntry } from "../../api";
+import {
+  allowBoth,
+  declareAppliesTo,
+  listDefinitionDisputes,
+  listDefinitions,
+  NotADefinition,
+  type DefinitionClaim,
+  type DefinitionDispute,
+  type DefinitionDisputes,
+  type DefinitionEntry,
+  type DefinitionList,
+} from "../../api/definitions";
+import { ApiError } from "../../lib/errors";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { must } from "../../test/must";
+import { DefinitionsPanel } from "./Definitions";
+
+// The four calls are stand-ins; the limit and the error class are the module's own.
+vi.mock("../../api/definitions", async (original) => ({
+  ...(await original<typeof import("../../api/definitions")>()),
+  listDefinitions: vi.fn(),
+  listDefinitionDisputes: vi.fn(),
+  declareAppliesTo: vi.fn(),
+  allowBoth: vi.fn(),
+}));
+// A table of 120 rows drawn three times outlasts the default on a busy runner.
+vi.setConfig({ testTimeout: 30_000 });
+
+const entry = (key: string, term: string | null, over: Partial<DefinitionEntry> = {}): DefinitionEntry => ({
+  memory_key: key,
+  promoted_at: "2000-01-01 00:00:00",
+  capped: false,
+  term,
+  aliases: [],
+  verdict: "governed",
+  lapse_reason: null,
+  lost: [],
+  ...over,
+});
+
+const ARR = entry("definition/arr", "ARR", { aliases: ["annual recurring revenue", "yearly revenue"] });
+const REVENUE = entry("definition/revenue", "Revenue");
+const BOOKINGS = entry("definition/bookings", "Bookings");
+const CHURN = entry("definition/churn", "Churn", { verdict: "lapsed", lapse_reason: "changed" });
+
+const answer = (definitions: DefinitionEntry[], over: Partial<DefinitionList> = {}): DefinitionList => ({
+  count: definitions.length,
+  ceiling: 500,
+  definitions,
+  ...over,
+});
+
+const claim = (key: string, term: string, body: string | null, aliases: string[] = []): DefinitionClaim => ({
+  memory_key: key,
+  memory_id: `id-${key}`,
+  version: 1,
+  content_sha256: "a".repeat(64),
+  term,
+  aliases,
+  body,
+});
+
+const differing = (over: Partial<DefinitionDisputes> = {}): DefinitionDisputes => ({
+  disputes: [],
+  compared: 12,
+  skipped: 0,
+  capped: false,
+  unread_names: [],
+  ...over,
+});
+
+const LONG = `${"A person who signed in during the last 90 days. ".repeat(20)}The count excludes test accounts.`;
+// One name three definitions hold, as the server answers it: the claims in key order.
+const ACTIVE_USER = {
+  names: ["active user", "au"],
+  claims: [
+    claim("definition/active-user", "Active user", "Signed in during the last 30 days.", ["AU"]),
+    claim("definition/active-user-finance", "active user", LONG, ["au"]),
+    claim("definition/active-user-legacy", "Active User", null, ["AU"]),
+  ],
+};
+
+const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace: "team",
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+/** A signed-in person with `role` on the namespace; none, when their grants hold no row. */
+const signIn = (role?: MyNamespaceEntry["role"]) =>
+  useStore.setState({
+    whoami: { authenticated: true, subject: "o@example.com", org: "acme", roles: ["USER"], namespaces: ["team"] },
+    myNamespaces: role ? [member(role)] : [],
+  });
+
+// The store's own action: a test that replaces it does not leave its stand-in to the next.
+const storeInspect = useStore.getState().inspect;
+
+beforeEach(() => {
+  resetNamespaceRoleCache();
+  useStore.setState({
+    identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+    inspect: storeInspect,
+    inspectedMemoryKey: null,
+    // Auth off: the operator, admin on every namespace.
+    whoami: { authenticated: false },
+    myNamespaces: null,
+  });
+  vi.mocked(listDefinitionDisputes).mockResolvedValue(differing());
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** Renders the panel over `list`, as its read on open answers it. */
+async function show(list: DefinitionList) {
+  vi.mocked(listDefinitions).mockResolvedValueOnce(list);
+  const view = render(<DefinitionsPanel listReason={null} />);
+  if (list.definitions.length > 0) await screen.findByRole("table", { name: "Shared definitions" });
+  await waitFor(() => expect(view.container.querySelector('[aria-busy="true"]')).toBeNull());
+  return view;
+}
+
+const table = () => screen.getByRole("table", { name: "Shared definitions" });
+/** The row whose open button is named `name`: a definition's term, or its key. */
+const rowOf = (name: string) => must(within(table()).getByRole("button", { name }).closest("tr"), `the row of ${name}`);
+/** The row that shows `text`: one with no open button, or one of two with the same term. */
+const rowWith = (text: string) => must(within(table()).getByText(text).closest("tr"), `the row with ${text}`);
+const opens = (container: HTMLElement) => container.querySelectorAll("[data-row-open]");
+/** The drawer made a change and closed, in one update. */
+const closeAfterChange = () =>
+  act(() => {
+    useStore.getState().bumpMemoriesVersion();
+    useStore.getState().inspect(null);
+  });
+
+describe("DefinitionsPanel", () => {
+  it("reads once when it opens and makes no other call", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    await show(answer([ARR, REVENUE]));
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    expect(fetched).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { level: 2, name: "Shared definitions" })).toBeInTheDocument();
+    expect(screen.getByText("2 shared")).toBeInTheDocument();
+    // The term opens the definition; its aliases sit under it, on two lines at most.
+    const aliases = within(rowOf("ARR")).getByText("annual recurring revenue · yearly revenue");
+    expect(aliases.className).toContain("line-clamp-2");
+  });
+
+  it("shows each definition's status, and a lapsed one's reason with what to do", async () => {
+    await show(answer([ARR, CHURN]));
+    expect(within(rowOf("ARR")).getByText("Governed")).toBeInTheDocument();
+    const lapsed = rowOf("Churn");
+    expect(within(lapsed).getByText("Lapsed")).toBeInTheDocument();
+    expect(
+      within(lapsed).getByText(
+        "Its definition was edited after it was shared. Open it and share the edited text, or revert the edit.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(rowOf("ARR")).queryByText(/Its definition/)).toBeNull();
+  });
+
+  it("shows a deleted or expired definition with its reason and no open button", async () => {
+    const deleted = entry("definition/nps", "NPS", { verdict: "lapsed", lapse_reason: "gone" });
+    const expired = entry("definition/csat", "CSAT", { verdict: "lapsed", lapse_reason: "expired" });
+    const { container } = await show(answer([ARR, deleted, expired]));
+    expect(
+      within(rowWith("NPS")).getByText(
+        "Its definition was deleted. Restore it from Memories → Recently deleted, or write the definition again under the same key.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(rowWith("CSAT")).getByText("Its definition is past its expiry. Write it again with no expiry."),
+    ).toBeInTheDocument();
+    // The memory drawer finds neither: each term is text, and only ARR opens.
+    expect(within(rowWith("NPS")).queryByRole("button")).toBeNull();
+    expect(within(rowWith("CSAT")).queryByRole("button")).toBeNull();
+    expect(opens(container)).toHaveLength(1);
+  });
+
+  it("shows a lapsed definition with a reason it does not know as lapsed", async () => {
+    await show(answer([entry("definition/nps", "NPS", { verdict: "lapsed", lapse_reason: "frozen" })]));
+    const row = rowOf("NPS");
+    expect(within(row).getByText("Lapsed")).toBeInTheDocument();
+    expect(within(row).queryByText(/frozen/)).toBeNull();
+    expect(within(row).queryByText(/Its definition|shared text/)).toBeNull();
+  });
+
+  it("shows the names another definition serves by that definition's term, and opens it", async () => {
+    const loser = {
+      ...ARR,
+      lost: [
+        { name: "Annual revenue", winner: "definition/revenue" },
+        { name: "yearly revenue", winner: "definition/revenue" },
+      ],
+    };
+    // A winner the answer does not list is shown by its key.
+    const stray = entry("definition/mrr", "MRR", { lost: [{ name: "monthly", winner: "definition/gone" }] });
+    await show(answer([loser, REVENUE, stray]));
+    const row = rowOf("ARR");
+    expect(within(row).getByText(/"Annual revenue", "yearly revenue" are served by/)).toBeInTheDocument();
+    expect(within(rowOf("MRR")).getByText(/"monthly" is served by/)).toBeInTheDocument();
+    expect(within(rowOf("MRR")).getByRole("button", { name: "Open definition/gone" })).toBeInTheDocument();
+    // A row that loses no name says so with a dash, and one winner needs no menu.
+    expect(within(rowOf("Revenue")).getByText("—")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Open Revenue" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/revenue");
+    expect(useStore.getState().inspectedAgent).toBe("-");
+  });
+
+  it("puts the winners in the row's menu when more than one definition serves its names", async () => {
+    const loser = {
+      ...ARR,
+      lost: [
+        { name: "yearly revenue", winner: "definition/revenue" },
+        { name: "annual recurring revenue", winner: "definition/bookings" },
+      ],
+    };
+    await show(answer([loser, REVENUE, BOOKINGS]));
+    const row = rowOf("ARR");
+    expect(within(row).getByText('"yearly revenue" is served by Revenue')).toBeInTheDocument();
+    expect(within(row).getByText('"annual recurring revenue" is served by Bookings')).toBeInTheDocument();
+    // The winners are plain text in the cell: the menu is the row's one other action.
+    expect(within(row).queryByRole("button", { name: "Open Revenue" })).toBeNull();
+    expect(within(rowOf("Revenue")).queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Actions for ARR" }));
+    expect(await screen.findByRole("menuitem", { name: "Open Revenue" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open Bookings" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/bookings");
+    expect(useStore.getState().inspectedAgent).toBe("-");
+  });
+
+  it("tells two definitions with one term apart by their keys", async () => {
+    const sales = entry("definition/arr-sales", "ARR");
+    const finance = entry("definition/arr-finance", "ARR", {
+      lost: [{ name: "ARR", winner: "definition/arr-sales" }],
+    });
+    await show(answer([sales, finance, REVENUE]));
+    // Each row shows its own key under the term; a term listed once needs none.
+    expect(within(rowWith("definition/arr-sales")).getByText("—")).toBeInTheDocument();
+    expect(within(rowOf("Revenue")).queryByText("definition/revenue")).toBeNull();
+    // Each open button is named by term and key: the row list is one tab stop on them.
+    expect(screen.getByRole("button", { name: "ARR (definition/arr-sales)" })).toHaveTextContent(/^ARR$/);
+    expect(screen.getByRole("button", { name: "ARR (definition/arr-finance)" })).toHaveTextContent(/^ARR$/);
+    const loser = rowWith("definition/arr-finance");
+    await userEvent.click(within(loser).getByRole("button", { name: "Open ARR (definition/arr-sales)" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/arr-sales");
+  });
+
+  it("names each winner by its key in the menu when two winners have one term", async () => {
+    const sales = entry("definition/arr-sales", "ARR");
+    const finance = entry("definition/arr-finance", "ARR", { aliases: ["run rate"] });
+    const loser = entry("definition/arr-ops", "ARR", {
+      aliases: ["run rate"],
+      lost: [
+        { name: "ARR", winner: "definition/arr-sales" },
+        { name: "run rate", winner: "definition/arr-finance" },
+      ],
+    });
+    await show(answer([sales, finance, loser]));
+    const row = rowWith("definition/arr-ops");
+    expect(within(row).getByText(/"ARR" is served by ARR/)).toHaveTextContent(
+      '"ARR" is served by ARR (definition/arr-sales)',
+    );
+    await userEvent.click(within(row).getByRole("button", { name: "Actions for ARR (definition/arr-ops)" }));
+    expect(await screen.findByRole("menuitem", { name: "Open ARR (definition/arr-sales)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open ARR (definition/arr-finance)" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/arr-finance");
+  });
+
+  it("shows an entry past the ceiling by its key as not checked", async () => {
+    const past = entry("definition/old", null, { capped: true, verdict: null });
+    await show(answer([ARR, past], { count: 2, ceiling: 1 }));
+    const row = rowOf("definition/old");
+    expect(within(row).getByRole("button", { name: "definition/old" })).toBeInTheDocument();
+    expect(within(row).getByText("Not checked")).toBeInTheDocument();
+    expect(within(row).getByText("Only the 1 most recently shared are checked.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "definition/old" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/old");
+    expect(useStore.getState().inspectedAgent).toBe("-");
+  });
+
+  it("says how many were checked when the namespace holds more than the ceiling", async () => {
+    const past = entry("definition/old", null, { capped: true, verdict: null });
+    await show(answer([ARR, past], { count: 620, ceiling: 500 }));
+    expect(screen.getByText("500 of 620 checked")).toBeInTheDocument();
+    expect(screen.queryByText(/ shared$/)).toBeNull();
+    expect(screen.getByText("The 2 most recently shared are listed.")).toBeInTheDocument();
+  });
+
+  it("draws the first 50 definitions and the rest a step at a time", async () => {
+    const many = Array.from({ length: 120 }, (_, i) => entry(`definition/t${i}`, `Term ${i}`));
+    const { container } = await show(answer(many));
+    expect(opens(container)).toHaveLength(50);
+    expect(screen.queryByText(/most recently shared are listed/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(opens(container)).toHaveLength(100);
+    await userEvent.click(screen.getByRole("button", { name: "Show 20 more" }));
+    expect(opens(container)).toHaveLength(120);
+    // The last press removes its button: the first row it added takes the focus.
+    expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Term 100" })).toHaveFocus();
+  });
+
+  it("shows the empty state", async () => {
+    await show(answer([]));
+    expect(await screen.findByText("No shared definitions")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText("0 shared")).toBeInTheDocument();
+  });
+
+  it("shows an error with a retry", async () => {
+    vi.mocked(listDefinitions).mockRejectedValueOnce(new Error("boom"));
+    render(<DefinitionsPanel listReason={null} />);
+    expect(await screen.findByText("Couldn't load shared definitions")).toBeInTheDocument();
+    expect(screen.queryByText("No shared definitions")).toBeNull();
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([ARR]));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await within(await screen.findByRole("table")).findByText("ARR")).toBeInTheDocument();
+    expect(listDefinitions).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows one reason in place of both sections and reads nothing while the role is not known", async () => {
+    useStore.setState({ whoami: null });
+    const loading = "Your role on this namespace is still loading.";
+    const { container } = render(<DefinitionsPanel listReason={loading} />);
+    expect(screen.getByText(loading)).toBeVisible();
+    // Past the reads' own tick: none was started.
+    await act(async () => {});
+    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("reads the differing names for a reader below admin, and shows what the list needs", async () => {
+    signIn("viewer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    expect(await screen.findByRole("region", { name: "active user, au" })).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    // The list's reason sits under its own heading, and the list is not read.
+    expect(screen.getByRole("heading", { level: 2, name: "Shared definitions" })).toBeInTheDocument();
+    expect(screen.getByText(NEEDS_ADMIN)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("shows each section's own reason to a caller with no role, and reads neither", async () => {
+    signIn();
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const section = screen.getByRole("region", { name: "Names with definitions that differ" });
+    expect(within(section).getByText("Needs viewer on team. An admin of it can grant that.")).toBeVisible();
+    expect(screen.getByText(NEEDS_ADMIN)).toBeVisible();
+    await act(async () => {});
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    expect(listDefinitions).not.toHaveBeenCalled();
+  });
+
+  it("reads again after a change made in the drawer, keeping the rows on screen", async () => {
+    const { container } = await show(answer([ARR, CHURN]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(screen.getByRole("button", { name: "Churn" }));
+    // The drawer saved an edit and stays open.
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(table()).toHaveAttribute("aria-busy", "true");
+    expect(within(rowOf("Churn")).getByText("Lapsed")).toBeInTheDocument();
+    await act(async () => land(answer([ARR, { ...CHURN, verdict: "governed", lapse_reason: null }])));
+    expect(table()).not.toHaveAttribute("aria-busy");
+    expect(within(rowOf("Churn")).getByText("Governed")).toBeInTheDocument();
+    // Its row is still listed, so the drawer's close leaves the focus to the drawer.
+    act(() => useStore.getState().inspect(null));
+    expect(container.firstElementChild).not.toHaveFocus();
+  });
+
+  it("moves focus to the panel when the definition it opened is gone once the drawer closes", async () => {
+    const { container } = await show(answer([ARR, CHURN]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(screen.getByRole("button", { name: "Churn" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/churn");
+    // The drawer stopped sharing it.
+    closeAfterChange();
+    // The read is still out: the row and the focus stay where they are.
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(container.firstElementChild).not.toHaveFocus();
+    await act(async () => land(answer([ARR])));
+    expect(within(table()).queryByText("Churn")).toBeNull();
+    expect(container.firstElementChild).toHaveFocus();
+  });
+
+  it("moves focus to the row's term when the link that opened the drawer is gone and its row stays", async () => {
+    const loser = { ...ARR, lost: [{ name: "yearly revenue", winner: "definition/revenue" }] };
+    await show(answer([loser, REVENUE]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(within(rowOf("ARR")).getByRole("button", { name: "Open Revenue" }));
+    // The drawer stopped sharing Revenue: ARR loses no name to it.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    await act(async () => land(answer([ARR])));
+    expect(screen.queryByRole("button", { name: "Open Revenue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "ARR" })).toHaveFocus();
+  });
+
+  it("moves focus to the row's term when the menu that opened the drawer is gone and its row stays", async () => {
+    const one = { ...ARR, lost: [{ name: "yearly revenue", winner: "definition/revenue" }] };
+    const two = { ...ARR, lost: [...one.lost, { name: "annual recurring revenue", winner: "definition/bookings" }] };
+    await show(answer([two, REVENUE, BOOKINGS]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(within(rowOf("ARR")).getByRole("button", { name: "Actions for ARR" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Open Bookings" }));
+    // The drawer stopped sharing Bookings: one winner is left, and one winner is a link.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    await act(async () => land(answer([one, REVENUE])));
+    expect(screen.queryByRole("button", { name: "Actions for ARR" })).toBeNull();
+    expect(screen.getByRole("button", { name: "ARR" })).toHaveFocus();
+  });
+
+  it("moves focus to the panel when the read after a change fails", async () => {
+    const { container } = await show(answer([ARR, CHURN]));
+    vi.mocked(listDefinitions).mockRejectedValueOnce(new Error("boom"));
+    await userEvent.click(screen.getByRole("button", { name: "Churn" }));
+    closeAfterChange();
+    // The error takes the table's place, and with it the term that held the focus.
+    expect(await screen.findByText("Couldn't load shared definitions")).toBeInTheDocument();
+    expect(container.firstElementChild).toHaveFocus();
+  });
+
+  it("has no axe violation", async () => {
+    const loser = {
+      ...ARR,
+      lost: [
+        { name: "yearly revenue", winner: "definition/revenue" },
+        { name: "annual recurring revenue", winner: "definition/bookings" },
+      ],
+    };
+    const one = { ...BOOKINGS, lost: [{ name: "orders", winner: "definition/revenue" }] };
+    const deleted = entry("definition/nps", "NPS", { verdict: "lapsed", lapse_reason: "gone" });
+    const past = entry("definition/old", null, { capped: true, verdict: null });
+    const { container } = await show(answer([loser, REVENUE, one, CHURN, deleted, past], { count: 9, ceiling: 5 }));
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    const empty = await show(answer([]));
+    await screen.findByText("No shared definitions");
+    expect(await axeViolations(empty.container)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: names with definitions that differ", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  /** Renders the panel over the differing names `read` and an empty shared list. */
+  async function showDiffering(read: DefinitionDisputes) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(read);
+    const view = await show(answer([]));
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+
+  it("shows a dispute's definitions side by side in key order, each whole and with its own open button", async () => {
+    const inspect = vi.fn();
+    useStore.setState({ inspect });
+    await showDiffering(differing({ disputes: [ACTIVE_USER] }));
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    // Above the list, with the count beside its heading.
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings.slice(0, 2)).toEqual(["Names with definitions that differ", "Shared definitions"]);
+    expect(within(section()).getByText("1 found")).toBeInTheDocument();
+
+    const dispute = within(section()).getByRole("region", { name: "active user, au" });
+    expect(within(dispute).getByText("active user · au").className).toContain("font-mono");
+    const cards = within(dispute).getAllByRole("listitem");
+    expect(
+      cards.map((c) =>
+        within(c)
+          .getByRole("button", { name: /^Open / })
+          .getAttribute("aria-label"),
+      ),
+    ).toEqual([
+      "Open definition/active-user",
+      "Open definition/active-user-finance",
+      "Open definition/active-user-legacy",
+    ]);
+    // No claim is marked: the cards differ only in what their definitions say.
+    expect(within(dispute).queryByText(/winner|preferred|current|newest/i)).toBeNull();
+    expect(within(cards[0]).getByText("Signed in during the last 30 days.")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("· AU")).toBeInTheDocument();
+    expect(within(cards[0]).queryByRole("button", { name: "Show all" })).toBeNull();
+
+    // A long text is cut until asked for, and then shown whole.
+    expect(within(cards[1]).queryByText(LONG)).toBeNull();
+    const all = within(cards[1]).getByRole("button", { name: "Show all" });
+    expect(all).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(all);
+    expect(within(cards[1]).getByText(LONG)).toBeInTheDocument();
+    expect(within(cards[1]).getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      within(cards[2]).getByText("It has no text field, so it is compared by its whole value."),
+    ).toBeInTheDocument();
+    await userEvent.click(within(cards[1]).getByRole("button", { name: "Open definition/active-user-finance" }));
+    expect(inspect).toHaveBeenCalledWith("definition/active-user-finance", { agent: "-" });
+    expect(
+      within(section()).getByText(
+        "A name leaves this list when its definitions say the same: edit or delete one of them.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says that none differ and how many were compared", async () => {
+    await showDiffering(differing({ compared: 1234 }));
+    expect(
+      within(section()).getByText("No name has definitions that differ, among 1,234 compared."),
+    ).toBeInTheDocument();
+    expect(within(section()).queryByText(/found$/)).toBeNull();
+    expect(within(section()).queryByText(/leaves this list/)).toBeNull();
+    // No cause to report: one line, on what is compared.
+    expect(within(section()).queryByText(/more exist|not compared:|Too much text/)).toBeNull();
+  });
+
+  it("shows one line for each cause that left definitions out", async () => {
+    await showDiffering(
+      differing({ disputes: [ACTIVE_USER], compared: 500, capped: true, skipped: 1, unread_names: ["churn", "mrr"] }),
+    );
+    const lines = within(section());
+    expect(lines.getByText("500 definitions compared; more exist that were not.")).toBeInTheDocument();
+    expect(lines.getByText(/^1 definition was not compared: no term,/)).toBeInTheDocument();
+    expect(lines.getByText(/^Too much text to read at once, so these names were not compared:/)).toBeInTheDocument();
+    expect(lines.getByText("churn · mrr").className).toContain("font-mono");
+  });
+
+  it("shows an error with a retry and keeps the list", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status: 500 }));
+    await show(answer([ARR]));
+    expect(await within(section()).findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
+    expect(await within(section()).findByText(/^No name has definitions that differ/)).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no section on a server without the read, and the list as before", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 404 }));
+    await show(answer([ARR]));
+    await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
+    expect(screen.queryByText(/definitions that differ/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+  });
+
+  it("reads again after a change made in the drawer", async () => {
+    await showDiffering(differing({ disputes: [ACTIVE_USER] }));
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ compared: 3 }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    closeAfterChange();
+    expect(await within(section()).findByText(/among 3 compared/)).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(within(section()).queryByRole("region")).toBeNull();
+  });
+
+  it("moves focus to the panel when a differing definition a writer deleted in the drawer leaves the list", async () => {
+    signIn("writer");
+    const pair = { names: ["active user"], claims: ACTIVE_USER.claims.slice(0, 2) };
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(differing({ disputes: [pair] }));
+    const { container } = render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const open = await screen.findByRole("button", { name: "Open definition/active-user-finance" });
+    let land: (read: DefinitionDisputes) => void = () => {};
+    vi.mocked(listDefinitionDisputes).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(open);
+    expect(useStore.getState().inspectedMemoryKey).toBe("definition/active-user-finance");
+    // The drawer deleted it and closed, which gives the focus back to its button.
+    closeAfterChange();
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    // The read is still out: the definition and the focus stay where they are.
+    expect(open).toHaveFocus();
+    await act(async () => land(differing({ compared: 11 })));
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    expect(container.firstElementChild).toHaveFocus();
+    // A writer reads no shared list, so only this read holds the focus back.
+    expect(listDefinitions).not.toHaveBeenCalled();
+  });
+
+  it("has no axe violation", async () => {
+    const { container } = await showDiffering(
+      differing({ disputes: [ACTIVE_USER], capped: true, skipped: 2, unread_names: ["churn"] }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: what a differing definition applies to", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  const GROWTH = {
+    ...claim("definition/active-user", "Active user", "Signed in during the last 30 days."),
+    content_sha256: "b".repeat(64),
+    applies_to: { team: "Growth" },
+  };
+  const FINANCE = {
+    ...claim("definition/active-user-finance", "active user", "Signed in during the last 90 days."),
+    applies_to: { team: "Finance", product: "Cloud" },
+  };
+  const BARE = claim("definition/churn", "Churn", "Cancelled.");
+  const OTHER = { ...claim("definition/churn-sales", "churn", "Did not renew."), applies_to: { team: "Sales" } };
+  // As the server answers them: by first name, whatever their state.
+  const SCOPED: DefinitionDispute = { names: ["active user"], claims: [GROWTH, FINANCE], state: "alternatives" };
+  const OPEN: DefinitionDispute = { names: ["churn"], claims: [BARE, OTHER], state: "suspected" };
+
+  async function showDiffering(disputes: DefinitionDispute[], list: DefinitionList = answer([])) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));
+    const view = await show(list);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+  const card = (key: string) =>
+    must(
+      within(section())
+        .getByRole("button", { name: `Open ${key}` })
+        .closest("li"),
+      `the card of ${key}`,
+    );
+  /** Opens the dialog from the card of `key`. */
+  async function openDialog(key: string) {
+    await userEvent.click(within(card(key)).getByRole("button", { name: `Applies to… ${key}` }));
+    return screen.findByRole("dialog", { name: "What this definition applies to" });
+  }
+
+  it("shows what each definition applies to, or that it declares none", async () => {
+    await showDiffering([SCOPED, OPEN]);
+    expect(within(card("definition/active-user")).getByText("Applies to: team Growth")).toBeInTheDocument();
+    expect(
+      within(card("definition/active-user-finance")).getByText("Applies to: team Finance · product Cloud"),
+    ).toBeInTheDocument();
+    expect(within(card("definition/churn")).getByText("Applies to: not declared")).toBeInTheDocument();
+  });
+
+  it("draws the names that need review first, each with its badge", async () => {
+    await showDiffering([SCOPED, OPEN, { names: ["mrr"], claims: [BARE, OTHER], state: "suspected" }]);
+    const panels = within(section()).getAllByRole("region");
+    expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "mrr", "active user"]);
+    expect(within(panels[0]).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panels[0]).queryByText("Alternatives")).toBeNull();
+    expect(within(panels[2]).getByText("Alternatives")).toBeInTheDocument();
+    expect(within(panels[2]).queryByText("Needs review")).toBeNull();
+  });
+
+  it("reads an answer with no state and no scope as names that need review", async () => {
+    // A server of the build before: no `state` on a dispute, no `applies_to` on a claim.
+    const { state: _, ...stateless } = OPEN;
+    await showDiffering([{ ...stateless, claims: [BARE, claim("definition/churn-sales", "churn", "Did not renew.")] }]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panel).getAllByText("Applies to: not declared")).toHaveLength(2);
+    // A state this build does not hold needs review too.
+    cleanup();
+    await showDiffering([{ ...OPEN, state: "undecided" }]);
+    expect(within(section()).getByText("Needs review")).toBeInTheDocument();
+  });
+
+  it("saves the team and product under the claim it opened on, and reads both lists again", async () => {
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn-sales");
+    expect(within(dialog).getByText("definition/churn-sales")).toBeInTheDocument();
+    const team = within(dialog).getByLabelText("Team");
+    const product = within(dialog).getByLabelText("Product");
+    // The fields start on what the definition declares.
+    expect([team, product].map((f) => (f as HTMLInputElement).value)).toEqual(["Sales", ""]);
+    await userEvent.clear(team);
+    await userEvent.type(team, "  Field sales ");
+    await userEvent.type(product, "Cloud");
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(
+      differing({ disputes: [{ ...OPEN, claims: [BARE, { ...OTHER, applies_to: { team: "Field sales" } }] }] }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(declareAppliesTo).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(declareAppliesTo).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      OTHER,
+      { team: "Field sales", product: "Cloud" },
+    ]);
+    expect(await within(section()).findByText("Applies to: team Field sales")).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    expect(listDefinitions).toHaveBeenCalledTimes(2);
+  });
+
+  it("says before Save that a governed definition stops being governed, and nothing for one that is not shared", async () => {
+    await showDiffering([SCOPED], answer([entry("definition/active-user", "Active user")]));
+    let dialog = await openDialog("definition/active-user");
+    expect(
+      within(dialog).getByText(
+        "This definition is governed. Saving edits it, so it stops being governed until an admin shares it again.",
+      ),
+    ).toBeInTheDocument();
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    dialog = await openDialog("definition/active-user-finance");
+    expect(within(dialog).queryByText(/governed/)).toBeNull();
+  });
+
+  it("says that a definition may be governed to a writer, who reads no shared list", async () => {
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    await screen.findByRole("button", { name: "Open definition/churn" });
+    const dialog = await openDialog("definition/churn");
+    expect(
+      within(dialog).getByText(
+        "Saving edits this definition. If it is governed, it stops being governed until an admin shares it again.",
+      ),
+    ).toBeInTheDocument();
+    expect(listDefinitions).not.toHaveBeenCalled();
+  });
+
+  it("stays open and says so when the definition changed since the list was read, and reads the list again", async () => {
+    await showDiffering([OPEN]);
+    for (const refusal of [new ApiError({ status: 409, code: "PRECONDITION_FAILED" }), new NotADefinition()]) {
+      vi.mocked(declareAppliesTo).mockRejectedValueOnce(refusal);
+      const reads = vi.mocked(listDefinitionDisputes).mock.calls.length;
+      const dialog = await openDialog("definition/churn");
+      await userEvent.type(within(dialog).getByLabelText("Team"), "Support");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "This definition changed after the list was read, so nothing was saved. Close this and open it again.",
+      );
+      await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(reads + 1));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
+  it("stays open with its reason and the names typed when the read after a refusal fails", async () => {
+    await showDiffering([OPEN]);
+    vi.mocked(declareAppliesTo).mockRejectedValueOnce(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }));
+    vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status: 503 }));
+    const dialog = await openDialog("definition/churn");
+    await userEvent.type(within(dialog).getByLabelText("Team"), "Support");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    // The section behind the dialog shows the failed read.
+    expect(await screen.findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^This definition changed after the list was read/);
+    expect(within(dialog).getByLabelText("Team")).toHaveValue("Support");
+    // Closed, it stays closed when the read is tried again.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
+    expect(await within(section()).findByRole("button", { name: "Open definition/churn" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stays open with the server's reason on any other failure, and reads nothing again", async () => {
+    vi.mocked(declareAppliesTo).mockRejectedValueOnce(new ApiError({ status: 500 }));
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't save what it applies to: /);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("refuses a name longer than the server reads with a field error and no write", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    const team = within(dialog).getByLabelText("Team");
+    await userEvent.click(team);
+    await userEvent.paste("T".repeat(65));
+    expect(team).toHaveAccessibleDescription("Use at most 64 characters.");
+    expect(team).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // One character fewer is saved.
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    await userEvent.type(team, "{Backspace}");
+    expect(team).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({ team: "T".repeat(64), product: "" });
+  });
+
+  it("keeps the control in view for a reader below writer, unavailable with the reason", async () => {
+    signIn("viewer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: "Applies to… definition/churn" });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await userEvent.click(control);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("has no axe violation with the dialog open", async () => {
+    await showDiffering([SCOPED, OPEN], answer([entry("definition/active-user", "Active user")]));
+    const dialog = await openDialog("definition/active-user");
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: two definitions an admin allows", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  const CHURN_A = { ...claim("definition/churn", "Churn", "Cancelled."), content_sha256: "b".repeat(64) };
+  const CHURN_B = claim("definition/churn-sales", "churn", "Did not renew.");
+  const OPEN: DefinitionDispute = { names: ["churn"], claims: [CHURN_A, CHURN_B], state: "suspected" };
+  const decision = (current: boolean) => ({
+    memory_key_a: "definition/churn",
+    memory_key_b: "definition/churn-sales",
+    allowed_at: "2026-09-20 00:00:00",
+    allowed_by: "human:ana",
+    reason: "Sales counts renewals",
+    current,
+  });
+  const MORE = "More than two definitions hold this name: declare what each applies to, or correct them.";
+  const NOT_RECORDED =
+    "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
+
+  async function showDiffering(disputes: DefinitionDispute[], onAllowed?: () => void) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} onAllowed={onAllowed} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+  /** Opens the dialog of the name `names`. */
+  async function openDialog(names = "churn") {
+    await userEvent.click(within(section()).getByRole("button", { name: `Allow both… ${names}` }));
+    return screen.findByRole("dialog", { name: "Allow both definitions" });
+  }
+  /** Types the reason and sends the decision. */
+  async function allow(dialog: HTMLElement, reason = "Sales counts renewals") {
+    await userEvent.type(within(dialog).getByLabelText("Reason"), reason);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+  }
+
+  it("offers the decision on a name two definitions disagree on, and on no other", async () => {
+    await showDiffering([
+      OPEN,
+      { names: ["active user", "au"], claims: ACTIVE_USER.claims, state: "suspected" },
+      { names: ["mrr"], claims: [CHURN_A, CHURN_B], state: "alternatives" },
+      { names: ["arr"], claims: [CHURN_A, CHURN_B], state: "allowed", exceptions: [decision(true)] },
+    ]);
+    const offered = within(section()).getAllByRole("button", { name: /^Allow both…/ });
+    expect(offered.map((b) => b.getAttribute("aria-label"))).toEqual(["Allow both… churn"]);
+    // Three definitions: the name says what settles it.
+    const three = within(section()).getByRole("region", { name: "active user, au" });
+    expect(within(three).getByText(MORE)).toBeInTheDocument();
+    expect(within(section()).getAllByText(MORE)).toHaveLength(1);
+  });
+
+  it("records the decision under both hashes with its reason, reports it and reads the names again", async () => {
+    vi.mocked(allowBoth).mockResolvedValue(true);
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent("definition/churn");
+    expect(dialog).toHaveTextContent("definition/churn-sales");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(
+      differing({ disputes: [{ ...OPEN, state: "allowed", exceptions: [decision(true)] }] }),
+    );
+    await allow(dialog, "  Sales counts renewals ");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(allowBoth).mock.calls).toEqual([
+      [expect.objectContaining({ org: "acme", namespace: "team" }), CHURN_A, CHURN_B, "Sales counts renewals"],
+    ]);
+    expect(onAllowed).toHaveBeenCalledTimes(1);
+    const panel = await within(section()).findByRole("region", { name: "churn" });
+    expect(await within(panel).findByText("Allowed")).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    // The shared list holds no decision: it is not read again.
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a reason before it sends anything", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    const reason = within(dialog).getByLabelText("Reason");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+    await userEvent.type(reason, "   ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    expect(reason).toHaveAccessibleDescription("Say why both apply.");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    expect(allowBoth).not.toHaveBeenCalled();
+    await userEvent.type(reason, "Sales counts renewals");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("says a decision the server did not record was not recorded, and reads the names again", async () => {
+    vi.mocked(allowBoth).mockResolvedValue(false);
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(NOT_RECORDED);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(onAllowed).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText("Reason")).toHaveValue("Sales counts renewals");
+    expect(within(dialog).getByRole("button", { name: "Allow both" })).toBeEnabled();
+  });
+
+  it("says a definition changed when its hash is refused, and reads the names again", async () => {
+    vi.mocked(allowBoth).mockRejectedValue(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }));
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.",
+    );
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(onAllowed).not.toHaveBeenCalled();
+  });
+
+  it("stays open with the server's reason on any other failure, and reads nothing again", async () => {
+    vi.mocked(allowBoth).mockRejectedValue(new ApiError({ status: 503 }));
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't record it: /);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole("button", { name: "Allow both" })).toBeEnabled();
+  });
+
+  it("draws an allowed name after those that need review, with who allowed it and why", async () => {
+    await showDiffering([{ ...OPEN, names: ["arr"], state: "allowed", exceptions: [decision(true)] }, OPEN]);
+    const panels = within(section()).getAllByRole("region");
+    expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "arr"]);
+    expect(within(panels[1]).getByText("Allowed")).toBeInTheDocument();
+    expect(within(panels[1]).queryByText("Needs review")).toBeNull();
+    expect(panels[1]).toHaveTextContent(/Both apply\. Allowed by human:ana .*: Sales counts renewals/);
+    expect(within(panels[1]).queryByRole("button", { name: /^Allow both…/ })).toBeNull();
+  });
+
+  it("says a name changed since it was allowed, and offers the decision again", async () => {
+    await showDiffering([{ ...OPEN, exceptions: [decision(false)] }]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(panel).toHaveTextContent(/Changed since it was allowed\. Allowed by human:ana .*: Sales counts renewals/);
+    expect(panel).not.toHaveTextContent("Both apply");
+    expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
+  });
+
+  it("names the pair of a decision on a name more than two definitions hold", async () => {
+    const [first, second, third] = ACTIVE_USER.claims;
+    const pair = { ...decision(true), memory_key_a: first.memory_key, memory_key_b: second.memory_key };
+    await showDiffering([{ names: ["active user"], claims: [first, second, third], exceptions: [pair] }]);
+    const panel = within(section()).getByRole("region", { name: "active user" });
+    expect(panel).toHaveTextContent("Both apply (definition/active-user, definition/active-user-finance). Allowed by");
+    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+  });
+
+  it("keeps the control in view for a writer, unavailable with the reason", async () => {
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: "Allow both… churn" });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(control);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("has no axe violation with the dialog open and a decision shown", async () => {
+    const { container } = await showDiffering([{ ...OPEN, exceptions: [decision(false)] }]);
+    expect(await axeViolations(container)).toEqual([]);
+    const dialog = await openDialog();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});

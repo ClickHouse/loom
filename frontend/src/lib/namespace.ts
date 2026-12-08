@@ -1,5 +1,6 @@
-import type { MyNamespaceEntry } from "../api";
-import { parseChTime } from "./format";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { isServiceSubject, parseChTime } from "./format";
+import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
 /**
@@ -44,6 +45,40 @@ export const WILDCARD_NAMESPACE = "*";
  *  letters, digits and hyphens, starting with a letter or digit. */
 export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
+/** A role as a repository names it: viewer is reader, admin is maintainer. */
+export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : role === "admin" ? "maintainer" : role);
+
+/** A role as a namespace of `kind` names it, as the server's `role_word` does. */
+export const roleWord = (kind: string | undefined, role: string) => (kind === "code" ? repoRoleWord(role) : role);
+
+/** How the caller's token stands to a grant row on `ns` (`authz.claim_cap`). `claimed`: the
+ *  token names `ns`, and a row there caps all it reaches. `uncapped`: it may reach what no row
+ *  of its own caps, which the dashboard cannot see: platform authority (a platform admin reads
+ *  a restricted repository), a `*` claim that does not name `ns` (none reads a restricted
+ *  namespace), or a service account's (an `sa:` subject), which reads through its creator's
+ *  live grant: a delegated token always (`authz._check_delegated`; every one a client holds
+ *  has such a subject), and an account that inherits its creator's grants wherever its own
+ *  row grants nothing live (`authz._grant_role`), which no token shows. The server reads a
+ *  creator for no other subject, so a person's token is capped whatever its `sa` claim says
+ *  (`loom mint-token` sets it unless told otherwise). */
+export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
+  const unseen = hasPlatformAdminClaim(whoami) || isServiceSubject(whoami?.subject);
+  const named = whoami?.namespaces ?? [];
+  const names = named.includes(ns);
+  return { claimed: !unseen && names, uncapped: unseen || (!names && named.includes(WILDCARD_NAMESPACE)) };
+}
+
+/** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
+ *  only the request. A token that names the namespace stays capped by the withdrawn row, which
+ *  goes unsaid on a repository: one readable by its org admits the token before any row caps
+ *  it. A repository's admins are its maintainers. */
+export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; claimed?: boolean; kind?: string }) => {
+  const admin = roleWord(kind, "admin");
+  return held
+    ? `Keeps your current access; the request just leaves the ${admin} queue.`
+    : `The ${admin}s stop seeing it.${claimed && kind !== "code" ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
+};
+
 /** A collection's name starts with this (server/core/principals.py COLLECTION_PREFIX). */
 export const COLLECTION_PREFIX = "col-";
 
@@ -71,8 +106,9 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
   return isReachableNamespace(m) && !isReferenceKind(m.kind) && !isCollectionName(m.namespace);
 }
 
-/** The server's `kind` for `namespace`, from the list_mine rows the app
- *  holds; undefined when the rows do not name it (or were never loaded). */
+/** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
+ *  plus the rows platform reach added); undefined when the rows do not name it (or were
+ *  never loaded). */
 export function kindOf(
   namespace: string,
   mine: readonly MyNamespaceEntry[] | null,
@@ -82,7 +118,7 @@ export function kindOf(
 
 /** True when `namespace` is a name a memory view may read from: non-empty
  *  and not a code or tracker namespace, nor a collection (the Library shows those). An
- *  unknown kind (no list_mine row, or list_mine failed) reads as memory. */
+ *  unknown kind (no membership row, or list_mine failed) reads as memory. */
 export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceEntry[] | null): boolean {
   return (
     namespace !== "" &&
@@ -98,6 +134,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
   "sharing",
@@ -111,7 +148,21 @@ export function needsMemoryNamespace(view: View): boolean {
   return MEMORY_VIEWS.has(view);
 }
 
-/** The set the picker may switch into: real claims plus list_mine rows. */
+/** Views that read only the picked namespace, of any kind: every op they open with requires
+ *  one, so with no namespace picked they have nothing to ask. */
+const PICKED_NAMESPACE_VIEWS: ReadonlySet<View> = new Set<View>([
+  "skills",
+  "graph",
+  "admin:review_queue",
+  "admin:policies",
+  "admin:suites",
+]);
+
+export function needsNamespace(view: View): boolean {
+  return PICKED_NAMESPACE_VIEWS.has(view);
+}
+
+/** The set the picker may switch into: real claims plus the membership rows. */
 export function reachableNamespaces(claims: readonly string[], mine: readonly MyNamespaceEntry[]): Set<string> {
   const allowed = new Set(claims.filter((ns) => ns !== WILDCARD_NAMESPACE && ns !== ""));
   for (const m of mine) {
@@ -120,8 +171,15 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
   return allowed;
 }
 
-/** Whether a link may open `namespace`, from what the picker lists: a claim names it, or a
- *  list_mine row is an active grant on it. A pending request reads nothing, and without
+/** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
+export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
+  const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
+  return extra.length > 0 ? [...rows, ...extra] : rows;
+}
+
+/** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an
+ *  active row of `mine` does: a grant, a live claim's token row, or a row platform reach
+ *  added (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token whose claim is `*` reads more than
  *  it lists; like the picker, a link to a namespace it does not list finds no access. */
 export function canReadNamespace(
@@ -146,6 +204,17 @@ export function isPersonalCollection(ns: string): boolean {
  *  brand-new account has before it creates or joins anything. */
 export function isPersonalNamespace(ns: string): boolean {
   return ns.startsWith("personal-");
+}
+
+/** The names single sign-on gives a person's namespace (`_SSO_NAMESPACE_RE` in
+ *  server/core/naming.py). */
+const SSO_NAMESPACE = /^u-.{1,40}-[0-9a-f]{8}(-[2-6]|-[0-9a-f]{8})?$/;
+
+/** A person's own place, by the server's rule (`is_personal_namespace` in
+ *  server/knowledge/app/sources.py): a name of a personal form, or a namespace claimed at
+ *  signup, whose registry row names the namespace itself as its owner. */
+export function isOwnPlace(ns: string, ownerEmail?: string): boolean {
+  return isPersonalNamespace(ns) || isPersonalCollection(ns) || SSO_NAMESPACE.test(ns) || ownerEmail === ns;
 }
 
 function ownNamespace(mine: readonly MyNamespaceEntry[]): string | null {

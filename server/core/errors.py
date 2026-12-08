@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -60,11 +61,113 @@ class BadConfigError(ValidationError):
     status_code = 422
 
 
+class KnownAsOfInFutureError(ValidationError):
+    """422 — a read of the past names a record time later than now by more than the
+    clock tolerance; the message names the field. Send an instant at or before now."""
+
+    code = "KNOWN_AS_OF_IN_FUTURE"
+    status_code = 422
+
+
+class AsOfAmbiguousError(ValidationError):
+    """422 — a read of the past names its record time twice: `known_as_of` with
+    `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`. The
+    message names the fields and what to send instead."""
+
+    code = "AS_OF_AMBIGUOUS"
+    status_code = 422
+
+
+class DateRangeEmptyError(ValidationError):
+    """422 — a read names `until` earlier than `since`, a date range that holds no
+    document: swap the two bounds."""
+
+    code = "DATE_RANGE_EMPTY"
+    status_code = 422
+
+
+class PastTimeUnsupportedError(ValidationError):
+    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
+    op cannot honour, or combines one with an argument that only today's state answers.
+    The message names the field and the op. Nothing was read at another time."""
+
+    code = "PAST_TIME_UNSUPPORTED"
+    status_code = 422
+
+
+class OrderRecentNeedsLexicalError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector
+    leg: set `search_mode` to `"lexical"`."""
+
+    code = "ORDER_RECENT_NEEDS_LEXICAL"
+    status_code = 422
+
+
+class OrderRecentNoRerankError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with
+    `narrow_spans`: leave both out, or send `order: "relevance"`."""
+
+    code = "ORDER_RECENT_NO_RERANK"
+    status_code = 422
+
+
+class OrderRecentNeedsAWordError(ValidationError):
+    """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
+    word to match: add one, or read documents by date with `knowledge.list`."""
+
+    code = "ORDER_RECENT_NEEDS_A_WORD"
+    status_code = 422
+
+
+class CursorInvalidError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued:
+    start again without a cursor."""
+
+    code = "CURSOR_INVALID"
+    status_code = 422
+
+
+class CursorVersionUnknownError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued in a form this build does
+    not read: start again without a cursor."""
+
+    code = "CURSOR_VERSION_UNKNOWN"
+    status_code = 422
+
+
+class CursorFiltersChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued for another query or other
+    filters: send the ones it was made with, or start again without it."""
+
+    code = "CURSOR_FILTERS_CHANGED"
+    status_code = 422
+
+
+class CursorNeedsOrderRecentError(ValidationError):
+    """422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a
+    search ordered by date is paged."""
+
+    code = "CURSOR_NEEDS_ORDER_RECENT"
+    status_code = 422
+
+
+class CursorOrderChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
+    again without a cursor to change the order."""
+
+    code = "CURSOR_ORDER_CHANGED"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
-    while the transport receives the stable structured error code.
+    while the transport receives the stable structured error code. A knowledge report
+    or a correction answers it when the directory ties the token to two accounts: the
+    record needs one person. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it to an admin of the namespace who did not open
+    the correction: its opener records the stages and the result.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -72,7 +175,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
 
 
 class SessionProtectionRequiredError(LoomServerError):
-    """409 — session-content operations need the client's protection promise."""
+    """409 — session-content operations need the client's protection promise; a protection
+    proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead."""
 
     code = "SESSION_PROTECTION_REQUIRED"
     status_code = 409
@@ -97,18 +201,141 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class UnknownBranchError(LoomServerError):
+    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
+    branch the caller can read. `branches` lists the ones the caller can read; retry
+    with one of them."""
+
+    code = "UNKNOWN_BRANCH"
+    status_code = 404
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        repository: str = "",
+        branch: str = "",
+        branches: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, repository=repository, branch=branch, branches=branches or [])
+
+
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, or an erasure that landed while a `namespace.restore` ran. A
-    mismatch returns the live hash so the caller can retry without a separate read; for
-    `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
+    landed while a `namespace.restore` ran, or a copy rule saved with another source or
+    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
+    retry without a separate read; for `approved_sha256`, show the current text again
+    and approve that, never resend the returned hash unseen. An allow of two definitions
+    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
+    copy rule's refusal carries no hash: delete the rule and save another, or delete a
+    rule first. A category register's refusal carries no hash: list the categories again.
+    `knowledge.corrections.open` answers it with `reason:
+    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    correction on another set of inputs. `knowledge.corrections.cancel` answers it with
+    `reason: "state"` and the `state` of a correction that is closed: only an open
+    correction is cancelled. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it with `reason: "state"` and the `state` of a
+    correction that is not open, a closed one's `result` beside it: open the same inputs
+    again for the next attempt. A checkpoint also answers it with `reason:
+    "stage_differs"` when the stage's name is stored with other content: record the
+    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
+    a request on a restricted namespace with no admin, which nobody could approve: ask
+    again once the namespace has an admin."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
 
-    def __init__(self, message: str = "", *, current_sha256: str = "") -> None:
-        super().__init__(message, current_sha256=current_sha256)
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        current_sha256: str = "",
+        peer_current_sha256: str | None = None,
+        **extra: Any,
+    ) -> None:
+        super().__init__(message, current_sha256=current_sha256, **extra)
+        if peer_current_sha256 is not None:
+            self.extra["peer_current_sha256"] = peer_current_sha256
+
+
+class ChecksRequiredError(LoomServerError):
+    """409 — a write holds new served text under a memory key a required regression suite
+    covers, and the suite holds no satisfied checks for that exact text at its current
+    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
+    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    `held_total` counts every held key. An administrator of the namespace records passing
+    results for each hash with `knowledge.suites.submit_results`; the same write then
+    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    `content_sha256` is '' for a row graded `high` whose value the request did not carry:
+    read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
+    key's newest version with `memory.history`. Resending the write alone changes
+    nothing."""
+
+    code = "CHECKS_REQUIRED"
+    status_code = 409
+    # The entries `detail.held` serves; the error keeps every one in `held`.
+    WIRE_MAX = 50
+    # The read the message names for the hash of a `high` row the request did not carry.
+    # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
+    LIVE_ROW_READ = "the row with memory.get_by_id"
+    DELETED_ROW_READ = "the key's newest version with memory.history"
+
+    def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
+        super().__init__("")
+        # Each entry answers `wire(narrowed=..., value_carried=...)` with its served shape
+        # (`server.memory.domain.suite_gate.Held`).
+        self.held = list(held)
+        self.narrowed = narrowed
+        self.value_carried = False
+        self.hash_read = self.LIVE_ROW_READ
+        self._render()
+
+    def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
+        """Say whether the request carried the held values, which decides whether the
+        hash of a row graded `high` is served. Returns the error, to raise."""
+        self.value_carried = carried
+        self._render()
+        return self
+
+    def mark_hash_read(self, read: str) -> ChecksRequiredError:
+        """Name the read that serves the hash of a held `high` row, as the message
+        words it (`LIVE_ROW_READ` unless told). Returns the error, to raise."""
+        self.hash_read = read
+        self._render()
+        return self
+
+    def _render(self) -> None:
+        wire = [
+            entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
+            for entry in self.held
+        ]
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
+        self.message = _checks_required_message(wire, self.hash_read)
+        self.args = (self.message,)
+
+
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+    first = wire[0]
+    state = f", {first['state']}" if first["state"] else ""
+    if first["content_sha256"]:
+        act = (
+            "an administrator of the namespace records passing results for content hash "
+            f"{first['content_sha256']} with knowledge.suites.submit_results, then send "
+            "the same write again"
+        )
+    else:
+        act = (
+            f"read {hash_read} for its content hash; an administrator of the namespace "
+            "records passing results for it with knowledge.suites.submit_results, then "
+            "send the same write again"
+        )
+    more = len(wire) - 1
+    rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""
+    return (
+        f"'{first['memory_key']}' is held by required regression suite '{first['suite']}' "
+        f"(revision {first['revision']}{state}): {act}{rest}."
+    )
 
 
 class CollectionNameTakenError(LoomServerError):
@@ -201,17 +428,68 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
+    status_code = 409
+
+
+class SourceWorkerNamespaceSharedError(LoomServerError):
+    """409 — the agent whose namespace it is has lent it to another agent, so no document
+    source is assigned to a worker subject there: the copies would reach readers the
+    assignment never named. The agent takes its shares back (`grants.unshare_agent`)
+    first."""
+
+    code = "SOURCE_WORKER_NAMESPACE_SHARED"
+    status_code = 409
+
+
+class NamespaceHoldsAssignedSourceError(LoomServerError):
+    """409 — the namespace holds a document source assigned to its agent's worker
+    subject, so the agent does not lend it to another agent: who reads those copies is
+    not widened in Loom. Remove the source (`knowledge.source.remove`) first."""
+
+    code = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
+    status_code = 409
+
+
+class SourceRetiringError(LoomServerError):
+    """409 — the retirement of a removed source assigned to a worker subject is still
+    pending, so no source takes its name yet. The name is free once the retirement is
+    cleared; retry then, or use another name."""
+
+    code = "SOURCE_RETIRING"
+    status_code = 409
+
+
+class SourceAddressTakenError(LoomServerError):
+    """409 — a document that a worker subject uploads for its source has an address
+    another writer's live document already holds. Nothing was written, and that
+    document is left as it is."""
+
+    code = "SOURCE_ADDRESS_TAKEN"
+    status_code = 409
+
+
+class ClaimLostError(LoomServerError):
+    """409 — the turn a worker subject claimed on a document source is no longer its
+    own: the turn ran past its bound, the source's registration was rewritten (changed,
+    paused or removed), the claim is not one the server issued, or the caller is not
+    the source's worker subject. Nothing was written. Call
+    `knowledge.source.worker.claim` again for the next turn."""
+
+    code = "CLAIM_LOST"
     status_code = 409
 
 
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the
-    namespace's sources. Retry once the erasure finishes (`erasure.status`)."""
+    namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
+    report or a correction is refused the same way while an erasure that reaches the row,
+    its namespace's or one of the people it names, is unfinished or finished after the
+    request began."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -243,8 +521,13 @@ class GrantWouldDowngradeError(LoomServerError):
 
 
 class GrantBusyError(LoomServerError):
-    """503 — another change to the same grant held it past the wait. Retry
-    after `retry_after_s`."""
+    """503 — the call lost a race on a row it changes: another change held the grant,
+    account or bot past the wait, changed it after the call read it, or moved the bot to
+    another org; send it again.
+
+    The call did not make the change the race was over. Retry after `retry_after_s`: an
+    admin route (`/v1/admin/bots.*`, `/v1/admin/sso.*`) sent again as it was reads the row
+    afresh and admits the org it is in then; an op is resent as its idempotency allows."""
 
     code = "GRANT_BUSY"
     status_code = 503
@@ -254,9 +537,9 @@ class GrantBusyError(LoomServerError):
 
 
 class OverloadedError(LoomServerError):
-    """503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, a
-    namespace's document-source lease or definition-promotion claim, the blacklist's
+    """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
+    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
     regex matchers, or a conversation delete or compaction stayed contended. The pool:
     every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
     statement found the server's or the ClickHouse user's memory, which every query
@@ -266,7 +549,10 @@ class OverloadedError(LoomServerError):
     kept landing; insights.query while its replica's probe has no answer from
     ClickHouse; a document source a build without items cannot read, while such a build
     may still serve; a source another write changed during an update's or a rotate's
-    probe. Safe to resend on an idempotent op, or when it came before the handler ran;
+    probe; `knowledge.corrections.open` while a live replica lacks the corrections table
+    (`retry_after_s` 30) or while another open of the same inputs by the same opener
+    holds their claim, and a checkpoint, a close or a cancel of a correction likewise.
+    Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
@@ -339,11 +625,22 @@ class ModelCallDeferred(ModelCallRefused):
 
 
 class BackendUnavailableError(LoomServerError):
-    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
-    router's directory failed, or the git mirror an `at_commit` read needs is not ready yet
-    or git did not answer. The router's lookup and operator API send the code for their
-    directory. `retry_after_s` is the wait: 1 s, unless the router named one or the mirror
-    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way).
+    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the
+    router's directory or git failed, an `at_commit` read's mirror is not ready, or a
+    session-protection proof was not read. The router's lookup and operator API send the
+    code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
+    one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
+    60 s either way), or a credit retraction's mutation check or a session-protection
+    proof that was not read asks for 5 s. A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call. A list at another time answers
+    it when each of its three readings of a page met an erasure the reading before it
+    lacked: resend once the erasures have landed.
+
+    The proof is not read when it runs past its deadline, or when the store is too busy
+    to run one of its statements: every pooled connection in use, or ClickHouse short of
+    shared memory or at its limit of simultaneous queries. The session-content gate runs
+    it before the body is read, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -567,6 +864,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    # Passing results for the held text end it; resending the same write alone does not.
+    "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
     "PUBLICATION_PENDING": ("dependency", False),
     # Only an operator's fix ends these; resending changes nothing.

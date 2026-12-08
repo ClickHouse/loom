@@ -1,6 +1,8 @@
-import { joinNamespace, cancelNamespaceRequest, leaveNamespace, type JoinResponse } from "../api";
+import type { JoinResponse } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "./waitingRequests";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
+import { invalidateShared } from "./sharedReads";
 
 /**
  * One join, one wording.
@@ -9,7 +11,8 @@ import { confirmAction } from "../components/ConfirmDialog";
  * `namespace.join`, `namespace.cancel_request`, `namespace.leave` — and a
  * person reads the same sentences whichever kind of card they clicked. The
  * Repositories view's `useJoinActions` (code facet) and `useRecordActions` (record
- * facet) both call these; the toast and confirm copy lives here and nowhere else.
+ * facet) both call these; the toast and confirm copy lives here and nowhere else, and
+ * each drops the shared list_mine read the change makes stale.
  *
  * `JoinState` is where the caller stands on one namespace, derived from the
  * server's standing fields and nothing else:
@@ -42,7 +45,8 @@ export type JoinRole = "viewer" | "admin";
 /** `namespace.join`; the toast says whether the reader is in or queued. */
 export async function joinTarget(t: JoinTarget, role: JoinRole = "viewer"): Promise<JoinResponse | null> {
   try {
-    const res = await joinNamespace(t.org, t.namespace, { role });
+    const res = await joinMembership(t.org, t.namespace, { role });
+    invalidateShared("mine:");
     if (res.status === "pending") {
       const n = (res.pending_admins || []).length;
       const what = role === "admin" ? "Maintainer role requested" : "Access requested";
@@ -68,7 +72,8 @@ export async function withdrawTarget(t: JoinTarget): Promise<boolean> {
   )
     return false;
   try {
-    await cancelNamespaceRequest(t.org, t.namespace);
+    await withdrawRequest(t.org, t.namespace);
+    invalidateShared("mine:");
     toast(`Request withdrawn for ${t.label}`, "ok");
     return true;
   } catch (e) {
@@ -88,7 +93,8 @@ export async function leaveTarget(t: JoinTarget): Promise<boolean> {
   )
     return false;
   try {
-    await leaveNamespace(t.org, t.namespace);
+    await leaveMembership(t.org, t.namespace);
+    invalidateShared("mine:");
     toast(`Left ${t.label}`, "ok");
     return true;
   } catch (e) {

@@ -22,6 +22,7 @@ from server.code.domain.extract.tokenize import code_tokens
 from server.code.store.index import CodeRepo
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 _GH_POOL = 400
@@ -83,6 +84,7 @@ async def _leg(status: dict[str, Any], name: str, coro: Any) -> list[dict[str, A
         rows = await coro
     except Exception as e:  # noqa: BLE001 — a slow replica, a refused read
         status[name] = f"unavailable: {type(e).__name__}"
+        degradations.partial("code_index", f"{name}_leg_dropped", e)
         return []
     status[name] = len(rows)
     return list(rows)
@@ -122,6 +124,7 @@ async def _merged_candidates(
                 legs.setdefault(int(r["pr_number"]), set()).add("text")
         except Exception as e:  # noqa: BLE001 — the leg reports unavailable
             status["merged_text"] = f"unavailable: {type(e).__name__}"
+            degradations.partial("code_index", "merged_text_leg_dropped", e)
     if draft.issues:
         for r in await _leg(
             status,

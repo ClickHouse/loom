@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlsplit
@@ -91,6 +92,7 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
+    from server.auth.authz import with_unwielded_note
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
     info = await verify_bearer_header(request.headers.get("Authorization"))
@@ -103,7 +105,9 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role",
+                "message": with_unwielded_note(
+                    f"this admin endpoint requires the {needed.name} role", info
+                ),
             },
         )
     return info
@@ -123,7 +127,7 @@ org_admin_router = APIRouter(dependencies=[Depends(require_org_admin)])
 
 def _raw_event_diagnostics(auth: AuthInfo | None) -> bool:
     """Missing auth, including auth-off admin routes, grants no raw private evidence."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 @admin_router.get("/v1/admin/schema.status")
@@ -217,27 +221,47 @@ def _refuse_reserved(namespace: str | None) -> None:
 
 
 @admin_router.post("/v1/admin/audit.summary")
-async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window."""
+async def admin_audit_summary(
+    input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
+) -> AuditSummaryOutput:
+    """Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
     _refuse_reserved(input.namespace)
+    if input.org:
+        await admit_org(auth, input.org, "read the audit of")
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
         namespace=input.namespace,
     )
-    total = sum(int(r["cnt"]) for r in rows)
+    if not input.org:
+        readable = set(await admitted_orgs(auth, (r["org"] for r in rows)))
+        rows = [r for r in rows if r["org"] in readable]
+    by_type: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        t = by_type.setdefault(
+            r["event_type"],
+            {
+                "event_type": r["event_type"],
+                "cnt": 0,
+                "first_ts": r["first_ts"],
+                "last_ts": r["last_ts"],
+            },
+        )
+        t["cnt"] += int(r["cnt"])
+        t["first_ts"] = min(t["first_ts"], r["first_ts"])
+        t["last_ts"] = max(t["last_ts"], r["last_ts"])
     return AuditSummaryOutput.model_validate(
         {
             "rows": [
                 {
-                    "event_type": r["event_type"],
-                    "count": int(r["cnt"]),
-                    "first_ts": r["first_ts"].isoformat(),
-                    "last_ts": r["last_ts"].isoformat(),
+                    "event_type": t["event_type"],
+                    "count": t["cnt"],
+                    "first_ts": t["first_ts"].isoformat(),
+                    "last_ts": t["last_ts"].isoformat(),
                 }
-                for r in rows
+                for t in sorted(by_type.values(), key=lambda t: (-t["cnt"], t["event_type"]))
             ],
-            "total": total,
+            "total": sum(t["cnt"] for t in by_type.values()),
             "since_seconds": input.since_seconds,
         }
     )
@@ -249,8 +273,11 @@ async def admin_events_tail(
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
     _refuse_reserved(input.namespace)
+    orgs = await _orgs_to_read(
+        auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
+    )
     filters: dict[str, str | bool] = {}
-    for key in ("org", "namespace", "agent", "operation"):
+    for key in ("namespace", "agent", "operation"):
         val = getattr(input, key)
         if val:
             filters[key] = val
@@ -259,6 +286,7 @@ async def admin_events_tail(
     rows = await admin_repo.events_tail(
         input.since_seconds,
         input.limit,
+        orgs=orgs,
         filters=filters,
         operator=_raw_event_diagnostics(auth),
     )
@@ -291,16 +319,18 @@ async def admin_events_tail(
 
 @admin_router.post("/v1/admin/budget.violations")
 async def admin_budget_violations(
-    input: BudgetViolationsInput,
+    input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
     """Aggregate recent `budget.violated` events (loom.events)
     for ops alerting."""
     since_seconds = input.since_seconds
-    rows = await admin_repo.budget_violations(
-        since_seconds,
-        input.limit,
-        org=input.org,
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the budget violations of",
+        lambda: admin_repo.budget_violation_orgs(since_seconds),
     )
+    rows = await admin_repo.budget_violations(since_seconds, input.limit, orgs=orgs)
 
     total = sum(int(r["violations"]) for r in rows)
     out_rows = [
@@ -350,20 +380,27 @@ async def admin_consumers(
     agent_events and code_search_outcome, joined by consumer name."""
     from server.observability.budgets import get_overrides
 
+    # The longest window reads every org a shorter one does.
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the consumers of",
+        lambda: admin_repo.consumer_orgs(max(input.windows_seconds)),
+    )
     windows: list[ConsumersWindow] = []
     for since in input.windows_seconds:
         rows, outcomes = await asyncio.gather(
             admin_repo.consumers(
-                since, input.limit, org=input.org, operator=_raw_event_diagnostics(auth)
+                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
             ),
-            admin_repo.consumer_outcomes(since, input.limit, org=input.org),
+            admin_repo.consumer_outcomes(since, input.limit, orgs=orgs),
         )
         # Tagged / untagged per token identity; additive, so a
         # failed read leaves the window's rows intact.
         tagging_rows: list[dict[str, Any]] = []
         try:
             tagging_rows = await admin_repo.consumer_tagging(
-                since, input.limit, org=input.org, operator=_raw_event_diagnostics(auth)
+                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
             )
         except Exception as e:  # noqa: BLE001 — the split is additive
             log.warning("admin/consumers: tagging read failed (non-fatal): %s", e)
@@ -528,7 +565,9 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
 
 
 @admin_router.post("/v1/admin/ratelimit.set")
-async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
+async def admin_ratelimit_set(
+    input: RatelimitSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> RatelimitSetOutput:
     """Install a per-(namespace|org) rate-limit override.
 
     Body shapes (exactly one of namespace / org, plus op_class):
@@ -552,10 +591,8 @@ async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
             },
         )
     if org:
-        # A cell sets limits only for an org it holds (a platform admin places none).
-        from server.auth import tenancy
-
-        await tenancy.ensure_held(org, None)
+        # A cell sets limits only for an org it holds, after the gate's subject check.
+        await admit_org(info, org, "set a rate limit for")
     limiter = get_limiter()
     if input.clear:
         if ns:
@@ -683,12 +720,15 @@ async def admin_settings_history(input: SettingsHistoryInput) -> SettingsHistory
 async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
-    """Top-N tenants by attributed cost over a window."""
+    """Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
+    # An org's agents and namespaces, with their cost, are its data as much as its own
+    # row, so a refused org's events are left out before any grouping.
+    orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
     rows = await admin_repo.fleet_cost(
-        since_seconds, top_n, group_by, operator=_raw_event_diagnostics(auth)
+        since_seconds, top_n, group_by, orgs=orgs, operator=_raw_event_diagnostics(auth)
     )
     return FleetCostOutput.model_validate(
         {
@@ -865,6 +905,7 @@ async def admin_token_mint(
     from server.auth.delegation import DEFAULT_TTL_DAYS, NEVER, Delegated, delegable_role, delegate
     from server.auth.grant_claims import service_account_change
     from server.auth.jwt import new_jti
+    from server.code.domain.index.repos import derived_once
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.app import me_service_accounts as tokens
     from server.identity.app import token_grants
@@ -901,67 +942,74 @@ async def admin_token_mint(
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()
-    async with service_account_change(input.org, name):
-        await tokens.refuse_taken_name(input.org, name, creator)
+    # each namespace is asked whether it is restricted and whether it is a repository,
+    # and the one named before `*` for its kind
+    with derived_once():
+        async with service_account_change(input.org, name):
+            await tokens.refuse_taken_name(input.org, name, creator)
+            if info is not None:
+                delegated = await delegate(
+                    info,
+                    org=input.org,
+                    requested=requested,
+                    scoped=bool(input.ns_roles),
+                    ttl_seconds=input.ttl_seconds,
+                    is_service_account=True,
+                )
+                # Capped at the caller's own grant there; read before anything is saved.
+                roles_on = await token_grants.restricted_roles(
+                    input.org, creator, delegated, requested
+                )
+            else:
+                # Auth off: nothing to delegate from.
+                ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
+                delegated = Delegated(
+                    org=input.org,
+                    namespaces=list(input.namespaces),
+                    roles=[] if input.ns_roles else list(input.roles),
+                    ns_roles=dict(input.ns_roles) if input.ns_roles else None,
+                    write_namespaces=None,
+                    read_scope="",
+                    read_user_id="",
+                    ttl_seconds=None if ttl == NEVER else ttl,
+                    parents=[],
+                    parent_subjects=[],
+                    parent_iats=[],
+                    creator="",
+                    is_service_account=True,
+                )
+                # Every namespace of the token; the grant below keeps only the restricted ones.
+                flat_role = (delegated.roles or ["viewer"])[0]
+                roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
+            delegated = await saves_to_target(
+                input.org, delegated, asked, before_star=star_home(input.namespaces)
+            )
+            # Before the token is saved: a refusal (an unread code registry) strands nothing.
+            is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
+            sa_subject = tokens.new_token_subject(input.org, name, creator)
+            minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
+            await tokens.save_token(
+                name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
+            )
+        # A restricted namespace is read only by a subject with a direct grant there.
+        granted = await token_grants.grant_restricted_to_token(
+            input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
+        )
+        await note_restricted_grants(
+            info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
+        )
         if info is not None:
-            delegated = await delegate(
-                info,
-                org=input.org,
-                requested=requested,
-                scoped=bool(input.ns_roles),
-                ttl_seconds=input.ttl_seconds,
-                is_service_account=True,
-            )
-            # Capped at the caller's own grant there; read before anything is saved.
-            roles_on = await token_grants.restricted_roles(input.org, creator, delegated, requested)
-        else:
-            # Auth off: nothing to delegate from.
-            ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
-            delegated = Delegated(
-                org=input.org,
-                namespaces=list(input.namespaces),
-                roles=[] if input.ns_roles else list(input.roles),
-                ns_roles=dict(input.ns_roles) if input.ns_roles else None,
-                write_namespaces=None,
-                read_scope="",
-                read_user_id="",
-                ttl_seconds=None if ttl == NEVER else ttl,
-                parents=[],
-                parent_subjects=[],
-                parent_iats=[],
-                creator="",
-                is_service_account=True,
-            )
-            # Every namespace of the token; the grant below keeps only the restricted ones.
-            flat_role = (delegated.roles or ["viewer"])[0]
-            roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
-        delegated = await saves_to_target(
-            input.org, delegated, asked, before_star=star_home(input.namespaces)
-        )
-        # Before the token is saved: a refusal (an unread code registry) strands nothing.
-        is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
-        sa_subject = tokens.new_token_subject(input.org, name, creator)
-        minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
-        await tokens.save_token(
-            name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
-        )
-    # A restricted namespace is read only by a subject with a direct grant there.
-    granted = await token_grants.grant_restricted_to_token(
-        input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
-    )
-    await note_restricted_grants(
-        info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
-    )
-    if info is not None:
-        await _audit_mint(info, input, delegated, sa_subject, jti)
+            await _audit_mint(info, input, delegated, sa_subject, jti)
+        # The token's recorded target: a list token's saves_to, else its writable memory
+        # home before `*` (`caller_home.minted_home`), else "" (it only reads, or follows
+        # its owner's pick).
+        home = minted_home(delegated.as_auth(sa_subject))
+        if home and not (
+            is_memory_home(await kind_map(input.org), home) and delegated.writes(home)
+        ):
+            home = ""
     # Retired: the token's subject is its own, and it is always a service account.
     ignored = sorted({"subject", "is_service_account"} & set(body))
-    # The token's recorded target: a list token's saves_to, else its writable memory home
-    # before `*` (`caller_home.minted_home`), else "" (it only reads, or follows its
-    # owner's pick).
-    home = minted_home(delegated.as_auth(sa_subject))
-    if home and not (is_memory_home(await kind_map(input.org), home) and delegated.writes(home)):
-        home = ""
     saves_to = delegated.saves_to or home
     return TokenMintOutput.model_validate(
         {
@@ -1003,11 +1051,81 @@ def refuse_browser_reach(request: Request, what: str) -> None:
 async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     """An admin acts inside its own org, a platform admin in any, and on a cell only in
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
-    org it acts in admits it here before anything else."""
+    org it acts in admits it here before anything else. As at the op gate, the subject
+    the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
+    the gate refuses there learns nothing of where the org is placed, nor records it. A
+    route that acts in every org when its body names none (`sso.adopt`, `sso.unlink`,
+    `sso.password_link`) admits each org it finds accounts in too, and a bot route the
+    org of the bot it acts on (`bots.disable`, `bots.provision_agent`) or moves out of
+    another org (`bots.create`), before it writes."""
     from server.auth import tenancy
+    from server.core.naming import named
 
     refuse_foreign_org(info, org, action)
-    await tenancy.ensure_held(org, info)
+    # A body naming no org ("" or "-") is checked in the token's own org; any other value,
+    # `*` and a padded name among them, as sent, since the route acts in it as sent.
+    named_org = named(org)
+    try:
+        await tenancy.acted_for_and_held(named_org, info)
+    except PermissionError as e:
+        where = "the token's own org" if named_org is None else f"org {org!r}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(e)}"
+        raise HTTPException(
+            status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
+        ) from e
+
+
+# Subject checks one read runs at once: on a cold memo each reads a few statements.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
+_ORG_CHECKS_AT_ONCE = 8
+
+
+async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]:
+    """The orgs of `orgs` in which the subject the token acts for is not refused
+    (`authz.check_acted_for`, in each org as `admit_org` reads a body's: "" and "-" in the
+    token's own), each checked once, `_ORG_CHECKS_AT_ONCE` at a time. A platform-admin
+    read naming no org keeps to these, as if the others held no rows; the first check that
+    cannot be read raises its 503 and ends the others, so the read never answers for part
+    of its orgs."""
+    from server.auth import authz
+    from server.core.naming import named
+
+    spanned = sorted(set(orgs))
+    scopes = list(dict.fromkeys(named(org) for org in spanned))
+    at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
+
+    async def passes(scope: str | None) -> bool:
+        async with at_once:
+            try:
+                await authz.check_acted_for(info, scope)
+            except PermissionError:
+                return False
+            return True
+
+    checks = [asyncio.create_task(passes(scope)) for scope in scopes]
+    try:
+        passed = dict(zip(scopes, await asyncio.gather(*checks), strict=True))
+    finally:
+        for check in checks:  # a done check ignores it
+            check.cancel()
+    return [org for org in spanned if passed[named(org)]]
+
+
+async def _orgs_to_read(
+    info: AuthInfo | None,
+    org: str | None,
+    action: str,
+    spanned: Callable[[], Awaitable[list[str]]],
+) -> list[str] | None:
+    """The orgs a platform-admin read keeps to: the one its body names, once `admit_org`
+    admits it; with none named, those of the orgs `spanned` reads that `admitted_orgs`
+    passes. None (every org) with auth off, where there is no subject to check."""
+    if org:
+        await admit_org(info, org, action)
+        return [org]
+    if info is None:
+        return None
+    return await admitted_orgs(info, await spanned())
 
 
 def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:

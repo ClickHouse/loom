@@ -6,16 +6,20 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from server.core import leases
 from server.core.errors import OverloadedError
 
-_At = Callable[[], Awaitable[datetime]]
 log = logging.getLogger(__name__)
 # Their passes hold the entry lock, which names the namespace they are on.
 _ENTRY_LOCKED = frozenset({"code_scip_full", "code_scip_delta"})
+
+
+def _now() -> datetime:
+    """The current time (a seam: a test sets the instant a deadline is compared at)."""
+    return datetime.now(UTC)
 
 
 async def being_erased(org: str, namespace: str) -> bool:
@@ -36,10 +40,11 @@ async def being_erased(org: str, namespace: str) -> bool:
 
 async def _pass_begun_before(recorded: datetime) -> str:
     """A code worker whose newest pass row finished an interval (none after a failure) before
-    `recorded`, so its next pass may have begun by then, and whose deadline is not past. An
-    enabled one with no finished row (its first pass, while a supervisor reports) counts the same
-    way from `recorded`; a
-    status store that cannot be read refuses, retryably, since nothing is then known."""
+    the erasure, so its next pass may have begun by then, and whose deadline is not past. An
+    enabled one with no finished row (its first pass, while a supervisor reports) counts the
+    same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
+    that second counts as begun before it. A status store that cannot be read refuses,
+    retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
     try:
@@ -52,25 +57,25 @@ async def _pass_begun_before(recorded: datetime) -> str:
         ) from e
     rows = [r for r in all_rows if r.get("trigger") != "manual"]
     newest = {r["worker"]: r for r in sorted(rows, key=lambda r: r.get("pass_finished") or "")}
-    now = datetime.now(UTC)
+    now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
     for name, row in sorted(newest.items()):
         if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:
             continue
         rest = row.get("interval_s") if row.get("status") in ("ok", "idle", "partial") else 0
         began_by = datetime.fromisoformat(row["pass_finished"]) + timedelta(seconds=rest or 0)
-        if began_by <= recorded and now < recorded + timedelta(seconds=row["deadline_s"] or 0):
+        if began_by < by and now < by + timedelta(seconds=row["deadline_s"] or 0):
             return str(name)
     if not rows:  # no supervisor reports here, so no worker can be in its first pass
         return ""
     finished = {n for n, r in newest.items() if r.get("pass_finished")}
     for spec in registry.enabled_workers():
         if spec.name.startswith("code_") and spec.name not in _ENTRY_LOCKED | finished:
-            if now < recorded + timedelta(seconds=spec.deadline_seconds()):
+            if now < by + timedelta(seconds=spec.deadline_seconds()):
                 return spec.name
     return ""
 
 
-async def _holder(org: str, namespaces: Sequence[str], recorded: _At) -> str:
+async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> str:
     """What may still write an indexed one of `namespaces`, '' when nothing is known to."""
     from server.code.app.index.entry_lock import entry_lease_name
     from server.code.app.ingest import refresh_lease_name
@@ -86,13 +91,13 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: _At) -> str:
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
             return f"a code.refresh pass is indexing {ns!r}"
-    if rows and (worker := await _pass_begun_before(await recorded())):
+    if rows and (worker := await _pass_begun_before(recorded)):
         return f"a {worker} pass that began before the erasure may still be writing"
     return ""
 
 
-async def refuse_while_in_use(org: str, namespaces: Sequence[str], recorded: _At) -> None:
-    """OVERLOADED while work begun before the erasure was `recorded()` may still write."""
+async def refuse_while_in_use(org: str, namespaces: Sequence[str], recorded: datetime) -> None:
+    """OVERLOADED while work begun before the erasure was `recorded` may still write."""
     if held := await _holder(org, namespaces, recorded):
         raise OverloadedError(
             f"{held}; the code index is purged once that ends: the recovery worker retries "

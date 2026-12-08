@@ -27,12 +27,31 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
-`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+`run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
+rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
+that expiry passes until the sweep clears it and lowers its confidence
+([writer-set expiry](#writer-set-expiry)). Pinned, verified, promoted, locked, `episodic`
+and `reflection` rows are left as they are. It acts once on each row: on the rows the run
+had written when `run.complete` ran, and on a fact a deferred extraction writes under the
+run afterwards, as a coding plugin's SessionEnd capture does, when that fact is written.
+Only the run's closer sets a mode that revises rows: a run the server closes for being
+idle keeps them
+([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
+
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
+`loom.code_search_outcome` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
+
+`loom.namespace_finding_counts` keeps 400 days of the
+[finding counts](../../architecture/curator.md#the-finding-counts) a curator pass stores:
+how many findings each rule counted in a namespace on a day. A row holds rule codes,
+kind names, counts, severities and rule versions, and no key, value, user, agent or
+sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
+they are 400 days old.
 
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned and the `user_id` the request
@@ -41,6 +60,13 @@ plugin with its prompt pointers on sends a prompt's text as that query. A restri
 namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
 namespace's rows and a `user_id` erasure the rows that carry the user id;
 `LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
+
+The server stores no chat with the assistant and caches no answer: a question carries its
+earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
+chats in that person's browser for 30 days from last use. An answer saved there is what
+that person was already shown, and may quote content erased since, until the chat expires
+or the person deletes it. Sent back as history, such text is never evidence for a later
+answer ([support](../../architecture/assistant.md#support)).
 
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
@@ -150,6 +176,29 @@ stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, who
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
 those as the writer's too. Chunks stamped with another user stay.
 
+A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
+erasure those of the namespace's items
+([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+the table's 190-day TTL:
+
+- another reader's receipt of a row the user wrote, with the row's key, version and
+  content hash (no hash is stored for a row that was labelled high-sensitivity when it
+  was read);
+- a receipt that lands after the erasure's census: one is written within about half a
+  second of its answer, and later when its process stalls or the store is slow.
+  The erasure reports `completed`. The receipt stays until the TTL, the next erasure of
+  the same scope, or a run of
+  `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
+  while the ledger lists the erasure, for 89 days after its request
+  ([abandoned sagas](#abandoned-sagas));
+- after a `namespace` erasure, receipts of reads its agents made of other namespaces'
+  items: a receipt is filed under the namespace that holds the item.
+
+A user who keeps reading after asking to be erased writes new receipts. The erasure
+deletes the receipts it finds, and its census counts those stamped up to the second the
+erasure was requested in, so reads after that second do not fail it; their receipts
+expire with the table or leave with the user's next erasure.
+
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them
 ([which ones](../../architecture/memory-architecture.md#background-passes)), with what
@@ -235,6 +284,40 @@ flowchart TD
   misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
+  agent's label, the run id and the principal that posted it. A namespace erasure deletes
+  the namespace's events. A user erasure keeps the counts, which the usage totals already
+  summed, and sets the principal to `<erased>`, and the run id when it has one, on the
+  labels posted under any of the user's spellings, case-folded (names equal under case
+  folding are one principal): as a person (`human:<spelling>`), as an end user
+  (`human:user:<id>`), or by a service-account token under that spelling
+  (`process:<spelling>`), such as a trusted caller acting for the user or a
+  `loom mint-token --subject <spelling>` token. Each step
+  first takes the [credit retraction](../runs.md#taking-back-a-runs-credit) claim of every
+  namespace it rewrites (for a user, each namespace holding one of their labels, read with
+  sequential consistency) and renews it until its mutation has settled. A retraction holds
+  that claim from its read until its compensating event can no longer land, so none lands
+  after the step. A claim still held after 30 seconds, as another erasure's step keeps it
+  for as long as its mutation runs, fails the step with `BACKEND_UNAVAILABLE` and releases
+  the claims it took first. `erasure_recovery` runs the saga again once its checkpoint is
+  5 minutes old. Each claim's holder names its erasure, and the step judges a held claim
+  by the holder its last attempt read. Held by another erasure's step, which keeps it for
+  at most one mutation wait (`LOOM_ERASURE_MUTATION_WAIT_S`), the attempt is not counted,
+  however old the saga, so another erasure's long mutation does not spend the attempts
+  budget. Held by a credit retraction, the attempt counts, so steady retraction traffic
+  ends the saga abandoned for a person. A run that finds the claim held by another run of
+  the same erasure (a resumed copy beside a first run still in its mutation) leaves the
+  saga's row to that run and writes nothing, and that resume does not abandon the saga.
+  The sweep of sagas past their attempts still can, when the copy checkpointed an
+  earlier step at the budget before it stepped aside. A step whose mutation outlives its
+  claim (its wait runs out, or it loses the lease) leaves the mutation running, and a
+  retraction refuses with `503` until it ends; one that keeps failing ends only once an
+  operator fixes its cause or ends it
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A
+  user's step rewrites only the namespaces it read, so a label the user posts in another
+  one after that read is left alone. The census counts the user's labels across the org,
+  so the saga runs the step again, and the rerun claims that namespace and rewrites the
+  label.
 - **Bot-rule learnings.** A user's words in the learnings queue live only on their rows
   of `loom.learnings_supporters`, which a user erasure deletes. A rule candidate left
   with no supporter is then deleted when pending, or keeps its decision with the rule
@@ -373,13 +456,53 @@ ClickHouse and the Helm chart's dev ClickHouse keep `system.query_log` and
 
 After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
-then escalate. `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
+then escalate. An attempt that found a namespace's credit-retraction claim held by
+another erasure's step is not counted; one that found it held by a credit retraction is.
+`loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
-sagas verified since then instead of the failed ones, for the erasures a previous build
-ran during an upgrade; with `--resume` it deletes only their orphan row links
-([maintenance](../../operations/maintenance.md#erasure)). See
+sagas verified since then instead of the failed ones: the erasures a previous build ran
+during an upgrade, and any erasure whose census a read receipt landed after. With
+`--resume` it deletes only their orphan row links and the read receipts that landed
+after their census ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
+
+### A mutation that keeps failing
+
+ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
+fails with `MutationFailed` in the saga's `failure_reason`, and the server log names the
+mutation and its reason. Each rerun of the saga finds that mutation still queued, waits
+on it and fails again. While one on `loom.memory_usage_events` is queued, every
+[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
+`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
+cause (`loom` is your `LOOM_CH_DATABASE`):
+
+```sql
+SELECT table, mutation_id, latest_fail_reason FROM system.mutations
+WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
+```
+
+Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
+finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
+attempts left, and `loom erasure-re-verify --resume` resumes a saga marked `failed`.
+
+Ending the mutation does not get past a cause left in place: the saga's next run submits
+the same statement over the rows it has not rewritten, and a statement that fails on the
+table's data fails the same way. Such a saga ends `failed` after its attempts, and a
+person escalates, as for any [abandoned saga](#abandoned-sagas). `KILL MUTATION` is for
+stopping a mutation that keeps every retraction refused while that is decided:
+
+```sql
+KILL MUTATION WHERE database = 'loom' AND table = '<table>' AND mutation_id = '<id>'
+```
+
+Resume the saga right after (`loom erasure-re-verify --resume` for one marked `failed`).
+Until its next run claims them again, retractions in the namespaces it was rewriting are
+unguarded: the failed step has released its claims, and with the mutation gone a
+retraction no longer refuses. A retraction, in either form, can then cancel a label
+whose compensation the killed mutation already rewrote, and the saga's rerun folds the
+label and both compensations into the `<erased>` group at -1, which no retraction
+reaches, so the extra cancellation stays.
 
 ### Operations
 
@@ -429,7 +552,8 @@ the worker `server/erasure/workers/recovery.py`.
 - **Not a compliance guarantee.** The saga, census and audit hashes are engineering
   primitives; whether they meet an obligation is your call.
 - **An erasure is slow.** Each step waits for a mutation; budget minutes on a large scope.
-  The SDK waits up to 120 seconds for the first answer; poll `erasure.status` after that.
+  The TypeScript and Python SDKs wait up to 300 seconds for the first answer unless the
+  caller set a timeout; poll `erasure.status` after that.
 - **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a
   memory write to an erased namespace answers a retryable 503; during a user erasure, so
   does every memory write in the org ([memory consent](../../architecture/memory-consent.md)).

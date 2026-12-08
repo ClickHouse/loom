@@ -21,12 +21,18 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
+from server.observability import degradations
 
 ORG = "acme"
 
 
 def _cfg(ns: str, repo: str, branch: str) -> Any:
     return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch)
+
+
+def _docs_namespace(repo: str) -> str:
+    """The first of the repository's members: the namespace its documents live in."""
+    return repos.repo_members(ORG, repo)[0].namespace
 
 
 ENTRIES = [
@@ -81,28 +87,26 @@ def _repos(monkeypatch):
 
 
 def test_the_docs_namespace_is_the_trunk_branchs_the_page_order() -> None:
-    assert repos.docs_namespaces() == {
-        (ORG, "Acme/kj"): "code-kj",  # master first
-        (ORG, "Acme/w"): "code-w-26-1",  # then release branches, newest first
-        (ORG, "Acme/z"): "code-z-a",  # then by name
-    }
+    assert _docs_namespace("Acme/kj") == "code-kj"  # master first
+    assert _docs_namespace("Acme/w") == "code-w-26-1"  # then release branches, newest first
+    assert _docs_namespace("Acme/z") == "code-z-a"  # then by name
     # every branch of a repository reads one namespace, its trunk's
     trunk = repo_scope.trunk_namespace_of(ORG, "code-kj-26-7")
     assert trunk == "code-kj"
     assert repo_scope.trunk_namespace_of(ORG, "memory-ns") == ""
     ENTRIES.append(_cfg("code-kj-27-1", "Acme/kj", "27.1"))
     try:
-        assert repos.docs_namespaces()[(ORG, "Acme/kj")] == "code-kj"
+        assert _docs_namespace("Acme/kj") == "code-kj"
         assert repos._trunk_rank("26.10") < repos._trunk_rank("26.7")  # numeric, not lexical
     finally:
         ENTRIES.pop()
 
 
 def _gate(allowed: set[str]):
-    async def row_in_scope(org, ns, role, *, hides_answer=True):
+    async def row_reach(org, ns, role):
         return ns in allowed
 
-    return row_in_scope
+    return row_reach
 
 
 def _search(
@@ -138,7 +142,7 @@ async def test_under_a_code_scope_the_repositorys_docs_join_the_knowledge_sectio
             calls,
         ),
     )
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", _gate({"code-kj"}))
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
     tok = set_code_scope(f"{ORG}/code-kj-26-7")
     try:
         repo_ns = await repo_scope.repo_namespace_in_scope(ORG)  # every branch reads the trunk
@@ -168,7 +172,7 @@ async def test_the_knowledge_leg_reads_only_the_namespace_the_gate_resolved(
     async def never(*a, **k):
         raise AssertionError("the leg must not run a gate of its own")
 
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", never)
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", never)
     # the namespace the gate admitted is read as given
     out = await rd.knowledge_with_repo_docs(BASE, repo_namespace="code-kj")
     assert [h.source_uri for h in out.results] == ["doc://secret", "notes://a"]
@@ -195,19 +199,39 @@ async def test_the_gate_admits_only_a_readable_repository_in_the_callers_org(
         finally:
             reset_code_scope(tok)
 
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", _gate({"code-kj"}))
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
     assert await scoped(f"{ORG}/code-kj-26-7") == "code-kj"
     assert await scoped(None) == ""  # not a coding checkout
     assert await scoped("other/code-kj") == ""  # another org's repository
     assert await scoped(f"{ORG}/memory-ns") == ""  # not a repository index
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", _gate(set()))
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate(set()))
     assert await scoped(f"{ORG}/code-kj") == ""  # refused: a restricted repository stays its own
 
     async def boom(*a, **k):
         raise RuntimeError("grants read failed")
 
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", boom)
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", boom)
     assert await scoped(f"{ORG}/code-kj") == ""  # the check fails: closed
+
+    async def unverified(*a, **k):
+        return None
+
+    # the grant read failed: closed, and the dropped legs are noted without the namespace
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", unverified)
+    degradations.begin()
+    assert await scoped(f"{ORG}/code-kj") == ""
+    assert degradations.current() == ["identity: repo_gate_unverified"]
+
+    def unread(*a, **k):
+        raise repos.RegistryUnread("registry not read yet")
+
+    # the registry is not read yet: closed, and the dropped legs are noted too
+    monkeypatch.setattr("server.code.app.repo_scope.trunk_namespace_of", unread)
+    degradations.begin()
+    assert await scoped(f"{ORG}/code-kj") == ""
+    assert degradations.current() == [
+        "identity: repo_registry_unread (BACKEND_UNAVAILABLE: registry not read yet)"
+    ]
 
 
 @pytest.mark.asyncio
@@ -284,7 +308,7 @@ async def test_the_orientation_pack_appends_the_docs_and_caches_the_listing(monk
     monkeypatch.setattr(document_reads, "resolve_list", resolve)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(document_reads, "run_checked_list", run)
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", _gate({"code-kj"}))
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
     out = await cc._with_repo_docs(ORG, "code-kj-26-7", "# map", 2500)
     assert out.startswith("# map\n\n## Repository docs (code-kj)")
     assert "- On-call runbook — doc://runbook" in out
@@ -293,7 +317,7 @@ async def test_the_orientation_pack_appends_the_docs_and_caches_the_listing(monk
     # a map that already fills the budget gets nothing added, and no read
     assert await cc._with_repo_docs(ORG, "code-kj", "x" * 4 * 2490, 2500) == "x" * 4 * 2490
     # a caller the gate refuses reads no listing, cached or not
-    monkeypatch.setattr("server.code.app.repo_scope.row_in_scope", _gate(set()))
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate(set()))
     assert await cc._with_repo_docs(ORG, "code-kj", "# map", 2500) == "# map"
 
 

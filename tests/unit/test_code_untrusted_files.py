@@ -27,7 +27,7 @@ from server.code.app.index.untrusted_files import FileRefused, read_bounded
 from server.code.domain.index.tier_health import STATE_PREFIX
 from server.code.workers import scip_delta, scip_go_delta, scip_py_delta, scip_ts_delta
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import ample_disk_space, repo_config
 from tests.unit.git_repo import git
 
 _DELTA = {"delta_version": 1, "commit": "b" * 40, "files": []}
@@ -327,7 +327,10 @@ def _host(monkeypatch, tmp_path: Path, worker: Any) -> None:
     (tmp_path / "repo.git").mkdir()
     monkeypatch.setattr(worker.settings, "code_scip_checkout_dir", str(tmp_path / "checkout"))
     monkeypatch.setattr(worker.settings, "code_git_dir", str(tmp_path / "repo.git"))
-    monkeypatch.setattr(worker, "git", AsyncMock())
+    # The clang worker moves its checkout through the shared helper; the language
+    # workers still shell out to git themselves.
+    seam = "move_checkout" if hasattr(worker, "move_checkout") else "git"
+    monkeypatch.setattr(worker, seam, AsyncMock())
 
 
 def _refused(res: Any, apply: AsyncMock, repo: AsyncMock) -> None:
@@ -573,7 +576,14 @@ def _clang_host(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(scip_delta.settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
 
 
+@pytest.fixture
+def _full_index_space(monkeypatch):
+    # These file-validation cases need a known filesystem input to reach the delta.
+    ample_disk_space(monkeypatch)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_full_index_space")
 @pytest.mark.parametrize("target", _LINK_TARGETS)
 async def test_the_full_index_refuses_a_linked_delta_and_keeps_no_copy(
     monkeypatch, tmp_path: Path, target
@@ -597,6 +607,7 @@ async def test_the_full_index_refuses_a_linked_delta_and_keeps_no_copy(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_full_index_space")
 async def test_the_full_index_reads_and_keeps_a_plain_delta(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
     monkeypatch.setattr(scip_full, "check_held", lambda: None)
@@ -618,6 +629,7 @@ async def test_the_full_index_reads_and_keeps_a_plain_delta(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_full_index_space")
 async def test_the_full_index_keeps_an_invalid_delta_for_inspection(
     monkeypatch, tmp_path: Path
 ) -> None:

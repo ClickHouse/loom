@@ -579,14 +579,16 @@ def new_parts_per_s(ch: Any, since: float, until: float) -> dict[str, float]:
     return {r[0]: round(r[1] / span, 2) for r in rows}
 
 
-def flush_logs(ch: Any, attempts: int = 10) -> None:
+def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
     """`SYSTEM FLUSH LOGS`, waiting out a ClickHouse that is short of memory right after a
-    load (code 241) for up to `attempts` tries, 5 s apart."""
+    load (code 241) for up to `attempts` tries, 5 s apart. `log` flushes that system log
+    alone: after a heavy read load a flush of every log can outlast ClickHouse's 180 s
+    limit on the trace log."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
     for attempt in range(attempts):
         try:
-            ch.command("SYSTEM FLUSH LOGS")
+            ch.command(f"SYSTEM FLUSH LOGS {log}".rstrip())
             return
         except DatabaseError as e:
             if "Code: 241." not in str(e) or attempt == attempts - 1:

@@ -184,7 +184,7 @@ def test_a_bulk_definition_never_folds_into_another_row_of_its_bytes() -> None:
     from server.memory.app.bulk_rows import _bulk_skip_gate, _BulkWriteState
 
     def folded(memory_type: str) -> dict[str, str]:
-        state = _BulkWriteState(existing_lookup_ok=True)
+        state = _BulkWriteState()
         entry = SimpleNamespace(memory_key="definition/arr", memory_type=memory_type)
         dupes = {"sha": ("arr_note", "mid-1")}  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dupes)
@@ -220,7 +220,7 @@ async def test_a_bulk_definition_has_no_reach_for_the_gap_check() -> None:
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
 
-    state = _BulkWriteState(existing_lookup_ok=True)
+    state = _BulkWriteState()
     state.floors = {"semantic": (0.8, 0.2)}
     row = {"org": "o", "namespace": "n", "embedding": [0.6, 0.8]}
     state.embedding_rows = [
@@ -251,7 +251,7 @@ async def test_a_postgres_batch_of_definitions_waits_for_no_search(
     monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
 
     async def run(memory_type: str) -> None:
-        state = _BulkWriteState(existing_lookup_ok=True)
+        state = _BulkWriteState()
         state.memory_rows = [{"memory_type": memory_type, "memory_key": "k", "memory_id": "m"}]
         state.pending = [(0, "text", "excerpt", "key text")]
         clock = SimpleNamespace(mark=lambda _stage: None)

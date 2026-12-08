@@ -1,8 +1,9 @@
 """The `knowledge.source.*` operation declarations; their wire models are in
 `models_sources`. Each op is addressed by the namespace the source's documents
 live in, so the transport's namespace gate decides: readers list, inspect and
-parse links; writers manage their connected sources, and shared sources require
-namespace administration inside the handler."""
+parse links; writers manage their connected sources, shared sources require
+namespace administration inside the handler, and an administrator assigns a source to a
+worker subject."""
 
 from __future__ import annotations
 
@@ -25,6 +26,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowOutput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
+    KnowledgeSourceWorkerAssignInput,
+    KnowledgeSourceWorkerAssignOutput,
+)
+from server.knowledge.app.assigned_sources import (
+    handle_knowledge_source_worker_assign,
+    worker_assign_audit_subject,
 )
 from server.knowledge.app.sources import (
     handle_knowledge_source_add,
@@ -133,6 +140,19 @@ knowledge_source_sync_now = Operation(
     required_role=Role.WRITER,
     audit=True,
 )
+# An administrator, never the worker subject itself. Not idempotent: an answer is not
+# cached, so each call compares what is stored with what it is sent.
+knowledge_source_worker_assign = Operation(
+    name="knowledge.source.worker_assign",
+    maturity="experimental",
+    input_model=KnowledgeSourceWorkerAssignInput,
+    output_model=KnowledgeSourceWorkerAssignOutput,
+    handler=handle_knowledge_source_worker_assign,
+    idempotent=False,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=worker_assign_audit_subject,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -144,4 +164,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_rotate,
     knowledge_source_remove,
     knowledge_source_sync_now,
+    knowledge_source_worker_assign,
 ]

@@ -1,6 +1,6 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`).
+`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -12,21 +12,27 @@ from __future__ import annotations
 import enum
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import sequential_reads
+from server.core.ch import caller_shaped, sequential_reads
 from server.core.leases import key_exists
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.observability import degradations, provider_health
+from server.memory.domain.read_receipts import MEMORY
+from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.tasks.domain.reliance import Served
+from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The recorded (hash, version) pairs of one item an answer keeps.
+RECEIPT_PAIRS = 32
 
 RUN_COLUMNS = (
     "org",
@@ -87,21 +93,43 @@ def run_row(row: RunLedgerRow) -> dict[str, Any]:
     return out
 
 
-async def fetch_run(ch: Any, org: str, ns: str, run_id: str) -> RunLedgerRow | None:
+async def fetch_run(
+    ch: Any, org: str, ns: str, run_id: str, *, version: int | None = None
+) -> RunLedgerRow | None:
+    """The run's row; with `version`, only while that is still its newest version."""
+    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    unchanged = ""
+    if version is not None:
+        unchanged = "AND version = {version:UInt64}"
+        params["version"] = version
     row: RunLedgerRow | None = await ch.query_one(
         f"""
         SELECT {_RUN_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{rid:String}}
+          {unchanged}
         LIMIT 1
         """,
-        params={"org": org, "ns": ns, "rid": run_id},
+        params=params,
     )
     return row
 
 
 async def insert_runs(ch: Any, rows: list[RunLedgerRow]) -> None:
     await ch.insert("loom.agent_runs", [run_row(r) for r in rows], settings=_SYNC_INSERT)
+
+
+async def existing_run_ids(ch: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs of `pairs` the ledger holds a row for. Any version
+    of a run's row shows the run exists, so the read takes no FINAL."""
+    if not pairs:
+        return set()
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace, run_id FROM loom.agent_runs WHERE org = {org:String} "
+        "AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}",
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
 
 
 # ---------------------------------------------------------------- run id claims
@@ -136,8 +164,7 @@ def _keeper_failed(e: BaseException, what: str = "Keeper claim failed") -> None:
     if what not in _keeper_errors_logged:
         _keeper_errors_logged.add(what)
         log.warning("run.begin: %s, checking the run row only: %s", what, e)
-    with provider_health.unrecorded():
-        degradations.note("run_claims", "row_check_only", e)
+    degradations.partial("run_claims", "row_check_only", e)
 
 
 async def claim_run(
@@ -181,8 +208,7 @@ async def _claim_holder(ch: Any, key: str) -> RunClaim | NoClaim:
         )
     except Exception as e:  # noqa: BLE001 — unreadable counts as another user's claim
         log.debug("run.begin: claim %s not readable: %s", key, e)
-        with provider_health.unrecorded():
-            degradations.note("run_claims", "claim_unreadable", e)
+        degradations.partial("run_claims", "claim_unreadable", e)
         return RunClaim(won=False, user_id="", session_id="", unreadable=True)
     if row is None:
         return NoClaim.RELEASED
@@ -228,6 +254,39 @@ RUN_TEXT_MATCH = (
     " OR positionCaseInsensitiveUTF8(run_id, {q:String}) > 0"
     " OR positionCaseInsensitiveUTF8(agent, {q:String}) > 0)"
 )
+
+# Leaves out a curator pass's row, by the shape of its id (`is_pass_run_id`). The row is
+# the server's record of a pass: no agent's work, and owed no grade.
+NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
+
+
+async def pass_rows(
+    ch: Any, org: str, namespaces: Sequence[str], lower: int, limit: int
+) -> list[RunLedgerRow]:
+    """The curator pass rows of `namespaces` that started at `lower` (epoch seconds) or
+    later, newest first, at most `limit`: one range of the sort key a namespace. Every
+    read of a pass goes through this statement, so each applies the version floor: a
+    row a caller holds under a pass-shaped id is never read as a pass."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        f"""
+        SELECT {_RUN_SELECT}
+        FROM loom.agent_runs FINAL
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND run_id >= {{lower:String}} AND run_id < 'cur.'
+          AND version >= {{floor:UInt64}}
+        ORDER BY run_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "nss": list(namespaces),
+            "lower": pass_run_id(max(lower, 0)),
+            "floor": PASS_VERSION_BASE,
+            "lim": limit,
+        },
+    )
+    return rows
+
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
 # FINAL), so an OFFSET page boundary never repeats or skips a run.
@@ -290,12 +349,13 @@ async def count_runs(
 async def run_tally(
     ch: Any, org: str, ns: str, *, scope: ReadFilters
 ) -> tuple[int, datetime | None]:
-    """The namespace's runs inside `scope`, and the newest start among them."""
+    """The namespace's runs inside `scope`, curator passes apart, and the newest start
+    among them."""
     params: dict[str, Any] = {"org": org, "ns": ns}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(started_at)) AS latest "
         "FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String}"
-        + scope_and(scope, params),
+        f" AND {NOT_A_PASS}" + scope_and(scope, params),
         params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -305,8 +365,8 @@ async def recent_run_heads(
     ch: Any, org: str, ns: str, *, where: list[str], params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """Goal, status and timing of the namespace's newest runs matching the extra
-    `where` fragments, newest first."""
-    clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
+    `where` fragments, newest first, curator passes apart."""
+    clauses = ["org = {org:String}", "namespace = {ns:String}", NOT_A_PASS, *where]
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT run_id, session_id, goal, toString(status) AS status,
@@ -444,6 +504,52 @@ async def busy_lately(
     return bool((row or {}).get("busy"))
 
 
+async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[RunLedgerRow]:
+    """Up to `limit` active runs a client opened, in every org, begun and last written
+    more than `idle_seconds` ago, each with its `version`, in random order so runs
+    that fail to close cannot hold the front. A worker's own rows and the
+    transport's session runs are left out. Whether a request named a run since is not
+    read here: `last_request_at` answers it for one run."""
+    # No event-ledger CTE: a `run_id IN` set of more than a few dozen ids stops the
+    # ledger's bloom index from pruning, and the read would scan the month's partition.
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        WITH candidates AS (
+            SELECT org, namespace, run_id FROM loom.agent_runs
+            WHERE status = 'active' AND environment != 'worker'
+              AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+              AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+        )
+        SELECT org, namespace, run_id, version FROM loom.agent_runs FINAL
+        WHERE (org, namespace, run_id) IN candidates
+          AND status = 'active' AND environment != 'worker'
+          AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
+          AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
+          AND version < toUInt64(toUnixTimestamp64Nano(now64(9) - INTERVAL {idle:UInt32} SECOND))
+        ORDER BY rand()
+        LIMIT {lim:UInt32}
+        """,
+        params={"idle": idle_seconds, "lim": limit},
+    )
+    return rows
+
+
+async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> datetime | None:
+    """When the newest request the event ledger holds under `run_id` in `org` was made,
+    at `since` or later, whatever its token or namespace; None when it holds none."""
+    row = await ch.query_one(
+        (
+            """
+        SELECT maxOrNull(ts) AS last FROM {masked_events}
+        WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+        """
+        ).replace("{masked_events}", MASKED_EVENTS),
+        params={"org": org, "rid": run_id, "since": since},
+    )
+    last: datetime | None = (row or {}).get("last")
+    return last
+
+
 async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
     """Distinct keys memory.search returned under the run, from the trace log."""
     rows = await ch.query_all(
@@ -456,6 +562,101 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
         params={"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT},
     )
     return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
+
+
+async def receipted_items(
+    ch: Any,
+    org: str,
+    ns: str,
+    run_id: str,
+    reported: list[str],
+    *,
+    window: tuple[datetime, datetime],
+    session: str = "",
+    others: Sequence[str] = (),
+) -> tuple[list[Served], bool]:
+    """The items the run's receipts name in `ns` and in `others`, the reported ones of
+    `ns` first, then last served first, each with its highest recorded (hash, version)
+    pairs; and whether the answer is cut (more than DERIVED_LIMIT items over every
+    namespace, or more than RECEIPT_PAIRS pairs of one). `window` is the run's start and
+    its close. `session` is the run of the session the run was opened in: the receipts
+    under that label stamped inside the window are the run's too. `others` are the
+    other namespaces the caller named and may read: a receipt of one counts only inside
+    the window."""
+    # One row an item, so the cap never splits one, and a report holds no more keys than
+    # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
+    # before they are cut, or which of them survive would differ between two calls.
+    # No time bound on the run's own label in the run's own namespace: a read can carry
+    # the run's id before its row is written and after it closes. A label is a client's
+    # own value, so in a namespace that does not hold the run's row it takes only the
+    # receipts stamped while the run was open. `ts` is a whole second: the window starts
+    # at the second the run opened in.
+    opened, closed = window
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": ns,
+        "nss": [ns, *others],
+        "rid": run_id,
+        "opened": opened,
+        "closed": closed,
+        "reported": reported,
+        "memory": MEMORY,
+        "pairs": RECEIPT_PAIRS + 1,
+        "lim": DERIVED_LIMIT + 1,
+    }
+    in_window = "ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}"
+    # A run id on a read is client input and the aggregate grows with the receipts that
+    # carry it, so the read is the caller's to shape: a cap refuses it and says why.
+    labels, narrow = "run_id = {rid:String}", "one run id for each run"
+    if session:
+        # A session's label is on every read of the session, so only those made while
+        # the run was open are the run's. One statement reads both labels, and its `IN`
+        # is the condition the bloom filter prunes by.
+        labels = (
+            "run_id IN ({rid:String}, {session:String}) AND (run_id = {rid:String} OR ({window}))"
+        )
+        params["session"] = session
+        # Under `OR` with the unbounded own label the window prunes no part and no
+        # granule: it bounds what is grouped, and the read takes every granule that holds
+        # a receipt of the session's label. Such a run has an id of its own, so its close
+        # and a new session are what narrow the read.
+        narrow = "close the run, and open the next one in a new MCP session"
+    if others:
+        narrow = f"fewer namespaces, or {narrow}"
+    # The namespaces are one set on the key column: one range of the primary key for
+    # each, whatever their number.
+    statement = """
+        SELECT namespace, kind, item_key, max(ts) AS last_served,
+               arraySlice(
+                   arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
+                   1, {pairs:UInt32}
+               ) AS seen
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND (namespace = {ns:String} OR ({window})) AND {labels}
+        GROUP BY namespace, kind, item_key
+        ORDER BY (kind = {memory:String} AND namespace = {ns:String}
+                  AND has({reported:Array(String)}, item_key)) DESC,
+                 last_served DESC, namespace, kind, item_key
+        LIMIT {lim:UInt32}
+        """
+    with caller_shaped(narrow):
+        rows = await ch.query_all(
+            statement.replace("{labels}", labels).replace("{window}", in_window),
+            params=params,
+        )
+    cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
+    served = [
+        Served(
+            str(r["namespace"]),
+            str(r["kind"]),
+            str(r["item_key"]),
+            [(str(sha256), int(version)) for sha256, version in r["seen"][:RECEIPT_PAIRS]],
+            r["last_served"],
+        )
+        for r in rows[:DERIVED_LIMIT]
+    ]
+    return served, cut
 
 
 async def run_cost(
@@ -507,14 +708,19 @@ async def live_memories_by_key(
 __all__ = [
     "DERIVED_LIMIT",
     "LIST_ORDERS",
+    "NOT_A_PASS",
+    "RECEIPT_PAIRS",
     "RUN_COLUMNS",
     "RUN_TEXT_MATCH",
     "count_runs",
     "fetch_run",
+    "idle_client_runs",
     "insert_runs",
+    "last_request_at",
     "list_runs",
     "live_memories_by_key",
     "observation_count",
+    "receipted_items",
     "run_cost",
     "run_row",
     "runs_to_grade",

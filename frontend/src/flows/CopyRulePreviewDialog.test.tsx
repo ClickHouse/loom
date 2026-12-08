@@ -1,0 +1,460 @@
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, type MyNamespaceEntry } from "../api";
+import { listCopyRules, runCopyRule, type CopyRule, type CopyRuleRun, type CopyRuleRunRow } from "../api/copyRules";
+import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { useStore } from "../lib/state";
+import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
+
+// The copy rule preview: what it shows of a preview's answer, who may run the rule from it,
+// what a run sends, and what it says when the server refuses, only previews, or the rule
+// moved since the preview.
+
+vi.mock("../api/copyRules", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/copyRules")>()),
+  runCopyRule: vi.fn(),
+  listCopyRules: vi.fn(),
+}));
+// The members dialog as a marker of the namespace it was opened for.
+vi.mock("./MembersDialog", () => ({
+  MembersDialog: ({ org, namespace }: { org: string; namespace: string }) => (
+    <div data-testid="members">{`${org}/${namespace}`}</div>
+  ),
+}));
+
+const OLGA = "olga@example.com";
+const PAVEL = "pavel@example.com";
+
+const RUNBOOKS: CopyRule = {
+  rule_id: "runbooks",
+  from_namespace: "ops",
+  conditions: { key_prefix: "runbooks/" },
+  enabled: true,
+  revision: 3,
+  owner: OLGA,
+  created_at: "2026-03-04T10:00:00",
+  updated_at: "2026-03-05T10:00:00",
+  readable: true,
+};
+
+const row = (key: string, status: string, reason = "", over: Partial<CopyRuleRunRow> = {}): CopyRuleRunRow => ({
+  memory_key: key,
+  agent: "planner",
+  session_id: "-",
+  memory_id: `id-${key}`,
+  content_sha256: "0123456789abcdef".repeat(4),
+  status,
+  reason,
+  target_memory_id: "",
+  ...over,
+});
+
+const PREVIEW: CopyRuleRun = {
+  rule_id: "runbooks",
+  revision: 3,
+  from_namespace: "ops",
+  conditions_sha256: "c".repeat(64),
+  matched: 9,
+  would_apply: 2,
+  noop: 4,
+  refused: 2,
+  already_copied: 1,
+  truncated: false,
+  reasons: { deferred: 1, pending: 2, stopped_matching: 1, collision: 1, sensitive: 1 },
+  rows: [
+    row("runbooks/deploy", "would_apply"),
+    row("runbooks/rollback", "would_apply"),
+    row("runbooks/oncall", "noop", "pending"),
+    row("runbooks/paging", "refused", "collision"),
+    row("runbooks/keys", "refused", "sensitive", { content_sha256: "" }),
+    row("runbooks/later", "refused", "later_code"),
+  ],
+  dry_run: true,
+  applied: 0,
+  failed: 0,
+  pending: 24,
+};
+
+const RAN: CopyRuleRun = {
+  ...PREVIEW,
+  would_apply: 0,
+  dry_run: false,
+  applied: 2,
+  failed: 1,
+  noop: 4,
+  refused: 1,
+  reasons: { deferred: 1, pending: 3, collision: 1, overloaded: 1 },
+  rows: [
+    row("runbooks/deploy", "applied", "", { target_memory_id: "copy-1" }),
+    row("runbooks/rollback", "failed", "overloaded"),
+    row("runbooks/paging", "refused", "collision"),
+  ],
+};
+
+const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace: "team",
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+
+/** Who is signed in, and their role on the namespace that keeps the rule. */
+function seed(subject: string, role: MyNamespaceEntry["role"] = "writer") {
+  act(() => {
+    useStore.setState({
+      authed: true,
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      whoami: { authenticated: true, subject, org: "acme", roles: ["USER"], namespaces: ["team"] },
+      myNamespaces: [member(role)],
+      deniedNamespace: null,
+      view: "copy-rules",
+    });
+  });
+}
+
+const onClose = vi.fn();
+const onRule = vi.fn();
+
+const open = (rule: CopyRule = RUNBOOKS) =>
+  render(<CopyRulePreviewDialog rule={rule} onClose={onClose} onRule={onRule} />);
+
+const dialog = () => screen.findByRole("dialog", { name: "Preview copy rule" });
+
+const HEADS = ["Key", "Agent", "Revision", "Outcome"];
+/** The cells of the row that lists `key`. Click UI repeats the column's header inside each
+ *  cell for its phone layout; read past it. */
+const cellsOf = (table: HTMLElement, key: string) =>
+  within(within(table).getByText(key).closest("tr") as HTMLElement)
+    .getAllByRole("cell")
+    .map((c, i) => (c.textContent ?? "").replace(HEADS[i], ""));
+/** The Run button, once the preview has answered. */
+const runButton = () => screen.findByRole("button", { name: /^Propose/ });
+
+describe("CopyRulePreviewDialog", () => {
+  beforeEach(() => {
+    resetNamespaceRoleCache();
+    seed(OLGA);
+    vi.mocked(runCopyRule).mockImplementation(async (_id, run) => (run.revision === undefined ? PREVIEW : RAN));
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [RUNBOOKS] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  // Fails when a count or a reason is missing, a zero line renders, or a row's outcome is
+  // not worded.
+  it("shows the counts, the reasons and the rows of a preview", async () => {
+    open();
+    const box = await dialog();
+    expect(await within(box).findByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
+    expect(within(box).getByText("1 is already in team.")).toBeInTheDocument();
+    expect(
+      within(box).getByText("1 waits: a rule holds at most 25 undecided proposals and 24 are undecided now."),
+    ).toBeInTheDocument();
+    expect(within(box).getByText("5 are held back.")).toBeInTheDocument();
+    const reasons = within(box).getByRole("list", { name: "Why memories are held back" });
+    expect(
+      within(reasons)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "2Already proposed and undecided",
+      "1No longer selected. Its copy stays.",
+      "1The key is used here by another memory",
+      "1Marked highly sensitive",
+    ]);
+    // The preview reads once, asks for at most 200 rows and says it writes nothing.
+    expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runCopyRule).mock.calls[0].slice(0, 2)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      { ruleId: "runbooks", limit: 200 },
+    ]);
+    expect(vi.mocked(listCopyRules)).not.toHaveBeenCalled();
+    const table = within(box).getByRole("table", { name: "Memories the rule selects" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toEqual(["Key", "Agent", "Revision", "Outcome"]);
+    const cells = (key: string) => cellsOf(table, key);
+    expect(cells("runbooks/deploy")).toEqual(["runbooks/deploy", "planner", "01234567", "Would be proposed"]);
+    expect(cells("runbooks/oncall").at(-1)).toBe("Already proposed and undecided");
+    expect(cells("runbooks/paging").at(-1)).toBe("The key is used here by another memory");
+    // A code this dashboard does not know is never worded as one it does.
+    expect(cells("runbooks/later").at(-1)).toBe("Held back for a reason this dashboard does not know");
+    // Fewer rows than counted.
+    expect(within(box).getByText("Showing the first 6 of 8.")).toBeInTheDocument();
+
+    // A preview with nothing in it says so, and no line of zero.
+    cleanup();
+    vi.mocked(runCopyRule).mockResolvedValue({
+      ...PREVIEW,
+      matched: 0,
+      would_apply: 0,
+      noop: 0,
+      refused: 0,
+      already_copied: 0,
+      reasons: {},
+      rows: [],
+      pending: 0,
+    });
+    open();
+    const empty = await dialog();
+    expect(await within(empty).findByText("Nothing new to propose.", { selector: "li" })).toBeInTheDocument();
+    expect(within(empty).queryByText(/already in/)).toBeNull();
+    expect(within(empty).queryByText(/wait/)).toBeNull();
+    expect(within(empty).queryByText(/held back/)).toBeNull();
+    expect(within(empty).queryByRole("table")).toBeNull();
+    expect(within(empty).queryByText(/^Showing/)).toBeNull();
+  });
+
+  // Fails when either line is missing, or the members button opens another namespace.
+  it("says who can read a proposal and who decides", async () => {
+    const user = userEvent.setup();
+    open();
+    const box = await dialog();
+    expect(
+      await within(box).findByText("Everyone who can read team can read a proposal before it is decided."),
+    ).toBeInTheDocument();
+    expect(
+      within(box).getByText(
+        "An administrator of team other than the rule's owner accepts or rejects each one in the review queue.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("members")).toBeNull();
+    await user.click(within(box).getByRole("button", { name: "See who can read it" }));
+    // The namespace that keeps the rule, where a proposal is written: never the source.
+    expect(await screen.findByTestId("members")).toHaveTextContent(/^acme\/team$/);
+  });
+
+  // Fails when a blank hash renders as text.
+  it("a highly sensitive row shows no revision", async () => {
+    open();
+    const table = await within(await dialog()).findByRole("table");
+    expect(cellsOf(table, "runbooks/keys")).toEqual(["runbooks/keys", "planner", "", "Marked highly sensitive"]);
+    // A row with its hash shows the first eight characters of it.
+    expect(cellsOf(table, "runbooks/paging")[2]).toBe("01234567");
+  });
+
+  // Fails when a preview cut at the server's bound can be run, or does not say it is cut.
+  it("a cut preview warns and keeps Run off", async () => {
+    vi.mocked(runCopyRule).mockResolvedValue({ ...PREVIEW, matched: 1000, truncated: true });
+    const user = userEvent.setup();
+    open();
+    const box = await dialog();
+    expect(
+      await within(box).findByText(
+        "This rule selects more than 1,000 memories. The first 1,000 are counted and the rule cannot be run. Narrow what it selects.",
+      ),
+    ).toBeInTheDocument();
+    const run = await runButton();
+    expect(run).toHaveAttribute("aria-disabled", "true");
+    expect(run).toHaveAccessibleDescription("Narrow the rule first.");
+    await user.click(run);
+    expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when any of the four enables Run, or shows another reason than its own.
+  it("Run is the owner's, on an enabled rule, with something to propose", async () => {
+    const user = userEvent.setup();
+    const cases: Array<[string, () => void, CopyRule, CopyRuleRun]> = [
+      [`Only its owner, ${OLGA}, runs this rule.`, () => seed(PAVEL, "admin"), RUNBOOKS, PREVIEW],
+      ["Enable the rule to run it.", () => seed(OLGA), { ...RUNBOOKS, enabled: false }, PREVIEW],
+      ["Narrow the rule first.", () => seed(OLGA), RUNBOOKS, { ...PREVIEW, truncated: true }],
+      ["Nothing new to propose.", () => seed(OLGA), RUNBOOKS, { ...PREVIEW, would_apply: 0 }],
+    ];
+    for (const [reason, who, rule, preview] of cases) {
+      who();
+      vi.mocked(runCopyRule).mockClear();
+      vi.mocked(runCopyRule).mockResolvedValue(preview);
+      open(rule);
+      const run = await runButton();
+      expect(run, reason).toHaveAttribute("aria-disabled", "true");
+      expect(run, reason).toHaveAccessibleDescription(reason);
+      await user.click(run);
+      // Only the preview was asked for.
+      expect(vi.mocked(runCopyRule), reason).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+    // The owner, on the enabled rule, with two to propose: one primary button, by its count.
+    seed(OLGA);
+    vi.mocked(runCopyRule).mockResolvedValue(PREVIEW);
+    open();
+    const run = await screen.findByRole("button", { name: "Propose 2 memories" });
+    expect(run).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails when the run omits the revision, sends another than the preview answered, or
+  // shows the preview's rows as the run's.
+  it("Run sends the previewed revision", async () => {
+    // The page's row is a revision behind the preview's answer: the answer's is sent.
+    const user = userEvent.setup();
+    open({ ...RUNBOOKS, revision: 2 });
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    await waitFor(() => expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(runCopyRule).mock.calls[1].slice(0, 2)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      { ruleId: "runbooks", limit: 200, revision: 3 },
+    ]);
+    const box = await dialog();
+    // The run's own answer, announced, with its rows and who decides.
+    const said = await within(box).findByText(
+      "2 proposed. 1 could not be written. 4 were held back. 1 waits for room among undecided proposals.",
+    );
+    expect(said.closest('[role="status"]')).not.toBeNull();
+    const table = within(box).getByRole("table");
+    const outcome = (key: string) => cellsOf(table, key).at(-1);
+    expect(outcome("runbooks/deploy")).toBe("Proposed");
+    expect(outcome("runbooks/rollback")).toBe("Could not be written. Run again to retry.");
+    expect(within(table).queryByText("runbooks/oncall")).toBeNull();
+    expect(within(box).getByText(/accepts or rejects each one in the review queue/)).toBeInTheDocument();
+    // The preview's lines and its Run left with it; a writer who is no admin gets no link.
+    expect(within(box).queryByText(/would be proposed to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Propose/ })).toBeNull();
+    expect(within(box).queryByRole("link", { name: "Open the review queue" })).toBeNull();
+    // A second run starts from a new preview.
+    await user.click(within(box).getByRole("button", { name: "Preview again" }));
+    expect(await screen.findByRole("button", { name: "Propose 2 memories" })).toBeInTheDocument();
+  });
+
+  // Fails when an administrator is not shown the way to the proposals a run wrote.
+  it("an administrator gets the way to the review queue after a run", async () => {
+    seed(OLGA, "admin");
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    const link = await within(await dialog()).findByRole("link", { name: "Open the review queue" });
+    expect(link.getAttribute("href")).toMatch(/\/admin\/review_queue\?.*tab=proposals/);
+    await user.click(link);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+  });
+
+  // Fails when a 409 is shown as a failure with no way on, when Run stays on the stale
+  // preview, or when the new preview keeps the rule's old state.
+  it("a changed rule asks for a new preview", async () => {
+    const paused = { ...RUNBOOKS, enabled: false, revision: 4 };
+    vi.mocked(runCopyRule).mockImplementation(async (_id, run) => {
+      if (run.revision === undefined) return PREVIEW;
+      throw new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "the rule is paused" });
+    });
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [paused] });
+    const user = userEvent.setup();
+    const { rerender } = open();
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    const box = await dialog();
+    expect(await within(box).findByRole("alert")).toHaveTextContent(/^The rule changed since this preview\.$/);
+    // The preview stays on screen, and its Run gives way to Preview again.
+    expect(within(box).getByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Propose/ })).toBeNull();
+    await user.click(within(box).getByRole("button", { name: "Preview again" }));
+    // The rule is read again, by its name alone, and handed to the page.
+    await waitFor(() => expect(onRule).toHaveBeenCalledWith(paused));
+    expect(vi.mocked(listCopyRules).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      expect.objectContaining({ ruleId: "runbooks" }),
+    ]);
+    rerender(<CopyRulePreviewDialog rule={paused} onClose={onClose} onRule={onRule} />);
+    const run = await runButton();
+    expect(run).toHaveAccessibleDescription("Enable the rule to run it.");
+    expect(within(box).queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when an answer that does not say it wrote is shown as a run.
+  it("a server that only previews reports nothing proposed", async () => {
+    // A build that only previews ignores the run's fields and answers a preview again,
+    // with no word on whether it wrote.
+    const { dry_run: _, applied: __, failed: ___, pending: ____, ...older } = PREVIEW;
+    vi.mocked(runCopyRule).mockResolvedValue(older);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    const box = await dialog();
+    expect(await within(box).findByRole("alert")).toHaveTextContent(
+      "Nothing was proposed: this server only previews. Try again in a moment.",
+    );
+    expect(within(box).queryByText(/\d+ proposed\./)).toBeNull();
+    expect(within(box).queryByText("Proposed")).toBeNull();
+    // The preview stays, with its Run.
+    expect(await screen.findByRole("button", { name: "Propose 2 memories" })).toBeInTheDocument();
+    // So does an answer that says it previewed.
+    vi.mocked(runCopyRule).mockResolvedValue(PREVIEW);
+    await user.click(screen.getByRole("button", { name: "Propose 2 memories" }));
+    await waitFor(() => expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(3));
+    expect(within(box).queryByText(/\d+ proposed\./)).toBeNull();
+  });
+
+  // Fails when a refused preview reads as an empty one, or offers Run.
+  it("a caller who cannot read the source sees the refusal", async () => {
+    vi.mocked(runCopyRule).mockRejectedValue(
+      new ApiError({
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "the caller cannot read acme/ops, the source of copy rule 'runbooks'",
+      }),
+    );
+    open();
+    const box = await dialog();
+    expect(await within(box).findByRole("alert")).toHaveTextContent(/the caller cannot read acme\/ops/);
+    expect(within(box).queryByText("Nothing new to propose.")).toBeNull();
+    expect(within(box).queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Propose/ })).toBeNull();
+    expect(within(box).queryByRole("button", { name: "See who can read it" })).toBeNull();
+    // Preview again reads the preview once more.
+    vi.mocked(runCopyRule).mockResolvedValue(PREVIEW);
+    await userEvent.setup().click(within(box).getByRole("button", { name: "Preview again" }));
+    expect(await screen.findByRole("button", { name: "Propose 2 memories" })).toBeInTheDocument();
+  });
+
+  // Fails when a run the server refused is shown as written, loses the preview, or says a
+  // held claim or a rule grown too wide in other words than the dialog's own.
+  it("a refused run keeps the preview and says why", async () => {
+    const refusals: Array<[ApiError, RegExp, boolean]> = [
+      [
+        new ApiError({
+          status: 503,
+          code: "OVERLOADED",
+          message: "another run of this copy rule is writing; retry shortly",
+        }),
+        /^Another run of this rule is in progress\. Try again in a moment\.$/,
+        true,
+      ],
+      [
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "copy rule 'runbooks' selects more than 1000 memories: narrow its conditions",
+          detail: { reason: "rule_too_wide" },
+        }),
+        /^This rule now selects more than 1,000 memories\. Narrow what it selects\.$/,
+        false,
+      ],
+      [
+        new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "only its owner runs a copy rule" }),
+        /only its owner runs a copy rule/,
+        true,
+      ],
+    ];
+    const user = userEvent.setup();
+    for (const [error, words, runStays] of refusals) {
+      vi.mocked(runCopyRule).mockImplementation(async (_id, run) => {
+        if (run.revision === undefined) return PREVIEW;
+        throw error;
+      });
+      open();
+      await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+      const box = await dialog();
+      expect(await within(box).findByRole("alert"), error.serverMessage).toHaveTextContent(words);
+      expect(within(box).getByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
+      expect(within(box).queryByText(/\d+ proposed\./)).toBeNull();
+      expect(screen.queryAllByRole("button", { name: /^Propose/ }).length > 0, error.serverMessage).toBe(runStays);
+      cleanup();
+    }
+  });
+});

@@ -661,6 +661,98 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
 
 
 @pytest.mark.asyncio
+async def test_a_row_of_another_namespace_whose_postgres_head_is_redacted_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, content_sha256="h"),
+                _row("redacted", "stale mirror text", actor=_ME, **ident, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        head = {"version": 1, "content_sha256": "h", "status": "active"}
+        return {
+            k: head
+            | {
+                "memory_id": f"id-{k[-1]}",
+                "redacted_at": "2026-09-25" if k[-1] == "redacted" else None,
+            }
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "stale mirror text" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_row_behind_its_postgres_head_is_not_served_as_current(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """ClickHouse behind the head carries the old text and links: serving them under the
+    newer revision would state a claim the head no longer holds, so the row waits."""
+    ident = {"agent": "a", "user_id": "-", "session_id": "-"}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, version=1, content_sha256="h"),
+                _row("behind", "old text", actor=_ME, **ident, version=1, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        return {
+            k: {"version": 2 if k[-1] == "behind" else 1, "content_sha256": "h"}
+            | {"status": "active", "memory_id": f"id-{k[-1]}"}
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "old text" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_failing_head_check_of_the_other_namespaces_leaves_the_requests_own_rows(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    ch = _OwnCH(
+        {
+            "session": [_row("mine", "v", **ident, content_sha256="h")],
+            "records": [_row("lesson", "v", actor=_ME, **ident, content_sha256="h")],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        if any(k[1] == "records" for k in keys):
+            raise RuntimeError("postgres is down")
+        head = {"version": 1, "content_sha256": "h", "status": "active", "memory_id": "id-mine"}
+        return {k: head for k in keys}
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("session", "mine")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("session_rows", [0, 1])
 async def test_a_row_from_elsewhere_prints_capped_with_or_without_a_row_of_the_requests_own(
     monkeypatch: pytest.MonkeyPatch, fixed_now: None, session_rows: int
@@ -1061,7 +1153,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authz, "check_authorized", _allow)
 
     async def _state(auth: Any) -> Any:
-        return {}, {}, {}, None
+        return repos_mod._DirectoryState({}, {}, {}, {}, None)
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()

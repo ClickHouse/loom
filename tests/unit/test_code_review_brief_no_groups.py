@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "be5a9ced5f1a839c827119e7994f84ca9ddfb18446900c31f96dcba01c2e0402"
+PAYLOAD_DIGEST = "5635e51a1a3ca5c99dedc9dae2b02aee80d70e16aaf0c5e3a404712766aceb47"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"
@@ -151,13 +151,22 @@ class _Repo:
         self.calls: list[tuple[str, Any]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
+    async def file_rows_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        from server.code.app.index.ingest_parse import detect_lang
+
+        return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+
     async def functions_for_paths(
         self, org: str, ns: str, paths: list[str], *, limit: int = 400, **_kw
     ) -> list[dict[str, Any]]:
         self.calls.append(("functions_for_paths", paths))
         return FN_ROWS
 
-    async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
+    async def caller_counts(
+        self, org: str, ns: str, ids: dict[str, str]
+    ) -> dict[str, dict[str, int]]:
         return {"s-load-scip": {"call_sites": 3, "registration": 0}}
 
     async def edges_for_symbols(
@@ -207,12 +216,17 @@ async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
         covered = body.get("symbol") == "DB::MergeTreeData::loadDataParts"
         return {
             "verdict": "covered_by" if covered else "uncovered",
-            "tests": [{"test_path": "tests/queries/0_stateless/02994_parts.sql"}]
+            "strongest_tier": "exact_scoped" if covered else "",
+            "tests": [
+                {"test_path": "tests/queries/0_stateless/02994_parts.sql", "tier": "exact_scoped"}
+            ]
             if covered
             else [],
             "tests_total": 2 if covered else 0,
             "epistemic": "lower_bound",
         }
+    if op == "code.test_gate":
+        return {"tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 0}
     if op == "code.test_home":
         return {
             "verdict": "add_case_to",
@@ -324,6 +338,8 @@ async def test_the_brief_is_built_without_groups_reviewers_or_the_tangled_bit() 
         "deleted_lines_blamed",
     }
     assert payload["sections"]["symbols"]["status"] == rb.SERVED
+    # every changed file has a file row; impact maps the lines
+    assert payload["sections"]["symbols"]["causes"] == []
     # neither the hunk-group edge read nor the unit-risk read runs
     assert "unit_risk_rows" not in [c[0] for c in repo.calls]
     # byte for byte the pinned payload

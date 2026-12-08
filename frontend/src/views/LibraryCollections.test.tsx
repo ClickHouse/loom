@@ -2270,6 +2270,27 @@ describe("the Library on a collection", () => {
     expect(new URLSearchParams(location.search).get("collection")).toBeNull();
   });
 
+  it.each([
+    ["failed", "is being retried"],
+    // Another run of the collection's erasure is still at work: nothing is being retried.
+    ["in_progress", "is still running"],
+  ] as const)("toasts a delete whose erasure answered %s", async (status, erasing) => {
+    api.listCollections.mockResolvedValue({ collections: ROWS, next_cursor: null });
+    api.deleteCollection.mockResolvedValue({ deleted: true, erasure_id: "e1", erasure_status: status });
+    history.replaceState(null, "", "/library?collection=col-q3");
+    render(<Documents />);
+    await settle();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for col-q3" }), { button: 0, ctrlKey: false });
+    await settle();
+    confirm.next = true;
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete collection" }));
+    await settle();
+    confirm.next = false;
+    expect(toast).toHaveBeenCalledWith(`Deleted col-q3; erasing what it held ${erasing}`, "info", {
+      detail: "erasure e1",
+    });
+  });
+
   it("keeps New collection open when the list confirms the collection the page is on", async () => {
     let answer: (v: unknown) => void = () => undefined;
     api.listCollections.mockReturnValue(

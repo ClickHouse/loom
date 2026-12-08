@@ -253,6 +253,7 @@ async def add(
             probe=KnowledgeSourceProbe(),
             dry_run=input.dry_run,
             crawl_proof=_proof(source, draft),
+            access_rule=ops._access_rule(source, items_shown=True),
         )
 
 
@@ -297,6 +298,14 @@ async def update(
         # says nothing about which items a source reads to a caller who may not see them.
         await _draft(source, source)
         await crawl_authority.validate_indexed(source)
+        if (
+            input.mine_decisions is not None
+            and input.crawl_options is None
+            and not ops._names_items(input)
+        ):
+            # A crawl source is never mined, so the switch alone is no change, and an
+            # update registers the source again: its approval and sync state would go.
+            raise BadConfigError("name an item, a link, include or crawl_options to change")
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(
             source, ops._items_of("gdrive", input.remove_items, input.remove_links, "remove_")

@@ -57,6 +57,9 @@ STATE_RANK: dict[str, int] = {s: i for i, s in enumerate(get_args(CodeState))}
 LOCATED: tuple[str, ...] = ("fresh", "moved", "changed")
 # what a read shows for a memory that names a file and shows no link: no link state
 UNLINKED: Literal["unlinked"] = "unlinked"
+# what a code answer's lesson shows, on a branch the links were not checked against, for a
+# memory trunk's check found `fresh` or `moved`: that check vouches for no code there
+UNCHECKED: Literal["unknown"] = "unknown"
 # what a reply says once of the memories it serves: of an unlinked one, and of a linked one
 NOT_COMPARED = "Loom shows no code comparison for memories marked unlinked"
 INDEXED = "code_state and rev describe the repository as indexed, not your checkout"
@@ -258,10 +261,12 @@ def _placed(hit: Any) -> bool:
 
 
 def spend_marks(hits: list[Any]) -> list[Any]:
-    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them."""
+    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them,
+    and no later reorder lifts them (`_code_settled`, read by `holds_place`)."""
     marked = [h for h in hits if getattr(h, "_code_ranked_down", False)]
     for hit in marked:
         hit._code_ranked_down = False
+        hit._code_settled = True
     return marked
 
 
@@ -275,6 +280,14 @@ def _below_the_floor(hit: Any) -> bool:
     """A row the search serves only as filler: under the similarity floor, or flagged
     below the abstain threshold."""
     return bool(hit.score_components.get("below_floor") or getattr(hit, "below_threshold", False))
+
+
+def holds_place(hit: Any) -> bool:
+    """A row a later step that reorders the served rows leaves where it is: placed by an
+    identifier match or a tier, served only as filler (`_below_the_floor`), or one whose
+    code changed and whose place the stale-code step settled, moved down or not
+    (`spend_marks`, which `rank_down` calls before it moves a row)."""
+    return _placed(hit) or _below_the_floor(hit) or bool(getattr(hit, "_code_settled", False))
 
 
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:

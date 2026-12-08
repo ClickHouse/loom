@@ -176,12 +176,15 @@ def _bash_parser() -> Any:
 def _parses_as_shell(source: bytes) -> bool:
     """The extensionless-test-tree heuristic: bash parses it with no ERROR
     node and it holds a command. Cheap (one parse), applied only to
-    extensionless files under test-ish directories."""
+    extensionless files under test-ish directories. A parse that could not run
+    here (`bounded_parse.ran_here`) raises: a later read may answer."""
     if not source.strip() or _BINARY_HEAD.search(source[:4096]):
         return False
     try:
         tree = bounded_parse.parse(_bash_parser(), source)
-    except Exception:  # noqa: BLE001 — grammar missing, a parser fault or a timeout: not shell
+    except Exception as e:  # grammar missing, a parser fault or a timeout: not shell
+        if not bounded_parse.ran_here(e):
+            raise  # a parse that could not run here says nothing of the file
         return False
     root = tree.root_node
     if root.has_error:

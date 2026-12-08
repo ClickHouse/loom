@@ -16,6 +16,9 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import Envelope, scip_coverage_from_rows
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
+from server.core.ch import shared_work
+from server.core.errors import caller_text
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +29,9 @@ async def _declined_safe(
     """_declined_calls_for, fail-open: a disclosure lookup never fails the answer."""
     try:
         return await _declined_calls_for(repo, org, ns, seeds)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — a disclosure lookup never fails the answer
         logger.debug("declined-call lookup skipped: %s", e)
+        degradations.partial("code_index", "declined_calls_uncounted", e)
         return 0, 0
 
 
@@ -46,6 +50,7 @@ async def _declined_outgoing_safe(
         by_path = await repo.live_call_misses_for_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — a disclosure read; the walk stands
         logger.debug("outgoing declined-call lookup skipped: %s", e)
+        degradations.partial("code_index", "declined_calls_uncounted", e)
         return 0, 0
     unresolved = ambiguous = 0
     for path, rows in by_path.items():
@@ -71,8 +76,9 @@ async def _scip_coverage(
     if remaining:
         try:
             covered |= await repo.scip_covered_paths(org, ns, remaining)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the answer stays a lower bound
             logger.debug("scip coverage read skipped: %s", e)
+            degradations.partial("code_index", "compiler_coverage_unread", e)
     return covered
 
 
@@ -87,6 +93,7 @@ async def _scip_stale(repo: CodeRepo, org: str, ns: str, edges: list[Any]) -> se
         return await repo.scip_stale_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the walk
         logger.debug("scip staleness read skipped: %s", e)
+        degradations.partial("code_index", "compiler_freshness_unread", e)
         return set(paths)
 
 
@@ -119,8 +126,9 @@ async def _unindexed_paths(repo: CodeRepo, org: str, ns: str, bare: list[str]) -
         return set()
     try:
         return set(bare) - await repo.live_paths_present(org, ns, bare)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — a failed read only lowers the verdict
         logger.debug("indexed-paths read skipped: %s", e)
+        degradations.partial("code_index", "indexed_paths_unread", e)
         return set(bare)
 
 
@@ -143,7 +151,8 @@ async def _declined_calls_for(
     return unresolved, ambiguous
 
 
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool]] = TtlCache(3600.0)
+# (compiler tier, parser tier, the failed read's kind or "")
+_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(3600.0)
 
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
@@ -152,24 +161,28 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     compiler tier says so when a full index converted with its source was applied
     (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
     the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S."""
+    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S, named
+    in `degraded` on every answer that serves it. The read is every request's, so it runs
+    outside a best-effort block."""
     hit = _CTOR_CACHE.get((org, ns))
-    if hit is not None:
-        return hit
-    ttl: float | None = None
-    try:
-        from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
-        from server.code.domain.extract.extractor_stamp import stage_stamps
+    if hit is None:
+        ttl: float | None = None
+        try:
+            from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+            from server.code.domain.extract.extractor_stamp import stage_stamps
 
-        state = await repo.all_state(org, ns)
-        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
-        edge_stamp = state_value(state, "extractor_stamp_edge")
-        ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
-        cov = (scip_ok, ts_ok)
-    except Exception:  # noqa: BLE001 — fail closed: an error can only lower an answer
-        cov, ttl = (False, False), PROBE_ERROR_TTL_S
-    _CTOR_CACHE.put((org, ns), cov, ttl_s=ttl)
-    return cov
+            with shared_work():
+                state = await repo.all_state(org, ns)
+            scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+            edge_stamp = state_value(state, "extractor_stamp_edge")
+            ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
+            hit = (scip_ok, ts_ok, "")
+        except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
+            hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
+        _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
+    if hit[2]:
+        degradations.partial("code_index", "constructor_coverage_unread", hit[2])
+    return hit[0], hit[1]
 
 
 def _has_ctor_seed(rows: list[dict[str, Any]]) -> bool:

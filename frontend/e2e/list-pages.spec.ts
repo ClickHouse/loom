@@ -244,6 +244,10 @@ for (const width of [375, 700, 1400]) {
             results: [0, 1].map((i) => ({
               memory_key: `alerts/2026-09-19/000${i}`,
               memory_type: "semantic",
+              agent: i === 0 ? "ingest-lane-partition-watchdog-agent" : "alert-bot",
+              user_id: "-",
+              session_id: "-",
+              version_text: "1",
               content_excerpt: "",
               distance: 0.3,
               similarity: 0.72 - i * 0.1,

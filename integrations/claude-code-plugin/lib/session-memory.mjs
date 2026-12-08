@@ -5,12 +5,16 @@
 // conversation hook appends turns to the conversation plane, which a
 // namespace records only when its owner turned recording on (fail-closed),
 // and the run ledger says the session ended, not what it learned. This hook hands the
-// transcript's real turns to memory.set_from_messages(defer=true) once, at
-// SessionEnd: the server extracts the facts, writes the session summary,
-// judges the outcome and, later, distils the reflections. The turns it sends are
-// kept as the facts' source evidence, whether or not recording is on.
+// transcript's real turns to memory.set_from_messages(defer=true) in windows,
+// each the turns since the one before: before a compaction, at a Stop that
+// `stopHandsOff` takes, and at SessionEnd. The server extracts the facts,
+// writes the session summary, judges the outcome and, later, distils the
+// reflections. The turns it sends are kept as the facts' source evidence,
+// whether or not recording is on.
 
-const MAX_TURNS = 200; // last N real turns of the session
+const MAX_TURNS = 200; // last N real turns of a window
+// Turns before a window that ride as `last_messages`: what the server takes.
+const MAX_CONTEXT_TURNS = 20;
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
@@ -24,7 +28,6 @@ const ECHO_MAX_CHARS = 8000; // per string (a context pack's procedures sit past
 const ECHO_MAX_TOTAL = 80000; // all of them together
 const ECHO_MIN_CHARS = 8; // shorter args ("alice", "5") say nothing
 const LOOM_TOOL_RE = /(?:^|__)loom_[a-z_]+$/;
-const KEY_FIELDS = new Set(["memory_key", "key", "label", "source_uri", "block_key"]);
 // What the session ASKED is not something a tool persisted or served: a
 // search query, a question, a grep pattern stay the user's own words (a fact
 // restating one is judged by the narration rules, not as an echo).
@@ -243,6 +246,13 @@ export async function changeCommit(cwd, since, edited = []) {
   return holds ? head.trim() : "";
 }
 
+/** Whether `objs` hold a row of the shape `transcriptTurns` reads, whatever
+ *  it says: a transcript in a client's own shape holds none, and that
+ *  session's turns are read from the turn journal. */
+export function readsAsTranscript(objs) {
+  return (objs || []).some((o) => o && (o.type === "user" || o.type === "assistant") && o.message);
+}
+
 export function transcriptTurns(objs) {
   const out = [];
   for (const o of objs || []) {
@@ -291,15 +301,14 @@ export function structuredPieces(sc) {
 
 /** The text the session's own Loom tool calls carried — every
  *  string argument of a `loom_*` tool_use (the value it wrote, the query it
- *  asked, the title it saved) and every result it got back — plus the memory
- *  keys those calls named. The extractor drops a fact that restates any of
+ *  asked, the title it saved) and every result it got back. The extractor
+ *  drops a fact that restates any of
  *  them: the tool already persisted or served that truth, and a re-extracted
  *  copy can only duplicate it or, after a later update in the same session,
  *  contradict it ("I prefer squash merges" written back after the key moved
  *  to rebase). Claude Code transcript shape; anything else yields nothing. */
 export function sessionToolEchoes(objs) {
   const values = [];
-  const keys = new Set();
   const loomIds = new Set();
   // Redact before the cut, so a clipped secret cannot slip past its pattern.
   const token = resolveToken();
@@ -313,7 +322,6 @@ export function sessionToolEchoes(objs) {
     if (Array.isArray(v)) return v.forEach((x) => walkArgs(x, depth + 1));
     if (typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
-        if (KEY_FIELDS.has(k) && typeof x === "string" && x.trim()) keys.add(x.trim());
         if (depth === 0 && ASK_FIELDS.has(k)) continue;
         walkArgs(x, depth + 1);
       }
@@ -341,9 +349,6 @@ export function sessionToolEchoes(objs) {
             : "";
       if (pieces.length) pieces.forEach(push);
       else push(text);
-      for (const m of String(text).matchAll(/"memory_key"\s*:\s*"([^"]{1,200})"/g)) {
-        if (!m[1].startsWith("chunk:")) keys.add(m[1]);
-      }
       continue;
     }
     const content = o && o.message && Array.isArray(o.message.content) ? o.message.content : [];
@@ -355,9 +360,6 @@ export function sessionToolEchoes(objs) {
       } else if (b.type === "tool_result" && loomIds.has(b.tool_use_id)) {
         const text = typeof b.content === "string" ? b.content : contentText(b.content);
         push(text);
-        for (const m of String(text).matchAll(/"memory_key"\s*:\s*"([^"]{1,200})"/g)) {
-          if (!m[1].startsWith("chunk:")) keys.add(m[1]);
-        }
       }
     }
   }
@@ -368,7 +370,7 @@ export function sessionToolEchoes(objs) {
     out.push(v);
     total += v.length;
   }
-  return { values: out, keys: [...keys].slice(0, 200) };
+  return { values: out };
 }
 
 function clip(text, max) {
@@ -383,12 +385,24 @@ function textBytes(content) {
   return Buffer.byteLength(lines.filter((l) => !/^\[image: .*\]$/.test(l)).join("\n"));
 }
 
-/** Body for memory.set_from_messages at SessionEnd, or null when the session
- *  holds fewer than MIN_TURNS real turns, no user prompt, or under
- *  MIN_TEXT_BYTES of user and assistant text. The tail of the
- *  session is kept (the latest turns carry the outcome), each turn and the
- *  whole payload bounded. `defer: true` so the hook returns as soon as the
- *  request is queued; the extraction worker does the model work. */
+/** Whether a Stop hands the turns after the cursor to extraction: `everyTurns`
+ *  or more user and assistant turns follow it, or at least MIN_TURNS do and the
+ *  last hand-off (`since`, epoch ms) is `idleMinutes` or more old. A rule set
+ *  to 0 is off, and the time rule is too when `since` is not known. */
+export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date.now() }) {
+  const said = (turns || []).filter((t) => t.role === "user" || t.role === "assistant").length;
+  if (everyTurns > 0 && said >= everyTurns) return true;
+  return idleMinutes > 0 && said >= MIN_TURNS && Number.isFinite(since) && now - since >= idleMinutes * 60000;
+}
+
+/** Body for memory.set_from_messages for one window of a session (`turns`),
+ *  or null when the window holds fewer than MIN_TURNS real turns, no user
+ *  prompt, or under MIN_TEXT_BYTES of user and assistant text. The tail of
+ *  the window is kept (the latest turns carry the outcome), each turn and the
+ *  whole payload bounded. The last MAX_CONTEXT_TURNS turns before the window
+ *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
+ *  reference to an earlier turn resolves. `defer: true` so the hook returns as
+ *  soon as the request is queued; the extraction worker does the model work. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -403,7 +417,8 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   // Redact each captured turn (transcript or journal) before it is clipped and sent.
   const maxChars = opts.maxMessageChars || MAX_MESSAGE_CHARS;
   const token = resolveToken();
-  const clipped = tail.map((t) => ({ ...t, content: clip(redactHead(t.content, maxChars, token), maxChars) }));
+  const bounded = (t) => ({ ...t, content: clip(redactHead(t.content, maxChars, token), maxChars) });
+  const clipped = tail.map(bounded);
   let total = clipped.reduce((n, t) => n + t.content.length, 0);
   let start = 0;
   while (total > maxTotal && clipped.length - start > MIN_TURNS) {
@@ -412,11 +427,13 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   }
   tail = clipped.slice(start);
   if (!tail.some((t) => t.role === "user")) return null;
-  const messages = tail.map((t) => {
+  const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
     return m;
-  });
+  };
+  const messages = tail.map(message);
+  const context = (opts.before || []).slice(-MAX_CONTEXT_TURNS).map(bounded).map(message);
   const endedAt = payload.ended_at || opts.now || new Date().toISOString();
   return {
     org: scope.org,
@@ -425,21 +442,11 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     session_id: sessionId,
     run_id: sessionRunId(sessionId),
     messages,
+    ...(context.length ? { last_messages: context } : {}),
     extra_tags: [`source:${hookClient()}`, ...(scope.tags || [])],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
-    // The keys this session's Loom tools served (the capture hook's stash);
-    // the extractor judges recall echoes against them.
-    // Plus the keys its Loom calls wrote or read, and the
-    // text those calls carried (`session_values`) — restating it is an echo.
-    ...recalledKeysField(opts.recalledKeys, opts.echoes && opts.echoes.keys),
+    // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
   };
-}
-
-function recalledKeysField(recalled, echoed) {
-  const all = [...(Array.isArray(recalled) ? recalled : []), ...(Array.isArray(echoed) ? echoed : [])]
-    .map(String)
-    .filter(Boolean);
-  return all.length ? { recalled_keys: [...new Set(all)].slice(0, 200) } : {};
 }

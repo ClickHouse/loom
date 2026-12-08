@@ -37,7 +37,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -373,7 +375,7 @@ def configured_repos() -> list[RepoConfig]:
     degrades to the scalar single-repo config with a loud log (a typo must not
     silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
-    return _with_registry(_operator_entries())
+    return _configured_entries()
 
 
 def known_repo_count() -> int:
@@ -429,7 +431,7 @@ def config_entries() -> list[RepoConfig]:
     restricted through an access row reads as its configuration says until then. Never
     for reading, fetching or indexing a repository:
     `tests/unit/test_repo_snapshot_contract.py` pins its callers."""
-    return _with_registry(_operator_entries()) if registry_unread() else configured_repos()
+    return _configured_entries() if registry_unread() else configured_repos()
 
 
 def config_entry(org: str, namespace: str) -> RepoConfig | None:
@@ -507,11 +509,80 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
     return [base]
 
 
+class _Held:
+    """What a `derived_once` block holds for its task: the operator's entries once they
+    are derived, and the configured entries with the registry snapshot they were made
+    from. `ended` once the block is over, which a task started inside it may outlive:
+    nothing of an ended holder is read (`_block`)."""
+
+    operator: list[RepoConfig] | None = None
+    configured: tuple[tuple[Any, ...], list[RepoConfig]] | None = None
+    ended = False
+
+
+_held: ContextVar[_Held | None] = ContextVar("code_repos_held", default=None)
+
+
+def _block() -> _Held | None:
+    """The holder of the `derived_once` block this task is in; None outside one and
+    once it has ended."""
+    held = _held.get()
+    return None if held is None or held.ended else held
+
+
+@contextmanager
+def derived_once() -> Iterator[None]:
+    """Within the block, this task derives the operator's entries once. Deriving them
+    parses the configuration and takes a `realpath` and a `stat` of every entry's clone
+    directory, and a call that asks about each entry or each memory in turn (its gate,
+    its classification, its trunk) would pay that each time. A registry snapshot that
+    replaces the one the block read is read at the next call, and no task reads what a
+    block held once it has ended."""
+    if _block() is not None:  # inside another block: that one's entries
+        yield
+        return
+    held = _Held()
+    token = _held.set(held)
+    try:
+        yield
+    finally:
+        _held.reset(token)
+        held.ended = True
+
+
 def _operator_entries() -> list[RepoConfig]:
-    errors: dict[str, str] = {}
-    result = _configured_from_env(settings, errors)
-    _publish_config_errors(errors)
-    return result
+    """The operator's entries, without the registry's. Inside a `derived_once` block,
+    a copy of the list the block holds."""
+    held = _block()
+    if held is None or held.operator is None:
+        errors: dict[str, str] = {}
+        result = _configured_from_env(settings, errors)
+        _publish_config_errors(errors)
+        if held is None:
+            return result
+        held.operator = result
+    return list(held.operator)
+
+
+def _configured_entries() -> list[RepoConfig]:
+    """The operator's entries, then the registry's (`_with_registry`), with no check
+    that the registry is read: `configured_repos` and `config_entries` are its callers.
+    A `derived_once` block keeps the list for as long as the registry snapshot is the
+    one it was made from: `set_registry_repos` replaces the snapshot's objects, never
+    changes them."""
+    held = _block()
+    if held is None:
+        return _with_registry(_operator_entries())
+    registry = (
+        settings.code_self_service_enabled,
+        _registry_loaded,
+        _registry_repos,
+        _page_namespaces,
+    )
+    kept = held.configured
+    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
+        kept = held.configured = (registry, _with_registry(_operator_entries()))
+    return list(kept[1])
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
@@ -778,15 +849,20 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
-def docs_namespaces(entries: list[RepoConfig] | None = None) -> dict[tuple[str, str], str]:
-    """(org, repo) → the one namespace the repository's documents live in — its trunk
-    branch's (the first in the page's branch order), so every branch of the repository
-    reads the same docs and they carry the repository's own access rules."""
-    best: dict[tuple[str, str], RepoConfig] = {}
-    for c in configured_repos() if entries is None else entries:
-        key = (c.org, c.repo)
-        rank = (_trunk_rank(str(c.git_branch or "")), c.namespace)
-        cur = best.get(key)
-        if cur is None or rank < (_trunk_rank(str(cur.git_branch or "")), cur.namespace):
-            best[key] = c
-    return {k: c.namespace for k, c in best.items()}
+def repo_members(
+    org: str, repo: str, entries: Iterable[RepoConfig] | None = None
+) -> list[RepoConfig]:
+    """Every configured entry of `org` whose `repo` is `repo` as written, in the
+    Repositories page's branch order: the trunk first, then the release branches newest
+    first, then the rest by name. The first is the repository's trunk, whose namespace
+    holds its documents, so every branch reads the same docs under the repository's own
+    access rules. An entry that fetches the repository from another remote (a fork) is
+    one of them. `entries` is one snapshot to read, default the configured entries."""
+    return sorted(
+        (
+            c
+            for c in (configured_repos() if entries is None else entries)
+            if c.org == org and c.repo == repo
+        ),
+        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+    )

@@ -304,6 +304,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    await repo.is_registered_repository(ORG, NS)
+    await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
     # A SQL test's live facet rows, the ingest key-diff's read;
@@ -364,6 +366,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.symbols_by_name(ORG, NS, "f")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
+    # code.impact pairs a diff's new side on the parser tier's rows alone
+    await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
     revisions = {"src/a.py": "a" * 40}
     await repo.functions_for_paths(
         ORG, NS, ["src/a.py"], with_extent_only=tests_flag, with_revision=True
@@ -441,7 +445,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["IDataType::getSubcolumnInfo"],
         ["getSubcolumnNameForStream(subpath,"],
     )
-    await repo.caller_counts(ORG, NS, ["s1", "s2"])
+    await repo.caller_counts(ORG, NS, {"s1": "s1", "s2": "s1"})
     # code.test_gate's file neighbours: the test files calling a file's other definitions
     await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)

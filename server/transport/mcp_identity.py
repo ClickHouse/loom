@@ -1,9 +1,11 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, and the
-caller's default workspace (its namespace from `server.identity.app.caller_home`,
-which the token mint also asks for its `saves_to`). No imports back into
-``server.transport.mcp``; constants come from ``mcp_config``.
+Leaf module: client-name slugification, the session→agent cache, the org the defaults
+fill into a call (`filled_org`, which the fill writes) and the org a call acts in
+(`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
+default workspace (its namespace from `server.identity.app.caller_home`, which the token
+mint also asks for its `saves_to`).
+No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
 """
 
 from __future__ import annotations
@@ -12,13 +14,18 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
-from server.auth.context import readable_named_claims
-from server.core.naming import slugify
+from server.auth import tenancy
+from server.auth.authz import acts_in_other_orgs
+from server.code.app.common import plane_org_for
+from server.core.naming import present, slugify
 from server.identity.app.caller_home import (
     caller_org,
     default_and_readable,
     home_subject,
 )
+from server.operations.base import Operation, Role
+from server.transport import access_refusal as ar
+from server.transport import gates
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -106,6 +113,37 @@ def _resolve_client_name(payload: Any, session_id: str | None) -> str | None:
 _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", default="")
 
 
+def fills_caller_org(op: Operation, auth: Any) -> bool:
+    """Whether a call of `op` naming no org has one filled in (`filled_org`): every op that
+    takes an org but code.* and a tracker op whose org is optional, which act in their
+    plane's org, as over HTTP. A tracker op is filled where its org is required (MCP hides
+    `org`, so the call cannot name one) and on a token's call where no tracker or code org
+    is set (`plane_org_for`), as an org-wide token has no org of its own for the gate."""
+    org = op.input_model.model_fields.get("org")
+    if org is None or op.name.startswith("code."):
+        return False
+    if not ar.is_plane_op(op.name):
+        return True
+    return org.is_required() or (auth is not None and not plane_org_for(op.name))
+
+
+def filled_org(op: Operation, auth: Any) -> str | None:
+    """The org the defaults fill into a call of `op` naming none, where `fills_caller_org`:
+    the caller's, or with no token the plane's where one is set (tracker sources live in the
+    tracker org). None leaves the org to the op gate, or, where it is required, to
+    validation, as over HTTP."""
+    if not fills_caller_org(op, auth):
+        return None
+    return (auth is None and plane_org_for(op.name)) or caller_org(auth) or None
+
+
+def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the one the defaults fill in
+    (`filled_org`), else the op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    return named_org or filled_org(op, auth) or gates.resolve_org(op, None, auth)
+
+
 def note_default_namespace(filled: bool, namespace: str, auth: Any) -> None:
     """`auth`'s home is its creator's for a delegated token (`home_subject`);
     an agent's, direct or delegated, is its own namespace (`agents.home_of`)."""
@@ -138,33 +176,64 @@ async def _caller_defaults(
     identified — falls back to handler-level validation errors.
 
     On the assistant toolset (`assistant`, the call's own connection when None) the
-    namespace is the first the token names and may read: an answer's token names the
-    one it was minted for, and the assistant writes nothing, so the first namespace the
-    token may write (its subject's personal one, say) is not where it reads.
+    namespace is the first the token names and may read, from the same view of the gate
+    as the default (`default_and_readable`), whose handler answers an org another cell
+    holds with no default.
     """
     org = caller_org(auth)
     if org is None:
         return None
-    namespace, readable = await default_and_readable(auth, org)
+    # A platform admin or org-wide token places no org: where the cell does not hold its
+    # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
+    # here and the gate authorizes the org each call acts in. A cell that records new orgs
+    # (`tenancy.records_new_orgs`) records the org instead, at its defaults read as at its
+    # first call; one that cannot read the org's row answers 503.
+    here = (
+        auth is None
+        or tenancy.scoped_to(auth, org)
+        or await tenancy.records_new_orgs()
+        or await tenancy.is_held(org, unread_raises=True)
+    )
     on_assistant = assistant_call() if assistant is None else assistant
-    if on_assistant:
-        claimed = await readable_named_claims(auth, org)
-        if claimed:
-            namespace = claimed[0]
+    namespace, readable = (
+        await default_and_readable(auth, org, assistant=on_assistant) if here else ("", [])
+    )
     defaults: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
         "agent": _client_name_to_agent(client_name),
     }
+    if auth is not None and acts_in_other_orgs(auth):  # where no default fills it
+        defaults["crosses_orgs"] = True
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
+        if here and not readable and auth is not None and auth.has_role(Role.PLATFORM_ADMIN):
+            # Its own claims and grants open none here, and the gate admits it by name.
+            defaults["names_any"] = True
     return defaults
 
 
+def other_orgs_note(defaults: dict[str, Any]) -> str:
+    """The default namespace's limit, for a caller that may act in other orgs."""
+    if not defaults.get("crosses_orgs"):
+        return ""
+    return f" A call naming an org other than `{defaults['org']}` gets no default namespace."
+
+
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls."""
+    """What a token with no default namespace names on its calls. A platform admin whose
+    own reach opens none in its org names a namespace there (`names_any`); another token
+    that may act in other orgs and reads nothing in its own (not held here, say) names the
+    org too."""
     readable = defaults.get("readable") or []
+    if not readable and defaults.get("names_any"):
+        return "This token has no default namespace: name a namespace on each call."
+    if not readable and defaults.get("crosses_orgs"):
+        return (
+            "This token has no default namespace and can read no namespace of its own org "
+            f"`{defaults['org']}` here: name the org and the namespace on each call."
+        )
     if not readable:
         return "This token has no default namespace and can read no namespace."
     names = ", ".join(f"`{ns}`" for ns in readable)
@@ -179,9 +248,9 @@ def no_default_namespace_line(defaults: dict[str, Any]) -> str:
 
 async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = None) -> str:
     """The "Default Loom workspace: ..." block, delivered once via the
-    `initialize` result's `instructions` field. Surfaces only `namespace`
-    and `agent` — `org` is single-tenant per caller and filled from the JWT
-    automatically, so it'd be noise in the LLM's context. ``defaults`` are
+    `initialize` result's `instructions` field. Surfaces `namespace` and
+    `agent`; `org` is filled from the token, so only a caller that may act in
+    other orgs is told its own (`other_orgs_note`). ``defaults`` are
     resolved here when not passed.
     """
     defaults = defaults or await _caller_defaults(auth)
@@ -195,8 +264,9 @@ async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = N
     return (
         f"\n\n**Default Loom workspace:** "
         f"namespace=`{defaults['namespace']}`, agent=`{defaults['agent']}`. "
-        f"The server fills these in automatically when you omit them — "
-        f"call this tool with ONLY the action-specific args (e.g. query, "
-        f"memory_key, value) and the defaults will be applied. Don't ask "
-        f"the user which namespace; the server knows."
+        f"The server fills these in automatically when you omit them, except a "
+        f"tracker tool's `namespace`, which you name — call a tool with ONLY the "
+        f"action-specific args (e.g. query, memory_key, value) and the defaults "
+        f"will be applied. Don't ask the user which memory namespace; the server "
+        f"knows.{other_orgs_note(defaults)}"
     )

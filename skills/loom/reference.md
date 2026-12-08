@@ -132,12 +132,13 @@ on loses that boost.
 | `observe.record` | Record one tool observation (input, output, error) under the run. |
 
 Python: `async with agent.run_scope(goal=...) as run:` opens and closes it.
-Its typed helpers carry the run's `run_id`, and label recall reads with the
-`X-Loom-Run-Id` header (a body `run_id` on `memory.search`‡ or `memory.ask`
-filters to the run's rows). A raw `agent.call` in the scope gets the run
-only on `memory.set`, `pin`, `update`, `set_from_messages`, `bulk_set` and
-`link`, `observe.record` and working-memory `set` and `append`; pass
-`run_id` yourself on any other call that takes one.
+Every call in the scope is labelled with the `X-Loom-Run-Id` header. Its
+typed helpers also carry the run's `run_id`, except on a recall read (a
+body `run_id` on `memory.search`‡ or `memory.ask` filters to the run's
+rows). A raw `agent.call` in the scope gets the body `run_id` only on
+`memory.set`, `pin`, `update`, `set_from_messages`, `bulk_set` and `link`,
+`observe.record` and working-memory `set` and `append`; pass `run_id`
+yourself on any other call that takes one.
 `memory.update_by_id` has no run field: revise by key inside a run.
 
 ## Conversations and session briefs
@@ -192,7 +193,7 @@ the billing service".
 
 | Op | Use it to |
 |---|---|
-| `conflicts.list`‡, `conflicts.resolve`‡ | Contradictions waiting for a decision; settle one (admin). |
+| `conflicts.list`, `conflicts.resolve` | Contradictions waiting for a decision; settle one (admin, or a workload trust's agent on its own namespace). |
 | `blacklist.add`†, `blacklist.list`‡ | Refuse a pattern the user never wants stored (422 `BLACKLISTED`). |
 | `namespace.validate` | An integrity report for the namespace; fix the findings on keys you wrote. |
 | `namespace.audit` | Find whole-namespace mistakes (documents as memories, hash keys, coordination as memory). |
@@ -240,5 +241,5 @@ facts stay in memory. `context.pack` loads it at session start.
 | Op | Use it to |
 |---|---|
 | `namespace.list_mine` | The namespaces your token reaches. |
-| `grants.create`, `grants.list` | Share a namespace with another agent or person (`grants.create`: admin); list the grants. |
+| `grants.invite`†, `grants.create`, `grants.list` | Add a person by login handle or email (`grants.invite`†, which grants at once or answers a link to pass on); share with a service account or an end user's `user:<id>`, or on a collection with a group, an agent or everyone (`grants.create`); both admin. List the grants. |
 | `erasure.request`, `erasure.status`†‡ | Erase everything about a user or subject, across every table that can hold memory content (org admin for a user, admin for a namespace). |

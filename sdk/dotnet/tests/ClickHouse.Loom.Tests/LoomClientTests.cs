@@ -72,6 +72,41 @@ public class LoomClientTests
     }
 
     [Fact]
+    public async Task ClientRaisesWhenCoverageMissing()
+    {
+        // An older build serves today's row and names the field in ignored_args.
+        _stub.Answer(200, """{"found":true,"value":"today's text","ignored_args":["known_as_of"]}""");
+        var at = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("seat_pref", at, null));
+        Assert.Equal(LoomClient.PastTimeNotAnswered, e.Code);
+        Assert.Equal("dependency", e.Category);
+        Assert.True(e.Retryable);
+        Assert.Contains("known_as_of", e.Message);
+        Assert.Equal("2030-01-01T00:00:00.000000Z", _stub.Seen[0].Body.GetProperty("known_as_of").GetString());
+        Assert.False(_stub.Seen[0].Body.TryGetProperty("as_of", out _));
+
+        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"complete":true}}""");
+        var r = await Client().GetAsync("seat_pref", null, at);
+        Assert.False(r.Found);
+        Assert.Equal("no_recorded_assertion", r.Raw.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task OpWithoutCoverageDoesNotRaise()
+    {
+        _stub.Answer(200, """{"found":true}""");
+        Assert.True((await Client().GetAsync("seat_pref")).Found);
+        // An op whose answer has no coverage block keeps its as_of, through the generic call.
+        _stub.Answer(200, """{"results":[]}""");
+        var listed = await Client().CallAsync(
+            "memory.search",
+            new Dictionary<string, object?> { ["query"] = "q", ["as_of"] = "2030-01-01T00:00:00Z" });
+        Assert.Equal(0, listed.GetProperty("results").GetArrayLength());
+        Assert.Equal("/v1/memory.search", new Uri(_stub.Seen[1].Url).AbsolutePath);
+        Assert.Equal("dev", _stub.Seen[1].Body.GetProperty("org").GetString());
+    }
+
+    [Fact]
     public async Task SearchSendsQueryAndTopKAndReadsHitsInOrder()
     {
         _stub.Answer(200, """
@@ -236,6 +271,80 @@ public class LoomClientTests
             new LoomClientOptions { BaseUrl = "", Org = "o", Namespace = "n", Agent = "a" }));
         Assert.Throws<ArgumentException>(() => new LoomClient(
             new LoomClientOptions { BaseUrl = "http://loom.test", Org = "o", Namespace = "n", Agent = " " }));
+    }
+
+    private const string RunHeader = "X-Loom-Run-Id";
+
+    [Theory]
+    [InlineData(" run-1 ", "run-1")]
+    [InlineData("\trun-1\r\n", "run-1")]
+    [InlineData("run 1 ~ {a=b}", "run 1 ~ {a=b}")]
+    public async Task WithRun_SendsTheRunHeader(string id, string label)
+    {
+        _stub.Answer(200, """{"results":[]}""");
+        await Client().WithRun(id).SearchAsync("which seat?", 5);
+
+        var s = _stub.Seen.Single();
+        Assert.Equal(label, s.Header(RunHeader));
+        // The label is a header only: a body run_id would filter the search.
+        Assert.False(s.Body.TryGetProperty("run_id", out _));
+        Assert.Equal("which seat?", s.Body.GetProperty("query").GetString());
+    }
+
+    [Fact]
+    public async Task WithRun_LeavesTheParentUnlabelled()
+    {
+        _stub.Answer(200, """{"found":false}""");
+        var parent = Client("tok");
+        var bound = parent.WithRun("run-1");
+
+        await bound.GetAsync("k");
+        Assert.Equal("run-1", _stub.Seen[^1].Header(RunHeader));
+        // The bound client keeps the parent's server, token and identity.
+        Assert.Equal("http://loom.test/v1/memory.get", _stub.Seen[^1].Url);
+        Assert.Equal("Bearer tok", _stub.Seen[^1].Header("Authorization"));
+        Assert.Equal("dotnet-test", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+
+        await parent.GetAsync("k");
+        Assert.Null(_stub.Seen[^1].Header(RunHeader));
+        Assert.Equal(2, _stub.Seen.Count);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("rün")]
+    [InlineData("a\nb")]
+    [InlineData("a\tb")]
+    [InlineData("a\u007fb")]
+    [InlineData(null)]
+    public async Task AnUnsendableRunId_SendsNoHeader(string? id)
+    {
+        _stub.Answer(200, """{"found":false}""");
+        // From a labelled client: the id given replaces its label.
+        var r = await Client().WithRun("run-1").WithRun(id).GetAsync("k");
+
+        Assert.False(r.Found);
+        Assert.Null(_stub.Seen.Single().Header(RunHeader));
+    }
+
+    [Fact]
+    public async Task DisposingTheBoundClient_LeavesTheParentUsable()
+    {
+        using var server = new RawServer("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"found\":false}");
+        // No HttpClient passed in: the parent makes and owns the one both clients send through.
+        using var parent = new LoomClient(
+            new LoomClientOptions { BaseUrl = server.Url, Token = "", Org = "dev", Namespace = "local", Agent = "dotnet-test" });
+
+        using (var bound = parent.WithRun("run-1"))
+        {
+            Assert.False((await bound.GetAsync("k")).Found);
+        }
+        Assert.False((await parent.GetAsync("k")).Found);
+
+        Assert.Equal(2, server.Requests.Count);
+        Assert.Contains("\r\nX-Loom-Run-Id: run-1\r\n", server.Requests[0]);
+        Assert.DoesNotContain("X-Loom-Run-Id", server.Requests[1]);
     }
 }
 

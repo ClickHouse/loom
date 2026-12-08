@@ -30,7 +30,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageContainer } from "../../layout/PageContainer";
 import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger } from "../../components/ui";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
@@ -65,6 +65,10 @@ const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
     label: "Conflict detection",
     blurb: "Flags memories that disagree with each other.",
   },
+  knowledge_source_requests: {
+    label: "Sync requests",
+    blurb: "Starts a source's sync when someone asks for it.",
+  },
 };
 
 interface WorkerRow {
@@ -74,6 +78,8 @@ interface WorkerRow {
   interval_seconds?: number;
   // The wait after a pass that found no work, when the worker has one.
   idle_interval_seconds?: number;
+  // How long one pass may run before it reports again.
+  max_pass_seconds?: number;
   // last_run_at: latest tick regardless of outcome (success iff
   // consecutive_failures==0); last_error: set only on a failed tick.
   last_run_at?: string;
@@ -115,6 +121,7 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     disabled_reason: str(b.disabled_reason),
     interval_seconds: num(b.interval_seconds),
     idle_interval_seconds: num(b.idle_interval_seconds),
+    max_pass_seconds: num(b.max_pass_seconds),
     last_run_at: str(b.last_run_at),
     last_duration_ms: num(b.last_duration_ms),
     consecutive_failures: num(b.consecutive_failures),
@@ -174,13 +181,19 @@ export function Health() {
   // Both are this namespace's, so they stay for every role: a role that cannot read or
   // repair sees the tab with what it needs, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
-  const namespaceReason = callReason("memory.health", roleRead, whoami, identity.namespace);
-  const repairsReason = callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
+  // With no namespace picked neither has a namespace to read or repair.
+  const noNamespace = identity.namespace ? null : NO_NAMESPACE_PICKED;
+  const namespaceReason = noNamespace ?? callReason("memory.health", roleRead, whoami, identity.namespace);
+  const repairsReason = noNamespace ?? callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
   const [tab, setTab] = useState<HealthTab>(seesWorkers ? "workers" : "extraction");
 
-  // Drop the consolidations sub-tab entirely until a run has landed.
+  // Drop the consolidations sub-tab entirely until a run has landed, and with no namespace.
   useAbortableEffect(
     (signal, live) => {
+      if (!identity.namespace) {
+        setHasConsolidations(false);
+        return;
+      }
       listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 1, signal })
         .then((r) => {
           if (live()) setHasConsolidations((r.rows || []).length > 0);
@@ -306,11 +319,12 @@ function statusOf(w: WorkerRow): WorkerStatus {
   if (!lastRun) return "waiting";
   // Stalled = last tick older than 3× the longer of its waits: the interval, or the idle
   // interval a worker that runs back to back (interval 0) keeps when it finds no work.
-  // Neither known → healthy.
+  // Neither known → healthy. A worker reports when a pass ends, so one whose pass may
+  // outlast two waits is given one wait and one whole pass instead.
   const cadence = Math.max(w.interval_seconds ?? 0, w.idle_interval_seconds ?? 0);
   if (cadence > 0) {
     const ageMs = Date.now() - lastRun.getTime();
-    if (ageMs > cadence * 1000 * 3) return "stalled";
+    if (ageMs > Math.max(cadence * 3, cadence + (w.max_pass_seconds ?? 0)) * 1000) return "stalled";
   }
   return "healthy";
 }
@@ -679,7 +693,9 @@ export function parseOpMix(d: unknown): OpMixData | null {
  *  check). Any other failed read is said as one. */
 export function OpMixPanel() {
   const identity = useIdentity();
-  const [scope, setScope] = useState<"namespace" | "org">("namespace");
+  const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
+  // With no namespace picked the org is the only scope there is.
+  const scope = identity.namespace ? pickedScope : "org";
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -743,15 +759,17 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      <ButtonGroup
-        aria-label="Operation mix scope"
-        options={[
-          { value: "namespace", label: "This namespace" },
-          { value: "org", label: "Whole org" },
-        ]}
-        selected={scope}
-        onClick={(value) => setScope(value === "org" ? "org" : "namespace")}
-      />
+      {identity.namespace && (
+        <ButtonGroup
+          aria-label="Operation mix scope"
+          options={[
+            { value: "namespace", label: "This namespace" },
+            { value: "org", label: "Whole org" },
+          ]}
+          selected={scope}
+          onClick={(value) => setPickedScope(value === "org" ? "org" : "namespace")}
+        />
+      )}
       {summary}
     </div>
   );

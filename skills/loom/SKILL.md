@@ -67,12 +67,13 @@ change between releases, and ops MCP does not serve with ‡.
    its `run_id` on your writes, your working-memory calls and
    `context.pack`, and keep it off `memory.search`‡ and `memory.ask`, where
    a `run_id` filters to the run's own rows (over HTTP, the `X-Loom-Run-Id`
-   header labels a read without filtering it). In Python, the typed
-   helpers inside `agent.run_scope(...)` carry the run for you, and a raw
-   `agent.call` there gets it only on some writes (the reference's Runs
-   section lists them); in TypeScript, pass `runId` in the scope argument
-   of writes, working-memory calls and `contextPack`, never of `recall` or
-   `ask`; over MCP, the connection's own run labels reads.
+   header labels a read without filtering it). In Python, every call
+   inside `agent.run_scope(...)` is labelled with that header and the typed
+   helpers carry the `run_id` for you; a raw `agent.call` there gets the
+   body `run_id` only on some writes (the reference's Runs section lists
+   them). In TypeScript, pass `runId` in the scope argument of writes,
+   working-memory calls and `contextPack`, never of `recall` or `ask`; over
+   MCP, the connection's own run labels reads.
 3. **Search once per question.** `search.query`† (`loom_search` over MCP)
    covers memory, profile, knowledge and conversations in one call;
    `memory.ask` returns a cited answer. Do not search before writing a fact
@@ -124,7 +125,7 @@ change between releases, and ops MCP does not serve with ‡.
 | a `version` with `noop` false on a `memory.set`; `updated: true` on a `memory.update` | it persisted | only now say "saved" |
 | `updated: false`, `reason: "not_found"` on a `memory.update` | no live row under that key for the identity you sent; nothing was written | resend with `agent: "*"` when another agent wrote it; never assume it saved |
 | 409 `AMBIGUOUS_KEY`, `candidates` on a `memory.update` | several writers hold that key | `memory.update_by_id` with the candidate's `memory_id` |
-| `conflict_verdict: "conflict"`, `peers` on a `memory.set` (`conflict_peers`, a count, on a `memory.update`) | it is close to a stored fact but different; it was stored and both rows are flagged for review, which the background resolver or the owner settles | if your write revises that fact, `memory.update` the key the `next` hint names; `conflicts.list`‡ shows the open pairs |
+| `conflict_verdict: "conflict"`, `peers` on a `memory.set` (`conflict_peers`, a count, on a `memory.update`) | it is close to a stored fact but different; it was stored and both rows are flagged for review, which the background resolver or the owner settles | if your write revises that fact, `memory.update` the key the `next` hint names; `conflicts.list` shows the open pairs |
 | 409 `PINNED_CONFLICT` | a pinned fact holds that key, or one close to it; a write that does not pin never replaces it | if the pinned fact is wrong, `memory.update` it (the pin stays); if yours is a different fact, store it under its own key |
 | `conflict_verdict: "refines"` | your write updates the peer; the older row retires (history kept) | nothing to do; a background resolver may also retire an older row later, recorded and undoable |
 | `noop`, `merged_into_key`, `duplicate_of` | already known | nothing more to store |

@@ -561,10 +561,18 @@ def test_roster_sizes_derive_from_the_registry():
 def test_listing_budget_chars_over_four():
     """The ceilings sit a little above the current listings; a new tool or a
     long description pays for itself here."""
-    assert _tok({"tools": _listing("core", True)}) <= 9_475
-    assert _tok({"tools": _listing("core", False)}) <= 5_950
-    assert _tok({"tools": _listing("coding", False)}) <= 9_100
-    assert _tok({"tools": _listing("atomic", False)}) <= 4_500
+    # Every listing here has the write tool, whose `citations` field and the two models
+    # it names cost 514 tokens (515 on `core` without code tools).
+    assert _tok({"tools": _listing("core", True)}) <= 9_989
+    # The next two listings carry the `known_as_of` and `as_of` field descriptions of
+    # memory.get (47 tokens).
+    # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
+    assert _tok({"tools": _listing("core", False)}) <= 6_575
+    # The coding listing carries the sentence of `loom_search` that says how to cite a
+    # knowledge hit (19 tokens): its agents get the document's link on the hit's line
+    # and need the rule that goes with it.
+    assert _tok({"tools": _listing("coding", False)}) <= 9_764
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_014
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed
     for toolset, code in _TOOLSETS:
@@ -637,6 +645,88 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     listed = set(compact["loom_code_grep"]["inputSchema"]["properties"])
     assert set(grep) == listed - {"namespaces", "path_prefix", "langs"}
     assert "namespace" in grep and "path_globs" in grep
+
+
+# Every toolset that lists `loom_memory_get` but the assistant, a union included; `tasks`
+# and `tracker` do not list it.
+_NEXT_TOOLSETS = ["core", "coding", "atomic", "all", "readonly", "coding+tracker"]
+
+
+@pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
+@pytest.mark.parametrize("toolset", [*_NEXT_TOOLSETS, "assistant"])
+def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
+    toolset: str, profile: str
+):
+    """A search hit's `next` names the row's agent, user_id and session_id, and the key
+    alone reads the newest row of the key. The compact shapes keep a structured
+    description's WHAT and WHEN lines and one sentence of each field description, so each
+    field says where its value comes from on every profile."""
+    tool = next(t for t in _listing(toolset, False, profile) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    for arg in ("agent", "user_id", "session_id"):
+        assert "search hit" in props[arg].get("description", ""), (toolset, profile, arg)
+
+
+@pytest.mark.parametrize("toolset", _NEXT_TOOLSETS)
+def test_memory_get_takes_the_identity_from_next_alone(toolset: str):
+    """A hit's own fields do not read its row: the lean result drops its `session_id`, and a
+    shared hit's `agent` is `_shared`, which memory.get does not read. So each description
+    names only the call in the hit's `next`."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.search_types import SHARED_AGENT
+    from server.transport.lean_results import lean_result
+
+    hit = _MemorySearchHit(
+        memory_key="release/checklist",
+        memory_type="semantic",
+        content_excerpt="The release checklist.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s1",
+    )
+    hit._row_identity = ("release-bot", "-", "s1")
+    served = lean_result({"results": [hit.model_dump()]}, {"query": "release checklist"})
+    assert "session_id" not in served["results"][0]
+    hit._row_identity = (SHARED_AGENT, "-", "-")
+    assert hit.model_dump()["agent"] == SHARED_AGENT
+    tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    for arg in ("agent", "user_id", "session_id"):
+        text = props[arg]["description"]
+        assert text.endswith(", as a search hit's `next` names it.") and text.count("`") == 2, text
+
+
+def test_the_assistant_reads_name_a_search_hit_s_own_fields():
+    """An assistant result is not lean, so a hit served whole, which has no `next`, still
+    carries its writer's `agent` and its `session_id`: each assistant read that lists them
+    names the hit's own field, `memory.provenance` and `memory.aggregate` included, which
+    refuse a missing `agent`."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="pr/7",
+        memory_type="semantic",
+        content_excerpt="PR 7 adds the release checklist.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s2",
+    )
+    hit._row_identity = ("pr-bot", "-", "s2")
+    served = hit.model_dump()
+    assert (served["next"], served["agent"], served["session_id"]) == ("", "pr-bot", "s2")
+    tools = {t["name"]: t for t in _listing("assistant", False)}
+    for name in (
+        "loom_memory_get",
+        "loom_memory_provenance",
+        "loom_memory_aggregate",
+        "loom_memory_history",
+    ):
+        props = tools[name]["inputSchema"]["properties"]
+        assert {arg: props[arg]["description"] for arg in ("agent", "user_id", "session_id")} == {
+            "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
+            "user_id": "The user the row belongs to: a search hit's `user_id`.",
+            "session_id": "The session the row belongs to: a search hit's `session_id`.",
+        }, name
 
 
 def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
@@ -844,7 +934,7 @@ def test_marked_fields_are_unlisted_but_still_accepted():
             "source_resource_id",
             "if_match_sha256",
         },
-        "memory.set_from_messages": {"defer", "recalled_keys", "record_schema"},
+        "memory.set_from_messages": {"defer", "record_schema"},
         "context.pack": {"include_runs", "only_sections", "token_budget"},
         "code.callers": {"edge_kinds", "include_ambiguous", "max_nodes"},
     }

@@ -11,8 +11,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from server.core.errors import ValidationError
+from server.core.past_time import record_bound_ns
 from server.memory.domain.provenance import source_class_for
-from server.memory.domain.rollback import plan_rollback, version_at
+from server.memory.domain.rollback import plan_rollback
 
 _GENERATED = settings(max_examples=60, derandomize=True, database=None, print_blob=True)
 _CLASSES = ("asserted", "extracted", "observed", "derived", "imported", "external")
@@ -30,11 +31,13 @@ _IDENTITY = st.sampled_from(_IDENTITIES)
 class RollbackTimeProperties(unittest.TestCase):
     @_GENERATED
     @given(st.datetimes(timezones=st.just(UTC)))
-    def test_cutoff_preserves_each_microsecond(self, instant: datetime) -> None:
+    def test_cutoff_is_the_last_nanosecond_of_each_microsecond(self, instant: datetime) -> None:
         expected = (
-            calendar.timegm(instant.utctimetuple()) * 1_000_000_000 + instant.microsecond * 1_000
+            calendar.timegm(instant.utctimetuple()) * 1_000_000_000
+            + instant.microsecond * 1_000
+            + 999
         )
-        self.assertEqual(version_at(instant), expected)
+        self.assertEqual(record_bound_ns(instant), expected)
 
     @_GENERATED
     @given(
@@ -46,25 +49,28 @@ class RollbackTimeProperties(unittest.TestCase):
     ) -> None:
         aware = instant.replace(tzinfo=UTC)
         offset = aware.astimezone(timezone(timedelta(minutes=minutes)))
-        self.assertEqual(version_at(instant), version_at(aware))
-        self.assertEqual(version_at(offset), version_at(aware))
+        self.assertEqual(record_bound_ns(instant), record_bound_ns(aware))
+        self.assertEqual(record_bound_ns(offset), record_bound_ns(aware))
 
     def test_minimized_fraction_and_datetime_boundaries(self) -> None:
         self.assertEqual(
-            version_at(datetime(2000, 1, 1, microsecond=1, tzinfo=UTC)), 946_684_800_000_001_000
+            record_bound_ns(datetime(2000, 1, 1, microsecond=1, tzinfo=UTC)),
+            946_684_800_000_001_999,
         )
         for instant in (datetime.min, datetime.max, datetime(1969, 12, 31, 23, 59, 59, 999999)):
             expected = (
-                calendar.timegm(instant.timetuple()) * 1_000_000_000 + instant.microsecond * 1_000
+                calendar.timegm(instant.timetuple()) * 1_000_000_000
+                + instant.microsecond * 1_000
+                + 999
             )
-            self.assertEqual(version_at(instant), expected)
-        self.assertEqual(version_at(datetime(1970, 1, 1)), 0)
+            self.assertEqual(record_bound_ns(instant), expected)
+        self.assertEqual(record_bound_ns(datetime(1970, 1, 1)), 999)
         for instant in (datetime.min, datetime.max):
             for minutes in (-1439, 1439):
                 offset = timezone(timedelta(minutes=minutes))
                 self.assertEqual(
-                    version_at(instant.replace(tzinfo=offset)),
-                    version_at(instant) - minutes * 60 * 1_000_000_000,
+                    record_bound_ns(instant.replace(tzinfo=offset)),
+                    record_bound_ns(instant) - minutes * 60 * 1_000_000_000,
                 )
 
 

@@ -33,6 +33,17 @@ For a team server, pass `.token(...)` and your org and namespace, or build with
 
 A key that holds nothing is not an error: `get` returns a result whose `found()` is false.
 
+`get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the
+record time, `asOf` the date in the world, and either may be null. The answer's `raw()`
+carries the `verdict` and the `coverage` block
+([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer without the
+block throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server that answered
+did not read the time field and served today's state, as an older build does during a
+rolling upgrade.
+
+`call(op, input)` reaches any op by name, for the ops this client has no typed method
+for: `input` is a `Map` of the op's input fields and the answer is its JSON object.
+
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
 ([memory](../../docs/reference/operations/memory.md),
@@ -56,6 +67,43 @@ a `LoomException` with `code()` `LOGGING_DISABLED` or `DELETED`.
 `ConversationWindow` keeps a chat memory's message list in one thread for the modules
 above: the log stays append-only and a window pointer in the thread's metadata says which
 turns the memory holds.
+
+## Runs
+
+`loom.withRun(runId)` returns a client that sends the `X-Loom-Run-Id` header on every call
+it makes, so Loom lists what the run read. The header adds nothing to a call's body and
+filters no read. The returned client shares the original's `HttpClient` and settings; the
+original stays unlabelled.
+
+The client has no run methods: the application opens the run with `POST /v1/run.begin`,
+which answers the `run_id`, and closes it with `POST /v1/run.complete`
+([run operations](../../docs/reference/operations/run.md)).
+
+```java
+HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+HttpRequest begin = HttpRequest.newBuilder(URI.create("http://localhost:7777/v1/run.begin"))
+    .header("Content-Type", "application/json")
+    .POST(HttpRequest.BodyPublishers.ofString(
+        "{\"org\":\"dev\",\"namespace\":\"local\",\"agent\":\"java-demo\",\"goal\":\"book a flight\"}"))
+    .build();
+String runId = new ObjectMapper()
+    .readTree(http.send(begin, HttpResponse.BodyHandlers.ofString()).body())
+    .get("run_id").asText();
+
+LoomClient labelled = loom.withRun(runId);
+labelled.search("which seat should I book?", 5);   // listed under the run
+
+HttpRequest complete = HttpRequest.newBuilder(URI.create("http://localhost:7777/v1/run.complete"))
+    .header("Content-Type", "application/json")
+    .POST(HttpRequest.BodyPublishers.ofString(
+        "{\"org\":\"dev\",\"namespace\":\"local\",\"run_id\":\"" + runId + "\",\"status\":\"completed\"}"))
+    .build();
+http.send(complete, HttpResponse.BodyHandlers.ofString());
+```
+
+The id is trimmed with `String.strip()`. An id that is then empty, or that holds a character
+outside printable ASCII, sends no header: the calls run unlabelled, and none fails because
+of the label.
 
 ## Errors
 

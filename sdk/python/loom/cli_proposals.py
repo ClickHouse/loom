@@ -1,0 +1,362 @@
+"""`loom proposals`: list a namespace's pending proposals, read one whole, and accept or
+reject proposals by the hash of the text that was read.
+
+  loom proposals list --namespace team
+  loom proposals list --namespace team --key deploy_window --order oldest --json
+  loom proposals show deploy_window --namespace team
+  loom proposals accept deploy_window --namespace team --sha256 <content_sha256> --apply
+  loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
+      --reason "Out of date." --apply
+  loom proposals reject --namespace team --from decisions.jsonl --apply
+
+`list` prints one line per pending proposal, as `memory.proposals` lists them: its key,
+who proposed it, how long ago, the graded runs that relied on it, the advice on it
+(`accept`, `reject`, or `-` for neither), the state of the checks of the regression suite
+that covers its key (`-` when the answer lists none) and its content hash. The listing
+serves no hash for a row marked `high`, so that row's line ends without one.
+
+`show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
+with the `content_sha256` the server answers for that read. An acceptance sends that
+hash. The command computes no hash. Above the hash it prints the advice with one line
+for each reason, the rows the proposal contradicted while on trial (how many, the first
+five ids and the command that reads one) and the checks: the suite, its revision, the
+state, the cases passed, failed and unavailable, and `required` when an acceptance needs
+them satisfied.
+
+The advice is the server's and decides nothing: the command derives none from the
+counts, and `accept` and `reject` send only the keys and hashes given.
+
+`accept` and `reject` send `memory.proposal_decide` for one key with `--sha256`, or for
+each line of `--from FILE` (`-` reads standard input): JSON lines, each an object with
+`key` and `sha256`. No key is sent without a hash, and no hash is filled from a read:
+`accept` takes the hash `show` printed, `reject` that hash or the one `list` printed.
+The file is read whole first: a line that is not such an object, or a key named twice,
+sends nothing. A batch is one call, its keys in file order: the server refuses a file
+with more keys than the operation takes, and decides none of them.
+
+Without `--apply` nothing is sent: the command prints each key it would decide and the
+hash it would send, or with `--json` the operation's arguments. A rejection cannot be
+undone.
+
+A decision prints one line per key: the status of a key it decided, and for a key left
+pending its code and the server's reason. `--json` prints the operation's answer. The
+server refuses a decision from a caller who is not an administrator of the namespace,
+and an acceptance from anyone but a signed-in person other than the proposer.
+
+Exit 0 when every key named was decided, when a run without `--apply` printed its keys,
+and when a listing ends, also an empty one. Exit 1 when a key stays undecided, when no
+pending proposal holds the key `show` names, and when the server refuses the call. Exit
+2 when a key has no hash or the batch file cannot be read as such lines.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.cli_curator import _line, _session, _session_options, _titled
+from loom.cli_skill import _text
+
+LIST_OP = "memory.proposals"
+GET_OP = "memory.get_by_id"
+DECIDE_OP = "memory.proposal_decide"
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "proposals",
+        help="list a namespace's pending proposals and decide them by content hash",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    actions = p.add_subparsers(dest="action", required=True)
+
+    def action(name: str, help: str) -> Any:
+        a = actions.add_parser(
+            name,
+            help=help,
+            description=__doc__,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        a.add_argument("--namespace", required=True, help="the namespace of the proposals")
+        return a
+
+    listing = action("list", "the pending proposals, one line each")
+    listing.add_argument(
+        "--key",
+        action="append",
+        metavar="KEY",
+        help="list only the pending proposals under this key (repeatable)",
+    )
+    listing.add_argument(
+        "--order",
+        choices=("newest", "oldest"),
+        help="which end of the queue is listed first (default: newest)",
+    )
+    listing.add_argument(
+        "--limit", type=int, metavar="N", help="list at most N (default: the operation's)"
+    )
+    listing.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(listing)
+    show = action("show", "one key's pending proposals whole, with the hash to accept by")
+    show.add_argument("key", metavar="KEY", help="the proposal's key")
+    _session_options(show)
+    for name in ("accept", "reject"):
+        decide = action(name, f"{name} one key by its hash, or each line of a batch file")
+        decide.add_argument("key", nargs="?", metavar="KEY", help="the proposal's key")
+        decide.add_argument(
+            "--sha256", metavar="HASH", help="the content_sha256 of the text you read for KEY"
+        )
+        decide.add_argument(
+            "--from",
+            dest="batch",
+            metavar="FILE",
+            help="decide each line of FILE, a JSON object with key and sha256 (- for "
+            "standard input)",
+        )
+        if name == "reject":
+            decide.add_argument("--reason", metavar="TEXT", help="why, stored with the rejection")
+        add_apply_flags(decide, sends=f"{name} the proposals")
+        decide.add_argument(
+            "--json",
+            action="store_true",
+            help="print the operation's answer, or without --apply its arguments",
+        )
+        _session_options(decide)
+
+
+def _age(created_at: object) -> str:
+    """How long ago a proposal was first written: whole days, or hours under a day. The
+    server answers the time in UTC with no offset; `-` for one this build cannot read."""
+    try:
+        created = datetime.fromisoformat(str(created_at))
+    except ValueError:
+        return "-"
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    hours = max(0, int(time.time() - created.timestamp()) // 3600)
+    return f"{hours // 24}d" if hours >= 24 else f"{hours}h"
+
+
+def _graded(row: Mapping[str, Any]) -> str:
+    return f"{row.get('graded_passes', 0)} pass, {row.get('graded_fails', 0)} fail"
+
+
+def _checks(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The row's `checks`, the suite that covers its key; empty when the answer lists none."""
+    checks = row.get("checks")
+    return checks if isinstance(checks, Mapping) else {}
+
+
+# How many of the rows a proposal contradicted `show` names; the rest are counted.
+_CONTRADICTED_SHOWN = 5
+
+
+def _evidence(row: Mapping[str, Any]) -> list[str]:
+    """The lines of `show` for what the server answered beside the counts: its advice
+    with each reason, the rows the proposal contradicted on trial, and the checks."""
+    lines = [f"  advice          {_line(row.get('advice') or '-')}"]
+    lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
+    ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
+    if ids:
+        count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"
+        more = len(ids) - _CONTRADICTED_SHOWN
+        lines += [
+            f"  contradicts     {count}: {', '.join(ids[:_CONTRADICTED_SHOWN])}"
+            + (f" and {more} more" if more > 0 else ""),
+            f"    read one with: loom call {GET_OP} memory_id={ids[0]}",
+        ]
+    checks = _checks(row)
+    if not checks:
+        return [*lines, "  checks          -"]
+    counts = ", ".join(
+        f"{_line(checks.get(outcome, 0))} {outcome}"
+        for outcome in ("passed", "failed", "unavailable")
+    )
+    required = "; required" if checks.get("required") else ""
+    return [
+        *lines,
+        f"  checks          {_line(checks.get('suite'))} revision {_line(checks.get('revision'))}"
+        f": {_line(checks.get('state'))}; {counts}{required}",
+    ]
+
+
+def render_list(answer: Mapping[str, Any]) -> str:
+    """The listing as lines: key, proposer, age, graded runs, the server's advice, the
+    state of the suite's checks and the listed hash, then how many are pending."""
+    rows = [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
+    if not rows:
+        return "No pending proposals."
+    cells = [
+        (
+            _line(r.get("memory_key")),
+            _line(r.get("actor") or "-"),
+            _age(r.get("created_at")),
+            _graded(r),
+            _line(r.get("advice") or "-"),
+            _line(_checks(r).get("state") or "-"),
+            _line(r.get("content_sha256") or ""),
+        )
+        for r in rows
+    ]
+    widths = [max(len(row[column]) for row in cells) for column in range(7)]
+    lines = [
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in cells
+    ]
+    total = answer.get("total", 0)
+    count = f"{total}" if len(rows) == total else f"{len(rows)} of {total}"
+    return "\n".join([*lines, f"{count} pending"])
+
+
+def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
+    """One proposal: who proposed it and when, its graded runs, the server's advice,
+    contradictions and checks, and the hash of this read, then the value whole. A value
+    that is not text is printed as JSON."""
+    value = read.get("value")
+    text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
+    head = [
+        _line(row.get("memory_key")),
+        f"  proposer        {_line(row.get('actor') or '-')}",
+        f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
+        f"  graded runs     {_graded(row)}",
+        *_evidence(row),
+        f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
+        "",
+    ]
+    return "\n".join(head) + "\n" + _text(text)
+
+
+def render_decided(
+    decision: str, named: list[tuple[str, str]], results: list[dict[str, Any]]
+) -> str:
+    """How many of the keys named were decided, then one line per answered key: its
+    status when decided, else its code and the server's reason."""
+    lines = [f"{decision}: {sum(bool(r.get('decided')) for r in results)} of {len(named)} decided"]
+    for r in results:
+        word = (r.get("status") or "decided") if r.get("decided") else r.get("code") or "undecided"
+        why = f" ({_line(r['reason'])})" if r.get("reason") else ""
+        lines.append(f"  {_line(word)}{why}: {_line(r.get('memory_key'))}")
+    return "\n".join(lines)
+
+
+async def _list(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    fields = {"memory_keys": args.key, "order": args.order, "limit": args.limit}
+    async with _session(args, base_url) as agent:
+        answer: dict[str, Any] = await agent.call(
+            LIST_OP, {name: value for name, value in fields.items() if value is not None}
+        )
+        return answer
+
+
+async def _show(args: argparse.Namespace, base_url: str | None) -> int:
+    """Print each pending proposal under the key from a read of its whole value."""
+    async with _session(args, base_url) as agent:
+        listed = await agent.call(LIST_OP, {"memory_keys": [args.key]})
+        rows = [r for r in listed.get("proposals") or [] if r.get("memory_key") == args.key]
+        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id")}) for r in rows]
+    shown = [
+        render_show(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")
+    ]
+    if shown:
+        print("\n\n".join(shown))
+    if not rows:
+        print("loom proposals show: no pending proposal holds this key", file=sys.stderr)
+    elif len(shown) < len(rows):
+        print("loom proposals show: the proposal could not be read; list it again", file=sys.stderr)
+    return 0 if rows and len(shown) == len(rows) else 1
+
+
+def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
+    """Each key to decide with the hash given for it, in the order given: the one of the
+    command line, or the lines of the batch file, read whole. Raises ValueError for a
+    key with no hash, a line that is not an object with both, and a key named twice."""
+    if args.batch is None:
+        if not args.key or not args.sha256:
+            raise ValueError(
+                "name a KEY with --sha256, the content_sha256 of the text you read "
+                "(`loom proposals show` prints it), or a batch with --from"
+            )
+        return [(args.key, args.sha256)]
+    if args.key or args.sha256:
+        raise ValueError("--from takes its keys and hashes from the file: name no KEY or --sha256")
+    text = sys.stdin.read() if args.batch == "-" else Path(args.batch).read_text(encoding="utf-8")
+    named: dict[str, str] = {}
+    # A line ends at a line feed only: JSON takes U+0085, U+2028 and U+2029, where
+    # `str.splitlines` also breaks, unescaped inside a key.
+    for number, line in enumerate(text.split("\n"), start=1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        key, sha256 = (
+            (entry.get("key"), entry.get("sha256")) if isinstance(entry, dict) else ("", "")
+        )
+        if not (isinstance(key, str) and key and isinstance(sha256, str) and sha256):
+            raise ValueError(f"line {number} is not a JSON object with key and sha256")
+        if key in named:
+            raise ValueError(f"line {number} names a key an earlier line names")
+        named[key] = sha256
+    return list(named.items())
+
+
+async def _send(
+    args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
+) -> dict[str, Any]:
+    async with _session(args, base_url) as agent:
+        answer: dict[str, Any] = await agent.call(DECIDE_OP, body)
+        return answer
+
+
+def _decide(args: argparse.Namespace, base_url: str | None) -> int:
+    """`accept` and `reject`: what would be sent, or with `--apply` the decision."""
+    try:
+        named = _named(args)
+    except (ValueError, OSError) as e:
+        print(f"loom proposals {args.action}: {e}", file=sys.stderr)
+        return 2
+    # One call for every key named, in the order given.
+    body: dict[str, Any] = {
+        "memory_keys": [key for key, _ in named],
+        "decision": args.action,
+        "approved_sha256": dict(named),
+    }
+    if getattr(args, "reason", None):
+        body["reason"] = args.reason
+    if args.dry_run:
+        if args.json:
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(json.dumps(body, indent=2))
+            print(APPLY_HINT, file=sys.stderr)
+        else:
+            would = [f"would {args.action} {_line(key)}  {_line(sha256)}" for key, sha256 in named]
+            print("\n".join([*would, APPLY_HINT]))
+        return 0
+    answer = asyncio.run(_send(args, base_url, body))
+    results = [r for r in answer.get("results") or [] if isinstance(r, dict)]
+    print(
+        json.dumps(answer, indent=2) if args.json else render_decided(args.action, named, results)
+    )
+    decided = {r.get("memory_key") for r in results if r.get("decided")}
+    return 0 if decided.issuperset(key for key, _ in named) else 1
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom proposals <action>`; a request that fails raises, as every command's does."""
+    if args.action == "list":
+        answer = asyncio.run(_list(args, base_url))
+        print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
+        return 0
+    if args.action == "show":
+        return asyncio.run(_show(args, base_url))
+    return _decide(args, base_url)

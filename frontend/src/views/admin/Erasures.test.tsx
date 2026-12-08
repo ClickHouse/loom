@@ -25,7 +25,9 @@ vi.mock("../../api", async (importOriginal) => {
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 import { toast } from "../../components/Toast";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
+import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 
 function exportOf(...cut: string[]) {
   const section = (name: string) => ({ rows: [], count: 0, truncated: cut.includes(name) });
@@ -200,6 +202,169 @@ describe("ErasuresPanel", () => {
     );
   });
 
+  it("with no namespace picked tells only a token that may erase to pick one", async () => {
+    for (const [roles, reason] of [
+      [["viewer"], "Erasing data needs a token with a writer claim or above."],
+      [["writer"], NO_NAMESPACE_PICKED],
+    ] as const) {
+      signIn([...roles]);
+      useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+      render(<ErasuresPanel />);
+      expect(await screen.findByRole("button", { name: "Erase data" })).toHaveAccessibleDescription(reason);
+      cleanup();
+    }
+  });
+
+  it("with no namespace picked says an org admin's erasure spans the org, and erases that user", async () => {
+    signIn(["org_admin"]);
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    // One user is the only scope: no choice, but the scope is said.
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Erase everything for user bob across the org?" }),
+    );
+    await waitFor(() =>
+      expect(api.requestErasure).toHaveBeenCalledWith(
+        "dev",
+        { scope_type: "user_id", scope_value: "bob" },
+        "alice",
+        false,
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("shows an open Erase the one scope left when the namespace empties", async () => {
+    signIn(["org_admin"]);
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    expect(within(await screen.findByRole("dialog", { name: "Erase data" })).getByRole("radiogroup")).toBeVisible();
+    // A Back to the address with no namespace picked.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await waitFor(() => expect(within(dialog).queryByRole("radiogroup")).toBeNull());
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("User id")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Namespace")).toBeNull();
+  });
+
+  it("shows a running erasure's own scope when the namespace empties, and names it in the refusal", async () => {
+    signIn(["org_admin"]);
+    let refuse: (e: unknown) => void = () => undefined;
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    // A Back to the address with no namespace picked, while the namespace's erasure runs:
+    // the same dialog, still busy, still showing the scope it sent.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    expect(screen.getByRole("dialog", { name: "Erase data" })).toBe(dialog);
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialog).getByText("This namespace")).toBeInTheDocument();
+    expect(within(dialog).getByText("ns1")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("User id")).toBeNull();
+    act(() => refuse(new ApiError({ status: 409, message: "erasure refused", requestId: "r-2" })));
+    // Idle, it shows the scope still offered, and the refusal says which scope it was for.
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't erase namespace ns1: .*erasure refused/);
+    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    expect(within(dialog).queryByText("ns1")).toBeNull();
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a namespace admin's running erasure open when the gate closes, and shows its refusal", async () => {
+    signIn(["writer"], "admin");
+    let refuse: (e: unknown) => void = () => undefined;
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    // A Back to no namespace leaves this token no scope: Erase's gate now has a reason.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    // (Behind the open dialog, so hidden to the accessibility tree.)
+    expect(screen.getByRole("button", { name: "Erase data", hidden: true })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("dialog", { name: "Erase data" })).toBe(dialog);
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialog).getByText("ns1")).toBeInTheDocument();
+    act(() => refuse(new ApiError({ status: 409, message: "erasure refused", requestId: "r-3" })));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't erase namespace ns1: /);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a refusal that lands below the gate in its dialog, with Erase disabled", async () => {
+    signIn(["org_admin"]);
+    let refuse: (e: unknown) => void = () => undefined;
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "One user, across the org" }));
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    // whoami drops org_admin while the request runs: no scope is left to erase.
+    act(() => signIn(["writer"]));
+    act(() => refuse(new ApiError({ status: 403, message: "not org admin", requestId: "r-4" })));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't erase user bob across the org: /);
+    const erase = within(dialog).getByRole("button", { name: "Erase" });
+    expect(erase).toBeDisabled();
+    await userEvent.click(erase);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses an open confirm when the gate closes its dialog, and erases nothing", async () => {
+    signIn(["writer"], "admin");
+    let asked: AbortSignal | undefined;
+    vi.mocked(confirmAction).mockImplementationOnce(
+      (opts) =>
+        new Promise((resolve) => {
+          asked = opts.signal;
+          opts.signal?.addEventListener("abort", () => resolve(false));
+        }),
+    );
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    // A Back while the confirm is open: the gate closes the dialog, which dismisses it.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(asked?.aborted).toBe(true);
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(api.requestErasure).not.toHaveBeenCalled();
+  });
+
+  it("holds a running erasure's scope, user and purge, and starts no second one", async () => {
+    signIn(["org_admin"]);
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise(() => undefined));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "One user, across the org" }));
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    for (const radio of within(dialog).getAllByRole("radio")) expect(radio).toBeDisabled();
+    expect(within(dialog).getByLabelText("User id")).toBeDisabled();
+    expect(within(dialog).getByLabelText("User id")).toHaveValue("bob");
+    expect(within(dialog).getByRole("checkbox", { name: /Purge/ })).toBeDisabled();
+    const erase = within(dialog).getByRole("button", { name: "Erase" });
+    expect(erase).toBeDisabled();
+    await userEvent.click(erase);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
   it("exports the scope as a JSON file and says which sections were cut", async () => {
     signIn(["admin"]);
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
@@ -274,6 +439,28 @@ describe("ErasuresPanel", () => {
       "The erasure may still be running; it shows below as in progress until it ends",
       "info",
     );
+  });
+
+  it.each([
+    ["completed", "", "Erasure completed", "ok"],
+    ["failed", "memory.tombstone: TIMEOUT", "Erasure failed: memory.tombstone: TIMEOUT", "error"],
+    // The request's run stepped aside for another run of the saga that is still working.
+    ["in_progress", "", "The erasure may still be running; it shows below as in progress until it ends", "info"],
+  ] as const)("toasts an erasure answered %s", async (status, reason, text, kind) => {
+    signIn(["writer"], "admin");
+    vi.mocked(api.requestErasure).mockResolvedValueOnce({
+      erasure_id: "e2",
+      status,
+      steps: [],
+      residue_count: 0,
+      failure_reason: reason,
+    });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith(text, kind);
   });
 
   it("keeps a refused erase in its dialog, and closes on no answer, the saga perhaps still running", async () => {

@@ -14,6 +14,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.transport.arg_check import asks_namespace
+
 
 @functools.cache
 def _generated_schema(model: type[BaseModel]) -> dict[str, Any]:
@@ -183,17 +185,20 @@ def _shape_schema(schema: Any) -> Any:
 _HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer")
 
 
-def _strip_org_from_input_schema(schema: Any) -> Any:
+def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
     """Relax identity-tuple fields on MCP input schemas.
 
     1. ``org``/``agent``/``user_id``/``session_id``/``consumer`` removed
-       from properties + required: every MCP call has org pinned by the
-       JWT and the rest auto-resolved (clientInfo slug / defaults), so
-       listing them only feeds the LLM's guessing loop — and costs
-       listing tokens on every turn of every session.
+       from properties + required: the server resolves them (the org from
+       the token, the caller's defaults or the op's plane,
+       `mcp_identity.acting_org`; the rest from the clientInfo slug and the
+       defaults), so listing them only feeds the LLM's guessing loop — and
+       costs listing tokens on every turn of every session.
     2. ``namespace`` removed from ``required`` (kept in ``properties`` for
-       power-user override): the server auto-fills it, and strict-schema
-       LLMs otherwise refuse or guess nonsense values.
+       power-user override) on every op MCP does not ask for it
+       (`arg_check.asks_namespace`: a tracker op's names a tracker index):
+       the server fills it, and strict-schema LLMs otherwise refuse or guess
+       nonsense values.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -206,7 +211,8 @@ def _strip_org_from_input_schema(schema: Any) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, "namespace")]
+        filled = () if asks_namespace(op_name) else ("namespace",)
+        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
     return out
 
 
@@ -225,8 +231,8 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
     "memory.search": frozenset({"legs"}),
     # The sidebar badge's number
     "agents.connected": frozenset({"count_only"}),
-    # memory.pin forces pinned on; memory.set shares the model
-    "memory.pin": frozenset({"pinned"}),
+    # memory.pin forces pinned on and takes no proposal; memory.set shares the model
+    "memory.pin": frozenset({"pinned", "citations"}),
 }
 
 
@@ -262,6 +268,36 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     req = out.get("required")
     if isinstance(req, list):
         out["required"] = [r for r in req if r not in hidden]
+    return _without_unused_defs(out)
+
+
+def _refs(node: Any) -> set[str]:
+    """The `$defs` names a schema node points at."""
+    if isinstance(node, dict):
+        own = {node["$ref"].rsplit("/", 1)[-1]} if isinstance(node.get("$ref"), str) else set()
+        return own.union(*(_refs(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_refs(v) for v in node))
+    return set()
+
+
+def _without_unused_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Drop the `$defs` entries no kept property reaches: a hidden property's
+    models would otherwise still be listed."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    used = _refs({k: v for k, v in schema.items() if k != "$defs"})
+    pending = list(used)
+    while pending:
+        name = pending.pop()
+        for inner in _refs(defs.get(name)) - used:
+            used.add(inner)
+            pending.append(inner)
+    kept = {name: body for name, body in defs.items() if name in used}
+    out = {k: v for k, v in schema.items() if k != "$defs"}
+    if kept:
+        out["$defs"] = kept
     return out
 
 
@@ -433,10 +469,11 @@ def names_plugin_profile(schema_profile: str | None) -> bool:
 
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
 # nothing tells every session to call a Loom tool (its instruction block names the
-# search for code the agent's own search misses, a task that names no file or symbol,
-# or one its prompt hook's pointers miss, and the pre-edit read for two or more
-# definitions the agent can name), so a schema loaded upfront is read on every
-# request of a session that rarely calls it.
+# search for code the agent's own search misses and a task that names no file or
+# symbol, and the pre-edit read for two or more definitions the agent can name; the
+# pointers its prompt hook sends for a search answer ask for a search only when none
+# fits), so a schema loaded upfront is read on every request of a session that rarely
+# calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 
@@ -456,10 +493,10 @@ def loads_on_demand(schema_profile: str | None) -> bool:
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:
     """The URL's `?schema_profile=` with a plugin connection's `?mode=` folded in, so
     every reader of the profile sees one value: `memory` and `code` name the profile
-    that lists that plane alone, read as the plugin's hooks read the option: trimmed,
-    in any case. Any other mode (`both`, a typo, none) and any other profile leave the
-    value as the URL gave it. The one-plane names are not the URL's to give, so a
-    plane has one spelling: a URL that gives one names no profile."""
+    that lists that plane alone, read as the plugin's hooks read the endpoint's `mode`:
+    trimmed, in any case. Any other mode (`both`, a typo, none) and any other profile
+    leave the value as the URL gave it. The one-plane names are not the URL's to give,
+    so a plane has one spelling: a URL that gives one names no profile."""
     profile = str(requested or "").lower()
     if profile in PLUGIN_PLANE_PROFILES.values():
         return None

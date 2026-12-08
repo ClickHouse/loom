@@ -12,7 +12,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: uv
-    directories: [/, /extractor]
+    directories: [/, /extractor, /source_worker]
     schedule:
       interval: weekly
     cooldown:
@@ -50,6 +50,9 @@ updates:
         update-types: [version-update:semver-minor]
       - dependency-name: "@mastra/core"
         update-types: [version-update:semver-minor]
+      # @mastra/memory 1.41.3 and later need @mastra/core 1.85.1 or later, outside the SDK's peer band.
+      - dependency-name: "@mastra/memory"
+        versions: [">=1.41.3"]
       - dependency-name: "@openai/agents"
         update-types: [version-update:semver-minor]
     groups:

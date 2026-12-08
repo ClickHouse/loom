@@ -20,12 +20,14 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_bulk import (
     BLACKLISTED,
+    CHECKS_REQUIRED,
     LOCKED,
     PINNED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetResult,
 )
+from server.memory.api.models_common import ChecksHeld
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
 from server.memory.app.projections import (
     resolved_entity_list,
@@ -166,13 +168,6 @@ class _BulkWriteState:
     existing_rows: dict[str, Any] = field(default_factory=dict)
     # Under Postgres, each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
-    # Whether the batched lookup below actually succeeded. It is fail-open
-    # (log-and-continue), so on a ClickHouse hiccup `existing_ids` is empty and every entry
-    # would look new, emitting N `created` ticks for a re-ingest of an unchanged corpus: the
-    # exact false signal the counter exists to remove, during an incident when the panel is
-    # trusted. MUST be initialised here, before the lookup: initialising it after the lookup
-    # would clobber the success assignment and classify every batch as `unknown`.
-    existing_lookup_ok: bool = False
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     # Each memory type's (conflict threshold, reach), read once per call.
@@ -216,10 +211,13 @@ class _BulkWriteState:
     retyped: list[str] = field(default_factory=list)
     skipped_pinned: list[str] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
-    # Write outcomes for `loom.memory.writes`: created / updated / unknown.
+    # (key, content hash) of each entry a required regression suite holds, read once
+    # before the entry loop, and the entries the skip gate left out for it, in order.
+    checks_held: dict[tuple[str, str], ChecksHeld] = field(default_factory=dict)
+    skipped_checks_required: list[ChecksHeld] = field(default_factory=list)
+    # Write outcomes for `loom.memory.writes`: created / updated.
     n_created: int = 0
     n_updated: int = 0
-    n_unknown: int = 0
     # The write's clock: a row's expiry is settled against it at build and at replay.
     now_utc: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Keys of a step built without a vector whose labels the replay changed: its row lands
@@ -344,6 +342,19 @@ def _refuse_entry(state: _BulkWriteState, memory_key: str, verdict: str) -> None
         state.unchecked_keys.add(memory_key)
 
 
+def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: str) -> bool:
+    """Whether a required regression suite holds the entry's text, which then writes
+    nothing, as memory.set's 409 does: it is listed with its suite and hash."""
+    held = state.checks_held.get((memory_key, entry_sha))
+    if held is None:
+        return False
+    state.skipped_checks_required.append(held)
+    state.results.append(
+        _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=CHECKS_REQUIRED)
+    )
+    return True
+
+
 def _bulk_skip_gate(
     entry: Any,
     entry_sha: str,
@@ -351,8 +362,10 @@ def _bulk_skip_gate(
     identity_dupes: dict[str, tuple[str, str]],
 ) -> bool:
     """Phase 4a, per entry: True when the entry writes nothing — an unchanged
-    restatement, an identity duplicate, a value-locked or a pinned target. Each still gets a
-    version-0 result row so the response shape is unchanged."""
+    restatement, an identity duplicate, a value-locked or a pinned target, or, last, a
+    text a required regression suite holds, so an entry is reported under the first
+    refusal a point write would give it. Each still gets a version-0 result row so the
+    response shape is unchanged."""
     # Repeating an earlier entry exactly is unchanged only if that entry lands:
     # `settle_steps` gives it the earlier entry's outcome after the verdicts. An entry
     # that repeats the value with other labels builds its own row.
@@ -408,7 +421,8 @@ def _bulk_skip_gate(
     # key; a batch skips just that entry, surfaced in `skipped_locked`.
     # Only the stored pin and lock refuse here; the batch's own are settled in `settle_steps`.
     if restated:
-        return False
+        # The stored hash again over a row its key does not serve is new served text.
+        return _refuse_checks_required(state, entry.memory_key, entry_sha)
     if _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
@@ -424,7 +438,7 @@ def _bulk_skip_gate(
             )
         )
         return True
-    return False
+    return _refuse_checks_required(state, entry.memory_key, entry_sha)
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
@@ -684,10 +698,7 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
         ):
             # It was built and counted as a write of a key the batch had already seen.
             res.version, res.memory_id = 0, ""
-            if state.existing_lookup_ok:
-                state.n_updated -= 1
-            else:
-                state.n_unknown -= 1
+            state.n_updated -= 1
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
             _note_restatement(state, str(row["memory_id"]))
@@ -909,11 +920,7 @@ async def _bulk_build_rows(
         # corpus re-extracting the same keys: the same false signal the counter exists to
         # remove, with the opposite sign. `existing_ids` is the same lookup the pin and
         # skip-gate checks use.
-        if not state.existing_lookup_ok:
-            # Unknown, not "new". Counting these as `created` would fabricate
-            # learning volume during an incident.
-            state.n_unknown += 1
-        elif entry.memory_key in state.existing_ids or entry.memory_key in state.built:
+        if entry.memory_key in state.existing_ids or entry.memory_key in state.built:
             # A key an earlier entry of this batch built is a new version, not a creation.
             state.n_updated += 1
         else:

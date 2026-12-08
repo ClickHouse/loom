@@ -37,8 +37,8 @@ export interface CodeRepoSummary {
   indexed_at: string;
   last_refresh_at: string;
   counts: Record<string, number>;
-  /** false only for admin-shaped callers without a grant: the entry is shown
-   *  so it can be adopted, but nothing can be read until then. */
+  /** Whether the caller may read code; a false row carries permitted request-only or
+   *  adoption metadata without populated index counts or watermarks. */
   readable?: boolean;
   /** How the namespace is joined and where the caller stands. `open` joins at once
    *  (read-only); `approval` pends on a maintainer; `closed` is not joinable. `my_status`
@@ -166,7 +166,7 @@ export async function removeCodeRepo(org: string, namespace: string): Promise<Co
 
 /** A maintainer sets a repository's access — classification and join policy. Opening a
  *  restricted index needs `confirm` = namespace (the page passes it after the person
- *  types it); a restricted index is never `open`. */
+ *  types it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {
   org: string;
   namespace: string;
@@ -336,6 +336,7 @@ export async function codeSymbol(id: CodeId, name: string): Promise<CodeSymbolRe
     include_history: true,
     include_examples: false,
     include_lessons: false,
+    lead: false,
   });
 }
 

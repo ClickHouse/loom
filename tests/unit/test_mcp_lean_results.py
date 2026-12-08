@@ -7,8 +7,16 @@ import inspect
 import json
 import re
 
+from server.memory.api.models_loom_search import SearchOutput
+from server.memory.domain.use_guidance import guidance_for_row
 from server.transport import mcp_call, mcp_outcome, mcp_tools
-from server.transport.lean_results import DIAGNOSTIC_KEYS, lean, lean_result
+from server.transport.lean_results import (
+    DIAGNOSTIC_KEYS,
+    lean,
+    lean_pack,
+    lean_result,
+    lean_search_result,
+)
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -171,6 +179,20 @@ def test_lean_cuts_the_payload_by_more_than_half() -> None:
     assert after < before / 2, (before, after)
 
 
+def test_a_row_served_short_says_so() -> None:
+    """`body_truncated` stays when it is true: a shared row served short under
+    `bodies="unit"` has an empty `next`, so nothing else says it was cut."""
+    rows = [
+        {"memory_key": "release/checklist", "content_excerpt": "h", "body_truncated": True},
+        {"memory_key": "whole", "content_excerpt": "w", "body_truncated": False, "next": ""},
+    ]
+    out = lean_result({"results": rows, "abstain": False}, {"query": "release checklist"})
+    assert out["results"] == [
+        {"memory_key": "release/checklist", "content_excerpt": "h", "body_truncated": True},
+        {"memory_key": "whole", "content_excerpt": "w"},
+    ]
+
+
 def test_explain_keeps_everything() -> None:
     assert lean_result(PAYLOAD, {"query": "x", "explain": True}) is PAYLOAD
     assert lean_result(PAYLOAD, None) == lean(PAYLOAD)
@@ -273,3 +295,166 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
     h2 = lean_search_result(p, {}, "alice")["memory"]["results"][0]
     assert h2["namespace"] == "core-tracker" and "created_at" not in h2 and h2["valid_at"]
     assert lean_search_result(PAYLOAD, {"explain": True}, "alice") is PAYLOAD
+
+
+def test_a_loom_search_hit_names_its_writer_only_when_it_has_one() -> None:
+    """A row no user wrote carries the placeholder `-`, which names nobody: the lean hit
+    leaves it out and keeps a named writer, and `explain=true`, the same shape with a
+    `why` on each hit, leaves it out too."""
+    from server.transport.lean_results import lean_search_result
+
+    def hit(user_id: str) -> dict[str, object]:
+        p = copy.deepcopy(PAYLOAD)
+        p["memory"]["results"][0]["user_id"] = user_id
+        return p
+
+    assert "user_id" not in lean_search_result(hit("-"), {}, "alice")["memory"]["results"][0]
+    named = lean_search_result(hit("ana"), {}, "alice")["memory"]["results"][0]
+    assert named["user_id"] == "ana"
+    explained = lean_search_result(hit("-"), {"explain": True}, "alice", lambda h: "the note")
+    (first, *_rest) = explained["memory"]["results"]
+    assert first["why"] == "the note" and "user_id" not in first
+
+
+def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
+    memory = guidance_for_row({"status": "conflicted"}).model_dump()
+    document = guidance_for_row(
+        {"source_class": "external"}, code_state="not_applicable"
+    ).model_dump()
+    payload = {
+        "memory": {"results": [{"memory_key": "one", "use_guidance": memory}]},
+        "knowledge": {
+            "results": [{"source_uri": "doc", "content": "claim", "use_guidance": document}]
+        },
+    }
+    full = SearchOutput.model_validate(
+        {**payload, "profile": {"error": "unavailable"}}
+    ).model_dump()
+    assert full["memory"] == payload["memory"]
+    assert full["knowledge"] == payload["knowledge"]
+    assert full["profile"] == {"error": "unavailable"}
+    assert SearchOutput(memory={"error": "unavailable", "results": []}).model_dump()["memory"] == {
+        "error": "unavailable",
+        "results": [],
+    }
+    lean_search = lean_search_result(full, {"bodies": "none"})
+    assert lean_search["memory"]["results"][0]["use_guidance"] == memory
+    assert lean_search["knowledge"]["results"][0]["use_guidance"] == document
+    context = lean_pack(
+        {
+            "rendered": "claim",
+            "use_guidance": [
+                {
+                    "section": "knowledge",
+                    "citation": "doc",
+                    "item_index": 0,
+                    "use_guidance": document,
+                }
+            ],
+        }
+    )
+    assert context["use_guidance"][0]["use_guidance"] == document
+
+
+def _past_answer() -> dict[str, object]:
+    from datetime import UTC, datetime
+
+    from server.core.past_time import Instants, KindCoverage, build_coverage
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    coverage = build_coverage(
+        Instants(clock="record", record_ns=1_900_000_000_000_000_000),
+        namespace="ns",
+        kinds=[KindCoverage(kind="memory", level="exact", retained_from=None)],
+        gaps=[],
+        todays=["access"],
+        retention_days=None,
+        valid_basis=None,
+    )
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    out = MemoryGetOutput(
+        found=True,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="changed",
+        coverage=coverage,
+    )
+    return out.model_dump(mode="json")
+
+
+def test_lean_keeps_coverage_and_item_times() -> None:
+    """The lean result keeps the coverage block whole (its empty `gaps` and null fields
+    say what the answer covers) and the times of the version served."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    full = _past_answer()
+    assert coverage_field(MemoryGetOutput) == "coverage"
+    leaned = keep_coverage(MemoryGetOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"]
+    assert leaned["coverage"]["gaps"] == [] and "as_of" in leaned["coverage"]
+    for name in ("verdict", "recorded_at", "superseded_at", "since", "value"):
+        assert leaned[name] == full[name], name
+
+
+def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
+    assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
+    assert coverage_field(SearchOutput) is None
+
+
+def test_tool_text_starts_with_the_coverage_sentence() -> None:
+    """A reader of the text block alone sees what the answer covers first; an answer
+    with no coverage block is its JSON, as before."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import tool_text
+
+    full = _past_answer()
+    text = tool_text(MemoryGetOutput, full)
+    summary, _, body = text.partition("\n")
+    assert summary == full["coverage"]["summary"] and summary
+    assert json.loads(body) == full
+    today = {"found": True, "value": "v"}
+    assert tool_text(MemoryGetOutput, today) == json.dumps(today)
+
+
+def test_lean_keeps_item_times_on_list_entries() -> None:
+    """The lean result of a list at another time keeps, on each entry, what says which
+    version it is and what happened to the key since, and keeps the coverage whole."""
+    from datetime import UTC, datetime
+
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+    from server.transport.lean_results import coverage_field, keep_coverage, tool_text
+
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    entry = _MemoryListEntry(
+        memory_key="k",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1_900_000_000_000_000_000,
+        created_at=at,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="deleted",
+    )
+    coverage = _past_answer()["coverage"]
+    full = MemoryListOutput(
+        entries=[entry], truncated=True, coverage=coverage, next_cursor="next"
+    ).model_dump(mode="json")
+    assert coverage_field(MemoryListOutput) == "coverage"
+    leaned = keep_coverage(MemoryListOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"] and leaned["next_cursor"] == "next"
+    for name in ("verdict", "version", "recorded_at", "since", "superseded_at", "value"):
+        assert leaned["entries"][0][name] == full["entries"][0][name], name
+    assert tool_text(MemoryListOutput, full).startswith(full["coverage"]["summary"])
+    today = MemoryListOutput(entries=[entry.model_copy(update={"verdict": None})], truncated=False)
+    dumped = today.model_dump(mode="json")
+    assert "coverage" not in dumped and "next_cursor" not in dumped
+    assert not {"verdict", "since", "actor", "valid_to"} & set(dumped["entries"][0])

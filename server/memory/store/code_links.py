@@ -72,6 +72,7 @@ class LinkRow(TypedDict):
     checked_at: datetime
     tombstoned_at: datetime | None
     version: int
+    covered: int  # a pass under the repository lease checked it, or it was inserted under one
 
 
 # the columns whose default is not their type's empty value
@@ -318,7 +319,7 @@ async def for_paths(
     reads = await asyncio.gather(
         *(_for_code(ch, org, code_namespaces, {column: paths, **narrow}) for column in columns)
     )
-    return list({_key(r): r for rows in reads for r in rows}.values())
+    return list({key_of(r): r for rows in reads for r in rows}.values())
 
 
 async def in_code_namespace(
@@ -407,7 +408,7 @@ async def for_commits(
     return await _for_code(ch or _default_client(), org, code_namespaces, narrow)
 
 
-def _key(r: LinkRow) -> tuple[str, ...]:
+def key_of(r: LinkRow) -> tuple[str, ...]:
     """The table's sort key of link `r`."""
     row = cast(Mapping[str, str], r)
     return tuple(row[c] for c in _KEY_COLUMNS)
@@ -453,6 +454,41 @@ async def _for_code(
     )
 
 
+_UNCOVERED = (
+    "{_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
+    "AND state != 'pending' AND NOT covered AND checked_commit != {{head:String}}"
+)
+
+
+async def uncovered(
+    org: str,
+    code_namespace: str,
+    head: str,
+    *,
+    after: tuple[str, ...] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> tuple[list[LinkRow], tuple[str, ...] | None]:
+    """Up to `limit` live links no pass has covered and not checked at `head`, in key
+    order after `after`, and the next page's start (None at the end)."""
+    past = f"AND {_past(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
+    rows = _links(
+        await (ch or _default_client()).query_all(
+            "SELECT * "
+            + _UNCOVERED.format(_LIVE=_LIVE)
+            + f" {past}ORDER BY {_KEY} LIMIT {{lim:UInt32}}",
+            params={
+                "org": org,
+                "cns": code_namespace,
+                "head": head,
+                "lim": int(limit),
+                **_past_params(after or ()),
+            },
+        )
+    )
+    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
+
+
 async def stale_fingerprints(
     org: str,
     code_namespace: str,
@@ -479,7 +515,7 @@ async def stale_fingerprints(
             },
         )
     )
-    return rows, _key(rows[-1]) if len(rows) == int(limit) else None
+    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
 
 
 async def pending(

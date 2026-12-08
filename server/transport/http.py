@@ -36,6 +36,7 @@ from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     LoomServerError,
+    UnknownBranchError,
     handler_failure_detail,
     unverified_class,
 )
@@ -75,8 +76,12 @@ from server.transport._common import (
     validation_errors,
     validation_note,
 )
+from server.transport.arg_check import (
+    PRIVATE_ARGUMENT_NAME_ERROR,
+    named_argument_error,
+    private_argument_names_fit,
+)
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.post_rows import post_handler_rows
 
@@ -276,6 +281,12 @@ async def _read_body(
     raw_body: dict[str, Any] = parsed
 
     set_current_consumer(explicit_consumer(raw_body))
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
+        _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "VALIDATION_FAILED", "message": PRIVATE_ARGUMENT_NAME_ERROR},
+        )
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)
     if refused is not None:
@@ -373,6 +384,31 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any, auth: AuthI
             },
         ) from e
     return payload
+
+
+async def _resolve_branch_name(
+    op: Operation, call: _HttpCall, args: dict[str, Any]
+) -> dict[str, Any]:
+    """The body with a `<repository>@<branch>` namespace resolved
+    (`gates.with_branch_name`), as `_resolve_personal` resolves `@me`: the request
+    identity, the ledger rows and the gates after validation read the namespace the
+    call runs on. A branch the caller cannot read is a 404 UNKNOWN_BRANCH naming those
+    it can; a read check that could not run is the gate's 403 for a failed check."""
+    try:
+        return await gates.with_branch_name(op, args, call.auth)
+    except UnknownBranchError as e:
+        raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except PermissionError as e:
+        # Refused as `_authorize` refuses a code index whose check could not run: the
+        # server's failure, worth a retry, never a branch that is not there.
+        why = ar.reason_fields(str(args.get("namespace") or ""), unverified=True)
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
+    except LoomServerError as e:
+        # A read the check could not make past its cache (a 503): counted against the
+        # server, then answered as raised.
+        body = _refused_body(call.raw_body, call.auth)
+        _emit_event(op, call.request_id, body, 0, success=False, error_code=e.code, error=e)
+        raise
 
 
 def _refused_body(raw_body: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
@@ -576,9 +612,12 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     )
 
 
-async def _grant_capture_level(call: _HttpCall) -> None:
+async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     """Set the call's capture level to its namespace's consent. Runs after the
-    replay gate, so a replay makes no consent lookup."""
+    replay gate, so a replay makes no consent lookup. An op that retains no
+    payload keeps the stamped "off" level."""
+    if op.retains_no_payload:
+        return
     level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
     genai.set_capture_level(level)
 
@@ -799,6 +838,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         body = await _read_body(op, request, request_id, auth)
         call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
+        call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
         payload = _validate_payload(
             op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
         )
@@ -820,13 +860,13 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        await _grant_capture_level(call)
+        await _grant_capture_level(op, call)
 
         with required_call_exit(
             op_name=op.name,
             identity=ledger_identity(raw_body),
             request_id=request_id,
-            run_id=run_id_of(raw_body),
+            run_id=run_id_of(raw_body, op.input_model.model_fields),
             impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
             **sli_columns(op.name, "http"),
         ):

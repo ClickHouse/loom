@@ -144,6 +144,49 @@ def _moved_hits() -> list[Any]:
     ]
 
 
+def _summary_hits(writer: str = "pr-bot") -> list[Any]:
+    """Two rows of one summary key that `writer` wrote under two sessions, served by their
+    heads as the memory search serves them (`_apply_bodies`), and a lesson served whole."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.payload import _apply_bodies
+
+    def hit(key: str, text: str, *tags: str, session: str = "-") -> Any:
+        h = _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+            valid_at="2026-03-02T00:00:00",
+            namespace="alice",
+        )
+        h._row_tags, h._row_identity = tags, (writer, "-", session)
+        return h
+
+    hits = [
+        hit(
+            "pr/7",
+            "PR#7 (SQL): TTL columns refuse updates. " + "changes " * 40,
+            "kind:summary",
+            session="s1",
+        ),
+        hit(
+            "pr/7",
+            "PR#7 (docs): the TTL page names it. " + "edits " * 40,
+            "kind:summary",
+            session="s2",
+        ),
+        hit("fp/ttl", "A TTL warning on a view is not a bug.", "kind:false_positive"),
+    ]
+    _apply_bodies(
+        hits, SimpleNamespace(bodies="full", short_summaries=True, explain=None, namespace="alice")
+    )
+    return hits
+
+
 def _payload(kind: str) -> dict[str, Any]:
     base: dict[str, Any] = {
         "memory": copy.deepcopy(_SEARCH["memory"]),
@@ -184,6 +227,18 @@ def _payload(kind: str) -> dict[str, Any]:
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "moved_code":
             base["memory"]["reader_block"] = render_reader_block(hits, "q")
+        return base
+    if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+        from server.memory.domain.cut_mark import marked
+
+        hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
+        base["memory"] = {"results": [h.model_dump() for h in hits]}
+        if kind != "summaries_no_block":
+            # as `search_sections` renders it
+            base["memory"]["reader_block"] = render_reader_block(
+                [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
+            )
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
@@ -230,6 +285,11 @@ SCENARIOS: list[tuple[str, list[tuple[str, dict[str, Any], str]]]] = [
     ("nothing_found", [("s7", {"query": "q"}, "empty")]),
     ("failed_legs", [("s8", {"query": "q"}, "failed_legs")]),
     ("plain_hit_lines_without_a_block", [("s9", {"query": "q"}, "no_block")]),
+    ("summaries_served_short", [("s10", {"query": "q", "bodies": "full"}, "summaries")]),
+    (
+        "summaries_served_short_without_a_block",
+        [("s11", {"query": "q", "bodies": "full"}, "summaries_no_block")],
+    ),
 ]
 
 
@@ -498,6 +558,83 @@ def test_a_knowledge_hit_line_carries_its_chunk_text() -> None:
 
 def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
+
+
+@pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
+@pytest.mark.parametrize(
+    "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
+)
+def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str, writer: str
+) -> None:
+    """The connection's default namespace is `team` and the summaries' rows are in `alice`,
+    the namespace their search addressed. On each toolset `loom_memory_get` lists every
+    argument a hint names, and called with exactly those arguments it reads that row's
+    namespace, agent and session: s1's hint reads s1's row and s2's reads s2's. A row the
+    connection's own default agent (`claude-code`) wrote is read under that agent too."""
+    import re
+
+    import server.transport.mcp_call as mcp_call
+    from server.memory.app import handlers
+    from server.transport import mcp_tools
+
+    call, _ = harness
+    kind = "summaries" if writer == "pr-bot" else "summaries_by_claude_code"
+    result = call("s-hint", {"query": "q", "bodies": "full"}, kind)
+    hints = [h["next"] for h in result["structuredContent"]["memory"]["results"] if "next" in h]
+    listing = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
+    listed = next(t for t in listing if t["name"] == "loom_memory_get")["inputSchema"]
+    read: list[Any] = []
+
+    async def point_lookup(identity: Any, _input: Any) -> None:
+        read.append((identity.namespace, identity.agent, identity.session_id))
+
+    monkeypatch.setattr(handlers, "_point_lookup", point_lookup)
+    for hint in hints:
+        args = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', hint)}
+        assert set(args) <= set(listed["properties"]), (toolset, hint)
+        params = {"name": "loom_memory_get", "arguments": args}
+        asyncio.run(
+            mcp_call._call_tool(
+                1,
+                params,
+                auth=_principal(),
+                client_name="claude-code",
+                mcp_session_id="s-hint",
+                toolset=toolset,
+            )
+        )
+    assert read == [("alice", writer, "s1"), ("alice", writer, "s2")]
+
+
+def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_copy(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
+    is in loom.shared, which memory.get does not read. On the assistant toolset a read named
+    by the hit's own fields misses under `_shared`, then reads the key's row under any agent
+    of the caller's user: another row of the key, or none."""
+    import server.memory.store as memory_repo
+    import server.transport.mcp_call as mcp_call
+
+    read: list[tuple[str, str, str]] = []
+
+    async def get_by_key(identity: Any, key: str, **_: Any) -> None:
+        read.append((identity.namespace, identity.agent, key))
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    args = {"namespace": "alice", "memory_key": "pr/7", "agent": "_shared", "session_id": "-"}
+    asyncio.run(
+        mcp_call._call_tool(
+            1,
+            {"name": "loom_memory_get", "arguments": args},
+            auth=_principal(),
+            client_name="claude-code",
+            mcp_session_id="s-shared",
+            toolset="assistant",
+        )
+    )
+    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
 
 
 if __name__ == "__main__" and "--write" in sys.argv:

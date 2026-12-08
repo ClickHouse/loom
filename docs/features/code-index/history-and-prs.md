@@ -79,7 +79,7 @@ whether or not the index holds its merge.
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
 | a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
-| a commit: `code.verify_citations`, `code.test_gate` and `code.tests_for` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                  | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations`, `code.test_gate`, `code.tests_for`, the names of `code.edit_context` and the `lead` block of `code.symbol` and `code.grep` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                             | the indexed head                                                                                                                             |
 | a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
@@ -170,7 +170,29 @@ or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page ba
 the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
 answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
-touched its span, their linked issues and reverts, and the review comments inside it.
+touched its span, their linked issues and reverts, and the review comments inside it. A PR
+names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's
+diff names it, or, without that record, when a review comment falls inside the span. Here a
+title or description that holds the function's name does not name it: text about its class,
+another class's member of the same name or a quoted error message holds it too. So without
+that record, a fix whose title names the function counts as a fix of its file (`fix_prs`),
+which makes no regression gap in a review brief. The op's `regression_prs` names up to three
+PRs behind the summary's `named_fix_prs`, `reverts` and `caused_issues`, read from the whole
+window whatever `limit` serves. Each carries its title as the one-line cause, its merge date
+and `kinds` (`fix`, `revert`, `caused_issue` with the issue numbers). A fix says `fix_by`:
+`title` when its title says fix, crash, regression and the like, or `linked_issue` when it
+is counted only for closing an issue, which a feature or performance PR does too. A PR
+behind more of the counts comes first, then every entry before a `linked_issue` fix, then a
+fix before a revert before a PR issues trace back to, then the newest. When the PR changed
+test files, `test_gate` holds the `code.test_gate` arguments (`org`, `namespace`, `files`)
+that list how to run up to four of them in the namespace the history was read from: first
+those `code.test_gate` has a run recipe for (its built-in ones and
+`code_test_gate_run_templates`), then files named as tests, then fixtures that are tests
+only by their directory, with one file of each run command (such as one suite's directory)
+before a second of it. They are the paths the ledger lists for the PR, so one it deleted or
+a later PR renamed may be gone. The record is the PR ledger's; a test file is one
+`code.test_gate` counts as a test (a test directory, or a test file name in the languages it
+lists).
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -197,7 +219,491 @@ so.
 
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
-cover them, and what reviewers said.
+cover them, and what reviewers said. The `history` section reads each touched function's
+record by its file and name (`path:symbol`), so a name many files define, such as a C++
+`REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or a
+name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+op's 300-character name bound; a record of another file's definition is `unknown`.
+A row whose counts make the section `regressions` carries that record's `regression_prs`,
+so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
+brief stored by an earlier build has the counts without it. When a tracker namespace a
+record may rest on, the one bound to the code namespace or the one the record says it
+read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
+that tracker out of its `qa` section. When its classification cannot be read, the brief
+leaves them out too and is not stored, so the next read builds it again.
+
+The rows are ordered by what the PR changed. A regression PR that last touched lines this PR
+deletes or replaces in the row's file carries `lines_blamed`, the lines the `blame` section
+blames on it in that file summed over its ranges, and comes first in its row, and a row with
+one comes first. That count is a floor: it covers only the candidates the `blame` section
+keeps for its largest replaced ranges (`code.blame_range`, above), and never an added line.
+It is file-level: a blamed line in another function of the file counts too. A renamed file's
+lines are blamed under its old path and match nothing. A function is a `hub` when its name's
+busiest definition is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside
+tests. That count is the weekly fan-in statistics' `fan_in_name`, which a symbols row
+carries when it exceeds the row's `fan_in_nontest`; the definition may be in another file,
+but one under the row's file and name must have a call site, and with the statistics off no
+row is a hub. A hub's record holds fixes made for its callers, so its history is read after
+the other functions': a hub past the section's cap of touched functions is not read, its
+issues included, and is counted in `not_read`. A hub row that traces no issue and shares no
+blamed line comes last. The other rows keep their order by the counts that make
+`regressions`.
+
+The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
+holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
+other than `gaps` or `unsettled` says that every check it rests on ran in full. The
+values are tried in this order:
+
+- `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
+  coverage claim of a touched definition or setting says `uncovered`),
+  `symbol_with_regressions` (a fix PR that names a touched definition, a revert that
+  touched it, or an issue traced back to a PR that touched it; without the tracker record,
+  a revert that touched its file counts),
+  `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
+- `unsettled`, when what the brief is of was not read in full:
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
+    past the 200,000 characters of the diff impact reads), `paths:not_read:<n>` (source
+    paths past the 50 files impact reads);
+  - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
+    `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
+    for another read the section rests on that raised (`file_rows_for_paths`,
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_diff_since`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language rule's
+    parse could not run);
+  - `symbols:unmapped_changes` for a changed source line in no function and placed on no
+    definition that the brief does not exempt (below), and `symbols:new_side_unread` for
+    a changed source file whose new side impact did not read to place the lines the diff
+    adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
+    later read may succeed, and `symbols:code.impact:placement_pending` when impact did not
+    place a line because rows of a file the request reads may not be the running parser's
+    (below);
+  - `symbols:drifted:<n>` for changed source files that differ between the diff's old side
+    and the commit the index rows are at, and whose lines are not placed there (below);
+  - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
+    the ingest reads for its symbols and does not refuse;
+  - `symbols:index_error:<n>` for changed source files, or files in no language, whose
+    file row records an index error (a file over the size cap, a failed chunking or
+    parse), whose symbol rows are an older commit's or none;
+  - `symbols:not_read:<n>` for touched definitions past the first 30;
+  - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
+    for one that did not read every changed file (its parse time was spent, or a parse could
+    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
+    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
+    would place, or that parsed another head than the one the brief's diff is read at (a
+    push between the two reads, `head moved` in `overlay_note`);
+  - `brief:v<n>` for a brief stored at an older payload version, built by rules that
+    have changed since, when the read cannot rebuild it (see below).
+- `no_source_change`: every changed path is a test, a document, configuration, a file
+  the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
+  index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
+  CMake, a Kubernetes manifest and the rest) is source.
+- `unsettled`, when a check did not run in full, did not decide or rests on a co-change
+  alone: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's
+  `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`,
+  `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide
+  (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history`
+  could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed
+  open (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+  `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
+- `nothing_to_check`: each source line the PR changes is in no function and one the
+  brief exempts (below): a blank line or a C++ `//`, prose or doxygen comment line
+  (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
+  in a language the call graph is not built for: `symbols:no_indexed_paths`) is
+  `unsettled`.
+- `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
+- `""`: no brief was found (`source` is `missing`).
+
+The brief caps its fan-out: coverage claims for the first six touched definitions and
+four settings, regression records for the first six touched definitions (a name in two
+files is two; hubs last, as above), facts for the first eight settings, and the first 30
+touched definitions. Each cap that leaves a subject out is a cause of its section, so the
+verdict stays `unsettled`; so is a subject an op refuses to read, such as a compiler-tier
+name past a field's 300 characters, since every build refuses it the same way. The paths
+section stores its first 200 changed paths as rows; its `rows_total`, verdict and causes
+count every changed path. The `rationale` section is never stored, so a read that does
+not serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled`
+with `rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs
+`rationale` in `sections` (or `sections` empty) on the standard or full tier. A brief one
+of whose reads raised is served and not stored, and the next read builds it again (the
+test home and the tests to run first are advice: a read of one that raised or was refused
+decides no verdict, though one that raised still keeps the brief unstored); so is an open
+PR's brief built without its diff, or from an overlay that was off (`overlay:error` when
+git could not read its diff), left a changed file unreached when its parse time was spent
+or its parse could not run here, or parsed another head. A parse of a file that raised or
+ran past its limits does the same on every build of that file, at an open PR's head and
+at a merged PR's parent alike, so that brief is stored, `unsettled`: `code.impact` names
+`new_side_unread` for the file, and an open PR's `overlay_note` counts it. A changed
+source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief would place
+is left unparsed and counted in `overlay_note`, and the brief stays `unsettled` with
+`new_side_unread`. Another file over that cap, one whose added lines no brief would place
+(a file in a language the call graph is not built for, a test, or one the PR only deletes
+lines from), adds no note, and its functions and the call sites it adds are not in the
+overlay. `pr_files` takes a file over the cap within the request body's
+`LOOM_MAX_REQUEST_BYTES`. A build that replaces a brief that is out of date is tried once
+(below).
+
+A change to what a brief stores or how its verdict reads it raises the payload version (`v`
+in the payload), unless only some stored briefs need it and a marker rebuilds those on read,
+as below. A stored brief of the current version is served as it was built, unless it is a
+merged PR's brief stored by a build before a rule it needs: with a drifted file by a build
+that does not place drifted lines (its payload has no `drift_placed`), or, by a build that
+does not rank its rows by the blamed lines and hubs (no `history_ranked`), with history
+verdict `regressions` or a `not_read` history cause, as when the section's cap left
+functions unread. Every merged build sets both, and `history_named` too, which a build
+before the ranking reads in place of `history_ranked`, so it serves these briefs as stored.
+Any other merged brief keeps the functions it read, and an open PR's brief is built again
+only at a new head or payload version. A read of that brief, or of a brief of an older
+version, builds it again, a merged PR's from its own merge commit and an open PR's at the
+same head, and stores the new brief in its place (`source` names the build); a read after
+that serves it as stored. The old brief is served instead, its verdict `gaps`, or
+`unsettled` with the cause that left it out of date (`brief:v<n>`, `symbols:drifted:<n>`,
+`history:not_read:<n>`), and `degraded` names `code.review_brief: stale_brief_served` with
+the reason. That happens when:
+
+- the read does not store (`store: false`, a measurement consumer, a posted diff);
+- the host has no mirror of the repository, its mirror does not hold the merge commit
+  or git cannot read it; a later read builds the brief once a mirror holds the merge;
+- placement is pending (`placement pending`): `code.impact` may not place a line of the
+  files the stored brief lists, as their rows may not be the running parser's (below), or
+  the namespace has not converged and the brief lists none or may list only part of its
+  paths; the read builds nothing and marks nothing, and a later read builds the brief once
+  placement runs on them. A listed file the PR deletes waits for the heal too. A build that
+  finds another file held back is not stored and marks nothing either, and the replica
+  serves that brief without building it for five minutes;
+- an open PR's brief is found by its number on a merged read;
+- the build raised, found nothing (a merge commit whose subject names another PR
+  included) or was not stored.
+
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
+build's notes. The stored row records the version that tried and those notes, and a
+later read by a build that has this rule, of the same or a lower version, serves it with
+the same notes and without a build. That holds whatever the cause, a passing failure on
+one host (a timed-out read, a git call that failed) included: the cost stays at one
+build per stored row and version, and the old brief answers until a build of a higher
+version tries again. Only a row whose marker could not be written is built again by the
+next read.
+
+A brief stored at a newer version than the serving build's, during a rolling upgrade,
+is served as it is.
+
+`code.impact` maps a diff on its old side onto the index rows, which are at the indexed head
+(at the merge commit when the ingest builds a merged PR's brief, before it moves the head).
+A merged PR's brief sends it the diff reversed, whose old side is the merge commit, so its
+lines fall on the functions the PR changed or added there; an open PR's brief sends the diff
+as written, whose old side is its base. A changed source file that differs between that old
+side and the commit the rows are at has its line numbers on other code there. A read of
+`git diff --name-only` on the mirror finds those files, and a failed read keeps the brief
+unstored. For a merged PR, such a file in a language the call graph is built for has its
+diff lines placed at the rows' commit, where they land on the definitions holding them
+there. One `git diff -U0` of the file between the merge commit and that commit reads its
+change, and a failed read keeps the brief unstored. Its lines are placed only when that
+change rewrote no line of the diff's hunks (context lines included) and inserted none
+between two of them; for lines the PR removed, the lines on either side of where they were.
+At most 50 such files of a brief are read, and a file is not placed when either commit holds
+no file at its path, its change has more than 10,000 hunks, or the diff quotes its path (a
+name holding a quote, a backslash or a control character). Such a file whose lines are not
+placed, and every such file of an open PR, is `drifted`: the brief reads it as unread and
+places no line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob its
+`index` line names is not the file at the path its lines are placed on (its new path; its
+old one for a file the diff deletes) at the commit the rows are at (one `git ls-tree`). A
+file that arrives at its path (one the diff adds, or a rename's or a copy's new path) is
+drifted only when that commit holds another file there; with none, no row holds its lines. A
+file git names with no `index` line and no hunk (a rename, a copy or a mode change that
+changes no line) has no line to place, nor does a post-image sent with no diff. A file with
+hunks and no `index` line, as in a diff not made by git, is drifted, as is a file two
+sections of the diff change (a series of patches). A function the PR changes in a test file
+is not listed: it is no coverage obligation.
+
+A source file is one a lane parser reads for its symbols, by the language its file row
+records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
+template and an extensionless script are source. A file the diff adds or deletes whole
+and the rows do not hold (one an open PR adds, one a merged PR deletes) is read by its
+text in the diff, off the request's event loop: an extensionless file in a script
+directory is shell when bash parses it, and when that parse could not run here the file
+is unread and the read failed, so the brief is not stored. The ingest records such a
+file as shell with its parse failed, not as a file in no language. A changed file the
+index holds no row of is read by its path and the repository's denylist: the ingest
+refused it, or reads no symbols of it, unless a lane parser reads a file of that path.
+
+Impact places each changed line on its own side of the diff. A line the diff removes is
+in the innermost function of the index rows at the old side that spans it. A line it
+adds is in a function only where the diff's new side holds one that spans it: an open
+PR's head, from its overlay's parse, where a function the PR adds holds its own lines;
+or the parent of a merged PR, whose reversed diff adds the lines the PR removed, parsed
+from the mirror as the ingest parses it, one file at a time on the overlay's parse pool
+and none started after `LOOM_CODE_PR_OVERLAY_PARSE_WINDOW_S`. A function of the new side
+is matched to the index's parser-tier rows of the file by the name the same parser gives
+it, so a function the compiler tier names otherwise (a C++ function in an anonymous
+namespace) is found under either name. A name the file holds as often on both sides
+pairs in line order. A name held a different number of times (an overload added or
+deleted), or one the index does not hold in the file (code a merged PR deleted), pairs
+none of its functions, and their lines are in no function. A Python definition starts at
+its `def` or `class`, and the decorators the diff adds or removes directly above it are
+its lines too. A changed source file whose new side impact did not read is
+`new_side_unread`: the overlay did not parse it, the file is absent at the parent or
+past the ingest's size cap, or its parse raised or ran past its limits, as every build
+of it leaves it. A read that failed and a later read may make (a git call that raised, a
+mirror not ready, a parse that did not run in the window or could not run here: no
+answer within its wall bound, a process killed twice or ended by a signal sent from
+outside, one that did not start or failed outside its parse, tree-sitter or a grammar
+loaded from outside the interpreter's site-packages) is `new_side_failed` too, a
+failed read, so the brief is served and not stored. Every line the diff adds there is in
+no function, and so is each line of a hunk sent with its header alone that replaces
+lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
+changed line is a line in no function, and so is every line of a source file an open PR
+deletes, which is `unmapped_changes` unless it is blank, a comment included.
+
+A changed source line in no function, outside every function or in a class body, is
+`unmapped_changes` unless it is placed on a definition (below) or it is blank (spaces,
+tabs, vertical tabs, form feeds and carriage returns) or one of these C++ comment lines,
+none ending with `\` or `??/` (which continues it onto the next line) or holding a
+carriage return (where a compiler starts a new line): a line comment, or a line inside a
+block comment that reads `* ` (one space) and a doxygen command, or `* ` and two words
+or more of prose. In a prose line, punctuation after the first word, or a word (as the
+lexer splits it at `-` or `'`) spelled as a macro (two characters or more, all capitals,
+or holding `_`) or as an operator, a qualifier or a declarator keyword, makes it a
+continued expression or declarator. In either kind, an end with `;` or `,` does too, and
+so does a `\u`, `\U`, `\u{` or `\N{` escape where a doxygen command would be. A line
+holding `/*` or `*/` is a change, a whole `/* */` comment included: inside a block
+comment the diff leaves as it was, a `*/` ends that comment and turns the code below it
+on or off, and the hunk need not show where the comment opened. A Python `#` line is a
+change, since it may sit inside a module's string, and so is a blank Python line on the
+first two lines or a blank shell line on the first, where it moves the lines an
+interpreter line and an encoding cookie are read on. In C++, Python and shell, a blank
+line or a comment below a line that ends with `\` (or `??/`, which the rule reads as one
+in each of them) ends that line's macro or statement, so it is a change, and so is a
+comment that starts a run the hunk shows no line above (a diff with no context), or
+follows only blank lines of such a run, except at the top of the file, since it may sit
+below such a line. A blank line there is exempt, so the comment below it is what keeps
+such a change visible. A brace, a namespace line, an access specifier and an `#include`
+are code: each can move unchanged code into another scope or change which overload it
+calls. A comment in another language is a change, since the compiler reads some (a Go
+build constraint, a cgo preamble, a TypeScript reference). A registration above a
+changed signature is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
+a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
+`* NonNull ptr`), reads as blank or as a comment.
+
+A changed line outside every function is placed on a definition, and adds no
+`unmapped_changes`, where the language says which definition it belongs to. That
+definition is then a touched symbol: it seeds the radius, and the tests section claims
+its coverage, so the brief settles only when that claim says `covered_by`, and an
+uncovered one answers `gaps`.
+
+- A line of a class body is placed on the class, on the side that holds it: a line the
+  diff removes on the index's class, a line it adds that no function of the new side
+  holds on the class that holds the run's lines and the line on each side of it in the
+  index; in Python a run below a class that ends at the line above it or in the lines
+  the run replaces is placed on no class, since no line closes a Python class and the
+  run may continue the one above it. In C++ that is a member line, one declaration whole
+  on one line (a second after a `;` or a `,` outside brackets, as in
+  `int x = 0; void f(int y = 1);`, keeps it a change): a member, a static constant, a
+  method prototype or a constructor, ending with `;`, with every bracket it opens closed
+  on the line and none closed it did not open. Any other line stays a change: a brace, a
+  class head or its base clause, an access specifier, a `using` declaration, a `friend`
+  declaration without a body (a friend defined in the class body is a function of its
+  own, below), a namespace or preprocessor line, a line of a prototype or a template
+  head spread over lines (the head they continue may be `virtual`), a macro call, a
+  statement (`return x;`), a line holding `virtual`, `override` or `final` (they change
+  which function a call through a base reaches, an override no claim on the class
+  covers), a line that holds one of those words after a member, `/*`, `*/`, a raw
+  string's opener or a quote no literal closes, and a line below one that does not end a
+  declaration or a scope's head (a `virtual` or a `template <...>` alone on the line
+  above). The words are read as the line spells them: an override declared without
+  `override` reads as a member, and a claim on the class then decides it. In Python an
+  attribute (`retries = 3`, `name: str`) of a class body outside its methods is placed
+  when it leaves no bracket open and the line above it is code that leaves none open
+  either, and a string line (a docstring) when it sits right below the class's head,
+  whole on its line. Any other line stays a change: a `class` or `def` head, a
+  decorator, a compound statement's head, a `return` line, a line with an odd count of
+  `"""` or `'''` (it opens or closes a string around lines the diff leaves), a
+  decorator's argument, which belongs to the method below it, a string line below any
+  other line (an argument's or a value's, below a dict key's `:` too), a line below a
+  blank or comment line, where the brackets open above are not known, and a line below
+  one that leaves a quote open (the last line of a string spread over lines), whose code
+  is not known either.
+- A C++ prototype is placed also on the function it declares, when it is a member line
+  by the rules above and the diff's files outside tests hold definitions of one
+  qualified name for it: in a class body the function whose qualified name is the
+  class's and the prototype's; at file scope a free function of its name in the same
+  file or a file of the same stem in its directory (`widget.h` and `widget.cpp`), or a
+  registration function by the index's registration rule (`registerWidgets`), which is
+  often declared beside the call that runs it. Of those it is placed on the definitions
+  whose parameter types are the prototype's, names and defaults aside, or those of a
+  prototype of its name that its run replaces one for one (the run removes as many
+  prototypes of the name as it adds; one that keeps `f(int)` and declares `f(long);`
+  beside it replaces none): the index holds the old side's definitions, so a changed
+  signature (`resize(int w, int h);` replacing `resize(int w);`) declares the
+  `resize(int)` the index holds. A prototype whose types match no definition there
+  declares another overload, whose claim says nothing of it, and stays a change; so does
+  one whose parameter the two sides spell differently (`unsigned` and `unsigned int`). A
+  compiler-tier row names its overload by a hash, so its types are read off the parser
+  tier's row of the same definition. A free function is one at global scope or in a
+  scope the index shows to be a namespace: a scope that holds a class or struct row and
+  neither is one nor sits in one (a class whose own row sits outside the diff's files,
+  with a nested class's row in them, reads as one). A function in a scope the diff's
+  files show nothing about may be a method of a class declared elsewhere, so a
+  file-scope prototype is not placed on it, nor on a free function of its name when
+  those files also define a function of the name not known to be free, a method of a
+  class the index holds included (the line may sit in the body of a class whose head the
+  parser does not read, and so has no row, declaring that method), and one the compiler
+  tier names in an anonymous namespace is not placed either. A prototype whose function
+  the diff's files do not define stays a change, in a class body too: its defaults and
+  parameters reach the function's callers, which a claim on the class does not decide.
+  So does a prototype in a class body when a function of its name sits in a scope nested
+  in the class, which it may declare instead, and a class-body line that names something
+  before a `(` but is not read as a prototype (a default argument written with braces).
+  A trailing `//` comment is not read, unless it holds a `#`, `/*`, `*/` or an odd count
+  of `"`, which keep the line a change. The namespace a file-scope prototype sits in is
+  not read either: a free function of its name in another namespace of the same-stem
+  file is its candidate as well. Definitions under two qualified names leave it a
+  change, and so does a file-scope line whose parentheses start with a literal
+  (`static const std::regex re("a+");`), a constant built by a constructor. A
+  registration statement inside a registration function's body is that function's line
+  already.
+- The rules read the changed line, the line above it and the index's rows, and they are
+  as good as those rows. A line of a method the parser did not read as one (a head
+  spelled with a macro it cannot expand) sits in the class body by the rows, so a
+  declaration in its body (`size_t n = rows.size();`) reads as a member line and is
+  placed on the class that holds the method: a claim on the class then decides it. The
+  parser holds a row of each named class or struct, a nested one and one defined in a
+  variable declaration or a `typedef` included, and of each method under `#if`, `#elif`
+  and `#else`; a friend defined in a class body is a function of the namespace around
+  the class, so its body lines are its own (two friends of one namespace with the same
+  parameter text, a `swap(Self & a, Self & b)` in two classes, share one row as two
+  overloads of one signature would, and the body of the one whose row is lost reads as
+  its class's); a union is a struct row, and an unnamed class, struct or union
+  (`struct { int a; } pair;`) has none, so its body reads as the scope around it, a
+  statement in an inline method of it too. A C++ `struct` is no definition the brief
+  claims, and `code.impact` reads its rows for placement alone: a line of the body of a
+  struct the index holds a row of stays a change. Since only the changed line and the
+  one above it are read, a line inside a string or a macro call that spans lines with no
+  `\` (a raw string's body, a call's arguments) reads as what its own text declares when
+  the line above ends a declaration, and is placed as one: the hunk's lines are not read
+  for the string or the call around it. For the same reason a `virtual` alone on a line,
+  with a comment or a blank line between it and the prototype it starts, is not seen,
+  and the prototype is placed as one of the class; and in Python a method the parser
+  gives no row (one defined in a class body's `for`, `while` or `match` block) sits in
+  the class body by the rows, so a line of its body shaped as an attribute is placed on
+  the class. The rules are as good as the rows of the running parser: while the ingest
+  re-extracts after a parser change, `code.impact` places no line of a file the
+  re-extraction has not healed yet (the namespace's recorded `symbol` stage stamp is not the
+  running one, or the state cannot be read, or the state records a re-extraction of the
+  symbol stage under way; the state is read at most five minutes late). The re-extraction
+  heals, in sorted path order, the files of the language families whose extractor moved, and
+  records the last path it healed, so a file up to that path, or of a family it does not
+  heal, is placed as soon as the state says so, while the rest of the namespace is still
+  re-extracted. While any file the request reads is held, whether the diff changes it,
+  deletes it (the file is at the index's head until the deletion merges) or the request only
+  reads it, no prototype is placed: a held file may lack a row the running parser writes (a
+  nested type's method of the prototype's name) or hold one that makes the name ambiguous. A
+  member line that declares no function is still placed on its class. A file a commit
+  changed during the heal is extracted by the running parser too, and is still held until
+  the heal passes it. With a file the request reads held, a line placed on nothing names
+  `placement_pending` beside `unmapped_changes`, and a review brief built then is served and
+  not stored, so a read after the heal builds it again; a brief of an older payload version
+  is not rebuilt then (`placement pending`, above). A file whose heal failed keeps its rows,
+  as it does once the namespace converges. An older build serving beside this one during an
+  upgrade is a known gap: the rows it writes before it records a re-extraction, those of the
+  commits it ingests, and those of a heal it starts again onto its own stamp over files this
+  build's progress already records as healed, are its parser's under this build's stamp, so
+  in those files a line of a nested type's body may be placed on the class around it until
+  the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
+  runs: a namespace places the lines of a file only while its recorded symbol stage stamp is
+  the running one, or a re-extraction onto the running stamps recorded before the switch
+  healed the file or leaves its family alone (a bootstrap or a full `loom code backfill`
+  writes the stage stamps when the namespace records no extractor stamp), and names no
+  `placement_pending`.
+- No line is placed that a macro or a statement continues (the line above it ends with
+  `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
+  or that sits in a function the new side pairs with no row, or on a side nobody read.
+
+A constant or a static at file scope stays a change: the index links no C++ variable to
+its readers, and a Python `reads` edge records an attribute read (`config.LIMIT`, a
+typed receiver's field) but not a bare name read in its module or after `from config
+import LIMIT`, so the readers it holds are not all of them and no claim on them could
+decide the line. So do an `#include`, a `using` line, a namespace line and a brace.
+Shell scripts have no class and no prototype, and the other languages' lines in no
+function stay changes as before. A data member or a static constant of a class is placed
+on the class like its other members: the brief claims the definition a change sits in,
+as for a function whose body changes, not the code that reads it, and a constant at file
+scope sits in no definition.
+
+The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
+The fold is how the section shows them: their coverage claims and regression records
+are read all the same. The kinds follow the index's
+own name rules: `registration` (C++'s registry convention: `REGISTER_FUNCTION`,
+`registerStorageMergeTree`), `factory` (`create`), `constructor` (`A::A`, `__init__`)
+and `one_line` (a definition the parser holds as one line, such as a trivial override).
+A touched function is collapsed only when its whole parser extent is lines the diff adds
+in a block that deletes none, so wiring the PR changes keeps its row, and its call sites
+were counted for it alone (one definition of its name in the file). A function only the
+compiler tier holds (a file the parser does not read, a function a macro expands to)
+has no parser extent, so it keeps its row. Call sites are counted in both tiers,
+under each tier's id of the definition, and a site both record counts once. Then a
+registration function of at most eight lines is collapsed when it has at most one call
+site and that one is a registration (a registry method such as `registerFunction` is
+called by every registration; a `registerStorageFoo` whose creator lambda checks the
+engine's arguments keeps its row). A one-line definition, a
+factory or a constructor is collapsed only as a member of a class the PR adds in the same
+file (one the PR inserts into an existing class changes that class, so it keeps its
+row): a one-line definition when no call site is outside a registration; a factory or a
+constructor of at most eight lines when no call site is outside a registration or, with
+at most eight sites, outside the methods of its own class (the
+`std::make_shared<FunctionX>` in `FunctionX::create`). An open PR's diff is
+its head's, which the index rows are not at, so its brief collapses nothing. The
+section's `note` gives both counts.
+
+The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
+tests `code.test_gate` lists for the PR's diff that say `must_run`, in its order, the
+strongest evidence first. A lead is listed only inside such a test, as a file its run
+command runs too. Files that share a run command are one test, and a file with no run
+command joins the first test that holds a file of its directory and name up to the first dot
+(a case's expected output beside its script; a dotfile's whole name); files with different
+run commands are never one test. A test of several files names its first five in
+`test_paths` and counts them in `test_paths_total`. Each test carries its run command
+(`run`, with `run_unknown: true` when the gate knows none) and the gate's `why` and
+`evidence` for its first file. The brief reads the gate's first 200 rows.
+`must_run_left_out` counts the `must_run` files the gate holds under none of the five, and
+`others_left_out` the gate's other test files under none of them, every one that does not
+say `must_run` (its leads, and the stem partners that are not named after an edited module),
+which `code.test_gate` lists or counts. `note` says both, and says plainly when no test is
+tied to the change itself. A file past those 200 rows and a lead the gate cut are counted
+whatever their run command, and the gate's count of cut leads is a lower bound. The row says
+`cut: true` when the gate did not read the whole change, or read a changed source file on
+another revision: a changed file is missing from the gate's `changed_files` (the files it
+read), the diff is longer than 200,000 characters, the gate's causes say `truncated` (its
+call-graph walk or coverage read was cut), or a changed source file is drifted (the index
+holds it at another revision than the diff's old side and its lines were not placed there,
+so they may map onto other definitions) or a drift read failed, or the brief was built with
+no diff (from its changed paths alone), when its list may name a file the PR deletes. Its
+list and counts are then of what it read. The gate reads test links at the revision the
+index holds, as the claim rows do, so the brief of a merged PR built after the index moved
+past it can name a test added since. A test file the PR deletes or renames away is no test
+to run: with the diff, its row among those the brief reads is neither listed nor counted.
+The row is advice no verdict rests on: a read of the gate that raised keeps the brief
+unstored, and a refused read, or a gate that lists and counts no test, leaves the row out. A
+gate that names no `must_run` test, or only deleted ones, but counts other tests or the
+leads it cut gives a row with no tests, their count in `others_left_out` and a `note` that
+no test is tied to the change itself, or, when it counts `must_run` files past the rows the
+brief reads, how many are left out with none listed. A brief stored with no `run_first` row
+says nothing of the tests to run first: `code.test_gate` lists them.
+
+Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
+`strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
+by repository path, and `tests_at_tier`, how many tests of that tier the claim listed (it
+lists at most five). The weaker tiers' tests are left out: a short name's grep can reach
+thousands of files.
 
 At the `standard` and `full` tiers the brief also has a `rationale` section: the design
 decisions and constraints (rows typed `decision`, or tagged `decision` or `constraint`,

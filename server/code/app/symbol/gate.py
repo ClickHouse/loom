@@ -190,6 +190,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         ),
         obligations=gate.obligations,
         tests_total=gate.tests_total,
+        must_run_total=gate.must_run_total,
         tests_unnamed=gate.tests_unnamed,
         untested_total=gate.untested_total,
         unlinked_total=gate.unlinked_total,

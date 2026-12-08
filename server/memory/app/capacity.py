@@ -74,6 +74,7 @@ BULK_WRITES = frozenset(
         "memory.append_batch",
         "memory.apply",
         "memory.consolidate",
+        "memory.copy_rule.run",
         "memory.dedup_collapse",
         "memory.import",
         "memory.import_curated",

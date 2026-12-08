@@ -30,7 +30,11 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     is weighted by LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT and subtracts; the
     floor at base means harm can cancel earned reinforcement but never
     pushes a row below its cosine rank.
-  - last_reinforced_at, last_recalled_at := greatest(existing, live max).
+  - last_reinforced_at := the later of the last recall and the newest usage
+    event; for a memory with a compensation, the later of the last recall, the
+    newest credit that still counts, and the memory's own last write. An
+    absolute value, so a retraction moves it back.
+  - last_recalled_at := greatest(existing, live max).
   - recall_count := greatest(existing, recall_total).
   - evidence_count := greatest(existing, 1 + evidence_total) — the +1 is
     the schema DEFAULT write-time credit.
@@ -55,14 +59,17 @@ Two shapes matter for correctness and cost:
     statements instead of 2,000; on ClickHouse Cloud each lightweight UPDATE
     is a patch part and the cost is per statement, not per row.
 
-The watermark is process-local and retains the boundary second. Every pass
-compares totals with the destination counters: a concurrent full-version
-insert can carry counts read before a fold and must be repaired even when
-no usage timestamp changes. This is eventual reconciliation, not an atomic
-update of future versions. A cold start begins at the earliest discrepancy
-instead of the epoch. A cursor on bumped_at, fixed-width identity digests,
-and memory_id pages through ties and is saved in worker_status when the time
-budget is spent. Digests keep supported identity sizes within its cursor limit.
+The watermark retains the boundary second. Every pass compares totals with
+the destination counters: a concurrent full-version insert can carry counts
+read before a fold and must be repaired even when no usage timestamp changes.
+This is eventual reconciliation, not an atomic update of future versions. A
+cursor on bumped_at, fixed-width identity digests, and memory_id pages through
+ties and is saved in worker_status when the time budget is spent; a complete
+pass saves its watermark there as a cursor with empty digests. A cold start
+begins at the earlier of the earliest discrepancy and that saved watermark,
+so a new leader folds what the last one had not reached, a retraction
+included, which lowers totals and so shows as no discrepancy. Digests keep
+supported identity sizes within its cursor limit.
 """
 
 from __future__ import annotations
@@ -71,6 +78,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -98,7 +106,8 @@ _LIGHTWEIGHT_UNSUPPORTED_CODES = (48, 62, 344)
 _UINT32_MAX = 2**32 - 1
 
 _Cursor = tuple[datetime, str, str, str]
-# Empty cursors preserve the supervisor's last value; an epoch cursor resets it.
+# Empty cursors preserve the supervisor's last value; an epoch cursor resets it (an
+# empty totals table).
 _RESET_CURSOR = json.dumps((UNIX_EPOCH.isoformat(), "", "", ""))
 
 _watermark: datetime = UNIX_EPOCH
@@ -132,6 +141,8 @@ class _CHClient(Protocol):
         table: str,
         rows: list[dict[str, Any]],
         settings: dict[str, Any] | None = None,
+        *,
+        required_columns: AbstractSet[str] = ...,
     ) -> None: ...
 
 
@@ -335,13 +346,26 @@ def _targets(
             # (the totals view maps only `used` into used_count; `used_cited` is
             # summed from the events beside the identity read, one statement).
             used_cited_total = int(ident.get("used_cited_total") or 0)
-            # Harm counts as activity so the floor below is applied, not skipped.
+            retracted = int(ident.get("retractions") or 0) > 0
+            # Harm counts as activity so the floor below is applied, not skipped; a
+            # retraction does too, so a memory whose every credit it cancelled gets
+            # its base back instead of keeping the last folded boost.
             reinforcing = (
                 recall_total > 0
                 or evidence_total > 0
                 or used_total > 0
                 or used_cited_total > 0
                 or harm_total > 0
+                or retracted
+            )
+            # Neither a compensation nor the label it cancelled is activity: a retracted
+            # memory's clock is the later of its newest credit that still counts and its
+            # own last write (each memory.set restamps it), so a retraction never lifts
+            # the boost it lowers.
+            bumped = (
+                max(_utc(ident.get("last_credited")), _utc(ident.get("written_at")))
+                if retracted
+                else _utc(row.get("bumped"))
             )
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
@@ -374,10 +398,12 @@ def _targets(
                         else None
                     ),
                     # Both recall AND positive-outcome (evidence) feed the
-                    # search-side reinforcement signal; last_reinforced_at tracks
-                    # the most recent reinforcing activity of either kind, which
-                    # the rank's efficacy-decay term reads.
-                    last_activity=max(last_recalled, _utc(row.get("bumped"))),
+                    # search-side reinforcement signal; last_reinforced_at, which
+                    # the rank's efficacy-decay term reads, is the later of the
+                    # last recall and `bumped`: for a retracted memory, the
+                    # later of the last recall, the newest credit that still
+                    # counts, and the memory's own last write.
+                    last_activity=max(last_recalled, bumped),
                 )
             )
     return out
@@ -510,22 +536,56 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 
 
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
-# and write-time base. The totals view (memory_usage_totals_mv) maps only `used` into
-# used_count, so memory.ask's `used_cited` credit is summed here from the events table.
+# and write-time base. The totals view maps only `used` into used_count, so memory.ask's
+# `used_cited` credit is summed here, beside run.retract_credit's compensations: their
+# count, and the newest `credited_at` of a credit that still counts, which stands for the
+# totals' `bumped_at` (a compensation's own time) as the memory's last activity.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
                m.reinforcement_count AS reinforcement_count,
-               coalesce(c.used_cited_total, 0) AS used_cited_total
+               coalesce(c.used_cited_total, 0) AS used_cited_total,
+               coalesce(c.retractions, 0) AS retractions,
+               coalesce(c.last_credited, toDateTime(0)) AS last_credited,
+               -- the memory's own write: the clock of a retracted memory nothing else counts for
+               m.last_reinforced_at AS written_at
         FROM (
-            SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count
+            SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count,
+                   last_reinforced_at
             FROM loom.memory FINAL
             WHERE {_FOLD_SCOPE} AND tombstoned_at IS NULL
         ) AS m
         LEFT JOIN (
-            SELECT org, namespace, memory_id, sum(event_count) AS used_cited_total
-            FROM loom.memory_usage_events
-            WHERE {_FOLD_SCOPE} AND event_type = 'used_cited'
+            SELECT org, namespace, memory_id,
+                   sumIf(net, event_type = 'used_cited') AS used_cited_total,
+                   sum(cancels) AS retractions,
+                   maxIf(newest, net > 0) AS last_credited
+            FROM (
+                SELECT org, namespace, memory_id, event_type,
+                       max(credited_at) AS newest,
+                       sum(event_count) AS net, countIf(event_count < 0) AS cancels
+                FROM loom.memory_usage_events
+                -- Recalls, most of the events, are neither a credit nor a compensation, and
+                -- their newest time is the totals' last_recalled, which the clock already takes.
+                PREWHERE event_type != 'recall'
+                WHERE {_FOLD_SCOPE}
+                -- A credit time a compensation names (among the batch's negative events')
+                -- nets on its own, so a cancelled label adds no time; any other event is
+                -- never cancelled and sums once per memory and kind. The match is on the
+                -- kind and the credit time alone: a user erasure rewrites a label's run and
+                -- principal one part at a time, so a label and its compensation can differ
+                -- there for a while. It leaves out org and namespace too: another scope's
+                -- event of a shared id is at most netted on its own, which gives the same
+                -- answer.
+                GROUP BY org, namespace, memory_id, event_type,
+                         if((memory_id, event_type, credited_at)
+                                IN (SELECT memory_id, event_type, credited_at
+                                    FROM loom.memory_usage_events
+                                    PREWHERE event_count < 0
+                                    WHERE {_FOLD_SCOPE}),
+                            credited_at,
+                            toDateTime(0))
+            )
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id
 """
@@ -556,7 +616,11 @@ async def _fold_batch(
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
-    # memory and undercount its total).
+    # memory and undercount its total). A memory a retraction netted to
+    # zero still has its row after the merge, which drops a row whose
+    # summed columns are all zero only when it has no aggregate column:
+    # `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max),
+    # so the row stays (as plain DateTime columns they would not keep it).
     rows = await ch.query_all(
         """
         SELECT org, namespace, toString(memory_id) AS memory_id,
@@ -916,7 +980,10 @@ async def run_pass(
             cursor = await _fold_batch(ch, cfg, result, after)
             if cursor is None:
                 if not result.skipped_pending_mutations:
-                    pass_context.set_cursor(_RESET_CURSOR)
+                    # Rows from the watermark's next second on: what a new leader's cold
+                    # start resumes from, the same rows this process folds next.
+                    resume_at = _watermark + timedelta(seconds=1)
+                    pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
                 break
             after = cursor
             pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))

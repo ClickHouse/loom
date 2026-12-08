@@ -17,7 +17,7 @@ from typing import Any
 
 from server.core import bm25
 from server.core.naming import is_reserved_name
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 
 PLANES = ("knowledge", "memory")
 
@@ -33,7 +33,7 @@ _REBUILD_SQL: dict[str, tuple[str, str]] = {
         + """ AS term
         WHERE org = {org:String} AND namespace = {ns:String}
           AND content != '' AND """
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + """
         GROUP BY org, namespace, term
         """,

@@ -81,8 +81,11 @@ async def test_keepalive_timeout_reaches_the_connector(monkeypatch: pytest.Monke
     monkeypatch.setattr(settings, "ch_keepalive_timeout", 7.5)
     await ch_mod.CHClient().connect()
     assert captured["keepalive_timeout"] == 7.5
-    # Streaming reads have connections of their own beside the pool.
-    assert captured["connector_limit"] == settings.ch_pool_maxsize + ch_mod.STREAM_SLOTS
+    # Streaming reads and heartbeats have connections of their own beside the pool.
+    assert (
+        captured["connector_limit"]
+        == settings.ch_pool_maxsize + ch_mod.STREAM_SLOTS + ch_mod.HEARTBEAT_SLOTS
+    )
 
 
 @pytest.mark.asyncio

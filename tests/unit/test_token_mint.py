@@ -114,6 +114,7 @@ async def test_the_default_token_follows_live_grants_and_drops_org_wide_roles(
         "vscode",
         "cline",
         "windsurf",
+        "devin",
         "zed",
         "gemini",
         "opencode",
@@ -366,15 +367,18 @@ async def test_a_namespace_named_before_star_is_where_it_saves(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", ["BackendUnavailableError", "BackendTimeoutError", "OverloadedError"]
+)
 async def test_an_unreadable_default_still_hands_over_the_saved_token(
-    monkeypatch: pytest.MonkeyPatch, grants: dict
+    monkeypatch: pytest.MonkeyPatch, grants: dict, error: str
 ) -> None:
-    # The token is minted and listed before its default is asked: a 503 then
+    # The token is minted and listed before its default is asked: a 503 or 504 then
     # would leave it unseen and a retry would mint another.
-    from server.core.errors import BackendUnavailableError
+    from server.core import errors
 
     async def unreadable(auth: Any, org: str) -> str:
-        raise BackendUnavailableError("grants could not be read")
+        raise getattr(errors, error)("grants could not be read")
 
     monkeypatch.setattr(me, "default_namespace", unreadable)
     out = await _setup(monkeypatch, _caller(), {})

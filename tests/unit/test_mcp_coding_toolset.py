@@ -564,6 +564,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
         return ""
 
     monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(settings, "self_signup_org", "acme")  # the install's org
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
@@ -703,6 +704,7 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
         return ""
 
     monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(settings, "self_signup_org", "acme")  # the install's org
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
@@ -733,7 +735,8 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
     arguments = {
         "context.pack": {"query": "the task"},
         "working_memory.set": {"block_key": "plan", "content": "step one"},
-        "tracker.duplicate_check": {"title": "a crash"},
+        # A tracker call names its index, as the plugin's hook does: no default fills it.
+        "tracker.duplicate_check": {"title": "a crash", "namespace": "code-loom"},
     }
     for name in sorted(PLUGIN_HOOK_OPS):
         call(OPS[name].mcp_tool_name, arguments[name])

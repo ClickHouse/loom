@@ -35,9 +35,9 @@ def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
         "clickhouse",
         "tracker-loom",
     )["structuredContent"]["error"]
-    by_tool = mcp_auth._not_accessible_result("loom_tracker_search", auth, "tracker-loom")[
-        "structuredContent"
-    ]["error"]
+    by_tool = mcp_auth._not_accessible_result(
+        "loom_tracker_search", auth, "tracker-loom", org="clickhouse"
+    )["structuredContent"]["error"]
     for text in (by_op, by_tool):
         assert "the dashboard's Repositories page" in text
         assert (
@@ -66,10 +66,10 @@ def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
 
 def test_not_accessible_on_a_code_tool_is_actionable_memory_unchanged() -> None:
     auth = SimpleNamespace(subject="avery@example.com", org="clickhouse")
-    code = mcp_auth._not_accessible_result("loom_code_grep", auth, "code-loom")
+    code = mcp_auth._not_accessible_result("loom_code_grep", auth, "code-loom", org="clickhouse")
     assert code["structuredContent"]["reason"] == "NO_REPO_ACCESS"
     assert code["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
-    mem = mcp_auth._not_accessible_result("loom_memory_get", auth, "other")
+    mem = mcp_auth._not_accessible_result("loom_memory_get", auth, "other", org="clickhouse")
     assert mem["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
 
 
@@ -81,13 +81,13 @@ def test_a_refused_collection_points_at_collection_list_and_a_namespace_does_not
         roles=(Role.WRITER,),
         is_service_account=False,
     )
-    col = mcp_auth._not_accessible_result("loom_memory_get", auth, "col-research")
+    col = mcp_auth._not_accessible_result("loom_memory_get", auth, "col-research", org="clickhouse")
     assert "collection.list" in col["structuredContent"]["error"]
     assert "Find public namespaces to join" not in col["structuredContent"]["error"], (
         "a collection is never joined"
     )
     assert col["content"][0]["text"] == col["structuredContent"]["error"]
-    other = mcp_auth._not_accessible_result("loom_memory_get", auth, "other")
+    other = mcp_auth._not_accessible_result("loom_memory_get", auth, "other", org="clickhouse")
     assert "collection.list" not in other["structuredContent"]["error"]
     assert mcp_auth.DASHBOARD_REQUEST in other["structuredContent"]["error"]
 
@@ -101,12 +101,14 @@ def test_an_assistant_connection_is_pointed_at_no_tool_it_cannot_call() -> None:
         is_service_account=False,
     )
     col = mcp_auth._not_accessible_result(
-        "loom_knowledge_search", auth, "col-research", assistant=True
+        "loom_knowledge_search", auth, "col-research", org="clickhouse", assistant=True
     )
     text = col["structuredContent"]["error"]
     assert "admin" in text
     assert "loom_op" not in text and "loom_search" not in text
-    plain = mcp_auth._not_accessible_result("loom_knowledge_search", auth, "other", assistant=True)
+    plain = mcp_auth._not_accessible_result(
+        "loom_knowledge_search", auth, "other", org="clickhouse", assistant=True
+    )
     assert mcp_auth.DASHBOARD_REQUEST in plain["structuredContent"]["error"]
     assert "loom_search" not in plain["structuredContent"]["error"]
 
@@ -119,7 +121,9 @@ def test_someone_elses_personal_collection_gets_no_advice() -> None:
         roles=(Role.WRITER,),
         is_service_account=False,
     )
-    personal = mcp_auth._not_accessible_result("loom_memory_get", auth, "col-me-0123456789abcdef")
+    personal = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "col-me-0123456789abcdef", org="clickhouse"
+    )
     text = personal["structuredContent"]["error"]
     # A personal collection takes no grant, so the refusal names none.
     assert (
@@ -143,7 +147,7 @@ def test_a_scoped_token_refused_a_collection_is_told_its_claim_must_name_it() ->
     # Both needs, read from the token alone: a claim that names it, and the grant a new
     # token is capped to.
     capped = mcp_auth._not_accessible_result(
-        "loom_memory_get", scoped((("n", "writer"),)), "col-research"
+        "loom_memory_get", scoped((("n", "writer"),)), "col-research", org="clickhouse"
     )
     text = capped["structuredContent"]["error"]
     assert text == (
@@ -153,10 +157,15 @@ def test_a_scoped_token_refused_a_collection_is_told_its_claim_must_name_it() ->
     )
     # Its claim already names the collection: the grant is what is missing.
     named = mcp_auth._not_accessible_result(
-        "loom_memory_get", scoped((("col-research", "viewer"),)), "col-research"
+        "loom_memory_get", scoped((("col-research", "viewer"),)), "col-research", org="clickhouse"
     )
     assert "claim must" not in named["structuredContent"]["error"]
     assert "grant on it" in named["structuredContent"]["error"]
+    # Refused in another org: a claim names a collection in its token's org only.
+    away = mcp_auth._not_accessible_result(
+        "loom_memory_get", scoped((("col-research", "viewer"),)), "col-research", org="elsewhere"
+    )
+    assert "this token's claim must name it" in away["structuredContent"]["error"]
 
 
 def test_a_delegated_token_refused_a_collection_is_told_its_creator_needs_a_grant() -> None:
@@ -168,9 +177,9 @@ def test_a_delegated_token_refused_a_collection_is_told_its_creator_needs_a_gran
         is_service_account=True,
         creator="alice",
     )
-    text = mcp_auth._not_accessible_result("loom_memory_get", bot, "col-research")[
-        "structuredContent"
-    ]["error"]
+    text = mcp_auth._not_accessible_result(
+        "loom_memory_get", bot, "col-research", org="clickhouse"
+    )["structuredContent"]["error"]
     assert "This token's creator must be active and hold a grant on it too." in text
     assert "must mint" not in text
 
@@ -185,7 +194,7 @@ def test_an_unverified_collection_refusal_asks_for_no_grant() -> None:
         is_service_account=False,
     )
     text = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "col-research", unverified=True
+        "loom_memory_get", auth, "col-research", org="clickhouse", unverified=True
     )["structuredContent"]["error"]
     assert text == "collection 'col-research' is not in your accessible list."
 
@@ -200,9 +209,9 @@ def test_a_claim_capped_delegated_token_is_told_its_creator_needs_a_grant_too() 
         is_service_account=True,
         creator="alice",
     )
-    text = mcp_auth._not_accessible_result("loom_memory_get", bot, "col-research")[
-        "structuredContent"
-    ]["error"]
+    text = mcp_auth._not_accessible_result(
+        "loom_memory_get", bot, "col-research", org="clickhouse"
+    )["structuredContent"]["error"]
     assert "this token's claim must name it" in text
     assert text.endswith("This token's creator must be active and hold a grant on it too.")
 
@@ -216,12 +225,14 @@ def test_a_collection_refusal_never_says_to_omit_the_namespace() -> None:
         roles=(Role.WRITER,),
         is_service_account=False,
     )
-    text = mcp_auth._not_accessible_result("loom_op", auth, "col-handbook")["structuredContent"][
-        "error"
-    ]
+    text = mcp_auth._not_accessible_result("loom_op", auth, "col-handbook", org="clickhouse")[
+        "structuredContent"
+    ]["error"]
     assert "Omit the namespace" not in text
     assert "collection.list (through loom_op)" in text
-    plain = mcp_auth._not_accessible_result("loom_op", auth, "team-x")["structuredContent"]["error"]
+    plain = mcp_auth._not_accessible_result("loom_op", auth, "team-x", org="clickhouse")[
+        "structuredContent"
+    ]["error"]
     assert "Omit the namespace argument" in plain
 
 
@@ -235,8 +246,12 @@ def test_a_collection_refusal_names_a_collection_never_a_namespace() -> None:
     )
     for tool in ("loom_op", "loom_memory_get"):
         for name in ("col-handbook", "col-me-0123456789abcdef"):
-            text = mcp_auth._not_accessible_result(tool, auth, name)["structuredContent"]["error"]
+            text = mcp_auth._not_accessible_result(tool, auth, name, org="clickhouse")[
+                "structuredContent"
+            ]["error"]
             assert text.startswith(f"collection {name!r} is not in your accessible list")
             assert "namespace 'col-" not in text
-    plain = mcp_auth._not_accessible_result("loom_op", auth, "team-x")["structuredContent"]["error"]
+    plain = mcp_auth._not_accessible_result("loom_op", auth, "team-x", org="clickhouse")[
+        "structuredContent"
+    ]["error"]
     assert plain.startswith("namespace 'team-x' is not in your accessible list")

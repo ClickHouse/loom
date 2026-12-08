@@ -15,6 +15,8 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
+from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -93,8 +95,14 @@ async def fetch_derived_aggregate(
     them, or the scalar counts and the items it returns span every user of
     the namespace.
 
+    An operand counts only while the memory at its key may hold facts
+    (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
+    operands leave the scalars and the items, and a restored memory's return.
+    Nothing is written to loom.derived_facts for either.
+
     Returns None on empty match (reader falls back to the vector path); fail-
-    open on any error.
+    open on any error, the liveness test's included: a count that may include
+    deleted memories is never served.
     """
     from server.memory.domain.graph_quality import canonical_entity_text
     from server.memory.domain.search_text import canonicalize_verb
@@ -164,7 +172,23 @@ async def fetch_derived_aggregate(
     if until is not None:
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
-    where_sql = " AND ".join(where)
+    matched_sql = " AND ".join(where)
+    # The liveness test: the memory at the operand's key, judged at its newest
+    # version (FINAL). It reads loom.memory at the matched operands' keys alone,
+    # which is a range of its sort key, never the namespace.
+    where_sql = (
+        matched_sql + " AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key "
+        "FROM loom.derived_facts WHERE " + matched_sql + ") "
+        "AND " + GRAPH_HOLDER_SQL + ")"
+    )
+    # Skip indexes off: this is a primary-key read, and the n-gram index on
+    # loom.memory's `memory_key` would test every matched key against each of its
+    # granules.
+    settings_sql = " SETTINGS use_skip_indexes = 0"
 
     agg_sql = (
         "SELECT count() AS cnt, "
@@ -172,13 +196,13 @@ async def fetch_derived_aggregate(
         "avg(numeric_value) AS a, "
         "min(occurred_at) AS first_at, "
         "max(occurred_at) AS last_at "
-        "FROM loom.derived_facts WHERE " + where_sql
+        "FROM loom.derived_facts WHERE " + where_sql + settings_sql
     )
     items_sql = (
         "SELECT object, numeric_value, unit, occurred_at "
         "FROM loom.derived_facts WHERE " + where_sql + " "
         "ORDER BY occurred_at ASC, object "
-        f"LIMIT {int(max_items)}"
+        f"LIMIT {int(max_items)}" + settings_sql
     )
     try:
         agg_rows = await ch.query_all(agg_sql, params=params)
@@ -187,6 +211,7 @@ async def fetch_derived_aggregate(
         agg = agg_rows[0]
         item_rows = await ch.query_all(items_sql, params=params)
     except Exception as e:  # noqa: BLE001 — the aggregate leg is additive; fail open
+        degradations.partial("memory.search", "aggregate_dropped", e)
         log.warning("fetch_derived_aggregate failed (fail-open): %s", e)
         return None
 
@@ -289,6 +314,7 @@ async def _resolve_operand_event_date(
             },
         )
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
+        degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
         return None
     if not rows:
@@ -413,6 +439,7 @@ async def fetch_current_state_observation(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the current-state leg is additive; fail open
+        degradations.partial("memory.search", "current_state_leg_dropped", e)
         log.warning("fetch_current_state_observation failed (fail-open): %s", e)
         return []
     if not rows:
@@ -541,6 +568,7 @@ async def fetch_temporal_diff(
             params={"a": earlier, "b": later},
         )
     except Exception as e:  # noqa: BLE001 — a failed date diff means no temporal answer
+        degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("fetch_temporal_diff failed (fail-open): %s", e)
         return None
     if not rows:

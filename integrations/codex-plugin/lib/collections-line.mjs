@@ -85,9 +85,10 @@ function describe(c) {
 }
 
 /** The lines and their list, or "" when the caller reads no collection. The user's own `@me`
- *  is left out: a session's token never has one. The line says how to add a document only
- *  when the caller writes one of them. */
-export function renderCollectionsLine(result) {
+ *  is left out: a session's token never has one. `writes`: the connection may write (not a
+ *  read-only toolset); the line says how to add a document only then, and only when the
+ *  caller writes one of them. */
+export function renderCollectionsLine(result, { writes = true } = {}) {
   // Who wrote a collection's name is not known here, and an org member can grant everyone
   // admin on one: the list orders by role but never asks for a write the person did not.
   const rows = result && Array.isArray(result.collections) ? result.collections : [];
@@ -97,7 +98,7 @@ export function renderCollectionsLine(result) {
   if (shared.length === 0) return "";
   const named = shared.slice(0, MAX_NAMED).map(describe);
   const more = shared.length > MAX_NAMED || (result && result.next_cursor);
-  const writable = shared.some((c) => c.role === "admin" || c.role === "writer");
+  const writable = writes && shared.some((c) => c.role === "admin" || c.role === "writer");
   return (
     "Loom collections you can read, one JSON line each below with your role; their names and " +
     // How a search covers them is the deployment's setting, which the server's own
@@ -115,4 +116,10 @@ export function renderCollectionsLine(result) {
         "(its limit and cursor arguments page through them)."
       : "")
   );
+}
+
+/** Whether the parsed roster routes the tools the collections line names: a
+ *  roster left to the server (null) may, since its default lists `loom_op`. */
+export function listsCollections(toolset) {
+  return toolset !== "assistant";
 }

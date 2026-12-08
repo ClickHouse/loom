@@ -9,11 +9,20 @@ from typing import Any
 
 from server.code.app.index.denylist import Denylist, default_denylist
 from server.code.app.index.ingest_stats import error_text
-from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
-from server.code.domain.extract.lang_detect import detect_by_extension, detect_shell, is_bats_path
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, ran_here
+from server.code.domain.extract.lang_detect import (
+    SHELL,
+    detect_by_extension,
+    detect_shell,
+    is_bats_path,
+)
 from server.code.domain.extract.lang_hosts import HostUnits, detect_host, host_kind, host_units
 from server.code.domain.extract.lang_py_islands import py_sql_units
-from server.code.domain.extract.lang_reference import REFERENCE_MAX_BYTES, reference_lang_for_path
+from server.code.domain.extract.lang_reference import (
+    REFERENCE_LANG,
+    REFERENCE_MAX_BYTES,
+    reference_lang_for_path,
+)
 from server.code.domain.extract.lang_shell_islands import include_targets
 from server.code.domain.extract.lang_sql import is_sql_path, parse_sql
 from server.code.domain.extract.lang_sql_model import SQL_LANG
@@ -41,6 +50,58 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
     `code.coverage.files_errored` and the Health tile read them; without it a file
     indexed without symbols would look healthy.
     """
+    pf, err, _ = parse_with_outcome(path, source)
+    return pf, err
+
+
+def parse_with_outcome(path: str, source: bytes) -> tuple[ParsedFile | None, str, bool]:
+    """`parse_for_ingest` and whether the parse ran (`bounded_parse.ran_here`): False when
+    it could not run in its process, which a later parse of the same source may change.
+    A language rule whose parse could not run (the shell content rule) reads the file as
+    the shell it tests for, whose parse could not run."""
+    try:
+        lang = detect_lang(path, source)
+    except Exception as e:
+        if ran_here(e):
+            raise
+        return _parse_failed(path, SHELL, source, e)
+    if not lang or (lang == REFERENCE_LANG and len(source) > REFERENCE_MAX_BYTES):
+        return None, "", True  # no language, or a multi-megabyte answer set: not indexed
+    parser = _parser_for(path, lang)
+    if parser is not None:
+        try:
+            pf = parser(path, source)
+        except Exception as e:  # noqa: BLE001 — parse failure is per-file, not fatal
+            return _parse_failed(path, lang, source, e)
+        if lang == "shell":
+            # A shell file's include targets are repository paths — resolved HERE, at
+            # parse, so the full ingest and the edges-only dependents pass derive the
+            # same `includes` edges
+            pf.includes = include_targets(pf, source.decode("utf-8", "replace"))
+        if lang == "cpp":
+            from server.code.domain.extract.error_codes import error_code_symbols
+
+            pf.symbols.extend(error_code_symbols(path, source))
+        return pf, "", True
+    return ParsedFile(path=path, lang=lang, source=source), "", True
+
+
+def _parse_failed(
+    path: str, lang: str, source: bytes, e: BaseException
+) -> tuple[ParsedFile, str, bool]:
+    """The file in `lang` with no symbols, the reason its parse failed, and whether it
+    ran."""
+    # a read that gave up waiting for another parse took its fallback: no warning
+    log = logger.debug if isinstance(e, LockGaveUp) else logger.warning
+    log("code ingest: parse failed for %s: %s", path, e)
+    return ParsedFile(path=path, lang=lang, source=source), error_text("parse", e), ran_here(e)
+
+
+def detect_lang(path: str, source: bytes) -> str:
+    """The language `parse_for_ingest` reads `source` at `path` as, '' for none: by the
+    path, then by the text (a Kubernetes or templated manifest, a shebang, a shell
+    directive, a host file, an expected-output fixture, a text file no parser claims).
+    Raises when the shell content rule's parse could not run here."""
     lang = _lane_language(lang_for_path(path), path, source)
     if not lang and _statement_records_on() and is_sql_path(path):
         lang = SQL_LANG  # `.sql.j2`: the runner renders it, the splitter reads it as text
@@ -86,8 +147,6 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
         # language there would re-chunk every namespace for files this rule does not
         # touch.
         lang = reference_lang_for_path(path)
-        if lang and len(source) > REFERENCE_MAX_BYTES:
-            return None, ""  # a multi-megabyte answer set is not indexed at all
     if not lang:
         # A text file no parser claims is still chunked and searchable (Kotlin, Ruby,
         # `.txt`, `.conf`, …); binaries and oversized files stay out. Outside every
@@ -95,34 +154,7 @@ def parse_for_ingest(path: str, source: bytes) -> tuple[ParsedFile | None, str]:
         from server.code.domain.extract.lang_text import text_lang_for_path
 
         lang = text_lang_for_path(path, source)
-    if not lang:
-        return None, ""
-    parser = _PARSERS.get(lang)
-    if lang == SQL_LANG and _statement_records_on():
-        parser = parse_sql  # One `statement` symbol per record
-    if lang == "shell" and is_bats_path(path):
-        parser = _parse_bats  # `@test` blocks as function symbols
-    if lang == "config" and _host_islands_on() and host_kind(path):
-        parser = _parse_host  # Jobs / targets / stages, invoked scripts
-    if parser is not None:
-        try:
-            pf = parser(path, source)
-        except Exception as e:  # noqa: BLE001 — parse failure is per-file, not fatal
-            # a read that gave up waiting for another parse took its fallback: no warning
-            log = logger.debug if isinstance(e, LockGaveUp) else logger.warning
-            log("code ingest: parse failed for %s: %s", path, e)
-            return ParsedFile(path=path, lang=lang, source=source), error_text("parse", e)
-        if lang == "shell":
-            # A shell file's include targets are repository paths — resolved HERE, at
-            # parse, so the full ingest and the edges-only dependents pass derive the
-            # same `includes` edges
-            pf.includes = include_targets(pf, source.decode("utf-8", "replace"))
-        if lang == "cpp":
-            from server.code.domain.extract.error_codes import error_code_symbols
-
-            pf.symbols.extend(error_code_symbols(path, source))
-        return pf, ""
-    return ParsedFile(path=path, lang=lang, source=source), ""
+    return lang
 
 
 def parse_timed_out(error: str) -> bool:
@@ -342,6 +374,24 @@ def _code_sql_units(pf: ParsedFile) -> Any:
     from server.code.domain.extract.lang_java import java_sql_units
 
     return java_sql_units(pf)
+
+
+def _parser_for(path: str, lang: str) -> Any:
+    """The parser `parse_for_ingest` reads the file at `path` of `lang` with, None for
+    none."""
+    if lang == SQL_LANG and _statement_records_on():
+        return parse_sql  # One `statement` symbol per record
+    if lang == "shell" and is_bats_path(path):
+        return _parse_bats  # `@test` blocks as function symbols
+    if lang == "config" and _host_islands_on() and host_kind(path):
+        return _parse_host  # Jobs / targets / stages, invoked scripts
+    return _PARSERS.get(lang)
+
+
+def is_lane(path: str, lang: str) -> bool:
+    """Whether `parse_for_ingest` reads the file at `path` of `lang` (`detect_lang`) for
+    its symbols; a document is not one. What the review brief counts as source."""
+    return lang != "doc" and _parser_for(path, lang) is not None
 
 
 def _lane_language(lang: str, path: str, source: bytes) -> str:

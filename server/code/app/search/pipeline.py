@@ -1,5 +1,5 @@
-"""`search`: the routes, the legs, fusion, calibration, ranking, the window and
-the page, in that order."""
+"""`search`: the routes, the legs, fusion, calibration, ranking, the window, the
+page and the cause sentence, in that order."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.history import _serve_history_anchors
-from server.code.app.search.priors import asks_for_docs, asks_for_tests
+from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
+from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
 from server.code.app.search.state import CodeSearchResult, _model_name
@@ -52,8 +53,8 @@ async def search(
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg and a long report's prose; "" = the
-    # query
+    # the text `query` opens, for the definition leg, a long report's prose and the cause
+    # sentence; "" = the query
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
@@ -108,8 +109,8 @@ async def search(
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
     # The routes, the legs and the priors read one text. The definition leg reads the
-    # text as sent, for the names and the frames its pasted code holds, and a reranker
-    # reads the query as sent.
+    # text as sent, for the names and the frames its pasted code holds, as the cause
+    # sentence after a confident pick does, and a reranker reads the query as sent.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
     st = await _route_before_legs(
@@ -141,6 +142,7 @@ async def search(
         st,
         query=query,
         report=as_sent,
+        long_report=query_trim.pastes_block(report) and _is_long(code_tokens(query)),
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,
@@ -217,6 +219,9 @@ async def search(
         track_path=track_path,
         embedder=embedder,
     )
+    # after the page: the sentence is of the picks the reply carries, and only for a
+    # word the window kept
+    await _cause_stage(as_sent, ranked, st)
     _explain_score(
         st,
         fusion_kind=fusion_kind,

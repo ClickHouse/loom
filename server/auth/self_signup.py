@@ -7,7 +7,7 @@ choose. The token carries:
     org        = settings.self_signup_org (a request naming another is refused)
     namespaces = [<the namespace>]
     roles      = ['writer']: a name a setting or a grant empowers cannot
-                 be claimed (`_refuse_empowered`)
+                 be claimed (`refuse_empowered`)
     sa         = false  (user token, not service account)
 
 For trusted-network deployments where reachability is the access
@@ -209,7 +209,9 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
-def _valid_signup_email(email: str) -> bool:
+def valid_signup_email(email: str) -> bool:
+    """One plain address: a dot-atom local part of at most 64 bytes and a domain IDNA encodes,
+    with a dot and a top-level label of two letters or more (or `xn--`), 254 bytes in all."""
     local, _, domain = email.rpartition("@")
     if not local.isprintable() or not domain.isprintable():
         return False
@@ -245,10 +247,10 @@ async def _claim_checked(
     )
     if existing is not None or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
-    await _refuse_empowered(ch, org, namespace)
+    await refuse_empowered(ch, org, namespace)
 
     contact_email = input.email.strip().lower()
-    if not _valid_signup_email(contact_email):
+    if not valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={
@@ -283,7 +285,7 @@ async def _claim_checked(
         )
     ttl_seconds = int(input.ttl_days) * 86400
     # Sign-up confers no role: the email is unverified and a platform-admin
-    # handle cannot be claimed here (`_refuse_empowered`).
+    # handle cannot be claimed here (`refuse_empowered`).
     token = mint_token(
         subject=subject,
         org=org,
@@ -379,7 +381,7 @@ def _claimable_namespace(name: str) -> str:
     return namespace
 
 
-async def _refuse_empowered(ch: Any, org: str, name: str) -> None:
+async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
     rule or a task it posted in the org, read case-folded as grants are;
@@ -641,7 +643,7 @@ async def _provision_agent(
     if existing is not None or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
-    await _refuse_empowered(ch, org, namespace)
+    await refuse_empowered(ch, org, namespace)
 
     claim_code = secrets.token_urlsafe(18)
     sa_hash = hashlib.sha256(f"agent:{org}:{namespace}:{time.time_ns()}".encode()).hexdigest()[:6]

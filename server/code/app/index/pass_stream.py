@@ -383,10 +383,14 @@ def _brief_builder(cfg: Any) -> Any:
     code.impact."""
     from server.code.app.index.review_brief_build import build_for_merge
     from server.code.app.review_brief import call_code_op
+    from server.observability import degradations
 
     async def _build(repo: Any, org: str, ns: str, **kw: Any) -> None:
-        await build_for_merge(
-            repo, org, ns, path_prefixes=tuple(cfg.path_prefixes), call=call_code_op, **kw
-        )
+        # A brief's notes stay off the pass's list and off a waiting `code.refresh`'s;
+        # `build_for_merge`'s own `unit()` decides whether it is stored.
+        with degradations.scoped():
+            await build_for_merge(
+                repo, org, ns, path_prefixes=tuple(cfg.path_prefixes), call=call_code_op, **kw
+            )
 
     return _build

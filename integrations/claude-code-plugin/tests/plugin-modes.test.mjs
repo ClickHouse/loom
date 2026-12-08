@@ -32,15 +32,19 @@ function declared(script) {
   return [...new Set([...src.matchAll(/planeEnabled\("([a-z]+)"\)/g)].map((m) => m[1]))].sort();
 }
 
-test("the mode is the option, else LOOM_MODE, else both; a plane runs in its mode and in both", () => {
+test("the endpoint selects Claude's mode; other clients read LOOM_MODE", () => {
   assert.deepEqual(MODES, ["both", "memory", "code"]);
   assert.equal(pluginMode({}), "both");
-  assert.equal(pluginMode({ CLAUDE_PLUGIN_OPTION_MODE: " Code " }), "code");
   assert.equal(pluginMode({ LOOM_MODE: "memory" }), "memory");
-  // The option also picked the MCP listing, so it outranks the variable.
-  assert.equal(pluginMode({ CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" }), "memory");
+  assert.equal(
+    pluginMode({
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.example/mcp?schema_profile=plugin&mode=MEMORY",
+      LOOM_MODE: "code",
+    }),
+    "memory",
+  );
   // A value that is no mode is the default, as the server reads an unknown `?mode=`.
-  for (const v of ["", "all", "index", "${user_config.mode}"]) assert.equal(pluginMode({ LOOM_MODE: v }), "both", v);
+  for (const value of ["", "all", "index"]) assert.equal(pluginMode({ LOOM_MODE: value }), "both", value);
   const runs = (mode) => PLANES.filter((plane) => planeEnabled(plane, { LOOM_MODE: mode }));
   assert.deepEqual(runs("both"), ["memory", "code", "ledger"]);
   assert.deepEqual(runs("memory"), ["memory", "ledger"]);
@@ -101,7 +105,15 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // checkout: the server names the namespace on a code call and tags a save, so
   // the session is told neither. A memory-only connection carries no checkout,
   // and its session is told the tag.
-  for (const s of [both, unset, code]) assert.equal(s.startText + s.promptContext, "");
+  // The scope line is redundant there but may come when the headers helper's note
+  // arrives after SessionStart's short wait for it (the helper waits for the
+  // context SessionStart publishes).
+  for (const s of [both, unset, code]) {
+    assert.equal(s.promptContext, "");
+    const scopeLine =
+      /^# Loom code index: example\/app @ main; pass namespace "code-app" on loom_code_\* calls\.[^\n]*\n$/;
+    assert.ok(s.startText === "" || scopeLine.test(s.startText), s.startText);
+  }
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
   assert.equal(memory.promptContext, "");
 });
@@ -180,7 +192,14 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
-test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out", async () => {
+/** The memory rows the session's hooks read by key, each as its key names it under the repository. */
+const rowReads = (s) =>
+  s.requests.filter((r) => r.op === "memory.get").map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""));
+// What a bug report reads in a session with no test report: the command
+// conventions row, on a POSIX host only.
+const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell"];
+
+test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context switched off rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([
     runSession({ pointers: "on" }),
     runSession({ mode: "code", pointers: "auto" }),
@@ -200,6 +219,11 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
   // Off: the session keeps its other code requests and sends no search for the prompt.
   assert.deepEqual(off.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(codeOff.ops, [...CODE, ...LEDGER].sort());
+  // The prompt reads as a bug report: its repository's command conventions row is
+  // read once wherever the memory plane runs, with the pointers on, off or ruled
+  // out by the mode, and not where the prompt gets nothing or memory does not run.
+  for (const s of [on, memory, memoryOn, off]) assert.deepEqual(rowReads(s), CONVENTIONS);
+  for (const s of [code, codeOff, silenced]) assert.deepEqual(rowReads(s), []);
 });
 
 /** The session's code-plane requests in the order sent, each with its body. */
@@ -209,7 +233,7 @@ const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"]
 /** The requests to the code index that hold any of the scripted prompt's text. */
 const withPromptText = (s) => codeRequests(s).filter((r) => /returns its index|public behaviour|Fix f1/.test(r.raw));
 
-test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off", async () => {
+test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off, and each session reads the conventions row", async () => {
   const [auto, off, on, memory] = await Promise.all([
     runSession({ indexed: false }),
     runSession({ indexed: false, pointers: "off" }),
@@ -218,11 +242,32 @@ test("in a checkout no index holds, a session at the default sends the code requ
   ]);
   // The repository lookup, and nothing the prompt, a read, an edit or a test run asks an index.
   assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
-  // The default adds no request to those: the same ops, as many times, in the same order.
-  assert.deepEqual(
-    codeRequests(auto).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
-  );
+  // The default adds no request to those: each process that looks the checkout
+  // up does so once. Whether both the hook and the headers helper ask depends
+  // on timing (the helper starts beside SessionStart, and whichever asks first
+  // fills the cache the other reads), so the count per asker is what is pinned.
+  const consumers = (s) => {
+    const byConsumer = {};
+    for (const r of codeRequests(s)) {
+      const { consumer } = JSON.parse(r.raw);
+      byConsumer[consumer] = (byConsumer[consumer] || 0) + 1;
+    }
+    return byConsumer;
+  };
+  // SessionStart and the headers helper, which start together: whichever asks
+  // first fills the cache the other reads, so either or both ask, each once.
+  const askers = new Set(["claude-code-session-start", "claude-code-mcp-headers"]);
+  const lookupsOnly = (s) => {
+    assert.deepEqual([...new Set(codeRequests(s).map((r) => r.op))], ["code.repos"]);
+    const byConsumer = consumers(s);
+    assert.ok(
+      Object.entries(byConsumer).every(([consumer, n]) => n === 1 && askers.has(consumer)),
+      JSON.stringify(byConsumer),
+    );
+  };
+
+  lookupsOnly(off);
+  lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {
     const { consumer, repos, ...rest } = JSON.parse(raw);
@@ -240,12 +285,11 @@ test("in a checkout no index holds, a session at the default sends the code requ
     );
   }
   // `on` sends no search there either: its hook reads the same answer.
-  assert.deepEqual(
-    codeRequests(on).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
-  );
+  lookupsOnly(on);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
+  // The bug report still reads its repository's command conventions row, which needs no index.
+  for (const s of [auto, off, on, memory]) assert.deepEqual(rowReads(s), CONVENTIONS);
 });
 
 test("at the default a session sends no prompt text to an index that is not its checkout's own repository", async () => {
@@ -279,18 +323,19 @@ test("at the default a session sends no prompt text to an index that is not its 
       ["code.search"],
     );
   }
-  // The checkout's own repository: the one request with the prompt is the search,
-  // and it names no reranker and no model-backed leg.
+  // The checkout's own repository: the one request with the prompt is the search.
+  // The session's prompt has twelve words or more, which the search reads as a bug
+  // report: it names the listwise pick and no model-backed leg.
   const searches = withPromptText(own);
   assert.deepEqual(
     searches.map((r) => r.op),
     ["code.search"],
   );
   const body = JSON.parse(searches[0].raw);
-  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "none", "none"]);
+  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "builtin:pick", "none"]);
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {
-  const code = await runSession({ env: { LOOM_MODE: "code" } });
+  const code = await runSession({ owned: false, env: { LOOM_MODE: "code" } });
   assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
 });

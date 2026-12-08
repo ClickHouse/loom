@@ -40,6 +40,10 @@ ARM_BYTES = 32 * 1024 * 1024
 TOTAL_BYTES = 320 * 1024 * 1024
 ORDER = (True, False, False, True, True, False, False, True, True, False)
 SUBJECT = "process:benchmark"
+STATISTICS = (
+    "kind on off p99_delta_ms p99_delta_bounds_ms throughput_loss latency_verdict "
+    "throughput_within_limit paired_p99_differences_ms"
+)
 
 
 def protocol() -> dict:
@@ -971,14 +975,7 @@ class Workload:
                 value = take("arm", "kind arm on p50_ms p99_ms delivery_rps")
                 equal([value["arm"], value["on"]], [arm, ORDER[arm]])
                 yield from self.delivery(arm)
-            take(
-                "provisional_statistics",
-                (
-                    "kind on off p99_delta_ms throughput_loss "
-                    "latency_within_limit throughput_within_limit "
-                    "paired_p99_differences_ms"
-                ),
-            )
+            take("provisional_statistics", STATISTICS)
             equal(
                 take("triggers_restored", "kind verified"),
                 dict(kind="triggers_restored", verified=True),

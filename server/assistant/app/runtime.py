@@ -221,8 +221,11 @@ async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     read it needed failed, not for the role."""
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
-        if await gate.admits(namespace, role):
-            return role.name.lower()
+        try:
+            if await gate.admits(namespace, role):
+                return role.name.lower()
+        except BackendUnavailableError:  # a read the gate needs failed (a 503): role unknown
+            return "unknown"
         if fail_closed.unreadable():
             return "unknown"
     return "viewer"
@@ -328,7 +331,7 @@ async def _mirror_admission(org: str, namespace: str) -> bool:
     try:
         sources = await source_access.has_active_mirrored_sources(org, namespace)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
-        request_work.mark_mirrored(unread=True)
+        request_work.mark_mirrored()
         with private_work():
             pass
         raise BackendUnavailableError(

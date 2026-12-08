@@ -8,7 +8,7 @@ import uuid
 
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core.ch_params import FIELD_BYTES, chunks, fitting
+from server.core.ch_params import FIELD_BYTES, chunks, fits, fitting
 
 
 def _cell_key(i: int) -> tuple[str, ...]:
@@ -60,3 +60,16 @@ def test_fitting_takes_the_leading_values_one_parameter_carries() -> None:
 def test_a_value_longer_than_the_bound_goes_alone() -> None:
     big, small = "x" * (FIELD_BYTES + 10), "y"
     assert list(chunks([small, big, small])) == [[small], [big], [small]]
+
+
+def test_fits_measures_the_whole_parameter_as_rendered() -> None:
+    assert fits([]) and fits(["a", "b"])
+    # A value alone is measured too, where `chunks` yields it whatever its size.
+    assert not fits(["x" * (FIELD_BYTES + 1)])
+    # `[`, two quotes and `]` are four of the bytes.
+    assert fits(["x" * (FIELD_BYTES - 4)]) and not fits(["x" * (FIELD_BYTES - 3)])
+    # A quote is escaped: two bytes rendered for one character sent.
+    quotes = ["'" * (FIELD_BYTES // 2)]
+    assert len(quotes[0]) < FIELD_BYTES < _bytes(quotes) and not fits(quotes)
+    keys = [_cell_key(i) for i in range(1600)]
+    assert not fits(keys) and fits(fitting(keys))

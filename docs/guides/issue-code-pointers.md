@@ -39,7 +39,7 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 ## Build the block
 
-These SDK methods and the `loom pointers` command need Loom 1.4.0 or later: install the
+These SDK methods and the `loom pointers` command need Loom 1.4.1 or later: install the
 [Python SDK](../reference/python-sdk.md#install) (`python -m loom pointers`) or the
 [TypeScript SDK](../reference/typescript-sdk.md#install).
 
@@ -162,7 +162,10 @@ lists the answer's places to edit:
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
   its first line and its length.
-- Entries keep the index's order, and a span is listed once.
+- The highest-ranked place in the file of the answer's first result is listed first,
+  also when that result is no place itself or is sent as a definition ranked below
+  another file's. The other entries keep the index's order, as all do when that file has
+  no place. A span is listed once.
 - Paths are relative to the repository root, after the checkout prefix when one is
   given, and the lines are those of the indexed commit.
 
@@ -189,9 +192,11 @@ What the plugins do and the SDKs do not:
   pasted traceback and the names spelled as code. With
   `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
   that text, whose line breaks tell a pasted code block from a sentence
-  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
-  SDKs send the query alone, so for such a task the two searches can answer
-  differently.
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). That
+  page also gives the rule for a long report that pastes a block: a name the report
+  writes without an owner places no class, struct or Java record. The SDKs send the
+  query alone, so for a request a plugin sends with its lines the two searches can
+  answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
@@ -202,15 +207,37 @@ What the plugins do and the SDKs do not:
   defined?", "Who calls `X`?" and "What would changing `X` affect?" get the definition,
   its callers or its impact from a plugin. The SDK method returns an empty string for
   them: call `code.symbol`, `code.callers` or `code.impact`.
+- **Ask for the pick.** For a prompt that reads as a bug report a plugin's search
+  asks for the listwise pick and sends the answer by the model's word
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  With `LOOM_PROMPT_PACK_MIN_CONF` unset, at a `medium` or `high` `retrieval_risk` it
+  still sends the first pick of an answer the model words `high` or `medium`. The
+  SDK method never asks for it, so every answer of its search is held to
+  [the low-risk label](#send-nothing-when-the-index-does-not-stand-behind-its-answer).
+- **Print the cause sentence.** After a pick the model is confident of, the server's
+  answer can carry one sentence that states the cause (`pick_cause`), and a plugin
+  prints it as the last line of the block, under a label that calls it unchecked:
+  `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+  An SDK's answer has no
+  pick and so no sentence: its block ends with its last pointer.
+- **Count a first pick outside the definitions as a place.** The first result of an
+  answer the pick model words `high` or `medium` is a place also when it is module-level
+  code or the lines of a class outside its methods. An SDK's answer has no pick, so the
+  rule for its first result is the rule for every result.
 - **The install's options.** The test line under the pointers reads the checkout, and
-  the pick (`prompt_pack_pick`) and `LOOM_PROMPT_PACK_MIN_CONF` change the gate. The SDK
-  method has the default gate and no test line.
+  `LOOM_PROMPT_PACK_MIN_CONF` changes the gate. The SDK method has the default gate and
+  no test line.
 - **Replace their own Loom token by its text.** An SDK keeps no readable copy of its
   key. A Loom token is a signed token, which the shapes above replace.
 - **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
   character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
-- **Wait 2.5 seconds at most.** The SDK call follows the Agent's timeout and retry
-  policy.
+- **Bound the wait at 2.5 seconds, 6 for a bug report it searches for.** A plugin's repository lookup
+  that is not cached can end up to 1.5 s past either bound
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The cause sentence is a second model call inside the same 6 seconds: when it runs
+  the prompt waits for it too, and the server skips it when the pick left under 2.6 s
+  of the search's deadline, so the bound does not move.
+  The SDK call follows the Agent's timeout and retry policy.
 
 ## With a coding-agent plugin installed
 
@@ -240,21 +267,20 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   prompt context off, the ones a search for the project finds). None of it answers the
   prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
-- **The repository's instruction block stays as it is.** Its text follows the install's
+- **The repository's instruction file stays as it is.** Whether it holds Loom's block
+  follows the install's
   `prompt_pack` option and whether the checkout's own repository is indexed
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
-  so turning the prompt context off changes neither the block nor what the plugin says
-  about it. Where the committed block is the text for what `prompt_pack` gives the
-  checkout's prompts, the session reads that block and the plugin does not ask for
-  another. Where it is not, such as a pipeline install with `prompt_pack=off` in an
-  indexed repository that committed the pointers block, the SessionStart line and the
-  status check call the block outdated, as they do with the prompt context on: leave
+  so turning the prompt context off changes neither the file nor what the plugin says
+  about it. A checkout whose own repository is in an index that is ready holds no block unless
+  `prompt_pack` is `off`: the pointer block the pipeline puts in the prompt says what to
+  do with it, and the plugin asks for nothing more. Where a pipeline install sets
+  `prompt_pack=off` in such a repository, the SessionStart line and the
+  status check ask for the block, as they do with the prompt context on: leave
   `prompt_pack` at its default for the pipeline, which adds no lookup while the prompt
-  context is off. The search block names `loom_code_search` for code the agent's own
-  search misses and for a task that names no file or symbol; the pointers block, which
-  a checkout whose own repository is indexed gets unless `prompt_pack` is `off`, names it for a task whose
-  pointers are missing or do not fit. Neither asks for a call before the agent's own
-  lookup or tells the agent to edit the listed code.
+  context is off. The block names `loom_code_search` for code the agent's own
+  search misses and for a task that names no file or symbol. It asks for no call before
+  the agent's own lookup and does not tell the agent to edit the listed code.
 - **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
   and an entry wired by hand, get the server's general instructions. For a token with a
   default memory namespace they tell the agent to call `loom_context_pack` as the first
@@ -318,6 +344,7 @@ by default, and the request keeps each one off whatever the deployment sets:
 | Concept expansion by a model                               | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` naming a model        | `llm_legs: "none"`     |
 | Reranker over the fused results                            | `rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `rerank: "none"`       |
 | Listwise pick: a model chooses among the ranked results    | `rerank: "builtin:pick"` and `LOOM_CODE_SEARCH_PICK_MODEL`    | `rerank: "none"`       |
+| Cause sentence: a model states the cause of the bug        | a listwise pick that said `high`                              | `rerank: "none"`       |
 
 To let a deployment's own settings apply, pass `server_defaults=True` in Python or
 `serverDefaults: true` in TypeScript. The request then names neither `rerank` nor
@@ -340,9 +367,12 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 `server_defaults` it makes the three generation calls.
 
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
-prompt it searches starts no text-generation call either. The one exception is its
-[pick option](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report),
-which is off by default and asks for `rerank: "builtin:pick"`.
+prompt it searches starts no text-generation call either. The one exception is
+[the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
+for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
+which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a
+second one for the cause sentence after a pick the model is confident of, and none
+elsewhere.
 
 ## What it costs
 

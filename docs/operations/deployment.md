@@ -155,9 +155,10 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`) as `LOOM_CH_READER_USER`,
-  which `compose.yaml` and the local stack set to `loom_reader` (set it in `.env` for
-  `dev/docker-compose.cloud.yml`), so none of them can write,
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
+  `run.revision_runs`) as
+  `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
+  (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
   `system.query_log`) and a read-only profile whose time, memory and rows-read caps each
   have a ceiling no statement can raise and a floor no statement can go under (time:
@@ -309,7 +310,7 @@ back.
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
 | `LOOM_DEFAULT_NAMESPACE` | `local`                                | Renaming the one namespace `single-user` mode serves. Ignored when auth is required.                                    |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
-| `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. It is the only path to `platform_admin`.                                                          |
+| `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
 
 - **`LOOM_JWT_SECRET`** is the root secret: it signs tokens as kid `default` (HS256)
@@ -344,6 +345,8 @@ back.
   does). `loom set-host <handle-or-email>` writes the variable into `.env` (`--append`
   extends the list); the person signs in again to pick up the role. Self-signup refuses
   a listed handle as a new name, so create the account first, then list its handle.
+  With SSO, an identity-provider group can confer the role instead
+  ([platform admins](sso.md#platform-admins)).
 
 ### Public URL and clients
 
@@ -731,7 +734,7 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 | `code.ask` synthesis                  | `LOOM_CODE_ASK_LLM_MODEL`               | `LOOM_LLM_MODEL`  |
 | `code.search` HyDE passage            | `LOOM_CODE_SEARCH_HYDE_MODEL`           | off               |
 | `code.search` concept expansion       | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | off               |
-| `code.search` listwise pick           | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
+| `code.search` pick and cause sentence | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
 | `code.bisect_candidates` rerank       | `LOOM_CODE_BISECT_LLM_RERANK_MODEL`     | `gpt-6-luna`      |
 | File and module summary cards         | `LOOM_CODE_SUMMARY_MODEL`               | `LOOM_LLM_MODEL`  |
 | Duplicate check rerank                | `LOOM_TRACKER_DUPCHECK_RERANK_MODEL`    | `gpt-6-luna`      |
@@ -820,25 +823,26 @@ and what it leaves:
   code index before turning the switch off: [code-index
   operations](./code-index-operations.md#rollout-and-shutdown) covers retirement, erasure
   and what stays on disk. The dashboard's code pages show the precondition error.
-- The server's default MCP tool list (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_CODE_TOOLS` off)
-  leaves the code tools out, but any client entry whose toolset includes `coding`, `tracker`
-  (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant` (`code.search`,
-  `code.symbol`) lists code tools that refuse. The plugins, `loom install` for Claude Code,
-  Codex and Cursor, the lines `loom up` and `loom init` print, and the dashboard's Claude Code,
-  Codex and Cursor snippets ask for `coding`. Install the Claude Code plugin with
-  `mode=memory`, which lists no code tool
+- The server's default MCP tool list (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_CODE_TOOLS`
+  off) leaves the code tools out, but any client entry whose toolset includes `coding`,
+  `tracker` (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant`
+  (`code.search`, `code.symbol`) lists code tools that refuse. The plugins,
+  `loom install` for Claude Code, Codex and Cursor, the lines `loom up` and `loom init`
+  print, and the dashboard's Claude Code, Codex and Cursor snippets ask for `coding`. In
+  the Claude Code plugin's full `server_url`, use
+  `toolset=coding&schema_profile=plugin&mode=memory` to list no code tool
   ([modes](../features/integrations/claude-code.md#modes)). Point the other entries at
   `core` (with `tasks` added where agents use the task inbox):
-  `loom install --toolset core`, or for the Codex plugin a `[mcp_servers.loom]` override in
-  `~/.codex/config.toml` that keeps the plugin's `http_headers_helper` line, since the
-  override replaces the entry whole
-  ([the server](../features/integrations/codex.md#the-server)).
-- The plugin hooks find a session's repository through `code.repos`, which is refused, and
-  ask again about once a minute. The session-start primer then adds a code-index line that
-  points the agent at the `loom_code_*` tools. The plugin's memory mode (`mode=memory`
-  under Claude Code, `LOOM_MODE=memory` for the Codex hooks) sends no code request and
-  prints no such line; in any other mode set `LOOM_CODE_MAP=false` in the environment
-  the agent runs its hooks with to leave the line out.
+  `loom install --toolset core`, or for the Codex plugin a `[mcp_servers.loom]` override
+  in `~/.codex/config.toml` that keeps the plugin's `http_headers_helper` line, since
+  the override replaces the entry whole ([the
+  server](../features/integrations/codex.md#the-server)).
+- The plugin hooks find a session's repository through `code.repos`, which is refused,
+  and ask again about once a minute. The session-start primer then adds a code-index
+  line that points the agent at the `loom_code_*` tools. Memory mode (the `mode=memory`
+  query parameter under Claude Code or `LOOM_MODE=memory` for the Codex hooks) sends no
+  code request and prints no such line. In any other mode, set `LOOM_CODE_MAP=false` in
+  the hooks' environment to leave the line out.
 - The switch also stops the coverage workers (`code_coverage_notify`, which delivers
   coverage watches, and `code_coverage_import`). Every other code and tracker worker has its
   own `LOOM_*_ENABLED` setting, which this switch does not change; with no repository and no

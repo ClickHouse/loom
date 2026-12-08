@@ -15,6 +15,9 @@ Rules, all enforced here rather than trusted from the body:
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
     cannot reach reads as not found.
+  * `if_match_sha256` names the content the caller read: another live hash
+    answers 409 before anything is written, for an attestation and a revoke alike.
+    The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
     attestation columns and `content_sha256` are the only deltas. The
@@ -36,11 +39,12 @@ from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
-from server.memory.store.rows import version_over
+from server.memory.store.rows import identity_key, version_over
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -142,6 +146,15 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return MemoryVerifyOutput(found=False)
 
     sha = current_content_sha256(row)
+    if input.if_match_sha256 and input.if_match_sha256 != sha:
+        # The caller read other content than the row holds: an attestation or a revoke
+        # would record a verdict on text the caller did not see.
+        raise PreconditionFailedError(
+            "the memory holds other content than if_match_sha256 names; "
+            "read it again before attesting or revoking",
+            # A refusal leaves no audit row, so it carries no hash of a `high` row.
+            current_sha256="" if row.sensitivity == "high" else sha,
+        )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
 
     if input.revoke:
@@ -185,7 +198,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
     # best-effort by contract) runs after this answer on the request's loop, and the next
     # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=not input.revoke)
+    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=sha)
 
     after = trust.verification_state(actor, verified_sha, sha)
     log.info(
@@ -211,16 +224,21 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     )
 
 
-def _schedule_mirror(row: MemoryRow, *, verified: bool) -> None:
+def _schedule_mirror(row: MemoryRow, *, verified: bool, version: int, content_sha256: str) -> None:
     """Run the embeddings mirror after the response (drained at shutdown)."""
     from server.memory.app import after_write
 
     after_write.schedule(
-        _mirror_verified_to_embeddings(row, verified=verified), name="memory.verify.mirror"
+        _mirror_verified_to_embeddings(
+            row, verified=verified, version=version, content_sha256=content_sha256
+        ),
+        name="memory.verify.mirror",
     )
 
 
-async def _mirror_verified_to_embeddings(row: MemoryRow, *, verified: bool) -> None:
+async def _mirror_verified_to_embeddings(
+    row: MemoryRow, *, verified: bool, version: int, content_sha256: str
+) -> None:
     """Re-emit the key's live embedding rows with `verified` set so trust-aware ranking
     sees the attestation: every column and the stored vectors carried (no re-embed).
     Best-effort: the attestation on loom.memory is the source of truth; a miss here
@@ -231,15 +249,20 @@ async def _mirror_verified_to_embeddings(row: MemoryRow, *, verified: bool) -> N
     if not is_embedded(row.memory_type, row.sensitivity):  # a 'high' head keeps no vector
         return
     try:
-        await memory_repo.reemit_embedding_rows_for_key(
-            row.org,
-            row.namespace,
-            row.agent,
-            row.user_id,
-            row.session_id,
-            row.memory_key,
+        key = identity_key(row)
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [
+                (
+                    key,
+                    {
+                        "verified": 1 if verified else 0,
+                        "version": version,
+                        "expires_at": row.expires_at,
+                    },
+                )
+            ],
             ch=get_client(),
-            verified=1 if verified else 0,
+            of_content={key: content_sha256},
         )
     except Exception as e:  # noqa: BLE001 — the ranking mirror is best-effort
         log.warning("memory.verify: embedding mirror failed (non-fatal): %s", e)

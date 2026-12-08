@@ -158,7 +158,7 @@ def test_has_json_comments_ignores_slashes_inside_strings() -> None:
 
 
 def test_claude_code_capture_writes_env_preserving_settings(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     scfg = tmp_path / ".claude" / "settings.json"
@@ -173,6 +173,11 @@ def test_claude_code_capture_writes_env_preserving_settings(
         "LOOM_API_KEY": "CAP",
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
+    # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    assert (
+        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
+        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+    )
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,32 +276,25 @@ def test_kiro_is_detected_by_its_settings_directory_and_a_dry_run_writes_nothing
     assert not cfg.exists()
 
 
-def test_plugin_mcp_json_mounts_the_coding_toolset() -> None:
-    """The coding-agent plugin's own MCP block: the coding
-       toolset on the URL, a localhost default when LOOM_BASE_URL is unset, and the
-       bearer from a `headersHelper` that reads the same places the hooks do
-    — no export is required."""
+def test_plugin_mcp_json_uses_the_complete_endpoint_option() -> None:
+    """The plugin mounts one endpoint option with a complete coding-toolset default
+    and gets credentials from its header helper."""
     from pathlib import Path
 
     root = Path(cli.__file__).resolve().parents[2]
     block = json.loads((root / "integrations/claude-code-plugin/.mcp.json").read_text())
     loom = block["mcpServers"]["loom"]
-    # The URL is the install-time option, whose default keeps
-    # the LOOM_BASE_URL-then-localhost behaviour (Claude Code expands the env form
-    # inside a substituted default — verified on 2.1.273)
-    # The toolset is the coding roster
-    # The profile is the plugin's own listing and startup instructions
-    # The mode is the plugin's `mode` setting (default `both`): the planes that listing carries
-    # The fragment hands the header helper the project directory (never sent)
-    assert loom["url"] == (
-        "${user_config.server_url}/mcp?toolset=coding"
-        "&schema_profile=plugin&mode=${user_config.mode}#${CLAUDE_PROJECT_DIR}"
-    )
+    assert loom["url"] == "${user_config.server_url}"
     manifest = json.loads(
         (root / "integrations/claude-code-plugin/.claude-plugin/plugin.json").read_text()
     )
-    assert manifest["userConfig"]["mode"]["default"] == "both"
+    assert manifest["userConfig"]["server_url"]["default"] == (
+        "${LOOM_BASE_URL:-http://localhost:7777}/mcp?toolset=coding&schema_profile=plugin"
+    )
     assert "toolset" not in manifest["userConfig"]
+    assert "mode" not in manifest["userConfig"]
+    description = manifest["userConfig"]["server_url"]["description"]
+    assert "mode=memory" in description and "mode=code" in description
     assert "headers" not in loom
     assert "bin/loom-mcp-headers.mjs" in loom["headersHelper"]
     assert (root / "integrations/claude-code-plugin/bin/loom-mcp-headers.mjs").is_file()
@@ -1790,3 +1788,26 @@ def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
     assert cli._cmd_install(p.parse_args(["--token", "T", "--server-url", "https://h"])) == 0
     written = json.loads((tmp_path / "config" / "opencode" / "opencode.json").read_text())
     assert written["mcp"]["servers"]["loom"] == _opencode_entry("T")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_windsurf_install_targets_its_own_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert (
+        cli._resolve_install_path("windsurf")
+        == tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
+    )
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_devin_install_targets_the_devin_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Windsurf is now Devin Desktop, whose user MCP file is ~/.config/devin/mcp_config.json
+    (docs.devin.ai/desktop/cascade/mcp); the Windsurf file is not read by it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert cli._resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"

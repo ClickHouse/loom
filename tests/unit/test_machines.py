@@ -23,6 +23,7 @@ from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 pytestmark = pytest.mark.filterwarnings("default")
 ENDPOINT = "http://testserver/oauth/token"
 CI = "https://ci.example"
+_ENSURE_NAMESPACE = agents.ensure_namespace  # the fixture stands in for it
 
 
 @pytest.fixture
@@ -494,6 +495,52 @@ def test_a_slow_agent_namespace_does_not_lengthen_its_token(bots, monkeypatch) -
     assert r.json()["expires_in"] == machines.TOKEN_TTL - 10
 
 
+@pytest.mark.parametrize(
+    ("change", "status", "error"),
+    [("disabled", 401, "invalid_client"), ("moved", 503, "temporarily_unavailable")],
+)
+def test_a_trust_changed_mid_exchange_makes_no_agent_namespace(
+    bots, monkeypatch, change: str, status: int, error: str
+) -> None:
+    """The exchange verifies the token against the trust it read; a disable or a move saved
+    before the agent's first namespace is made is read under the trust's claim
+    (`agents.ensure_namespace`): a disabled trust answers as an unknown client, a moved one
+    as a retry, and no namespace is made from the row the token was verified against."""
+    from server.auth import self_signup
+    from server.identity.app.directory import IdentityDirectory
+
+    made: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            return {"n": 0} if "count()" in sql else None
+
+    async def provision(**kw: Any) -> None:
+        made.append(kw["namespace"])
+
+    async def in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
+        return False
+
+    verify = machines.verify_workload
+
+    async def verified_then_changed(token: str, name: str) -> Any:
+        m, proof = await verify(token, name)
+        if change == "disabled":
+            del bots["registered"][name]
+        else:
+            bots["registered"][name] = {**m, "org": "beta"}
+        return m, proof
+
+    monkeypatch.setattr(agents, "ensure_namespace", _ENSURE_NAMESPACE)
+    monkeypatch.setattr(agents, "get_client", lambda: _CH())
+    monkeypatch.setattr(IdentityDirectory, "in_use", in_use)
+    monkeypatch.setattr(self_signup, "provision_account", provision)
+    monkeypatch.setattr(machines, "verify_workload", verified_then_changed)
+    r = _exchange(TestClient(oauth_app()), _ci_token(bots, agent_id="a1"), client_id="fleet")
+    assert r.status_code == status and r.json()["error"] == error
+    assert made == []
+
+
 def test_each_agent_gets_its_own_subject_and_namespace(bots) -> None:
     c = TestClient(oauth_app())
     token = _ci_token(bots, agent_id="a1")
@@ -634,11 +681,14 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
 
 
-def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch) -> None:
+@pytest.mark.parametrize("raw", [False, True])
+def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, raw) -> None:
     """`/oauth/token` answers without a token: the keys' URL and the network error
-    are logged, never quoted."""
+    are logged, never quoted. A reset while PyJWT reads the body is not wrapped."""
 
     def signing_key(uri: str, token: str) -> Any:
+        if raw:
+            raise ConnectionResetError(f"{uri} reset (10.0.0.7:8443)")
         raise pyjwt.PyJWKClientConnectionError(
             f"Fail to fetch data from the url, err: {uri} refused (10.0.0.7:8443)"
         )

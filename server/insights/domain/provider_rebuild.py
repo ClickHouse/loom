@@ -10,7 +10,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-RebuildAction = Literal["reembed", "invalidate_cache", "derive_prefix", "preserve_history"]
+RebuildAction = Literal[
+    "reembed", "invalidate_cache", "derive_prefix", "preserve_history", "derive_index"
+]
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,10 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
+    # The index table for document vectors: copies of `chunks` vectors under a vector
+    # index of one width. It gets no twin and no re-embedding: publication empties it
+    # and declares its index for the new width.
+    EmbeddingSurface("chunk_vectors", "embedding", "derive_index"),
     EmbeddingSurface("chunks", "embedding", "reembed"),
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
@@ -44,9 +50,12 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),
 )
 
+# Actions whose table gets no rebuild twin: it is not snapshotted, prepared or renamed.
+NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"preserve_history", "derive_index"})
+
 REBUILD_TABLES = tuple(
     dict.fromkeys(
-        surface.table for surface in EMBEDDING_SURFACES if surface.action != "preserve_history"
+        surface.table for surface in EMBEDDING_SURFACES if surface.action not in NO_TWIN_ACTIONS
     )
 )
 

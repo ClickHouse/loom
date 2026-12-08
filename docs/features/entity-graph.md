@@ -53,7 +53,9 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected.
+   cardinality. Names outside the set produce `ontology_warnings`; nothing is rejected. A bulk entry's `files`,
+   `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
+   agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
@@ -77,6 +79,35 @@ A point write (`memory.set`, `memory.update`, `memory.update_by_id`) writes the 
 `relations`, at most 8, over HTTP and in the SDKs' typed operations (not in the MCP listing); it extracts none.
 Automatic extraction runs on the bulk path: `memory.set_from_messages`, or a bulk writer that supplies relations.
 With the stock fake providers, only the entities you pass form edges.
+
+### Entities on a revision
+
+`memory.update` and `memory.update_by_id` take `entities`, in the same form as `memory.set`. The new version stores
+the list, and its pairs are linked to the new value.
+
+| The revision sends             | The row stores entities | The new version's entities                     | Pairs linked to the new value                               |
+| ------------------------------ | ----------------------- | ---------------------------------------------- | ----------------------------------------------------------- |
+| `entities`                     | either                  | The list sent. `[]` says the value names none. | The pairs of the list. The text is not mined.               |
+| A new value and no `entities`  | yes                     | The stored entities the new text still names.  | The pairs of the entities kept and the names mined from it. |
+| A new value and no `entities`  | no                      | None.                                          | The pairs of the names mined from it.                       |
+| No new value and no `entities` | either                  | The stored entities.                           | Unchanged.                                                  |
+
+- A name is still named when each of its words is a word of the new text, or begins one: the test that decides
+  whether a revision still states a relation. The first person, stored as `user`, is always kept: a first-person
+  value does not spell it.
+- The stored entities are the ones the row's writer declared, or the ones the `entity_extractor` worker tagged a row
+  written without them. The two are stored alike, so a revision that sends no `entities` treats them alike and
+  mines its new text beside the list it keeps. Only a revision that sends `entities` stops the mining.
+- A list sent as `[]` stays empty: the `entity_extractor` worker does not tag that row. A list no stored name is
+  left of is empty as on a row written without entities, and the worker tags it.
+- Fewer than two entities make no pair.
+- A revision that sends `entities` for the value the row already holds removes, after it answers, the row's links
+  at that value to every pair the list does not make. An edge that no other row names ends with its link.
+- Such a revision adds no weight to a pair the row already links at that value: it observes only the pairs the list
+  adds, once each. A pair the row links whose edge has ended stays ended, as after a `memory.set` of an unchanged
+  value.
+- A `high` row's revision projects the pairs of the list it sends or keeps, as a `high` `memory.set` does, and
+  never mines its text. Sending none, it keeps its whole list: its text is not read for names.
 
 ## Operations
 

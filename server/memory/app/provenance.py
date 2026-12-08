@@ -23,3 +23,13 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+
+
+def label_actor() -> str:
+    """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
+    with: the token's actor, '-' with no auth. Never '', which marks the server's own
+    usage events, so a caller's retraction never reaches them. Case-folded
+    (`trust.fold_principal`): a subject is one principal in any case, so
+    `run.retract_credit` and a user erasure match the spellings, folded the same way,
+    exactly and through the `actor` index."""
+    return trust.fold_principal(writer_actor() or "-")

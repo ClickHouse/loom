@@ -1515,6 +1515,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
 ) -> None:
     from server.memory.app import search as memory_search
     from server.memory.app.loom_search import fanout
+    from server.memory.app.loom_search.answer_first import Lead
 
     asked: list[int] = []
 
@@ -1538,7 +1539,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved=frozenset(): payload
+        fanout, "answer_first", lambda payload, _ns, explain, moved=frozenset(): Lead()
     )
     payload = await fanout.search_sections(
         org="o",
@@ -1547,6 +1548,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
         query="refund",
         top_k=2,
         tags=[],
+        kinds_first=[],
         namespace_scope="this",
         recipe="",
         bodies="excerpt",

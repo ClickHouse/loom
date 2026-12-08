@@ -21,11 +21,14 @@ const entry = (memory_key: string): MemoryListEntry => ({
   memory_type: "semantic",
   confidence: 1,
   version: 1,
+  version_text: "1",
   created_at: "2026-09-18T09:00:00Z",
   expires_at: null,
   pinned: false,
   tags: ["alerts"],
   agent: "claude-desktop",
+  user_id: "user",
+  session_id: "one",
   value: `value of ${memory_key}`,
 });
 
@@ -46,6 +49,11 @@ vi.mock("../api", async (importOriginal) => {
     searchMemory: vi.fn(async () => ({
       results: [
         {
+          agent: "claude-desktop",
+          user_id: "user",
+          session_id: "one",
+          version: 1,
+          version_text: "1",
           memory_key: "coffee_pref",
           memory_type: "semantic",
           content_excerpt: "prefers oat milk in coffee",

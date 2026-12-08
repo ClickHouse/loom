@@ -135,6 +135,20 @@ def test_every_sealing_purpose_is_resealed() -> None:
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
+    "knowledge_sources.worker_setup_evidence": (
+        "a worker setup preview's evidence, which the caller holds and registration refuses "
+        "after the 300-second evidence age"
+    ),
+    "memory.list position": (
+        "the position inside a memory.list cursor, which only the caller holds: nothing is "
+        "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "memory.changes position": (
+        "the position inside a memory.changes cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is "
+        "refused with VALIDATION_FAILED, so the change list is started again"
+    ),
 }
 
 
@@ -249,7 +263,10 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     async def source_lease(name: str, *, ttl_s: float, wait_s: float, ch=None, settle_writes: bool):
         assert ch is client and name == "knowledge-source:o:docs"
         assert settle_writes is True
-        assert ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         calls.append("lease")
         yield True
 
@@ -466,3 +483,70 @@ def test_assistant_reseal_statements_are_bounded_inside_the_retained_lease(monke
 
     asyncio.run(run())
     assert calls == [("assistant.service", 60, 120, client)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from server.cli import secrets as cli
+    from server.knowledge.app import sources
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    stale = seal("knowledge_sources.secret", "source-credential")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+
+    def row(name: str, version: int) -> dict:
+        return {
+            "org": "o",
+            "namespace": "docs",
+            "name": name,
+            "secret_enc": stale,
+            "version": version,
+        }
+
+    # Scanned at version 1; under the lease "erased" is gone and "rewritten" is newer: the
+    # newest row is resealed, whatever wrote it since the scan.
+    current = {"kept": row("kept", 1), "rewritten": row("rewritten", 2)}
+    held: list[str] = []
+    inserted: list[dict] = []
+
+    class Ch:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            if "loom.knowledge_sources" in sql and "secret_enc != ''" in sql:
+                return [row(name, 1) for name in ("erased", "kept", "rewritten")]
+            return []
+
+        async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
+            if "loom.knowledge_sources" in sql:
+                assert held, "a source row was read again outside its lease"
+                assert params is not None
+                return current.get(params["name"])
+            return None
+
+        async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
+            assert held, "a source row was written outside its lease"
+            inserted.extend(rows)
+
+    @asynccontextmanager
+    async def lease(org: str, namespace: str, **_kw: object):
+        held.append(f"{org}/{namespace}")
+        try:
+            yield
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(sources, "sources_lease", lease)
+    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    assert counts["loom.knowledge_sources.secret_enc"] == 2 and lost == {}
+    if dry_run:
+        assert inserted == []
+    else:
+        assert [(r["name"], r["version"]) for r in inserted] == [("kept", 2), ("rewritten", 3)]
+        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        for written in inserted:
+            assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"

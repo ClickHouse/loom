@@ -41,7 +41,7 @@ indexers are included and enabled, and so is the C++ one (`scip-clang`) on `amd6
 repository indexed with the TypeScript indexer gets its dependencies installed
 automatically. Both images support Linux `amd64` and `arm64`, including Docker Desktop
 on Apple Silicon. Use `jq` if you want to format the example HTTP responses below.
-The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 20 or later.
+The Python SDK supports Python 3.11 or newer, and the TypeScript SDK needs Node.js 22.13.0 or later.
 
 Once Loom answers, the installer:
 
@@ -484,11 +484,11 @@ cargo add clickhouse-loom
 To install from source, clone this repository and run
 `cargo add clickhouse-loom --path ../loom/sdk/rust`, adjusting the path to your
 clone. Installation and client configuration are in the
-[Rust SDK installation](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#install).
+[Rust SDK installation](../reference/rust-sdk.md#install).
 
 The client surfaces are in the [Python SDK](../reference/python-sdk.md) and
 [TypeScript SDK](../reference/typescript-sdk.md) references, and the
-[Rust SDK usage](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#use).
+[Rust SDK](../reference/rust-sdk.md) reference.
 
 ## 6. First memory from a coding agent
 

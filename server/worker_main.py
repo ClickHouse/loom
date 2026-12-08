@@ -4,10 +4,11 @@ process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
 
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
-waits for), the event emitter, the tracker and repository registries and the
-similarity gates, and, with `LOOM_CELL` set, the cell's own rows (its passes verify
-tokens) and its cell heartbeat (`instances.start_cell_heartbeat`). No port, no instance
-row, no migrations, no token state.
+waits for), the event emitter, the tracker and repository registries, the
+provisioned source workers' directory and the similarity gates, and, with `LOOM_CELL`
+set, the cell's own rows (its passes verify tokens) and its cell heartbeat
+(`instances.start_cell_heartbeat`). No port, no instance row, no migrations, no token
+state.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from typing import Any
 
 from server import boot
 from server.core import instances, retirement
+from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.settings import settings
 from server.workers import child, leader
 from server.workers.supervisor import get_supervisor
@@ -163,15 +165,18 @@ async def _serve(fd: int, alive_fd: int) -> None:
             services.append(retirement.get_gate().track(await instances.start_cell_heartbeat(ch)))
         services += await _start_services(ch)
         supervisor = get_supervisor()
-        supervisor.start_all()
-        await stop.wait()
-        log.info("workers child %s stopping", os.getpid())
-        retirement.get_gate().close()
-        embedder_calibration.stop_refresh_loop()
-        for task in services:
-            task.cancel()
-        await asyncio.gather(*services, return_exceptions=True)
-        await supervisor.stop_all(drain_timeout_s=leader.drain_timeout_s())
+        # The source sync's worker copies read through the provisioned source workers; their
+        # channels close once the supervised work has stopped.
+        async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
+            supervisor.start_all()
+            await stop.wait()
+            log.info("workers child %s stopping", os.getpid())
+            retirement.get_gate().close()
+            embedder_calibration.stop_refresh_loop()
+            for task in services:
+                task.cancel()
+            await asyncio.gather(*services, return_exceptions=True)
+            await supervisor.stop_all(drain_timeout_s=leader.drain_timeout_s())
         await _drain()
         retirement.get_gate().stopped()
     except BaseException as error:

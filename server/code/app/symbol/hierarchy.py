@@ -9,6 +9,7 @@ from typing import Any
 from server.code.app.symbol.resolve import _seed_ids_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ async def _symbol_hierarchy(
         return await _hierarchy_of(repo, org, ns, seeds)
     except Exception as e:  # noqa: BLE001 — a failed side read never fails the definition
         logger.warning("code.symbol hierarchy read failed: %s", e)
+        degradations.partial("code_index", "hierarchy_dropped", e)
         return {}
 
 

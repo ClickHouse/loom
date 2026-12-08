@@ -19,6 +19,7 @@ from server.memory.domain.search_prompts import (
     _VERB_SYNONYM_PROMPT,
 )
 from server.memory.domain.search_text import canonicalize_verb
+from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -54,9 +55,8 @@ async def judge_results_iteratively(
             ),
             timeout=timeout_s,
         )
-    except TimeoutError:
-        return True, ""
-    except Exception:  # noqa: BLE001 — a failed judge call counts as answered
+    except Exception as err:  # noqa: BLE001 — a failed or timed-out judge counts as answered
+        degradations.partial("llm", "judge_skipped", err)
         return True, ""
     raw = strip_code_fence(result.text)
     try:
@@ -100,7 +100,8 @@ async def extract_derived_intent_llm(
             ),
             timeout=timeout_s,
         )
-    except (TimeoutError, Exception):  # noqa: BLE001 — a failed intent call means no derived intent
+    except Exception as err:  # noqa: BLE001 — a failed or timed-out intent call: no derived intent
+        degradations.partial("llm", "derived_intent_dropped", err)
         return None
 
     raw = strip_code_fence(result.text)
@@ -202,7 +203,8 @@ async def extract_query_triples_llm(
                 _QUERY_ENTITY_CACHE.pop(next(iter(_QUERY_ENTITY_CACHE)))
             _QUERY_ENTITY_CACHE[key] = [list(t) for t in out]
         return out
-    except Exception:  # noqa: BLE001 — a failed entity extraction means no query entities
+    except Exception as err:  # noqa: BLE001 — a failed entity extraction means no query entities
+        degradations.partial("llm", "query_entities_dropped", err)
         return []
 
 
@@ -272,5 +274,6 @@ async def expand_verb_synonyms(
                 _VERB_SYNONYM_CACHE.pop(next(iter(_VERB_SYNONYM_CACHE)))
             _VERB_SYNONYM_CACHE[key] = out
         return out
-    except Exception:  # noqa: BLE001 — a failed synonym call keeps the verb alone
+    except Exception as err:  # noqa: BLE001 — a failed synonym call keeps the verb alone
+        degradations.partial("llm", "verb_synonyms_dropped", err)
         return [canon]

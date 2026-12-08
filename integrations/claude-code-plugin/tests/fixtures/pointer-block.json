@@ -1,5 +1,5 @@
 {
-  "about": "The pointer block for a prompt: what is sent to code.search and what is put above the prompt for its answer. One rule, three implementations: the plugins' prompt hook (lib/prompt-pack.mjs), the Python SDK (loom.pointers) and the TypeScript SDK (src/pointers.ts). Each one's tests run every case. A case's text is `prompt`, then `pad` (a unit and how many times it repeats), then `tail`. `query` is the text sent as the search's query, null when no request is sent; `request` holds the other fields of every request, with `top_k` the case's own (3 when it names none); its `rerank` and `llm_legs` keep a deployment's reranker and model-backed legs out of the search; the hook alone sends its `consumer` and, beside a query that is not the whole request, the request with its lines (`report`). `reply` is the search's answer, null for a request that failed; a `results` that is a name is that list of `results` below. `block` is the text to put above the prompt, empty for none.",
+  "about": "The pointer block for a prompt: what is sent to code.search and what is put above the prompt for its answer. One rule, three implementations: the plugins' prompt hook (lib/prompt-pack.mjs), the Python SDK (loom.pointers) and the TypeScript SDK (src/pointers.ts). Each one's tests run every case. A case's text is `prompt`, then `pad` (a unit and how many times it repeats), then `tail`. `query` is the text sent as the search's query, null when no request is sent; `request` holds the other fields of every request, with `top_k` the case's own (3 when it names none); its `rerank` and `llm_legs` keep a deployment's reranker and model-backed legs out of the search; the hook alone sends its `consumer`, beside a query that is not the whole request the request with its lines (`report`), and for a query that reads as a bug report the listwise pick as its `rerank`. `reply` is the search's answer, null for a request that failed; a `results` that is a name is that list of `results` below. `block` is the text to put above the prompt, empty for none.",
   "request": {
     "top_k": 3,
     "token_budget": 600,
@@ -284,6 +284,19 @@
         "retrieval_risk": "low",
         "retrieval_confidence": 0.82,
         "results": "uploads"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
+      "name": "a sentence about the cause is printed only beside a pick that said high: an answer with no word gets the block alone",
+      "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "uploads",
+        "pick_cause": "retry_upload returns after the first TransientError, so an upload is never tried again."
       },
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
@@ -1309,6 +1322,204 @@
         ]
       },
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/parser.c:10-60 parse_record\n- src/parser.c:40-90 parse_tail"
+    },
+    {
+      "name": "the first place is one of the first-ranked file, also when its class is sent as a method ranked below another file",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:12-20 cache::Cache::evict"
+    },
+    {
+      "name": "a first-ranked unit that is no place gives the first slot to a place of its file",
+      "prompt": "the transfer is never tried again after the bucket answers slowly once",
+      "query": "the transfer is never tried again after the bucket answers slowly once",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 1,
+            "end_line": 3,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
+      "name": "a first-ranked file with no place leaves the places in rank order",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/settings.py",
+            "start_line": 1,
+            "end_line": 2,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/cache.py:12-20 cache::Cache::evict\n- src/store.py:50-90 store::Store::put_object"
+    },
+    {
+      "name": "a place of the first-ranked file ranked below the count is listed first, and the last of the others is not listed",
+      "prompt": "objects are written twice when memory runs low",
+      "query": "objects are written twice when memory runs low",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/store.py",
+            "start_line": 10,
+            "end_line": 300,
+            "kind": "class_skeleton",
+            "symbol": "store::Store"
+          },
+          {
+            "path": "src/cache.py",
+            "start_line": 12,
+            "end_line": 20,
+            "kind": "function",
+            "symbol": "cache::Cache::evict"
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          },
+          {
+            "path": "src/store.py",
+            "start_line": 50,
+            "end_line": 90,
+            "kind": "function",
+            "symbol": "store::Store::put_object"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:12-20 cache::Cache::evict\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+    },
+    {
+      "name": "of two places in the first-ranked file the higher-ranked is listed first, not the one on the earlier line",
+      "prompt": "the transfer is never tried again after the bucket answers slowly once",
+      "query": "the transfer is never tried again after the bucket answers slowly once",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 1,
+            "end_line": 3,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/client.py",
+            "start_line": 20,
+            "end_line": 23,
+            "kind": "function",
+            "symbol": "uploads.client::Client::put"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 40,
+            "end_line": 52,
+            "kind": "function",
+            "symbol": "uploads.retry::backoff_delay"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:40-52 uploads.retry::backoff_delay\n- src/uploads/client.py:20-23 uploads.client::Client::put\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
     },
     {
       "name": "a line carries the name and the signature cut at 80 characters; a span is listed once",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
@@ -43,6 +44,7 @@ from server.core.llm_free import reads_llm_free
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -50,11 +52,14 @@ logger = logging.getLogger(__name__)
 
 async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
     """code.search. A pattern or path globs put the caller's own expression into the
-    scans, so such a search runs under the caller-shaped ClickHouse ceilings."""
-    if not (input.pattern or input.path_globs or input.exclude_globs):
-        return await _code_search(input)
-    with caller_shaped():
-        return await _code_search(input)
+    scans, so such a search runs under the caller-shaped ClickHouse ceilings. One run is
+    one unit of notes: its memo and its pool row are kept by its own notes, not by those
+    of the request that called it (a code.ask step, a fan-out's other namespace)."""
+    with degradations.unit():
+        if not (input.pattern or input.path_globs or input.exclude_globs):
+            return await _code_search(input)
+        with caller_shaped():
+            return await _code_search(input)
 
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
@@ -208,6 +213,10 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         budget=budget,
     )
 
+    # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
+    # index head are each page's own, so a later page reads them again and notes its own;
+    # the cause sentence is the first page's, and a later page has none to lose.
+    pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
         # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
@@ -236,6 +245,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         embedding_model=embedding_model,
         memo_key=memo_key if memo_on else None,
         scope=scope,
+        pool_noted=pool_noted,
     )
 
 
@@ -278,6 +288,7 @@ def _search_embedder(input: CodeSearchInput) -> tuple[Any, str]:
     except customer.HOLDS:
         raise
     except Exception as e:  # noqa: BLE001 — lexical-only degrade
+        degradations.partial("embedder", "query_vector_dropped", e)
         logger.warning("code.search: embedder unavailable (%s)", e)
 
     embedding_model = input.embedding_model or _served_model_name(embedder)
@@ -305,9 +316,11 @@ async def _finish_search(
     embedding_model: str,
     memo_key: str | None,
     scope: SearchScope,
+    pool_noted: list[str],
 ) -> CodeSearchOutput:
     """The trace row, the span, the cursor and the output of a searched answer; memoized
-    under `memo_key` unless it is transient."""
+    under `memo_key` unless it is transient. `pool_noted`: the notes the ranked pool
+    carries to its later pages."""
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -356,6 +369,7 @@ async def _finish_search(
         embedding_model=embedding_model,
         indexed_commit=str(as_of.get("commit") or ""),
         scope=scope,
+        degraded=pool_noted,
     )
     out = CodeSearchOutput(
         results=res.units,
@@ -369,6 +383,7 @@ async def _finish_search(
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
         pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
+        pick_cause=res.pick_cause,
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -388,14 +403,16 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
-    # transient: never replay
+    # a failed history read, a failed leg, a failed pick, a literal read its bound cut, a
+    # deadline-cut answer and one served from a fallback (`degraded`) are transient: never
+    # replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
         and not res.retrieval_work.get("pick_failed")
         and not out.partial
         and not res.epistemic
+        and degradations.keepable()
     ):
         from server.code.app import search_memo as memo
 
@@ -420,8 +437,9 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
             res.retrieval_work["risk_source"] = prefetch.source
             res.retrieval_work["risk_stale_units"] = prefetch.stale
         return spent
-    except Exception:
+    except Exception as e:  # the units are served without their risk block
         logger.warning("code.search: risk annotation failed", exc_info=True)
+        degradations.partial("code_index", "risk_unannotated", e)
         return 0
 
 
@@ -531,6 +549,7 @@ def _issue_search_cursor(
     embedding_model: str,
     indexed_commit: str,
     scope: SearchScope,
+    degraded: Sequence[str] = (),
 ) -> str:
     """Store the ranked pool (fire-and-forget) and return the cursor for
     the page after the served one; "" when nothing remains, the search
@@ -560,6 +579,7 @@ def _issue_search_cursor(
             "top_similarity": res.top_similarity,
             "score_explanation": res.score_explanation,
         },
+        degraded=list(degraded),
     )
     paging.put_pool(
         org,
@@ -606,6 +626,8 @@ async def _serve_search_page(
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
+    # The pool holds what the first page's fallbacks left: each page says so again.
+    degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])
     entries, next_offset, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)
@@ -632,8 +654,9 @@ async def _serve_search_page(
                 tokens += await code_risk.annotate_units(
                     repo, org, ns, units, reserve_tokens=plan.reserve
                 )
-        except Exception:
+        except Exception as e:  # the page is served without its risk block
             logger.warning("code.search page: risk annotation failed", exc_info=True)
+            degradations.partial("code_index", "risk_unannotated", e)
 
     calib = dict(payload.get("calib") or {})
     route = f"{payload.get('route') or 'hybrid'}+page"
@@ -752,7 +775,8 @@ async def _page_by_research(
     )
     out.tokens_returned += history_tokens
     if offset:
-        out.pick_confidence = ""  # the pick's word is of the first unit, on the first page
+        # the pick's word and its cause sentence are of the first units, on the first page
+        out.pick_confidence = out.pick_cause = ""
     out.route = f"{out.route}+page_fallback"
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
     if reason == "search_scope_unrecorded":
@@ -798,7 +822,8 @@ async def _escalate_top_to_file(
             res.tokens_returned += await _expand_top_to_file(
                 repo, org, ns, res.units, leftover, embedder, model=model
             )
-    except Exception:
+    except Exception as e:  # the top hit keeps its chunk body
+        degradations.partial("code_index", "file_expansion_skipped", e)
         logger.debug("code.search: whole-file expansion skipped", exc_info=True)
 
 
@@ -880,7 +905,11 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     (personalization — tie-break input only), from the namespaces the caller may read
     and inside the request's read scope."""
     from server.auth.context import current_auth, resolve_my_namespaces
-    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.core.errors import (
+        AuthInsufficientError,
+        IdentityIncompleteError,
+        caller_text,
+    )
     from server.identity.domain.read_scope import request_read_filters
 
     try:
@@ -891,26 +920,31 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
     except Exception as e:  # noqa: BLE001 — personalization is best-effort
+        degradations.partial("code_index", "personalization_dropped", e)
         logger.debug("code.search: caller namespaces unavailable: %s", e)
         return []
     key = (org, user_id, namespaces, scope)
     now = time.monotonic()
     cached = _RECENT_DIR_CACHE.get(key)
-    if cached is not None and now - cached[0] < 300:
-        return cached[1]
-    dirs: list[str] = []
-    try:
-        from server.memory.app.code_plane_reads import user_file_dirs
+    if cached is None or now - cached[0] >= 300:
+        dirs: list[str] = []
+        failure = ""
+        try:
+            from server.memory.app.code_plane_reads import user_file_dirs
 
-        dirs = await user_file_dirs(org, user_id, namespaces, scope=scope)
-    except Exception as e:  # noqa: BLE001 — personalization is best-effort
-        logger.debug("code.search: recent-dirs lookup failed: %s", e)
-    if len(_RECENT_DIR_CACHE) > 2000:
-        _RECENT_DIR_CACHE.clear()
-    _RECENT_DIR_CACHE[key] = (now, dirs[:50])
-    return dirs[:50]
+            dirs = await user_file_dirs(org, user_id, namespaces, scope=scope)
+        except Exception as e:  # noqa: BLE001 — personalization is best-effort
+            logger.debug("code.search: recent-dirs lookup failed: %s", e)
+            failure = caller_text(e)
+        if len(_RECENT_DIR_CACHE) > 2000:
+            _RECENT_DIR_CACHE.clear()
+        cached = _RECENT_DIR_CACHE[key] = (now, dirs[:50], failure)
+    if cached[2]:
+        degradations.partial("code_index", "personalization_dropped", cached[2])
+    return cached[1]
 
 
+# key -> (read_at, dirs, failed read's text or "")
 _RECENT_DIR_CACHE: dict[
-    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[float, list[str]]
+    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[float, list[str], str]
 ] = {}

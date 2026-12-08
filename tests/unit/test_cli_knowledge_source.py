@@ -3,6 +3,8 @@ refusals it answers on its own, before any request."""
 
 from __future__ import annotations
 
+import argparse
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +31,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
+    base |= {"no_mining": False, "mining": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -155,6 +158,26 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     assert capsys.readouterr().err.strip() == line
 
 
+def test_list_prints_the_rule_the_server_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rule = {
+        "reader_policy": "source_permission_checked",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": None,
+        "limits": ["groups_not_expanded", "link_shares_not_read"],
+    }
+    answer = {"sources": [{"name": "decks", "kind": "gdrive", "access_rule": rule}]}
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
+    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    assert cli._cmd_list(args) == 0
+    # The answer is printed whole, so the rule shows with every code the server sent.
+    assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
+
+
 def test_add_with_nothing_to_read_is_refused_before_reading_the_credential(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -169,3 +192,177 @@ def test_a_bad_item_is_refused_before_the_credential_is_read(
     args = _args(credential_file="/nonexistent/key.json", item_json=["[1]"])
     assert cli._cmd_add(args) == 2 and calls == []
     assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> None:
+    args = SimpleNamespace(
+        name="notes",
+        worker_subject="sa:fleet:scout",
+        reader="pages",
+        ref="notes-1",
+        generation=3,
+        profile_digest="ab" * 32,
+        selection="selected",
+        item=["page-1", "page-2"],
+        changed_since=False,
+        max_documents=None,
+        paused=True,
+    )
+    assert cli._cmd_assign(args) == 0
+    assert calls == [
+        (
+            "knowledge.source.worker_assign",
+            {
+                "name": "notes",
+                "worker_subject": "sa:fleet:scout",
+                "reader": "pages",
+                "ref": "notes-1",
+                "generation": 3,
+                "profile_digest": "ab" * 32,
+                "selection": "selected",
+                "changed_since": False,
+                "items": [{"id": "page-1"}, {"id": "page-2"}],
+                "paused": True,
+            },
+        )
+    ]
+    # The server's default stands unless a bound is given.
+    args.max_documents = 50
+    assert cli._cmd_assign(args) == 0
+    assert calls[-1][1]["max_documents"] == 50
+
+
+def _run(argv: list[str]) -> int:
+    """The exit status of `loom knowledge source <argv>`, as the parser dispatches it."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
+    return int(args.func(args))
+
+
+def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flag that sent nothing would leave mining on; an update without a flag that sent
+    a value would change a switch nobody named."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*add, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*update, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    assert _run([*update, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        _run([*update, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_remove_without_confirm_sends_nothing(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    named = ["remove", "--namespace", "fleet-scout", "--name", "notes"]
+    with pytest.raises(SystemExit) as refused:
+        _run(named)
+    assert refused.value.code == 2 and calls == []
+    assert "--confirm" in capsys.readouterr().err
+    # With the name typed again the op gets it as `confirm`, to compare for itself.
+    assert _run([*named, "--confirm", "notes"]) == 0
+    assert calls == [
+        (
+            "knowledge.source.remove",
+            {"name": "notes", "confirm": "notes", "delete_documents": False},
+        )
+    ]
+    # A mismatch is the op's to refuse, and --delete-documents is sent as given.
+    assert _run([*named, "--confirm", "other", "--delete-documents"]) == 0
+    assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
+
+
+def _answers(
+    monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every call answers `answer`; what each sent is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append({"op": op, **body})
+        return status, answer
+
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+SYNC_NOW = ["sync-now", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+START = "2026-01-01T00:02:00+00:00"
+NEXT_PASS = (
+    "starts: at the sync worker's next pass (an assigned source: at its worker subject's "
+    "next claim)"
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "starts"),
+    [
+        # A set time is printed as the server sent it.
+        ({"name": "decks", "enabled": True, "starts_after": START}, f"starts: after {START}"),
+        # An empty one is no time: the request waits for the pass.
+        ({"name": "decks", "enabled": True, "starts_after": ""}, NEXT_PASS),
+        # With sync off no time is a start, though the server answered one.
+        (
+            {"name": "decks", "enabled": False, "starts_after": START},
+            "starts: once sync is enabled on the server; the request is recorded and nothing "
+            "runs until then",
+        ),
+    ],
+)
+def test_sync_now_prints_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    starts: str,
+) -> None:
+    sent = _answers(monkeypatch, 200, answer)
+    assert _run([*SYNC_NOW, "--full"]) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.sync_now",
+            "org": "acme",
+            "namespace": "docs",
+            "name": "decks",
+            "full": True,
+        }
+    ]
+    enabled = "yes" if answer["enabled"] else "no"
+    assert capsys.readouterr().out.splitlines() == [
+        "source: decks",
+        f"sync enabled on the server: {enabled}",
+        starts,
+    ]
+    # Without --full the request asks for the changed documents only.
+    assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
+
+
+def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run(SYNC_NOW) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NEXT_PASS
+
+
+def test_sync_now_prints_a_refusal_as_the_other_source_commands_do(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"detail": {"code": "SOURCE_NOT_FOUND", "message": "no document source 'decks'"}}
+    _answers(monkeypatch, 404, refusal)
+    assert _run(SYNC_NOW) == 1
+    printed = capsys.readouterr()
+    line = "knowledge.source.sync_now → HTTP 404 SOURCE_NOT_FOUND: no document source 'decks'"
+    assert printed.err.strip() == line and printed.out == ""

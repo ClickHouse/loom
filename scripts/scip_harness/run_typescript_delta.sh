@@ -28,8 +28,11 @@
 #      one without gets an untracked tsconfig.scip.json that reads its JavaScript,
 #      and a package.json stub when it has none, so its symbols are named
 #      relative to it instead of to the filesystem root. Both are removed on exit.)
-# The checkout needs node_modules (`pnpm install --frozen-lockfile
-# --ignore-scripts` is enough) and `pnpm` on PATH for a pnpm workspace.
+# The checkout needs node_modules (`pnpm install --frozen-lockfile --ignore-scripts` is
+# enough), and `pnpm` on PATH for a pnpm workspace, `yarn` for any other `workspaces` root,
+# and `yarn-modern` (scripts/install-code-toolchains.sh) instead when its `yarn.lock` is a
+# modern lockfile. The first `yarn-modern` on PATH must be found through an absolute PATH
+# entry: the harness runs inside the checkout, where a relative entry finds committed files.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -182,8 +185,31 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=()
+  local ws=() yarn_env=() modern_yarn lock
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
+  # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
+  # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
+  # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
+  # WORK's random suffix, which the repository cannot commit.
+  if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
+    yarn_env+=(YARN_IGNORE_PATH=1)
+    # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
+    lock="$CHECKOUT/yarn.lock"
+    if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
+      # Absolute: the link lives in WORK, and a relative entry resolves in the checkout.
+      if ! modern_yarn=$(command -v yarn-modern) || [[ "$modern_yarn" != /* ]]; then
+        echo ">> no yarn-modern on PATH, or the first one is not at an absolute path;" \
+          "install it with sh scripts/install-code-toolchains.sh and put the absolute" \
+          "path of \$LOOM_CODE_TOOLCHAIN_PREFIX/bin (by default var/code-toolchains/bin" \
+          "in the Loom checkout) on PATH" >&2
+        exit 1
+      fi
+      mkdir -p "$WORK/modern-yarn"
+      ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
+      yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
+      yarn_env+=(YARN_ENABLE_TELEMETRY=0)
+    fi
+  fi
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
@@ -191,8 +217,12 @@ JSONEOF
     # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
-      NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-        "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+      (
+        # A subshell, not `env`: env would read a binary path holding `=` as a variable.
+        [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
+        NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+      )
     else
       : >"$WORK/index.scip"
     fi

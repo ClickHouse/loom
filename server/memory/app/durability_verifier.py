@@ -38,6 +38,7 @@ from server.memory.domain.extraction_prompts import (
     DURABILITY_VERIFIER_SYSTEM_PROMPT as VERIFIER_SYSTEM_PROMPT,
 )
 from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -255,6 +256,7 @@ async def _ask(
             timeout=timeout_s,
         )
     except Exception as exc:  # noqa: BLE001 — fail open: keep every fact
+        degradations.partial("memory.set_from_messages", "durability_unverified", exc)
         log.warning("durability verifier call failed (%s); keeping all facts", type(exc).__name__)
         return Verdicts()
     v = parse_verdicts(getattr(result, "text", "") or "", len(facts), len(stored or []))

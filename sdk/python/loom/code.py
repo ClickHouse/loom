@@ -157,6 +157,8 @@ class CodeClient:
         exclude_globs: list[str] | None = None,
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact literal (or RE2 regex) match over indexed chunks; every hit
         carries its enclosing symbol (`scope`) and that unit's span
@@ -186,7 +188,13 @@ class CodeClient:
         `mode="message"` takes a RENDERED error/log message and returns the
         statement whose template printed it (`verdict` raised_at |
         no_template_match, `template`, `error_code`). A regex-shaped literal
-        that matches nothing is run once as a regex; `note` says so."""
+        that matches nothing is run once as a regex; `note` says so.
+        A first page with bodies starts with a `lead` block: the callers through
+        overrides, test coverage and changing PRs of the enclosing definition the
+        pattern names, read within the op's latency budget; `lead=False` leaves it
+        out (sent only then). `at_commit` (a commit the indexed head contains, such as
+        a reviewed PR's merge commit) makes the block answer as of it: the PRs merged by
+        it, and the tests and callers in files it holds (sent only when set)."""
         body: dict[str, Any] = {
             "pattern": pattern,
             "regex": regex,
@@ -213,6 +221,10 @@ class CodeClient:
             body["exclude_globs"] = list(exclude_globs)
         if langs:
             body["langs"] = list(langs)
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.grep", body)
 
     async def files(
@@ -310,6 +322,8 @@ class CodeClient:
         pr_number: int = 0,
         namespaces: list[str] | None = None,
         presence: bool = False,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact definition lookup by (qualified) name — or by `path:line`
         ("src/Foo.cpp:123"), which returns the innermost function containing
@@ -317,6 +331,14 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+
+        The answer starts with a `lead` block for the first function, method, class
+        or type definition outside test files and documents: its callers through
+        overrides, test coverage and the PRs that changed it, read within the op's
+        latency budget. `lead=False` leaves it out (sent only then). `at_commit` (a
+        commit the indexed head contains, such as a reviewed PR's merge commit) makes
+        the block answer as of it: the PRs merged by it, and the tests and callers in
+        files it holds (sent only when set).
 
         `uses_brief=True` makes a lookup that resolves to
         one definition carry a compact `uses` block: `count`, `files`, the
@@ -369,6 +391,10 @@ class CodeClient:
         if presence or namespaces:
             body["presence"] = True
             body["namespaces"] = list(namespaces or [])
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.symbol", body)
 
     async def callers(
@@ -950,7 +976,10 @@ class CodeClient:
 
     async def repos(self, *, org: str = "") -> list[dict[str, Any]]:
         """Every configured repo@branch entry the token can read (one code
-        namespace each). Unreadable entries are omitted, not 403'd."""
+        namespace each), and a request-only row (`readable: false`) for each the
+        server lets the caller ask to join or adopt, and for each with an active
+        directory row where the caller holds a grant or request; the others are
+        omitted, not 403'd."""
         r = await self._agent.transport.post("/v1/code.repos", {"org": org})
         return list(r.get("repos") or [])
 

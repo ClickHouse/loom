@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -271,6 +271,49 @@ bench-quality-gate:
 		--min-recall $(or $(MIN_RECALL),0.80) \
 		--out /tmp/loom_quality_gate_$$(date +%s).csv
 
+# Corrections and time: four harnesses on one generated corpus, the episodes of
+# bench/pi_llm.py. A real-provider run, never CI: the defaults write 400
+# namespaces and send 8,400 memory.ask calls, each question once right after
+# the last write and once after the store settled, and at least 2,000
+# memory.statuses reads.
+#   make bench-revision EPISODES=5        # what ran, before the full run
+#   make bench-revision OUT=/tmp/revision ORG=dev DEPTHS=1,2,5,10 REPEATS=3
+# The legs run in one shell that continues past a leg that exits non-zero,
+# prints each leg's exit code on its last line and exits 1 if any was not 0.
+# pi_llm.py exits 0 only when the settled arm's gate reads pass: 1 for fail,
+# 3 for unresolved or withheld. pi_llm.py and fama_forgetting.py
+# call the server (LOOM_BASE_URL, and an org-admin LOOM_API_KEY for the
+# erasure); models_used, forget_switch_eval.py and the audit inside pi_llm.py
+# read the server's .env at the repository root. The audit's judge needs
+# OPENAI_API_KEY: pi_llm.py exits 2 before its first write without it.
+REVISION_DEPTHS = 1,2,5,10
+REVISION_PI_LLM = bench/pi_llm.py --namespace bench-revision \
+	--kinds current,current_2hop,asof,asof_2hop \
+	--depths $(or $(DEPTHS),$(REVISION_DEPTHS)) --episodes $(or $(EPISODES),100) \
+	--repeats $(or $(REPEATS),3) --gate --gate-min-delta -4
+
+bench-revision:
+	@out=$(or $(OUT),/tmp/loom_revision_$$(date +%s)); mkdir -p $$out; \
+	$(BENCH_PYTHON) -m bench.models_used --out $$out/models.json; models=$$?; \
+	$(BENCH_PYTHON) $(REVISION_PI_LLM) \
+		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
+		--out $$out/pi_llm.jsonl --audit-out $$out/supersession_audit.json; pi=$$?; \
+	$(BENCH_PYTHON) bench/fama_forgetting.py \
+		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) --org $(or $(ORG),dev) \
+		--episodes $(or $(EPISODES),100) --out $$out/fama_forgetting.csv; fama=$$?; \
+	$(BENCH_PYTHON) bench/forget_switch_eval.py --corpus-episodes $(or $(EPISODES),100) \
+		--runs $(or $(REPEATS),3) --out $$out/forget_switch_eval.json; switch=$$?; \
+	echo "bench-revision: artifacts in $$out"; \
+	echo "bench-revision: exit codes models_used=$$models pi_llm=$$pi" \
+		"fama_forgetting=$$fama forget_switch_eval=$$switch"; \
+	[ "$$models$$pi$$fama$$switch" = 0000 ]
+
+# The pi_llm.py leg with scripted readers in place of the server: the flags,
+# the scorer, the gate and the artifact writer, offline.
+bench-revision-dry:
+	@out=$(or $(OUT),/tmp/loom_revision_dry_$$(date +%s)); mkdir -p $$out; \
+	$(BENCH_PYTHON) $(REVISION_PI_LLM) --dry --out $$out/pi_llm.jsonl
+
 # Code-intelligence gates (real-provider deployment; NEVER CI — the CI
 # embedder is fake, and a green gate on fake embeddings is worse than none).
 bench-code-intel-dry:
@@ -316,7 +359,8 @@ bench-clickgap-replay:
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
 # typecheck). Every generated file with a --check (SDK tables, Codex plugin
 # copies, the served skills, the configuration and docs/reference tables, the reach
-# manifest) must match its source; regenerate with the script named in the failure.
+# manifest, the plugin eval's tool definitions) must match its source; regenerate
+# with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -337,6 +381,7 @@ lint:
 	$(PYTHON) scripts/codegen/settings_example.py --check
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
+	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(BIOME) lint frontend/src
 
 # Formatting: ruff (Python), Biome (JS/TS/JSON/CSS), Prettier (Markdown/YAML),

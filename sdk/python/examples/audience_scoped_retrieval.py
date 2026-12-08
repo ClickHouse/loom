@@ -40,7 +40,11 @@ TOP_K = 10
 # `knowledge.search` takes `namespace` and at most 100 `namespaces`; a wider scope is
 # searched in batches of this size.
 SEARCH_COLLECTIONS = 101
-REVOKE_WAIT_S = 10
+# Another server process sees a new collection, a grant or a revoke within about one
+# ACL poll (1 s); 10 s also covers the caches' TTL, which applies it while a watermark
+# is missing.
+ACL_WAIT_S = 10
+SEARCH_POLL_S = 0.5
 
 # Everything the agent may ask of Loom, and every argument each tool takes. The person,
 # the destination and the collections are bound by the host, so they are not arguments.
@@ -320,7 +324,8 @@ async def ask_in_private_then_in_shared(
     shared = host.conversation(person, "channel:support")
 
     # 1. In private, the reply may draw on the note and on both shared collections.
-    own = await host.call_tool(private, "search", {"query": QUESTION})
+    # Wait only for the expected passages: one that should not be there still fails.
+    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE))
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -328,7 +333,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await host.call_tool(shared, "search", {"query": QUESTION})
+    seen = await search_until(host, shared, _holding(SUPPORT))
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -381,16 +386,17 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     shared = host.conversation(person, "channel:support")
 
     # 5. The lead takes the person's grant away: the shared reply has nothing to draw
-    # on, and the citation it held no longer opens. Another server process enforces a
-    # revoke within its grant poll interval, so the check waits for it.
-    cited = next(iter(shared.passages))
+    # on, and the citation it held no longer opens.
+    cited = next(iter(shared.passages), None)
+    if cited is None:
+        return ["the shared conversation holds no citation to open"]
     document = await host.call_tool(shared, "open_citation", {"handle": cited})
     if SUPPORT not in document:
         failures.append("a citation of the shared conversation did not open")
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until_empty(host, shared)
+    left = await search_until(host, shared, _empty)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")
@@ -405,14 +411,27 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     return failures
 
 
-async def search_until_empty(host: Host, talk: Conversation) -> list[dict[str, str]]:
-    """Search until nothing comes back, or REVOKE_WAIT_S passes."""
-    deadline = time.monotonic() + REVOKE_WAIT_S
+def _holding(*texts: str) -> Callable[[list[dict[str, str]]], bool]:
+    return lambda found: set(texts) <= _texts(found)
+
+
+def _empty(found: list[dict[str, str]]) -> bool:
+    return not found
+
+
+async def search_until(
+    host: Host,
+    talk: Conversation,
+    done: Callable[[list[dict[str, str]]], bool],
+) -> list[dict[str, str]]:
+    """Search until `done` holds for the passages, or ACL_WAIT_S passes; the caller
+    checks the last result."""
+    deadline = time.monotonic() + ACL_WAIT_S
     while True:
-        found = await host.call_tool(talk, "search", {"query": QUESTION})
-        if not found or time.monotonic() >= deadline:
-            return list(found)
-        await asyncio.sleep(0.5)
+        found = list(await host.call_tool(talk, "search", {"query": QUESTION}))
+        if done(found) or time.monotonic() >= deadline:
+            return found
+        await asyncio.sleep(SEARCH_POLL_S)
 
 
 if __name__ == "__main__":

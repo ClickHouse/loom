@@ -7,18 +7,23 @@ across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
-fresh org and a writer token for it.
+fresh org and a writer token for it. `remove_worker_sources` deletes the source
+registry rows a test wrote for a source worker, which the restore drills cannot run
+beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+sends a call again after the namespace's rate limit refuses it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+import httpx
 import pytest
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
@@ -28,6 +33,19 @@ _minted: set[str] = set()
 # every 5 s); a row flushed after the purge is retried once past this window.
 _LATE_FLUSH_S = 6.0
 _MUTATION_WAIT_S = 120.0
+
+
+async def past_rate_limit(send: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
+    """The answer to `send()`. A call the namespace's rate limit refuses (429) waits the
+    time the refusal names and is sent again, twenty sends in all: for a test about
+    something other than the pace of its calls. Any other answer, a twentieth 429
+    included, is returned as it came."""
+    for _ in range(19):
+        r = await send()
+        if r.status_code != 429:
+            return r
+        await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return await send()
 
 
 def unique_org(label: str) -> str:
@@ -50,6 +68,44 @@ def minted_identity(mint_test_token: Callable[..., str], label: str) -> dict[str
 
 def minted_orgs() -> frozenset[str]:
     return frozenset(_minted)
+
+
+def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
+    """Raw source registry rows that carry the worker marker, counted by org and read
+    without FINAL, as `loom reconcile` reads them before it refuses; `orgs` narrows the
+    count to those orgs."""
+    from server.knowledge.domain.source_bindings import WORKER_HISTORY
+
+    where, parameters = WORKER_HISTORY, {}
+    if orgs is not None:
+        where += " AND org IN {orgs:Array(String)}"
+        parameters["orgs"] = sorted(set(orgs))
+    rows = client.query(
+        f"SELECT org, count() FROM loom.knowledge_sources WHERE {where} GROUP BY org ORDER BY org",
+        parameters=parameters,
+    ).result_rows
+    return {str(org): int(n) for org, n in rows}
+
+
+def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
+    """Delete every raw worker-marked source registry row of `orgs`, then fail unless
+    none is left. `loom reconcile` refuses a deployment that holds one; the session
+    purge comes after the restore drills of the same run and never reaches an org
+    `unique_org` did not mint."""
+    from server.knowledge.domain.source_bindings import WORKER_HISTORY
+
+    named = sorted(set(orgs))
+    if not named:
+        return
+    client.command(
+        "DELETE FROM loom.knowledge_sources WHERE org IN {orgs:Array(String)} "
+        f"AND {WORKER_HISTORY}",
+        parameters={"orgs": named},
+        settings={"lightweight_deletes_sync": 2},
+    )
+    left = worker_history_orgs(client, named)
+    if left:
+        raise AssertionError(f"worker-marked source rows survived their removal: {left}")
 
 
 NO_CH_TARGET = (

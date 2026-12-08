@@ -35,6 +35,7 @@ from server.code.domain.index.verdicts import is_abstain, verify_verdict
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.core.errors import NotFoundError
+from server.observability import degradations
 
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 
@@ -75,7 +76,8 @@ async def _body_complete(repo: CodeRepo, org: str, ns: str, seeds: list[dict[str
     path, start, end = max(spans, key=lambda t: t[2] - t[1])
     try:
         span = await repo.chunk_line_span(org, ns, path, start, end)
-    except Exception:  # noqa: BLE001 — an unreadable span proves nothing
+    except Exception as err:  # noqa: BLE001 — an unreadable span proves nothing
+        degradations.partial("code_index", "body_span_unread", err)
         return False
     return span is not None and span[0] <= start and span[1] >= end
 
@@ -485,7 +487,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 bodies, complete = await _subject_bodies(repo, org, ns, seeds[:3])
                 mentioned = any(_name_in_body(b, bare) for b in bodies)
                 span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
-            scip_subject = any(str(s.get("tier")) == "scip" for s in seeds)
+            # a parser row of an overload carries its file's compiler ids in `overload_ids`
+            scip_subject = any(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
             # A refutation is about the DIRECT call only: the lexical check reads
             # the subject's own body, which says nothing about intermediates, so
             # the verdict text says "directly" and the transitive absence stays

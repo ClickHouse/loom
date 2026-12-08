@@ -43,9 +43,11 @@ def _uuid(value: str) -> str | None:
 
 
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
-    from server.knowledge.app.writes import authorship
+    from server.knowledge.app.writes import authorship, folded_metadata
     from server.knowledge.store import documents as documents_repo
 
+    # A link or a date the document cannot store is refused here, before the job is queued.
+    input = input.model_copy(update={"metadata": folded_metadata(input)})
     author = authorship(input)
     # Under the Postgres authority a key a commit cannot store is refused here (422),
     # before the job spends an extraction and an embedding to fail at its publish.

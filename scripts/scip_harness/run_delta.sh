@@ -9,7 +9,8 @@
 # Env: DELTA_OUT (write the JSON delta there instead of uploading; the
 # worker's mode), LOOM_API_KEY (WRITER token, upload mode), SCIP_CLANG (binary
 # path, default scip-clang on PATH), PYTHON (converter python), MAX_TUS
-# (default 200), JOBS (default nproc/2).
+# (default 200), JOBS (default nproc/2), CC and CXX (compilers, default the
+# first of clang-22, clang-21, clang-18 and clang on PATH).
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -43,34 +44,47 @@ configure_failed() {
   exit 1
 }
 
+# ClickHouse's CMake refuses GCC ("Compiler GNU is not supported"), so pin clang
+# explicitly, newest first: a project's CMake may refuse an older clang.
+CC_BIN=${CC:-$(command -v clang-22 || command -v clang-21 || command -v clang-18 || command -v clang || true)}
+CXX_BIN=${CXX:-$(command -v clang++-22 || command -v clang++-21 || command -v clang++-18 || command -v clang++ || true)}
+if [[ -z "$CC_BIN" || -z "$CXX_BIN" ]]; then
+  echo "no clang on PATH ($PATH)"
+  configure_failed
+fi
+
 # cache_unusable: the cache was made in another directory (CMake refuses it), or
-# names a C or C++ compiler the host no longer has.
+# names a C or C++ compiler other than the one picked above (one the host no
+# longer has, or an older clang once a newer one is installed).
 cache_unusable() {
-  local dir tool
+  local dir
   dir=$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' build/CMakeCache.txt)
   if [[ -n "$dir" && "$(realpath -m "$dir")" != "$(realpath -m build)" ]]; then
     return 0
   fi
-  while IFS= read -r tool; do
-    [[ -z "$tool" ]] || command -v "$tool" >/dev/null || return 0
-  done < <(sed -n 's/^CMAKE_C\(XX\)\?_COMPILER:[A-Z]*=//p' build/CMakeCache.txt)
+  [[ "$(resolved "$(cached_compiler C)")" == "$(resolved "$CC_BIN")" ]] || return 0
+  [[ "$(resolved "$(cached_compiler CXX)")" == "$(resolved "$CXX_BIN")" ]] || return 0
   return 1
 }
 
+# cached_compiler C|CXX: the compiler the cache names.
+cached_compiler() {
+  sed -n "s/^CMAKE_$1_COMPILER:[A-Z]*=//p" build/CMakeCache.txt | head -n 1
+}
+
+# resolved <tool>: its path with symlinks followed, so clang++-21 and
+# /usr/lib/llvm-21/bin/clang++ compare equal; empty for a tool the host lacks.
+resolved() {
+  local path
+  path=$(command -v "$1") || return 0
+  realpath -m "$path"
+}
+
 # 1. compile_commands.json — cmake configure only (no build). Without its cache,
-# or with a cache made elsewhere or naming a compiler the host no longer has, the
-# compile database cannot be reconfigured: start clean.
+# or with a cache made elsewhere or naming another compiler, the compile
+# database cannot be reconfigured: start clean.
 CONFIGURED=
 if [[ ! -f build/compile_commands.json || ! -f build/CMakeCache.txt ]] || cache_unusable; then
-  # ClickHouse's CMake refuses GCC ("Compiler GNU is not supported"), and a
-  # fresh checkout has no cache to remember the compiler — pin clang
-  # explicitly.
-  CC_BIN=${CC:-$(command -v clang-21 || command -v clang-18 || command -v clang || true)}
-  CXX_BIN=${CXX:-$(command -v clang++-21 || command -v clang++-18 || command -v clang++ || true)}
-  if [[ -z "$CC_BIN" || -z "$CXX_BIN" ]]; then
-    echo "no clang on PATH ($PATH)"
-    configure_failed
-  fi
   echo ">> cmake configure (compile_commands.json) with $CXX_BIN…"
   # CMake refuses to switch compilers on an existing cache ("You have changed
   # variables that require your cache to be deleted"), so start clean. The compile

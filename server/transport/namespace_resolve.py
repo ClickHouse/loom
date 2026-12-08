@@ -9,6 +9,9 @@ elsewhere, so:
   ("clickhouse") or a code namespace without its prefix resolves to that
   repository's code namespace. The call runs there, and the result says so
   (`namespace_resolved`).
+- `<repository or namespace>@<branch>` names the namespace that indexes that branch of
+  the repository (`resolve_branch`), on HTTP as on MCP. A branch the repository does
+  not index answers UNKNOWN_BRANCH with the branches the caller reads.
 - A code namespace named with a longer or shorter commit hash than the
   indexed one resolves the same way, when the caller reads exactly one such
   namespace (`revision_matches`).
@@ -24,9 +27,12 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
+    from server.code.domain.index.repos import RepoConfig
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
 
@@ -88,8 +94,84 @@ def match(name: str, known: dict[str, str], *, default_branch: set[str] | None =
     return sorted(main or code, key=lambda c: (len(c), c))[0]
 
 
+def _members(org: str, repo: str) -> list[RepoConfig]:
+    """The entries of `repo` and of every other spelling of it that `match` takes for
+    the same repository (case, surrounding slashes), `repo`'s own spelling first."""
+    from server.code.domain.index.repos import configured_repos, repo_members
+
+    spellings = {
+        c.repo for c in configured_repos() if c.org == org and _norm(c.repo) == _norm(repo)
+    }
+    spellings.add(repo)
+    return [
+        m for s in sorted(spellings, key=lambda s: (s != repo, s)) for m in repo_members(org, s)
+    ]
+
+
 # A code namespace that ends in a commit hash: (the name up to it, the hash).
 _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
+
+
+async def resolve_branch(
+    org: str, name: str, may_read: Callable[[str], Awaitable[tuple[bool, bool]]]
+) -> str | None:
+    """The namespace `<repository or namespace>@<branch>` names, for a code call on
+    any transport. None when `name` is not that form, names no configured repository,
+    or the caller reads none of the repository's branches: the gate then refuses it
+    as the namespace it literally is. `@` is not a namespace character
+    (`server.core.naming`), so the form never collides with a name; a configured
+    namespace that does hold one (an operator entry is not checked against the rule)
+    is the name it spells, never a branch.
+
+    `may_read(namespace)` is the gate's read check, `(allowed, unverified)`. A branch
+    the repository does not index, or that the caller may not read, raises
+    UnknownBranchError naming the branches the caller reads: one answer for both, so
+    it confirms no branch the caller cannot read. A check that could not run leaves
+    the branch unknown, so it is never answered as one that is not there: the gate's
+    PermissionError, marked `unverified`, and the request is the server's failure
+    (`server.auth.fail_closed`). The gate still authorizes the namespace this
+    returns."""
+    from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
+    from server.core.errors import UnknownBranchError
+
+    repository, sep, branch = name.partition("@")
+    repository, branch = repository.strip(), branch.strip()
+    if not (sep and repository and branch):
+        return None
+    try:
+        known = known_namespaces(org)
+        if name in known:  # an operator entry is not checked against the name rule
+            return None
+        via = match(repository, known, default_branch=default_branches(org))
+        cfg = repo_for_namespace(org, via) if via else None
+        if cfg is None:
+            return None
+        members = _members(org, cfg.repo)
+    except RegistryUnread:
+        return None
+    checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
+    readable = [m for m, (allowed, _) in checks if allowed]
+    hit = next((m for m in readable if m.git_branch == branch), None)
+    if hit is None and any(unverified for _, (_, unverified) in checks):
+        from server.auth.fail_closed import note_answered_unverified
+
+        note_answered_unverified()
+        refused = PermissionError(f"the branches {name!r} names could not be checked")
+        setattr(refused, "unverified", True)  # noqa: B010 — PermissionError declares no field
+        raise refused
+    if not readable:
+        return None
+    if hit is None:
+        names = [m.git_branch for m in readable]
+        raise UnknownBranchError(
+            f"{cfg.repo!r} indexes no branch {branch!r} that you can read. "
+            f"Readable branches: {', '.join(names)}.",
+            repository=cfg.repo,
+            branch=branch,
+            branches=names,
+        )
+    RESOLVED.set({"from": name, "to": hit.namespace})
+    return hit.namespace
 
 
 def revision_matches(name: str, known: Iterable[str]) -> list[str]:
@@ -126,6 +208,7 @@ def suggestable(org: str, can_access: Any) -> list[str]:
     code scope first, then every namespace the token names, then the
     standard (not restricted) code and tracker namespaces. A restricted
     namespace is never named to a caller outside it."""
+    from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached
     from server.tracker.domain.namespaces import configured_namespaces
@@ -134,13 +217,16 @@ def suggestable(org: str, can_access: Any) -> list[str]:
     scope = current_code_scope()
     if scope and (not org or scope[0] == org):
         out.append(scope[1])
-    for r in _listed():
-        if org and r.org != org:
-            continue
-        # The directory row may say restricted where the configuration does not yet.
-        restricted = r.classification == "restricted" or is_restricted_cached(r.org, r.namespace)
-        if can_access(org, r.namespace) or not restricted:
-            out.append(r.namespace)
+    with derived_once():  # each entry is asked for its classification
+        for r in _listed():
+            if org and r.org != org:
+                continue
+            # The directory row may say restricted where the configuration does not yet.
+            restricted = r.classification == "restricted" or is_restricted_cached(
+                r.org, r.namespace
+            )
+            if can_access(org, r.namespace) or not restricted:
+                out.append(r.namespace)
     for ns, t in configured_namespaces().items():
         if org and t.org != org:
             continue
@@ -160,10 +246,11 @@ def default_branches(org: str) -> set[str]:
 
 def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     """The tool result for a namespace no repository or tracker has."""
-    hint = f"did you mean {' / '.join(repr(s) for s in suggestions)}? " if suggestions else ""
+    named = " / ".join(repr(s) for s in suggestions)
+    hint = f"Did you mean {named}? Pass one of those. " if suggestions else ""
     msg = (
         f"no namespace {name!r}: no indexed repository or tracker record has that name. "
-        f"{hint}Omit `namespace` to use this checkout's repository, or pass one of those."
+        f"{hint}On a code tool, omit `namespace` to use this checkout's repository."
     )
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}

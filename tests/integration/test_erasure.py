@@ -11,6 +11,8 @@ Verifies:
     erasure.completed audit row repeat, and the purge it applied
   - a single-namespace erasure that asked to purge reports purge false
   - a ledger row past 89 days is not served
+  - an erasure drops the index table's partitions of the namespaces in scope and its
+    census counts none left; another namespace's index stays
 """
 
 from __future__ import annotations
@@ -225,17 +227,32 @@ async def test_user_id_erasure_deletes_a_graph_with_an_entity_name_past_a_form_f
     not stored ones): the user's triples, edges and communities naming it still go."""
     from loom import Agent
 
+    from tests.integration._eventually import eventually
+
+    org = "erasure-test-org"
     ns = admin_agent.namespace
     target = f"gail-{uuid.uuid4().hex[:6]}"
     huge = "harbour " * 20_000  # 160 KB, past ClickHouse's 128 KiB field limit
     async with Agent(
-        org="erasure-test-org",
+        org=org,
         namespace=ns,
         agent="dwaine",
         base_url=admin_agent.transport._base_url,
     ) as a:
         await a.memory.set("port", "The port is busy", memory_type="semantic", user_id=target)
-    org = "erasure-test-org"
+
+    async def owner_visible() -> bool:
+        rows = ch_client.query(
+            "SELECT 1 FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND user_id = {uid:String} AND memory_key = 'port' LIMIT 1",
+            parameters={"org": org, "ns": ns, "uid": target},
+        ).result_rows
+        return bool(rows)
+
+    # graph_links.delete finds these links through the owner's loom.memory key, and under
+    # Postgres authority pg_memory.delete removes an owner revision not yet published there.
+    await eventually(owner_visible, description="the graph's owner is visible in ClickHouse")
+
     ch_client.insert(
         "loom.entity_triple_memories",
         [[org, ns, "user", "works_at", huge, "port"]],
@@ -467,3 +484,79 @@ async def test_a_single_namespace_erasure_says_it_did_not_purge(admin_agent) -> 
     assert result["purge"] is False
     status = await admin_agent.erasure.status(result["erasure_id"])
     assert status["purge"] is False and status["census"] and set(status["census"].values()) == {0}
+
+
+# ============================================================
+# the index table for document vectors
+# ============================================================
+
+
+@pytest.fixture
+async def index_admin(control_plane_url: str, mint_test_token):
+    """An org admin of a fresh org, so the index rows a test leaves are the session
+    purge's."""
+    from loom import Agent
+
+    from tests.integration._resources import unique_org
+
+    org = unique_org("erase-idx")
+    tok = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    async with Agent(
+        org=org,
+        namespace="admin",
+        agent="platform-admin",
+        base_url=control_plane_url,
+        timeout_s=60.0,
+        api_key=tok,
+    ) as a:
+        yield a
+
+
+def _index_rows(ch_client, org: str) -> dict[tuple[str, str], int]:
+    from tests.integration._chunk_vectors import COUNT_BY_NAMESPACE_AND_USER
+
+    rows = ch_client.query(COUNT_BY_NAMESPACE_AND_USER, parameters={"org": org}).result_rows
+    return {(str(ns), str(uid)): int(n) for ns, uid, n in rows}
+
+
+def _fill_index(ch_client, org: str, namespace: str, user_id: str, n: int) -> None:
+    from tests.integration._chunk_vectors import INSERT_VECTORS, vectors
+
+    ch_client.command(INSERT_VECTORS, parameters=vectors(org, namespace, user_id, n))
+
+
+@pytest.mark.asyncio
+async def test_user_id_erasure_drops_the_index_of_each_namespace_that_holds_the_user(
+    index_admin, ch_client
+) -> None:
+    """The index rows of the user leave, with the rest of each namespace's index that
+    held one; a namespace without the user keeps its index, and the census passes."""
+    org = index_admin.org
+    _fill_index(ch_client, org, "shared", "alice", 3)
+    _fill_index(ch_client, org, "shared", "bob", 2)
+    _fill_index(ch_client, org, "bobs", "bob", 4)
+
+    result = await index_admin.erasure.request_user_id("alice", requester="ops@example.com")
+    assert result["status"] == "completed", result
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["chunk_vectors.drop"]["rows_affected"] == 5
+    assert result["census"]["loom.chunk_vectors"] == 0
+    assert set(result["census"].values()) == {0}
+    assert _index_rows(ch_client, org) == {("bobs", "bob"): 4}
+
+
+@pytest.mark.asyncio
+async def test_namespace_erasure_drops_its_index_and_leaves_the_other_namespaces(
+    index_admin, ch_client
+) -> None:
+    org = index_admin.org
+    _fill_index(ch_client, org, "erase-me", "alice", 3)
+    _fill_index(ch_client, org, "erase-me", "bob", 2)
+    _fill_index(ch_client, org, "keep-me", "alice", 4)
+
+    result = await index_admin.erasure.request_namespace("erase-me", requester="ops@example.com")
+    assert result["status"] == "completed", result
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["chunk_vectors.drop"]["rows_affected"] == 5
+    assert result["census"]["loom.chunk_vectors"] == 0
+    assert _index_rows(ch_client, org) == {("keep-me", "alice"): 4}

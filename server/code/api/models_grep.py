@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _drop_empty_presence_keys,
     _drop_unfired_symbol_blocks,
+    _lead_first,
     _lead_namespaces,
     _LessonsOut,
     _ResultLessons,
@@ -165,6 +166,24 @@ class CodeGrepInput(_CodeIdentity, _ResultLessons):
     # The scan stops at what is left and returns the hits it read so far, with `partial:
     # true` and `partial_reason`, instead of timing out. None or 0 = no budget.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
+    lead: bool = Field(
+        default=True,
+        description="Lead with the callers through overrides, test coverage and changing "
+        "PRs of the enclosing definition the pattern names, else the first such one; "
+        "default true.",
+        json_schema_extra=MCP_HIDDEN,
+    )
+    # A commit (4 to 40 hex chars) the `lead` block answers as of, such as the merge commit
+    # of the reviewed PR: the PRs whose merge it contains, and the tests and callers in
+    # files it holds; '' is the indexed head. Read only with `lead`. A commit the mirror
+    # cannot place inside the indexed head is refused (422), and a mirror not ready yet
+    # answers 503.
+    at_commit: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^([0-9a-fA-F]{4,40})?$",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -257,8 +276,17 @@ class CodeGrepOutput(_LessonsOut):
                 data.pop(k, None)
         if data.get("related") is None:
             data.pop("related", None)
-        return _drop_empty_lessons(data)
+        return _lead_first(_drop_empty_lessons(data))
 
+    # First on the wire when `lead` read it: the block code.symbol leads with, for the
+    # first page's first function, method, class or type definition outside test files
+    # and documents whose name the pattern holds, else the first such one. Absent on a
+    # continuation page, for a related answer (a qualified argument or member the
+    # pattern found no line for), with `include_body` false or `lead` false, outside
+    # matches mode, when no definition qualifies, and when no time is left to start a leg
+    # or, with `at_commit`, to place the commit. With `at_commit` the entry carries
+    # `at_commit` and, below the head, `dropped` counts as on code.symbol.
+    lead: list[dict[str, Any]] = Field(default_factory=list)
     # {path, line, text, scope, scope_start_line, scope_end_line} per matching
     # LINE, path/line ordered except when prioritize_patterns gives different literals
     # first-page slots. scope_* is the span of the enclosing unit named

@@ -9,7 +9,9 @@ import type { IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
+  ApiError,
   getRun,
+  isPassRun,
   listRunsPage,
   RUN_LIST_MAX_OFFSET,
   type RunGetResponse,
@@ -17,7 +19,7 @@ import {
   type RunRow,
   type RunStatus,
 } from "../api";
-import { useStore, useIdentity } from "../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import {
   Chip,
   ListRow,
@@ -32,6 +34,7 @@ import {
   useClamped,
 } from "../components/ui";
 import { CopyButton } from "../components/CopyButton";
+import { toastError } from "../components/Toast";
 import { IconButton } from "../components/IconButton";
 import { MenuChoice, MenuChoiceGroup } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
@@ -48,6 +51,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
+import { RunReliance } from "../flows/RunReliance";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -93,11 +97,15 @@ export const RUNS_FIELDS = [
  * toggle.
  *
  * Each row's goal is a `<button>` that opens the replay — reachable by
- * Tab, activated by Enter or Space, with an accent focus ring. Clicking anywhere else on
+ * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
  * the row still opens it, as a mouse convenience; the row itself is not a control. Under
  * 769 px the runs are list rows (one tab stop, arrow keys between them) instead of Click
  * UI's stacked table cards. On a phone the sort, the grouping and the hidden runs fold into
  * one View menu beside the filters, so the first run starts within the chrome budget.
+ *
+ * The open run is the page's address (`?run=<id>`), so a link, a reload and Back open it.
+ * A run the address names is read by its id, on the list's page or not, and nothing of the
+ * address is drawn before the server answers with the run.
  */
 
 type Filter = "" | RunStatus;
@@ -118,18 +126,42 @@ const STATUS_META: Record<RunStatus, { label: string; state: BadgeState; icon: I
   cancelled: { label: "Cancelled", state: "warning", icon: "line-in-circle" },
 };
 
-function StatusBadge({ status, inferred }: { status: RunStatus; inferred?: boolean }) {
-  // An implicit run's "completed" only means the connection went idle, not
-  // that the task succeeded — render it neutral, not green.
-  const idleClosed = inferred && status === "completed";
-  const meta = idleClosed ? STATUS_META.active : STATUS_META[status] || STATUS_META.active;
-  if (!idleClosed) return <Badge text={meta.label} state={meta.state} size="sm" />;
-  return (
-    <TipBadge
-      text="Idle-closed"
-      tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
-    />
-  );
+function StatusBadge({
+  status,
+  inferred,
+  idleClosed,
+}: {
+  status: RunStatus;
+  inferred?: boolean;
+  idleClosed?: boolean;
+}) {
+  // A "completed" Loom wrote itself says the run went quiet, not that the task
+  // succeeded — render it neutral, not green. `inferred`: an implicit run whose
+  // connection went idle. `idleClosed`: a run its agent opened and never completed.
+  if (status === "completed" && inferred) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
+      />
+    );
+  }
+  if (status === "completed" && idleClosed) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="No request named this run for the idle window, so Loom closed it. The agent reported no outcome."
+      />
+    );
+  }
+  const meta = STATUS_META[status] || STATUS_META.active;
+  return <Badge text={meta.label} state={meta.state} size="sm" />;
+}
+
+/** Whether the run's close is the server's, written once no request had named the
+ *  run for the idle window (`metadata.closed_by`). */
+function closedOnIdle(m: Record<string, unknown> | undefined): boolean {
+  return Boolean(m && m.closed_by === "idle");
 }
 
 /** A neutral badge whose tooltip carries the detail; the wrapper takes focus so keyboard
@@ -180,15 +212,23 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
   return (r.memories_used ?? []).length === 0 && (r.memories_written ?? []).length === 0;
 }
 
+/** A run an agent could have threaded memory through and did not. A curator pass is the
+ *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
+ *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
+function reportedNoMemory(r: RunRow): boolean {
+  return hasNoMemoryActivity(r) && !isPassRun(r);
+}
+
 /** What each empty field on the replay would have needed. The reader is usually the
  * person who can fix the caller, so every empty says who fills it and how, instead of a
  * dash. */
 export const EMPTY_WHY = {
   used: "none reported — only the agent can say which memories it relied on; it lists them when it completes the run",
   written: "none — a memory write counts here when the agent tags it with the run",
-  recalledOff: "n/a — this deployment does not record searches; an operator can turn that on",
+  recalledOff:
+    "n/a — this figure counts the searches in the recall history, which this deployment does not keep (an operator can turn that on), and the keys the agent lists when it completes the run. What this run read is recorded separately and can differ.",
   recalledZero:
-    "no search was recorded under this run: a search counts here when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do, or lists what it recalled when it completes the run",
+    "no search is in the recall history under this run: a search counts here when the agent tags it with the run, as the coding-agent plugins and the SDK's run scope do, or lists what it recalled when it completes the run. What this run read is recorded separately and can differ.",
   observations: "observations tagged with this run (the coding-agent plugins tag what they capture)",
   noSession:
     "the run was started without a session (a session given only in the run's metadata is not read), so model turns and cost cannot be matched to it",
@@ -373,7 +413,7 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
-  const dim = hasNoMemoryActivity(r);
+  const dim = reportedNoMemory(r);
   return {
     id: r.run_id,
     onClick: () => onOpen(r),
@@ -404,7 +444,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           </div>
         ),
       },
-      { label: <StatusBadge status={r.status} inferred={inferred} /> },
+      { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
       { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
@@ -473,13 +513,13 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                   data-row-open=""
                   onClick={() => onOpen(r)}
                   className={`list-row-open min-w-0 flex-1 truncate text-sm font-medium ${
-                    hasNoMemoryActivity(r) ? "text-text-muted" : "text-text"
+                    reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
                   {r.goal || "(no goal)"}
                 </button>
                 <span className="list-row-control shrink-0">
-                  <StatusBadge status={r.status} inferred={inferred} />
+                  <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
               </div>
               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
@@ -525,6 +565,26 @@ interface Shown {
   filterKey: string;
 }
 
+/** The run the replay is asked for: the list's row when a row opened it, the id alone when
+ *  the address named it. */
+interface Opened {
+  id: string;
+  row: RunRow | null;
+}
+
+/** The run the address names (`?run=`), or `current` when it is that run already. */
+function linkedRun(current: Opened | null = null): Opened | null {
+  const id = urlParam("run");
+  if (!id) return null;
+  return current?.id === id ? current : { id, row: null };
+}
+
+/** run.get refused the read: the page says of a run the caller may not read only what it
+ *  says of one that is not there. */
+function refused(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403;
+}
+
 export function Runs() {
   const identity = useIdentity();
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -542,11 +602,14 @@ export function Runs() {
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = useState<Filter>("");
   // Filter by agent; the options are every agent the pages read so far showed, so the
-  // select does not collapse to its own choice.
-  const [agent, setAgent] = useState("");
+  // select does not collapse to its own choice. The filter starts from the address
+  // (`?agent=`), so a link opens the page on one agent's runs.
+  const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState(false);
-  const [hideConn, setHideConn] = useState(true);
+  // A link to one agent's runs asks for all of them: the fold would hide the runs of an
+  // agent that reports no memory, as a curator pass never does.
+  const [hideConn, setHideConn] = useState(() => !urlParam("agent"));
   // The search sent (trimmed, once typing pauses); the box keeps what is typed, so a
   // keystroke does not render the table. A Clear filters bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
@@ -557,18 +620,36 @@ export function Runs() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("runs");
   const openRecallForRun = useStore((s) => s.openRecallForRun);
-  const [open, setOpen] = useState<RunRow | null>(null);
-  // The goal button (or row) that opened the replay — refocused on close,
-  // since a triggerless Radix dialog restores nothing on its own.
-  const openerRef = useRef<HTMLElement | null>(null);
-  const openRun = (r: RunRow) => {
-    const el = document.activeElement;
-    openerRef.current = el instanceof HTMLElement ? el : null;
-    setOpen(r);
-  };
+  const [opened, setOpened] = useState<Opened | null>(() => linkedRun());
   const [detail, setDetail] = useState<RunGetResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
+  // The id the address named that this namespace holds no run for.
+  const [missing, setMissing] = useState<string | null>(null);
+  // The goal button (or row) that opened the replay — refocused on close,
+  // since a triggerless Radix dialog restores nothing on its own.
+  const openerRef = useRef<HTMLElement | null>(null);
+  // Opening and closing a run writes and drops `?run=` in the entry: not a navigation.
+  const openRun = (r: RunRow) => {
+    const el = document.activeElement;
+    openerRef.current = el instanceof HTMLElement ? el : null;
+    setOpened({ id: r.run_id, row: r });
+    setViewParam("run", r.run_id);
+  };
+  const closeRun = () => {
+    setOpened(null);
+    setDetail(null);
+    setViewParam("run", null);
+  };
+  // Back or Forward to an entry of this page: the run it names, or none.
+  useEffect(() => {
+    const sync = () => {
+      openerRef.current = null;
+      setOpened(linkedRun);
+    };
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
 
   // Every change of what the list holds starts again from its first page.
   const refilter =
@@ -585,9 +666,19 @@ export function Runs() {
     setPage(0);
   };
 
+  // A pick takes the agent out of the address: the address opens an agent's runs with the
+  // fold off, which is not the list a pick shows while the fold is on.
+  const pickAgent = (next: string) => {
+    setAgent(next);
+    setPage(0);
+    setViewParam("agent", null);
+  };
+
   const scope = `${identity.org}\n${identity.namespace}`;
-  // Another namespace is another list: its first page, every agent, nothing on screen,
-  // before its first read or paint.
+  // Another namespace is another list: its first page, nothing on screen, before its first
+  // read or paint. The open run and the agent are the address's. A switch dropped both
+  // there, so the run of the namespace left is never asked of this one and its list starts
+  // on every agent; the namespace boot settles on keeps what a link named.
   const [shownFor, setShownFor] = useState(scope);
   if (shownFor !== scope) {
     setShownFor(scope);
@@ -595,7 +686,9 @@ export function Runs() {
     setAgents([]);
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
-    setAgent("");
+    setAgent(urlParam("agent") ?? "");
+    setOpened(linkedRun());
+    setDetail(null);
   }
   // What the list holds (a change starts it again from page 1), and what one read asked for.
   const filterKey = [scope, filter, agent, hideConn, q, order].join("\n");
@@ -666,20 +759,29 @@ export function Runs() {
   }, [identity.org, identity.namespace, filter, agent, hideConn, readQ, readOrder, readPage, readSize, local, retry]);
 
   // Opening run Y after X drops X's run.get answer instead of showing it in Y's drawer.
+  // For a run the address named, the answer is also what opens it: the replay waits for
+  // the run, and a run this namespace does not hold opens a notice instead.
   useEffect(() => {
-    if (!open) return;
+    if (!opened) return;
+    const linked = opened.row === null;
     let live = true;
     setDetail(null);
     setDetailError("");
+    setMissing(null);
     setDetailLoading(true);
-    getRun({ org: identity.org, namespace: identity.namespace }, open.run_id)
+    getRun({ org: identity.org, namespace: identity.namespace }, opened.id)
       .then((d) => {
-        if (live) setDetail(d);
+        if (!live) return;
+        if (linked && !d.run) setMissing(opened.id);
+        else setDetail(d);
       })
       .catch((e: unknown) => {
         if (!live) return;
         setDetail(null);
-        setDetailError(errorLine(e, { read: true }));
+        if (!linked) setDetailError(errorLine(e, { read: true }));
+        else if (refused(e)) setMissing(opened.id);
+        // The address keeps the run, so a reload asks again.
+        else toastError("Couldn't open the run", e, { read: true });
       })
       .finally(() => {
         if (live) setDetailLoading(false);
@@ -687,7 +789,7 @@ export function Runs() {
     return () => {
       live = false;
     };
-  }, [open, identity.org, identity.namespace]);
+  }, [opened, identity.org, identity.namespace]);
 
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
   const localRows = useMemo(
@@ -700,8 +802,11 @@ export function Runs() {
   const busy = loading && shown !== null;
   // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
   // A run.get answer for the run opened before is not this one's.
-  const fetched = detail?.run && detail.run.run_id === open?.run_id ? detail.run : null;
+  const fetched = detail?.run && detail.run.run_id === opened?.id ? detail.run : null;
+  // The run the replay draws: the list's row, or what run.get answered for the address's.
+  const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
+  const notFound = opened?.row === null && missing === opened.id;
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
@@ -751,8 +856,7 @@ export function Runs() {
     setSearchBox((n) => n + 1);
     setQ("");
     setFilter("");
-    setAgent("");
-    setPage(0);
+    pickAgent("");
   };
 
   const list = (props: Omit<RunListProps, "order" | "onOrder" | "onOpen">) =>
@@ -789,12 +893,13 @@ export function Runs() {
       {(agents.length > 1 || agent) && (
         <Select
           value={agent || ALL_AGENTS}
-          onSelect={(v) => refilter(setAgent)(v === ALL_AGENTS ? "" : v)}
+          onSelect={(v) => pickAgent(v === ALL_AGENTS ? "" : v)}
           triggerProps={{ "aria-label": "Agent" }}
           className={phone ? "min-w-0 flex-1" : "w-44 shrink-0"}
         >
           <Select.Item value={ALL_AGENTS}>{phone ? "Agent" : "Every agent"}</Select.Item>
-          {agents.map((a) => (
+          {/* The agent the address named is an option before a page shows a run of its. */}
+          {(agent && !agents.includes(agent) ? [...agents, agent].sort() : agents).map((a) => (
             <Select.Item key={a} value={a}>
               {displayAgent(a)}
             </Select.Item>
@@ -905,6 +1010,22 @@ export function Runs() {
         </div>
       )}
 
+      {/* One state for a run that is not there and a run the caller may not read, and
+          nothing of the address in it. */}
+      {notFound && (
+        <Alert
+          role="status"
+          state="info"
+          text="No run with this id in this namespace."
+          className="mb-3"
+          dismissible
+          onDismiss={() => {
+            closeRun();
+            // The button pressed leaves with the notice.
+            focusList();
+          }}
+        />
+      )}
       {error !== null && <ListState kind="error" things="runs" error={error} onRetry={() => setRetry((n) => n + 1)} />}
       {error === null &&
         shown === null &&
@@ -968,7 +1089,7 @@ export function Runs() {
       )}
 
       {/* A new page scrolls here and takes focus. */}
-      <div id="runs-list" ref={nav} tabIndex={-1}>
+      <div id={LIST_ID} ref={nav} tabIndex={-1}>
         {error === null && rows.length > 0 && !groupBy && list({ label: "Runs", rows, busy })}
 
         {/* Grouped: a heading per session, its runs under it. */}
@@ -1006,7 +1127,7 @@ export function Runs() {
           maxOffset={RUN_LIST_MAX_OFFSET}
           onPage={setPage}
           onPageSize={refilter(setPageSize)}
-          topId="runs-list"
+          topId={LIST_ID}
         />
       )}
 
@@ -1014,17 +1135,17 @@ export function Runs() {
       <Modal
         open={open !== null}
         onOpenChange={(v) => {
-          if (!v) {
-            setOpen(null);
-            setDetail(null);
-          }
+          if (!v) closeRun();
         }}
         title={open?.goal || "Run"}
         className="max-w-[820px] w-full"
         initialFocus="dialog"
         onCloseAutoFocus={(e) => {
           e.preventDefault();
-          openerRef.current?.focus();
+          // A run the address opened has no row behind it, and a namespace switch takes the
+          // row away: the list takes the focus.
+          if (openerRef.current?.isConnected) openerRef.current.focus();
+          else focusList();
         }}
       >
         {/* The ids show cut to fit; each copy button copies the whole id, the value a
@@ -1035,7 +1156,11 @@ export function Runs() {
         </div>
         {open && (
           <div className="text-xs text-text-muted mt-1 mb-4 flex items-center gap-2 flex-wrap">
-            <StatusBadge status={open.status} inferred={metaBool(open.metadata, "implicit")} />
+            <StatusBadge
+              status={open.status}
+              inferred={metaBool(open.metadata, "implicit")}
+              idleClosed={closedOnIdle(open.metadata)}
+            />
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>
@@ -1066,19 +1191,22 @@ export function Runs() {
               state="neutral"
               size="small"
               text={
-                'This run was inferred from a connection that did no memory work — it recalled and wrote nothing, and closed on idle rather than being completed by the agent. Its "completed" status is not a reported outcome.'
+                'This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and it closed on idle rather than being completed by the agent. Its "completed" status is not a reported outcome.'
               }
             />
           )}
-          {open && hasNoMemoryActivity(open) && !metaBool(open.metadata, "implicit") && (
+          {open && reportedNoMemory(open) && !metaBool(open.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
-              text={`This run reported no memory activity: the agent started it and completed it${
-                open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""
+              text={`This run reported no memory activity: the agent started it and ${
+                closedOnIdle(open.metadata)
+                  ? "never completed it"
+                  : `completed it${open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""}`
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
+          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} metadata={open.metadata} />}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>
@@ -1187,7 +1315,8 @@ export function Runs() {
               <div className="text-sm whitespace-pre-wrap">{replayed.final_response}</div>
             </Section>
           )}
-          {fetched && fetched.status !== "active" && (
+          {/* A pass is owed no grade, and the server refuses one. */}
+          {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
               <RunGrade key={fetched.run_id} identity={identity} run={fetched} unavailable={gradeReason} />
             </Section>
@@ -1206,6 +1335,13 @@ export function Runs() {
 }
 
 const UNFOLD_ID = "runs-show-unfolded";
+const LIST_ID = "runs-list";
+
+/** Where the focus goes when what closes has no row to hand it back to. The list is this
+ *  page's own, so a replay that closes because the page was left moves no focus. */
+function focusList(): void {
+  document.getElementById(LIST_ID)?.focus({ preventScroll: true });
+}
 
 /** After the empty state's unfold: the toolbar's toggle, else the page's heading. */
 function focusAfterUnfold(): void {

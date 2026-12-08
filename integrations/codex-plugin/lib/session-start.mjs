@@ -13,8 +13,6 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
-import path from "node:path";
-
 import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
@@ -236,9 +234,7 @@ export function buildingLine(entry) {
 /** Whether the session's MCP entry is the Claude Code plugin's own, which
  *  Claude Code marks by running the plugin's hooks with CLAUDE_PLUGIN_ROOT.
  *  That entry's helper binds loom_code_* calls to the checkout's repository
- *  when the checkout resolved to an indexed one, its URL names the `coding`
- *  toolset and the `plugin` profile, and the plugin's `mode` option picks
- *  the planes it lists. Any
+ *  when the checkout resolved to an indexed one. Any
  *  other wiring (Codex, whose hooks name their client, or a hand-wired client)
  *  mounts an entry these hooks cannot read, so its primer says all of it. */
 export function ownsMcpEntry(env = process.env, client = hookClient(process.argv, env)) {
@@ -249,21 +245,27 @@ export function ownsMcpEntry(env = process.env, client = hookClient(process.argv
 // header its helper sends (bin/loom-mcp-headers.mjs): the server then applies
 // the namespace to every loom_code_* call that names none and adds the
 // repository's tag to a save. A session on such a connection is told neither.
-// The hook cannot see the connection: the helper notes what it sent
-// (`headerCarries` in lib/repo-scope.mjs), and without that note the session
-// is told both.
+// The hook cannot see the connection: the helper notes what it sent under
+// the session's receipt (`projectReceiptKey`, `headerCarries`), and without
+// that note the session is told both.
 
 /** Whether this event's connection may carry the checkout's header, so that
  *  the helper's note is worth reading: the plugin's own entry, the header not
- *  switched off, an event the client starts the helper at (a new or resumed
- *  process; a cleared or compacted session keeps the connection it has,
- *  whatever that carries), and a helper that reads the directory the hook
- *  reads (the client's project directory). */
+ *  switched off, and an event the client starts the helper at (a new or
+ *  resumed process; a cleared or compacted session keeps the connection it
+ *  has, whatever that carries). */
 export function headerMay(payload, env = process.env) {
-  if (!ownsMcpEntry(env) || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return false;
-  if (payload.source !== "startup" && payload.source !== "resume") return false;
-  const project = String(env.CLAUDE_PROJECT_DIR || "");
-  return Boolean(project) && path.resolve(project) === path.resolve(checkoutDir(payload));
+  return (
+    (payload.source === "startup" || payload.source === "resume") &&
+    ownsMcpEntry(env) &&
+    envSwitch("LOOM_MCP_CODE_SCOPE", true, env)
+  );
+}
+
+/** Whether the owned endpoint explicitly selects the plugin profile and a known
+ *  coding roster. Its one caller runs only with the code plane on. */
+export function instructionsRouteCode(endpoint) {
+  return endpoint?.schemaProfile === "plugin" && Boolean(endpoint.toolset?.split("+").includes("coding"));
 }
 
 /** One line for the primer naming the code namespace every loom_code_* call
@@ -339,7 +341,8 @@ function fetchedAt(status) {
 
 // The taught arbitration, for a session whose startup instructions do not
 // carry the routing: a wiring whose MCP entry this plugin does not mount
-// (Codex, a hand-wired client). Injected only when the
+// (Codex, a hand-wired client), and the plugin's own entry on a toolset
+// without a `coding` part (`instructionsRouteCode`). Injected only when the
 // repo is actually indexed so it never confuses sessions on other projects.
 const CODE_ARBITRATION =
   "# Loom code index: this repository is indexed (per-merge fresh).\n" +

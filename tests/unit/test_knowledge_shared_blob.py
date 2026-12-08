@@ -46,12 +46,18 @@ class _NoCH:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
+    from server.knowledge.app import vector_index_state
     from server.knowledge.store import blobs
+
+    async def _no_index(org: str) -> frozenset[str]:
+        return frozenset()
 
     s = _Store()
     s.ch = _NoCH()  # type: ignore[attr-defined]
     monkeypatch.setattr(blobs, "put", s.put)
     monkeypatch.setattr(blobs, "delete", s.delete)
+    # A chunk insert asks which namespaces have a vector index: none here.
+    monkeypatch.setattr(vector_index_state, "indexed_namespaces", _no_index)
     monkeypatch.setattr("server.core.ch.get_client", lambda: s.ch)
     yield s
     assert s.ch.calls == []  # type: ignore[attr-defined]

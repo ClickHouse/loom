@@ -14,13 +14,14 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import _Identity
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
 
 class ContextPackInput(_Identity):
     # The user the pack reads for; "-" reads every user in the memories, profile,
-    # procedures and runs sections, and the rows filed under no user in the stack and
-    # working-memory sections.
+    # procedures, runs and other_namespaces sections, and the rows filed under no user
+    # in the stack and working-memory sections.
     user_id: str = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
@@ -40,8 +41,10 @@ class ContextPackInput(_Identity):
     procedure_explore_rate: float | None = Field(
         default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN
     )
-    # Size cap of the whole rendered pack in tokens (about 4 characters each);
-    # a longer pack is cut and `truncated` is set.
+    # Size cap of the rendered pack in tokens (about 4 characters each), not counting
+    # the `skills` section, which adds at most 200 tokens, and the `other_namespaces`
+    # section, which adds at most 400; a longer pack is cut and `truncated` is set.
+    # The other sections are cut where they are cut without those two.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -73,10 +76,11 @@ class ContextPackInput(_Identity):
     section_token_budgets: dict[str, int] = Field(
         default_factory=dict, json_schema_extra=MCP_HIDDEN
     )
-    # Optional caller-specified block ordering. Values are section names:
-    # working_memory, profile, namespace_health, namespace_guide, mentor, memory_stack,
-    # memories, procedures, decisions, knowledge, conversations, runs.
-    # Empty keeps Loom's default ordering.
+    # Optional caller-specified block ordering. Values are section names: skills,
+    # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
+    # mentor, memory_stack, memories, procedures, decisions, knowledge, conversations,
+    # runs. Empty keeps Loom's default ordering. An order that puts a section ahead of
+    # skills or other_namespaces lets the pack's cut fall inside them.
     block_order: list[str] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -87,6 +91,8 @@ class ContextPackInput(_Identity):
     session_block: str = Field(default="", max_length=80, json_schema_extra=MCP_HIDDEN)
     # Restrict the pack to these sections. Empty = every section the mode allows.
     # A caller that already holds the session primer asks for memories, decisions, procedures.
+    # `skills` lists the published skills of this namespace and of the namespaces the
+    # caller took up, one line a skill.
     only_sections: list[
         Literal[
             "working_memory",
@@ -101,8 +107,10 @@ class ContextPackInput(_Identity):
             "namespace_health",
             "namespace_guide",
             "mentor",
+            "other_namespaces",
+            "skills",
         ]
-    ] = Field(default_factory=list, max_length=12)
+    ] = Field(default_factory=list, max_length=14)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
@@ -123,21 +131,39 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
+class ContextUseGuidance(BaseModel):
+    section: str
+    citation: str
+    item_index: int = Field(description="Zero-based item index within the rendered section.")
+    use_guidance: UseGuidance
+
+
 class ContextPackOutput(BaseModel):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
+    # The same rows as a read receipt records them (`read_receipts.Item`): a row printed
+    # from a search hit at that hit's version. Private, never on the wire.
+    _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget`.
+    # cut to `token_budget` plus the `skills` and `other_namespaces` sections.
     rendered: str
     # Each section's body by name, in block order; sections that rendered nothing are absent.
     sections: dict[str, str]
     # One entry per non-empty section: label, body, token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
+    use_guidance: list[ContextUseGuidance] = Field(
+        default_factory=list,
+        description="Guidance for the cited items retained in the rendered pack.",
+    )
     # Per-section details by name: source count, citations, whether it was cut, its
-    # size, its token budget and fill ratio (above 1.0 means it was cut).
+    # size, its token budget and fill ratio (above 1.0 means it was cut). The
+    # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
+    # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
+    # the pack may exceed `token_budget * 4` by. The `skills` entry carries its own
+    # `added_chars`, and `left_out`, the listed skills that have no line.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
@@ -148,13 +174,15 @@ class ContextPackOutput(BaseModel):
     # Echo of the input `mode`.
     mode: str = "task"
     # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use; `fill_ratio` is that
-    # over `token_budget`. A harness that watches the ratio climb across
+    # pack's size on the same estimator the blocks use, the `skills` and
+    # `other_namespaces` sections included; `fill_ratio` is the size without those
+    # two over `token_budget`. A harness that watches the ratio climb across
     # sessions knows the always-loaded sections are due a rewrite before the
     # pack starts truncating: a size trigger exposed as a number instead of
     # acted on server-side.
     tokens_estimate: int = 0
-    # `tokens_estimate / token_budget`, to three places.
+    # The pack's tokens without the `skills` and `other_namespaces` sections over
+    # `token_budget`, to three places: the same figure with and without them.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

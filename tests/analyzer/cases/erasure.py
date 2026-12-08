@@ -18,7 +18,10 @@ STEP_MODULES = (
     "server.erasure.store.steps_memory",
     "server.erasure.store.steps_graph",
     "server.erasure.store.steps_ledgers",
+    "server.erasure.store.steps_chunk_vectors",
 )
+# A partition drop is one statement, under a purge or not, inside a saga or not.
+ONE_FORM_MODULES = ("server.erasure.store.steps_chunk_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 
@@ -28,6 +31,9 @@ _ID = "00000000-0000-0000-0000-0000000000a1"
 # poll finds its mutation done; a saga's pending-mutation lookup finds none.
 _ROWS = rows_by_substring(
     {
+        # The index table's step finds one partition, so its drop renders. Before
+        # "count()", which its read also holds.
+        "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
         "is_done = 0": [],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
@@ -44,6 +50,9 @@ _ROWS = rows_by_substring(
             {"namespace": "n", "memory_key": "k"}
         ],
         "AS sha FROM loom.document_blobs": [{"namespace": "n", "sha": "a" * 64}],
+        "SELECT DISTINCT namespace, correction_id FROM loom.corrections": [
+            {"namespace": "n", "correction_id": "cor-" + "a" * 20 + "-01"}
+        ],
         "SELECT DISTINCT candidate_id FROM loom.learnings_queue": [{"candidate_id": _ID}],
         "SELECT * FROM loom.learnings_queue FINAL": [
             {"candidate_id": _ID, "status": "pending", "proposed_value": "r", "version": 1}
@@ -70,7 +79,7 @@ def _steps(module: str, suffix: str) -> list[Any]:
         for name, f in inspect.getmembers(mod, inspect.isfunction)
         if f.__module__ == mod.__name__
         and name.endswith(suffix)
-        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire")
+        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire", "drop")
     ]
 
 
@@ -82,8 +91,10 @@ async def _run_steps(
     saga = "erasure-corpus" if c["saga"] else ""
     with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
+            # A user step scoped to the namespaces it claimed (the label scrub) takes them.
+            claimed = (["n", "n2"],) if "namespaces" in inspect.signature(fn).parameters else ()
             try:
-                await fn(ORG, value, ch=ch)
+                await fn(ORG, value, *claimed, ch=ch)
             except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 continue
 
@@ -95,6 +106,10 @@ async def _by_namespace(module: str, ch: RecordingCH, c: dict[str, Any]) -> None
 
 async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_user", "alice")
+    # The index table's user scope is a read: the saga drops the namespaces it names.
+    names = getattr(importlib.import_module(module), "namespaces_of_user", None)
+    if names is not None:
+        await names(ORG, "alice", ch=ch)
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -102,7 +117,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_graph
+    from server.erasure.store import steps_graph, steps_ledgers
 
     scope_value: Any = (
         ["n", "n2"]
@@ -123,6 +138,16 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
+    # The receipt step as a re-verify of a completed erasure bounds it, and its count.
+    if by_user:
+        await steps_ledgers.delete_read_receipts_by_user(ORG, ["alice"], up_to_recorded=True, ch=ch)
+    else:
+        await steps_ledgers.delete_read_receipts_by_namespace(ORG, scope_value, before=cut, ch=ch)
+    await steps_ledgers.count_late_read_receipts(
+        ORG, scope_type, scope_value, spellings=["alice"], verified_at=cut, ch=ch
+    )
+    if by_user:  # the namespaces whose retraction claims the user's label scrub takes
+        await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
@@ -182,6 +207,7 @@ def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
         leaf = module.rsplit(".", 1)[1]
+        forms = (False,) if module in ONE_FORM_MODULES else (False, True)
         steps += [
             Case(
                 f"erasure.{leaf}_by_namespace",
@@ -189,8 +215,8 @@ def cases() -> list[Case]:
                 functools.partial(_by_namespace, module),
                 {
                     "namespaces": ("one", "list"),
-                    "purge": (False, True),
-                    "saga": (False, True),
+                    "purge": forms,
+                    "saga": forms,
                 },
                 rows=_ROWS,
             ),
@@ -199,8 +225,8 @@ def cases() -> list[Case]:
                 module,
                 functools.partial(_by_user, module),
                 {
-                    "purge": (False, True),
-                    "saga": (False, True),
+                    "purge": forms,
+                    "saga": forms,
                 },
                 rows=_ROWS,
             ),

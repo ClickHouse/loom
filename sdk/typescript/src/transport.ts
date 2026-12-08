@@ -42,6 +42,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NEVER_RETRIED,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
 } from "./errors.js";
@@ -128,15 +129,53 @@ export interface CallOptions {
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
    *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
   requestId?: string;
+  /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
+   *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
+   *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
+   *  (a character outside printable ASCII). */
+  runId?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
+}
+
+/** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
+ *  header value: a label never fails the call it is on. */
+function runLabel(runId: string | undefined): string | undefined {
+  const id = (runId ?? "").trim();
+  return id && id !== "-" && /^[\x20-\x7e]+$/.test(id) ? id : undefined;
 }
 
 export interface RateState {
   limit: number;
   remaining: number;
   resetAtMs: number;
+}
+
+/**
+ * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
+ * answer has no coverage block: a server that did not read the time field served
+ * today's state. An op whose answer never carries the block is not checked.
+ */
+function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
+  const spec = OP_BY_NAME[op as OpName];
+  if (!spec?.timeFields || !spec.coverageField) return;
+  const asked = (body ?? {}) as Record<string, unknown>;
+  const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
+  const answer = (result.data ?? {}) as Record<string, unknown>;
+  const block = answer[spec.coverageField];
+  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  throw classed(
+    new PastTimeNotAnswered(
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
+        "answered did not read the time field and served today's state. Send the request again; " +
+        "during a rolling upgrade an older build answers this way.",
+      sent,
+      { op, status: result.status, requestId: result.requestId },
+    ),
+    "dependency",
+    true,
+  );
 }
 
 /** One successful call with the metadata the server sent. */
@@ -243,7 +282,7 @@ export class Transport {
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
-    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions (Node ≥ 18 has one)");
+    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions");
     this.fetchImpl = f;
     this.sleep = opts.sleep ?? defaultSleep;
     this.now = opts.now ?? (() => Date.now());
@@ -290,8 +329,10 @@ export class Transport {
   }
 
   /** `post`, returning the body with the response metadata. */
-  postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
-    return this.send<T>("POST", op, body, opts);
+  async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
+    const result = await this.send<T>("POST", op, body, opts);
+    requireCoverage(op, body, result);
+    return result;
   }
 
   /** GET `{baseUrl}/v1/{path}`: a read, so retried like a read-only op. */
@@ -422,6 +463,8 @@ export class Transport {
       );
     }
     headers["X-Request-Id"] = requestId;
+    const run = runLabel(opts.runId);
+    if (run) headers["X-Loom-Run-Id"] = run;
     const isGet = method === "GET";
     if (isGet) delete headers["Content-Type"];
     const spec = isGet ? undefined : OP_BY_NAME[op as OpName];

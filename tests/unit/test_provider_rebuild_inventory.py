@@ -7,12 +7,16 @@ from uuid import uuid4
 
 import pytest
 
+from server.core.schema import vector_index_ddl
 from server.insights.domain.provider_rebuild import (
     EMBEDDING_SURFACES,
     REBUILD_TABLES,
+    REEMBED_TABLES,
+    EmbeddingSurface,
     rebuild_surfaces,
 )
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.insights.store.provider_index import TRUNCATE, reset_derived_index
 from server.insights.store.provider_rebuild import (
     rebuild_inventory,
     tables_with_vectors,
@@ -60,6 +64,84 @@ def test_historical_evidence_and_disposable_cache_are_not_reembedded():
     assert actions["events"] == "preserve_history"
     assert actions["embedding_cache"] == "invalidate_cache"
     assert actions["code_chunks_prefix"] == "derive_prefix"
+
+
+def test_a_derive_index_surface_gets_no_twin():
+    """The index table is in the inventory, so an embedding change accounts for it, and
+    in no table list a twin is made from: it is not snapshotted, re-embedded, prepared
+    or renamed, and the prepared DDL never meets its vector index."""
+    assert EmbeddingSurface("chunk_vectors", "embedding", "derive_index") in EMBEDDING_SURFACES
+    derived = {s.table for s in EMBEDDING_SURFACES if s.action == "derive_index"}
+    assert derived == {vector_index_ddl.INDEX_TABLE}
+    assert not derived & set(REBUILD_TABLES)
+    assert not derived & set(REEMBED_TABLES)
+    # every other inventoried table but the preserved history still gets its twin
+    assert set(REBUILD_TABLES) == {s.table for s in EMBEDDING_SURFACES} - derived - {"events"}
+
+
+class _IndexCH:
+    """The index table as two reads see it: its row count and its declared index."""
+
+    def __init__(self, rows: int, declared: str | None) -> None:
+        self.rows, self.declared = rows, declared
+        self.executed: list[str] = []
+
+    async def query_one(self, sql: str, params=None):
+        if sql.startswith("SELECT count()"):
+            return {"rows": self.rows}
+        assert params == {"table": "chunk_vectors", "name": "embedding_hnsw"}
+        return None if self.declared is None else {"type_full": self.declared}
+
+    async def execute(self, sql: str, params=None) -> None:
+        self.executed.append(sql)
+
+
+@pytest.mark.asyncio
+async def test_publication_truncates_and_redeclares_the_index_at_the_new_width():
+    """Rows of the old model leave, and the index takes the new width and that width's
+    quantization: ClickHouse refuses every insert of another width."""
+    ch = _IndexCH(rows=5, declared=vector_index_ddl.index_type(3072))
+    await reset_derived_index(1024, ch=ch)
+    assert ch.executed == [
+        "TRUNCATE TABLE loom.chunk_vectors SYNC SETTINGS max_table_size_to_drop = 0",
+        "ALTER TABLE loom.chunk_vectors DROP INDEX IF EXISTS embedding_hnsw",
+        "ALTER TABLE loom.chunk_vectors ADD INDEX IF NOT EXISTS embedding_hnsw embedding "
+        "TYPE vector_similarity('hnsw', 'cosineDistance', 1024, 'i8', 32, 128) "
+        "GRANULARITY 100000000",
+    ]
+    assert ch.executed[0] == TRUNCATE
+
+
+@pytest.mark.asyncio
+async def test_an_empty_index_table_at_the_new_width_gets_no_statement():
+    ch = _IndexCH(rows=0, declared=vector_index_ddl.index_type(1024))
+    await reset_derived_index(1024, ch=ch)
+    assert ch.executed == []
+
+
+@pytest.mark.asyncio
+async def test_a_same_width_model_change_empties_the_table_and_keeps_the_index():
+    ch = _IndexCH(rows=2, declared=vector_index_ddl.index_type(3072))
+    await reset_derived_index(3072, ch=ch)
+    assert ch.executed == [TRUNCATE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [None, "vector_similarity('hnsw', 'cosineDistance', 8)"])
+async def test_an_empty_table_still_takes_the_new_width(declared):
+    """An index missing or left at another width would refuse the first insert."""
+    ch = _IndexCH(rows=0, declared=declared)
+    await reset_derived_index(3072, ch=ch)
+    assert ch.executed == list(vector_index_ddl.redeclare_statements(3072))
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_row_count_resets_nothing():
+    ch = _IndexCH(rows=0, declared=None)
+    ch.rows = None  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="row count"):
+        await reset_derived_index(3072, ch=ch)
+    assert ch.executed == []
 
 
 @pytest.mark.asyncio

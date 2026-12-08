@@ -323,6 +323,7 @@ stateDiagram-v2
     proposed --> active: memory.proposal_decide (accept)
     proposed --> conflicted: memory.proposal_decide (accept, contradicted on trial)
     proposed --> rejected: memory.proposal_decide (reject)
+    proposed --> rejected: run.grade (auto policy, at reject_after_fails)
     active --> rejected: memory.reject
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
@@ -340,6 +341,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
+- A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
+  first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
+  [kinds](../features/memory/search-and-ask.md#kinds).
 - `entities` are the named things the value mentions, stored in the canonical form search
   reads them in (lowercased; articles, possessives and punctuation dropped; the head noun
   singular), so `Billing Services` and `billing service` are one entity. A writer may pass
@@ -661,7 +665,8 @@ definition, under any of the link's last 16 names, with the text the memory was 
 against: a release branch that still has the old text reads `fresh` after trunk changed
 it, and one that has code trunk removed still gets its lesson. Where the branch's files
 cannot be read (a host with `LOOM_GIT_HISTORY=none` has no git mirror), a lesson carries
-trunk's last state.
+trunk's last state, and its `use_guidance` is decided with the code state unknown, so it
+never reads `follow_if_applicable`.
 
 The links are read where the code is:
 
@@ -687,7 +692,10 @@ The links are read where the code is:
   commit that put its code in a changed, unresolved or missing state) when one is known, and
   `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
   file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. `lessons_left_out`
+  any; a row another row read for the answer supersedes is not served. These rows' links
+  are checked against the trunk only: on an answer from another branch, a row that check
+  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
+  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
   counts the rows the cap, a cut or that rule left out. A decision or constraint is served
   whole or left out. The read runs after the answer, never enters the search memo, and is
   skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
@@ -1030,7 +1038,8 @@ so `memory.ask` keeps unattested `external` rows out of its synthesis
   extracted fact was drawn from, and `memory.lineage` walks how a shared memory was
   promoted.
 - **Attestation.** `memory.verify` records who vouched for the content, bound to its
-  hash. Reads report `verification`: `human` or `process` while the content is unchanged,
+  hash. A caller that sends `if_match_sha256` attests only the content it read. Reads
+  report `verification`: `human` or `process` while the content is unchanged,
   `stale` once it changes, `none` if never attested. An edit keeps the attestation and
   reads as `stale`; it never transfers trust to new content.
 

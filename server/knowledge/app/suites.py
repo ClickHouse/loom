@@ -1,0 +1,344 @@
+"""knowledge.suites.publish / get / list.
+
+A regression suite is a record of one namespace: a name, the memory keys and key
+prefixes it covers, and the cases a change to those keys must not break. An
+evaluation job outside Loom fetches a suite, runs its cases and grades the answers;
+Loom stores the suite and serves it to the namespace's administrators only.
+
+Each publish writes one frozen revision and names the revision it was made from; of
+two publishes made from one revision the second is refused with the current revision.
+A memory key is covered by at most one suite of its namespace. The check and the
+insert run under a deployment-wide claim on the namespace's suites.
+
+A suite also holds drafts a writer filed (`server/knowledge/app/suite_drafts.py`). A
+read of the current revision serves the pending ones, and a publish takes one by
+holding a case under its id, with the origin its drafter stored.
+
+A revision also states whether the suite is required: whether accepting a proposal on
+a key it covers needs satisfied checks (`server/memory/app/proposals.py`). A publish
+that omits `required` keeps the requirement in force.
+
+A publish's audit row records counts, the document's length and a keyed hash of it
+(`publish_audit_subject`): the audit log is read by every reader of the namespace and
+outlives an erasure, so no case text or id reaches it. A publish that changes the
+requirement, or takes a key, a prefix or a case out of a required suite, writes one
+more row first, `knowledge.suites.requirement`, and fails when that row is not written.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from typing import Any
+
+from server.auth import machines
+from server.auth.authz import CachedGate
+from server.auth.context import current_auth
+from server.auth.sharing import is_personal
+from server.core import leases
+from server.core.ch import get_client, own_write_reads
+from server.core.datetimes import naive_utc_now
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.knowledge.api.models_suites import (
+    KnowledgeSuitesGetInput,
+    KnowledgeSuitesGetOutput,
+    KnowledgeSuitesListInput,
+    KnowledgeSuitesListOutput,
+    KnowledgeSuitesPublishInput,
+    KnowledgeSuitesPublishOutput,
+    SuiteCase,
+    SuiteDraft,
+    _SuiteHead,
+)
+from server.knowledge.domain import suites
+from server.knowledge.store import suite_drafts as drafts_repo
+from server.knowledge.store import suites as repo
+from server.memory.app.provenance import writer_actor
+from server.observability import audit
+from server.operations.base import Role
+from server.settings import settings
+from server.tasks.app.run import existing_run_ids
+
+# 130_knowledge_suites.sql made the table: a build below it serves no suite op and its
+# namespace erasure leaves the rows.
+SUITES_MIGRATION = 130  # tests/unit/test_knowledge_suites.py ties it to the file
+# 138_knowledge_suite_required.sql added the requirement: a build below it accepts a
+# proposal without reading a suite, so no suite is required while one serves.
+REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to the file
+REQUIREMENT_EVENT = "knowledge.suites.requirement"
+
+
+async def handle_knowledge_suites_publish(
+    input: KnowledgeSuitesPublishInput,
+) -> KnowledgeSuitesPublishOutput:
+    """Write the suite's next revision when `expected_revision` is the current one and
+    no other suite covers a key of the selection. A publish of the current document
+    writes nothing, so a retry of one that landed answers without a second revision."""
+    if is_personal(input.namespace):
+        # Only its user's erasure removes a personal collection, and that erasure does
+        # not reach a suite.
+        raise ValidationError("a personal collection (col-me-…) has no regression suite")
+    keys = suites.selection(input.memory_keys)
+    prefixes = suites.selection(input.memory_key_prefixes)
+    cases = [case.model_dump() for case in input.cases]
+    suites.check_document(input.expected_revision, keys, prefixes, cases)
+    # A build below the requirement's migration accepts a proposal without its checks.
+    gate, serves = (
+        (REQUIRED_MIGRATION, "checks a required suite before an accept")
+        if input.required
+        else (SUITES_MIGRATION, "serves regression suites")
+    )
+    if not await machines.fleet_at(get_client(), gate):
+        raise OverloadedError(
+            f"not every replica {serves} yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
+    # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
+    # reply was lost can no longer land, so the next publish never reads a head that
+    # an older insert then follows with the same revision number.
+    async with leases.holding(name, ttl_s=30, wait_s=5.0, settle_writes=True) as held:
+        if not held:
+            raise OverloadedError(
+                "another publish to this namespace's suites is being saved; retry shortly"
+            )
+        with own_write_reads():
+            heads = await repo.heads(input.org, input.namespace)
+            head = await repo.head(input.org, input.namespace, input.suite)
+            head_cases = suites.parse_cases(head["cases"]) if head else []
+            drafts = await _taken_drafts(input, cases, head_cases)
+        current = int(head["revision"]) if head else 0
+        cases = suites.with_stored_origins(cases, head_cases, drafts)
+        suites.check_origin_namespaces(cases)
+        document = suites.canonical(cases)
+        was = bool(head["required"]) if head else False
+        required = was if input.required is None else input.required
+        if head is not None and (keys, prefixes, document, required) == (
+            list(head["memory_keys"]),
+            list(head["memory_key_prefixes"]),
+            head["cases"],
+            was,
+        ):
+            return KnowledgeSuitesPublishOutput(written=False, revision=current, required=was)
+        if input.expected_revision != current:
+            return KnowledgeSuitesPublishOutput(
+                written=False, conflict=True, revision=current, required=was
+            )
+        _check_namespace(input.suite, heads, keys, prefixes)
+        change = suites.requirement_change(
+            was,
+            required,
+            (head["memory_keys"] if head else (), keys),
+            (head["memory_key_prefixes"] if head else (), prefixes),
+            ([c["case_id"] for c in head_cases], [c["case_id"] for c in cases]),
+        )
+        if change is not None:
+            await _record_requirement(input, current, change)
+        await repo.insert_row(
+            {
+                "org": input.org,
+                "namespace": input.namespace,
+                "suite": input.suite,
+                "revision": current + 1,
+                "memory_keys": keys,
+                "memory_key_prefixes": prefixes,
+                "case_ids": [case["case_id"] for case in cases],
+                "case_kinds": [case["kind"] for case in cases],
+                "cases": document,
+                "required": int(required),
+                "written_by": writer_actor(),
+                "written_at": naive_utc_now(),
+            }
+        )
+    return KnowledgeSuitesPublishOutput(written=True, revision=current + 1, required=required)
+
+
+async def _record_requirement(
+    input: KnowledgeSuitesPublishInput, current: int, change: dict[str, Any]
+) -> None:
+    """The audit row of a publish that turns the requirement on or off, or takes a key, a
+    prefix or a case out of a required suite. Written under the claim, before the
+    revision, and waited for: a requirement is never lowered without its record."""
+    try:
+        await audit.emit_strict(
+            REQUIREMENT_EVENT,
+            org=input.org,
+            namespace=input.namespace,
+            actor=writer_actor() or "-",
+            subject={
+                "suite": input.suite,
+                "revision_before": current,
+                "revision": current + 1,
+                **change,
+            },
+        )
+    except Exception as e:  # a requirement must not change without its record
+        raise BackendUnavailableError(
+            "the change to the suite's requirement could not be recorded; nothing was "
+            "published, retry",
+            operation="knowledge.suites.publish",
+        ) from e
+
+
+async def _taken_drafts(
+    input: KnowledgeSuitesPublishInput,
+    cases: list[suites.Case],
+    head_cases: list[suites.Case],
+) -> list[suites.Case]:
+    """The pending drafts of the suite that `cases` takes: those whose id a case holds
+    and the head does not. No read when no new case carries the draft prefix."""
+    held = {case["case_id"] for case in head_cases}
+    asked = sorted(
+        {
+            case["case_id"]
+            for case in cases
+            if case["case_id"].startswith(suites.DRAFT_PREFIX) and case["case_id"] not in held
+        }
+    )
+    if not asked:
+        return []
+    rows = await drafts_repo.pending(input.org, input.namespace, input.suite, asked)
+    return [suites.parse_case(row["content"]) for row in rows]
+
+
+def _check_namespace(
+    suite: str, heads: list[dict[str, Any]], keys: list[str], prefixes: list[str]
+) -> None:
+    """Refuse a revision that would put a 201st suite in the namespace, or that covers
+    a key another suite's current revision covers."""
+    others = [h for h in heads if h["suite"] != suite]
+    if len(others) == len(heads) and len(heads) >= suites.MAX_SUITES:
+        raise PreconditionFailedError(
+            f"the namespace holds {suites.MAX_SUITES} suites, retired ones included, "
+            "which is the most it can hold"
+        )
+    hit = suites.overlap(
+        suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in others),
+        keys,
+        prefixes,
+    )
+    if hit is not None:
+        raise PreconditionFailedError(
+            f"{hit[0]!r} overlaps suite {hit[1]!r}: a memory key is covered by one suite"
+        )
+
+
+async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> KnowledgeSuitesGetOutput:
+    """One revision of a suite with its cases; the current one by default, and with it
+    the suite's pending drafts. An origin of a case or a draft is served only when the
+    caller can read its run and the run still exists; any other is left out with no
+    marker."""
+    with own_write_reads():  # a job reads right after a publish, on any replica
+        row = await repo.head(input.org, input.namespace, input.suite, input.revision)
+        if row is None:
+            return KnowledgeSuitesGetOutput(found=False)
+        cases = suites.parse_cases(row["cases"])
+        # A read that names a revision is a read of what a result set ran: no draft.
+        pending = (
+            []
+            if input.revision
+            else await drafts_repo.pending(input.org, input.namespace, input.suite)
+        )
+        drafted = [suites.parse_case(draft["content"]) for draft in pending]
+        served = await _served_origins(input.org, [*cases, *drafted])
+    for case in (*cases, *drafted):
+        case["origin"] = [o for o in case["origin"] if (o["namespace"], o["run_id"]) in served]
+    return KnowledgeSuitesGetOutput(
+        found=True,
+        revision=int(row["revision"]),
+        memory_keys=list(row["memory_keys"]),
+        memory_key_prefixes=list(row["memory_key_prefixes"]),
+        cases=[SuiteCase.model_validate(case) for case in cases],
+        written_by=str(row["written_by"]),
+        written_at=row["written_at"],
+        drafts=[
+            SuiteDraft(
+                case_id=str(draft["case_id"]),
+                case=SuiteCase.model_validate(case),
+                drafted_by=str(draft["drafted_by"]),
+                drafted_at=draft["drafted_at"],
+            )
+            for draft, case in zip(pending, drafted, strict=True)
+        ],
+        required=bool(row["required"]),
+    )
+
+
+async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` origins of `cases` the caller is served: those of a
+    namespace the caller holds `viewer` on (every namespace with no auth context, as
+    `authz.row_in_scope`) whose run the ledger still holds."""
+    pairs = {(str(o["namespace"]), str(o["run_id"])) for case in cases for o in case["origin"]}
+    auth = current_auth()
+    if auth is not None:
+        gate = CachedGate(auth, org)
+        readable = {
+            namespace
+            for namespace in sorted({namespace for namespace, _ in pairs})
+            if await gate.admits(namespace, Role.VIEWER)
+        }
+        pairs = {pair for pair in pairs if pair[0] in readable}
+    return await existing_run_ids(org, pairs)
+
+
+async def handle_knowledge_suites_list(
+    input: KnowledgeSuitesListInput,
+) -> KnowledgeSuitesListOutput:
+    """The current revision of every suite of the namespace and how many drafts of it
+    are pending, with no case text or id."""
+    with own_write_reads():
+        rows = await repo.heads(input.org, input.namespace)
+        pending = await drafts_repo.pending_counts(input.org, input.namespace) if rows else {}
+    return KnowledgeSuitesListOutput(
+        suites=[
+            _SuiteHead(
+                suite=str(r["suite"]),
+                revision=int(r["revision"]),
+                memory_keys=list(r["memory_keys"]),
+                memory_key_prefixes=list(r["memory_key_prefixes"]),
+                case_counts=suites.kind_counts(r["case_kinds"]),
+                written_by=str(r["written_by"]),
+                written_at=r["written_at"],
+                pending_drafts=pending.get(str(r["suite"]), 0),
+                required=bool(r["required"]),
+            )
+            for r in rows
+        ]
+    )
+
+
+def publish_audit_subject(
+    input: KnowledgeSuitesPublishInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What a publish's audit row records, never a case's text or id: the suite, what
+    the publish was made from and what it answered, counts of what the document covers
+    and holds, and the length and keyed hash of its cases as sent."""
+    document = suites.canonical([case.model_dump() for case in input.cases])
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "suite": input.suite,
+        "expected_revision": input.expected_revision,
+        "revision": int(response["revision"]),
+        "written": bool(response["written"]),
+        "conflict": bool(response["conflict"]),
+        "memory_keys": len(set(input.memory_keys)),
+        "memory_key_prefixes": len(set(input.memory_key_prefixes)),
+        "cases": suites.kind_counts(case.kind for case in input.cases),
+        "chars": len(document),
+        "content_hmac": keyed_hash(document),
+    }
+
+
+def keyed_hash(document: str) -> str:
+    """A hash of case text keyed with the root secret, cut to 16 hex characters. Two
+    writes of one text record the same value, and a reader of the audit log, who holds
+    no key, cannot test a guessed case against it as against a plain hash."""
+    key = hashlib.sha256(b"loom.suite-audit:" + str(settings.jwt_secret).encode()).digest()
+    return hmac.new(key, document.encode(), hashlib.sha256).hexdigest()[:16]

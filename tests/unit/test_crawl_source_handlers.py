@@ -1,7 +1,8 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
 to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, and a malformed add, or an operator's malformed update, is a bad config."""
+it compares items, a malformed add, or an operator's malformed update, is a bad config,
+and the mining switch named alone registers nothing again."""
 
 from __future__ import annotations
 
@@ -290,6 +291,101 @@ def _crawl_options(*emails: str) -> KnowledgeSourceCrawlOptions:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_every_source_answer_states_its_access_rule(
+    in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_sources import KnowledgeSourceInspectInput
+
+    operator = True
+    committed: list[str] = []
+
+    async def approved(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(source: KnowledgeSource, _draft: Any) -> None:
+        committed.append(source.name)
+
+    async def checked(_src: KnowledgeSource, *, fresh: bool = True) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def listed(*_a: Any) -> list[KnowledgeSource]:
+        return [_SOURCE]
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return {}
+
+    async def plan(*_a: Any) -> Any:
+        return SimpleNamespace(marked=False)
+
+    monkeypatch.setattr(type(sources.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(sources.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(sources.settings, "jwt_secret", "unit-test-root-secret")
+    monkeypatch.setattr(crawl_sources, "_approve", approved)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources, "require_operator", checked)
+    monkeypatch.setattr(sources.store, "list_sources", listed)
+    monkeypatch.setattr(sources.store, "read_states", nothing)
+    monkeypatch.setattr(sources, "_source_refusal", nothing)
+    monkeypatch.setattr(sources.source_access, "prepare", plan)
+    monkeypatch.setattr(sources.source_titles, "collect", nothing)
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+        dry_run=dry_run,
+    )
+    added = await crawl_sources.add(
+        request, name="workspace", kind="gdrive", config={}, items=_SOURCE.items
+    )
+    assert committed == ([] if dry_run else ["workspace"])
+    rule = {
+        "reader_policy": "source_permission_checked",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": True,  # a folder lists what is in it on each pass
+        "limits": ["selected_groups_only", "link_shares_not_read"],
+    }
+    assert added.access_rule is not None and added.access_rule.model_dump() == rule
+    for operator in (True, False):
+        (entry,) = (
+            await sources.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org="org", namespace="team")
+            )
+        ).sources
+        seen = await sources.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org="org", namespace="team", name="workspace")
+        )
+        for answer in (entry, seen):
+            # What follows from the items goes only to the operator who is shown them.
+            assert answer.items == (_SOURCE.items if operator else [])
+            assert answer.access_rule is not None
+            assert answer.access_rule.model_dump() == rule | {
+                "later_matches": True if operator else None
+            }
+    # The switch that stops every crawl read is stated, with nothing else changed.
+    monkeypatch.setattr(sources.settings, "knowledge_mirrored_sources_enabled", False)
+    (entry,) = (
+        await sources.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org="org", namespace="team")
+        )
+    ).sources
+    assert entry.access_rule is not None
+    assert entry.access_rule.model_dump(exclude_defaults=True) == {
+        "reader_policy": "unavailable",
+        "reason": "mirrored_sources_off",
+        "stores_copy": True,
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "options", "credential", "code"),
     [
@@ -342,3 +438,43 @@ async def test_malformed_update_options_are_judged_only_for_an_operator(
     detail = caught.value.to_detail()
     assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
     assert ("crawl_options" in detail["message"]) is operator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [False, True])
+async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
+    in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    """A crawl source is never mined, so the switch is no change to it. The update would
+    renew the registration, dropping the approval and the sync state, for nothing."""
+
+    async def draft(*_a: Any) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def opened(*_a: Any) -> str:
+        raise AssertionError("the credential opened for a switch that changes nothing")
+
+    states: list[Any] = []
+
+    async def write_state(*args: Any, **_k: Any) -> None:
+        states.append(args)
+
+    monkeypatch.setattr(crawl_sources.store, "write_state", write_state)
+    monkeypatch.setattr(crawl_sources, "_draft", draft)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", nothing)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", opened)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(
+                org="org", namespace="team", name="workspace", mine_decisions=False
+            )
+        )
+    detail = caught.value.to_detail()
+    # The operator is proven first: a caller who is not one learns nothing of the source.
+    assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
+    assert ("crawl_options" in detail["message"]) is operator
+    assert world["inserted"] == [] and states == []

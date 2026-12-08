@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "./errors";
 import { joinState } from "./joinActions";
 import {
   canAdminister,
   trackerVerbs,
   freshnessOf,
-  isOpAbsent,
   mappingProblems,
   namespaceLabel,
   namespaceState,
@@ -165,18 +163,5 @@ describe("mappingProblems", () => {
   it("asks for the items table first when it is absent, and nothing for no mapping", () => {
     expect(mappingProblems(null)).toEqual([]);
     expect(mappingProblems({ version: 1, tables: {} })).toEqual(["Pick the table that holds your items."]);
-  });
-});
-
-describe("isOpAbsent: a server without the tracker-source ops is a stated result", () => {
-  it("404 and 405 are absent; an unknown-op code is absent", () => {
-    expect(isOpAbsent(new ApiError({ status: 404 }))).toBe(true);
-    expect(isOpAbsent(new ApiError({ status: 405 }))).toBe(true);
-    expect(isOpAbsent(new ApiError({ status: 400, code: "UNKNOWN_OP" }))).toBe(true);
-  });
-  it("a refusal, a server error or a network error is not", () => {
-    expect(isOpAbsent(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }))).toBe(false);
-    expect(isOpAbsent(new ApiError({ status: 500 }))).toBe(false);
-    expect(isOpAbsent(new Error("Failed to fetch"))).toBe(false);
   });
 });

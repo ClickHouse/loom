@@ -20,9 +20,10 @@ from server.core.error_summary import error_summary
 from server.core.hashing import query_text, valid_unicode
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.definitions import source_reasons
+from server.memory.app.read_receipts import note_memory
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import EVIDENCE_LIFT_EPS
-from server.memory.app.sensitivity_level import ON_LOOP_CHARS
+from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
 from server.memory.app.spans import cosine
 from server.memory.domain.definition_check import SharedDefinition, copy_lapse, lost_names
 from server.memory.domain.definitions import (
@@ -34,8 +35,10 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
+from server.memory.domain.trust import live_sha256
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -102,6 +105,8 @@ async def refresh_parked(
     task = create_deferred_task(_read(org, namespace, query, set(), None, "", whole=True))
     current = await outcome(task, settings.memory_term_leg_wait_ms / 1000)
     values = {h.memory_key: h.content_excerpt for h in current.hits}
+    versions = {h.memory_key: h._row_version for h in current.hits}
+    hashes = {h.memory_key: h._claim_sha256 for h in current.hits}
     refreshed: list[_MemorySearchHit | None] = []
     for h in hits:
         if not h.governed:
@@ -120,6 +125,8 @@ async def refresh_parked(
             continue
         text = values[h.memory_key]
         h.content_excerpt = text if whole else build_excerpt(text, memory_key=h.memory_key)
+        h._row_version = versions[h.memory_key]  # the copy this page's check read
+        h._claim_sha256 = hashes[h.memory_key]
         refreshed.append(h)
     return refreshed
 
@@ -131,9 +138,11 @@ async def outcome(task: asyncio.Task[TermLeg] | None, wait_s: float) -> TermLeg:
         return TermLeg("off")
     try:
         return await asyncio.wait_for(task, wait_s)
-    except TimeoutError:
+    except TimeoutError as e:  # `memory_term_leg_wait_ms`, a fixed bound
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
     except Exception as e:  # noqa: BLE001 — a failed read withholds the definitions only
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         log.warning("term leg failed, its definitions withheld: %s", error_summary(e))
         return TermLeg("failed")
 
@@ -156,7 +165,7 @@ class _Candidate:
 class _Work:
     """Bound synchronous normalization and matching before calling domain helpers."""
 
-    left: int = 16 * ON_LOOP_CHARS
+    left: int = DEFINITION_WORK_CHARS
 
     def charge(self, units: int) -> None:
         if units > self.left:
@@ -200,7 +209,8 @@ async def _read(
 ) -> TermLeg:
     try:
         return await _read_bounded(org, namespace, query, excluded, query_vec, model, whole=whole)
-    except TimeoutError:
+    except TimeoutError as e:  # the leg's work bound (`_Work`), a constant
+        degradations.partial("memory.search", "term_definitions_withheld", e)
         return TermLeg("timed_out")
 
 
@@ -288,21 +298,20 @@ async def _governed(
     """The governed ones of `definitions`, by key, with their full values. Read
     without sequential consistency: a promotion another replica just made may miss a
     search."""
-    values = await shared_repo.definition_values(
-        org, namespace, [d.memory_key for d in definitions]
-    )
+    values = await shared_repo.shared_values(org, namespace, [d.memory_key for d in definitions])
     full = []
     for d in definitions:
         if d.memory_key not in values:
             continue
         await asyncio.sleep(0)
-        work.charge(len(values[d.memory_key]))
-        value = json.loads(values[d.memory_key])
+        stored, version = values[d.memory_key]
+        work.charge(len(stored))
+        value = json.loads(stored)
         if isinstance(value, dict) and isinstance(value.get("term"), str):
             aliases = value.get("aliases") or []
             if isinstance(aliases, list) and all(isinstance(a, str) for a in aliases):
                 work.names(value["term"], aliases)
-        full.append(replace(d, value=value))
+        full.append(replace(d, value=value, version=version, sha256=live_sha256(None, stored)))
     full = [d for d in full if copy_lapse(d, org=org, namespace=namespace) is None]
     reasons = await source_reasons(org, namespace, full, strong=False, max_value_chars=work.left)
     return {d.memory_key: d for d in full if reasons[d.memory_key] is None}
@@ -336,6 +345,11 @@ def _hit(d: SharedDefinition, namespace: str, *, whole: bool = False) -> _Memory
     )
     hit._row_identity = (SHARED_AGENT, "-", "-")
     hit._row_scope = "shared"
+    # The shared copy is the row this hit's text came from, so its receipt names that
+    # row's revision and no other row's under the key.
+    hit._row_version = d.version
+    hit._claim_sha256 = d.sha256
+    note_memory(namespace, d.memory_key, version=d.version, sha256=d.sha256)
     return hit
 
 
@@ -354,6 +368,7 @@ async def _score(
     try:
         vectors = await live_vectors(org, namespace, idents, model=model, sequential=False)
     except Exception as e:  # noqa: BLE001 — a score is not worth failing the search over
+        degradations.partial("memory.search", "term_scores_unread", e)
         log.warning("term leg scores not read: %s", error_summary(e))
         return
     for ident, hit in zip(idents, hits, strict=True):

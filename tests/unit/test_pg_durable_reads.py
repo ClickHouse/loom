@@ -61,6 +61,10 @@ _STORES = {
 # ClickHouse only durably. A new caller is classified here before it ships.
 _CALLERS = {
     "server/health.py": "counts for the health report; sends nothing",
+    "server/cli/instance_export.py": "a bundle to the operator; sends nothing, and an "
+    "import's writes from it commit",
+    "server/cli/instance_import.py": "what a resumed import must not write again; the "
+    "writes it decides commit",
     "server/knowledge/workers/pg_delivery.py": "counts the backlog for a gauge; sends nothing",
     "server/memory/workers/pg_delivery.py": "counts the backlogs for gauges; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
@@ -77,7 +81,10 @@ _CALLERS = {
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
-    "the worker's sends are its durable claims",
+    "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
+    "the served revision and version, never content, and may name a revision a failover "
+    "loses; a document review's row names the head's version and hash, never content, "
+    "and may name a revision a failover loses",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -101,14 +108,23 @@ _CALLERS = {
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
+    "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
+    "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/past_time.py": "the heads decide whether a read at another time "
+    "serves a key's history; sends nothing",
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
-    "server/memory/store/reads.py": "point reads to the caller; send nothing",
+    "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
+    "served version and hash, never content, and may name a revision a failover loses; "
+    "the heads read for use guidance filter what a search, a file lookup and a stack "
+    "serve and feed the guidance on the answer, and send nothing; "
+    "the pending heads of a proposal decision feed a write, which commits over the "
+    "versions read",
     "server/memory/store/records.py": "a retirement reads its writers durably; "
     "`live_writer_record` filters a request's read, which commits through `memory.set`",
     "server/memory/store/redaction.py": "decides a redaction, which commits",
@@ -117,6 +133,9 @@ _CALLERS = {
     "server/memory/store/shared.py": "qualifies a durable source before its fenced promotion",
     "server/memory/store/summary_sources.py": "reads durable source proofs before publication, "
     "then rechecks them under the same transaction's admission locks",
+    "server/memory/store/sweeps.py": "withholds the orphan scan's stub from a key whose "
+    "search document a delivery owes; a revision a failover loses is queued by a later "
+    "pass; sends nothing",
     "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
     "revisions delivered a horizon ago that ClickHouse holds",
 }
@@ -360,6 +379,69 @@ def test_a_decision_read_for_a_request_waits_for_no_standby(
 
     asyncio.run(records.live_writer_record("o", "n", "k", ch=_CH()))  # type: ignore[arg-type]
     assert seen == [False]
+
+
+def test_the_pending_heads_of_a_decision_are_the_authoritys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a decision picks among the authority's live heads of its keys that
+    are still proposed, whole as the authority holds them, so a proposal ClickHouse has
+    not published is decided and one it still shows as pending is not. Fails when the
+    read asks ClickHouse, or keeps a head of another status."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    asked: list[tuple[Any, ...]] = []
+
+    def head(memory_id: str, key: str, status: str, user: str) -> dict[str, Any]:
+        row = pg_memory.decode_row(
+            {
+                "memory_id": memory_id,
+                "org": "o",
+                "namespace": "n",
+                "agent": "a",
+                "user_id": user,
+                "session_id": "-",
+                "memory_key": key,
+                "memory_type": "semantic",
+                "value": "the text",
+                "status": status,
+                "version": 3,
+                "confidence": 0.5,
+                "pinned": 0,
+                "created_at": "2026-01-01T00:00:00",
+                "content_sha256": "ab" * 32,
+            }
+        )
+        return row
+
+    async def live_key_heads(org, namespace, keys, *, scope):  # type: ignore[no-untyped-def]
+        asked.append((org, namespace, list(keys), scope))
+        return [
+            head("m1", "k1", "proposed", "u1"),
+            head("m2", "k1", "proposed", "u2"),
+            head("m3", "k2", "rejected", "u1"),
+            head("m4", "k3", "active", "u1"),
+        ]
+
+    class _NoClickHouse:
+        async def query_all(self, *a: Any, **k: Any) -> list[Any]:
+            raise AssertionError("the authority answers, not ClickHouse")
+
+    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch: Any = _NoClickHouse()
+    heads = asyncio.run(reads.pending_heads_by_keys("o", "n", ["k2", "k1", "k1"], cap=10, ch=ch))
+    assert asked == [("o", "n", ["k1", "k2"], WHOLE_NAMESPACE)]
+    assert [(h["memory_id"], h["memory_key"], h["content_sha256"]) for h in heads] == [
+        ("m1", "k1", "ab" * 32),
+        ("m2", "k1", "ab" * 32),
+    ]
+    # The heads are whole, so the rows a decision writes from are not read a second time.
+    whole = asyncio.run(reads.whole_rows("o", "n", heads[:1], ch=ch))
+    assert [(mid, row.user_id, row.value, row.version) for mid, row in whole.items()] == [
+        ("m1", "u1", "the text", 3)
+    ]
 
 
 def test_a_retirement_gives_back_claims_a_standby_wait_left_no_lease(

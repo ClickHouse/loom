@@ -18,6 +18,7 @@ from server.memory.app.search.scoring import (
     _record_rerank_trail,
 )
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -50,6 +51,7 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
                 str(r["memory_key"]): [str(e) for e in (r["entities"] or []) if e] for r in _rows
             }
         except Exception as e:  # noqa: BLE001 — a boost, never a failure
+            degradations.partial("memory.search", "mention_boost_dropped", e)
             log.warning("memory.search: mention boost entity read failed: %s", e)
             return
     ctx.actual_work["mention_boost_filled"] = sum(1 for v in entities_by_key.values() if v)

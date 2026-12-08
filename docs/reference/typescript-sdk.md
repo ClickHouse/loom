@@ -8,7 +8,7 @@ registry. It behaves like the [Python SDK](./python-sdk.md): identity binding, a
 
 ## Install
 
-Node 20 or later (it uses the platform `fetch`). No runtime dependencies.
+Node 22.13.0 or later (it uses the platform `fetch`). No runtime dependencies.
 
 ```bash
 npm install @clickhouse/loom
@@ -33,8 +33,7 @@ points: `@clickhouse/loom/integrations/ai-sdk`, `@clickhouse/loom/integrations/l
 ## Credentials
 
 The client picks its server and credential as the Python SDK does (`readEnv`).
-The `profile` option names a `loom login` session and its server (Node 20.16
-or later, 22.3 or later on Node 22). Otherwise
+The `profile` option names a `loom login` session and its server. Otherwise
 `baseUrl` wins, else `LOOM_BASE_URL`, else `http://localhost:7777`, and the
 credential is `tokenProvider` or `apiKey`, then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`MachineLogin`), then the
@@ -105,7 +104,10 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `runId` per call. Its verbs: `remember`, `recall`, `ask`, `ingest`,
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
-  `sdk-ts:<script>` with a warning.
+  `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
+  session's options or the tools' scope) carries it in the body and in the
+  `X-Loom-Run-Id` header, so the server records the call under the run also when
+  the op's input has no `run_id`.
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
@@ -117,17 +119,24 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal` and `retry`.
+`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
+`run_id` on a read filters to the run's own rows). An id that is not a header
+value (a character outside printable ASCII) is not sent.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
-(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets
-that per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move` and `knowledge.restore`, the time Node's built-in `fetch` waits for
-response headers. Under the Postgres storage authority each can wait inside the call
-until no server process can still be copying what it removes into ClickHouse
-([publication](../architecture/storage-authority.md#publication)). A client-wide `timeoutMs` applies to every op, these included;
-a per-call `timeoutMs` changes one call alone. On Node, an attempt longer than 300 s
-needs a `fetch` whose dispatcher waits as long for headers.
+(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
+per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
+`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and
+`erasure.export`, the time Node's built-in `fetch` waits for response headers. Under the
+Postgres storage authority each of the first five can wait inside the call until no server
+process can still be copying what it removes into ClickHouse
+([publication](../architecture/storage-authority.md#publication)); the preview runs its
+selection proof inline, up to 242 s ([source
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)); and an
+export runs its seven section reads one after another. A client-wide `timeoutMs` applies
+to every op, these included; a per-call `timeoutMs` changes one call alone. On Node, an
+attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 
@@ -135,7 +144,9 @@ needs a `fetch` whose dispatcher waits as long for headers.
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, audit, read-only, client timeout,
+and the time and coverage fields of an op that answers for another time);
+`GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.
@@ -147,6 +158,29 @@ const loom = new LoomClient({ baseUrl, apiKey });
 const out = await loom.call("memory.search", { org, namespace, query: "deploy window", top_k: 10 });
 const same = await loom.memory.search({ org, namespace, query: "deploy window" });
 ```
+
+`memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` take `known_as_of`
+(record time) and `as_of` (world time). The answer then carries `verdict` (on each entry
+of a list) and `coverage`
+([past-time reads](../features/memory/past-time-reads.md)):
+
+```ts
+const then = await loom.memory.get({
+  org,
+  namespace,
+  agent,
+  memory_key: "deploy_window",
+  known_as_of: "2030-01-01T09:00:00Z",
+});
+if (then.verdict === "value") console.log(then.value, then.since);
+if (!then.coverage?.complete) console.log(then.coverage?.summary);
+```
+
+An answer to a request with a time field that carries no `coverage` throws
+`PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
+`PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
+served today's state, as an older build does during a rolling upgrade. The error is
+retryable.
 
 ### Files
 
@@ -279,7 +313,7 @@ const recentAudit = await collect(
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x, which needs Node 22.12 or later). See
+dependency (`ai` 7.x). See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -307,13 +341,13 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
+dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
 Combine it with `MastraCompositeStore({ id, domains: { memory: storage } })` and
-`@mastra/memory` with semantic recall and observational memory disabled. `storeId`
-defaults to `default` and separates applications under one Loom agent and user.
+a `Memory` from `@mastra/memory@1.41.2` with semantic recall and observational memory disabled.
+`storeId` defaults to `default` and separates applications under one Loom agent and user.
 Lists scan all matching scoped rows; partial updates use hash preconditions. First
 resource updates require server support for `memory.set.if_match_sha256="absent"`;
 older servers safely refuse creation. Deletes use exact observed versions and reject

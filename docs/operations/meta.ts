@@ -9,6 +9,7 @@ export default {
     "monitoring",
     "troubleshooting",
     "backup-and-recovery",
+    "consolidation",
     "maintenance",
     "upgrades",
     "supported-versions",

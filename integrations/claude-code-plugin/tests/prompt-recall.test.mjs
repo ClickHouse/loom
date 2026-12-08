@@ -382,6 +382,95 @@ test("a record longer than the cap is cut to it when no record fits whole", () =
   );
 });
 
+test("a summary the server served by its head keeps the call that reads its row", () => {
+  // The server ends the line with the call that names the row's session: one key holds
+  // a row per session, so the key alone can read another row.
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(20).trim()}…`;
+  const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const pack = memories([["memory:ns/pr/7", line]]);
+  // Within the cap the line is given as the server wrote it, and not as the whole record.
+  const given = renderRecall(pack, []);
+  assert.deepEqual(recalled(given.text), [line]);
+  assert.deepEqual(given.whole, []);
+  // Cut to a smaller cap, the mark names the server's call, not the key.
+  const cut = renderRecall(pack, [], { maxChars: 560 });
+  assert.ok(cut.text.length <= 560, cut.text);
+  assert.deepEqual(recalled(cut.text), [
+    `- [memory:ns/pr/7 by=pr-bot] PR#7 (SQL): lightweight updates refuse TTL columns. ...[cut here: ${call} reads the whole record]`,
+  ]);
+});
+
+test("a summary served by its head over several lines keeps the call that reads its row", () => {
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns.\n  ${"changes ".repeat(60).trim()}…`;
+  const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const cut = renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 560 }).text;
+  assert.ok(cut.length <= 560, cut);
+  assert.ok(noIds(cut).endsWith(`columns. ...[cut here: ${call} reads the whole record]\n</loom-recalled-data>`), cut);
+});
+
+test("a summary cited with its source resource keeps the call that reads its row", () => {
+  // context.pack cites a row with a source resource `memory:<ns>/<key>#<resource>`, and a
+  // key can hold a `#` of its own.
+  const head = `PR#7 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(60).trim()}…`;
+  for (const [cite, key] of [
+    ["memory:ns/pr/7#https://github.com/x/y/pull/7", "pr/7"],
+    ["memory:ns/pr#7#https://github.com/x/y/pull/7", "pr#7"],
+  ]) {
+    const call = `memory.get(namespace="ns", memory_key="${key}", agent="pr-bot", session_id="s1")`;
+    const line = `- [${cite} by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+    const [got] = recalled(renderRecall(memories([[cite, line]]), [], { maxChars: 600 }).text);
+    assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+  }
+});
+
+test("a call whose values the server wrote escaped keeps the call that reads its row", () => {
+  // The server writes `<`, `>`, U+0085, U+2028 and U+2029 in a call's values as \uXXXX,
+  // which the text around the call would rewrite.
+  const cite = "memory:ns/pr/9\u2028x";
+  const call = String.raw`memory.get(namespace="ns", memory_key="pr/9\u2028x", agent="pr-bot", user_id="\u003cu\u003e")`;
+  const head = `PR#9 (SQL): lightweight updates refuse TTL columns. ${"changes ".repeat(60).trim()}…`;
+  const line = `- [memory:ns/pr/9%E2%80%A8x by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const [got] = recalled(renderRecall(memories([[cite, line]]), [], { maxChars: 600 }).text);
+  assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+});
+
+test("a record whose own text ends with a cut mark is cut under its key", () => {
+  // The server's mark names the call that reads the line's own row. A mark with no call,
+  // or one that names another key, is the record's text (a quoted line).
+  const head = `The release checklist the team shares. ${"step ".repeat(120).trim()}`;
+  const other = 'memory.get(namespace="ns", memory_key="pr/6")';
+  for (const tail of ["[cut here]", `[cut here: ${other} reads the whole record]`]) {
+    const line = `- [memory:ns/pr/7 by=release-bot] ${head} ${tail}`;
+    const cut = renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 560 }).text;
+    const [got] = recalled(cut);
+    assert.ok(cut.length <= 560 && got.endsWith(CUT_MARK("memory:ns/pr/7")), got);
+  }
+});
+
+test("a record whose own text ends with a mark naming its namespace and key keeps that call", () => {
+  // The plugin cannot tell this mark from the server's: the call names the line's own
+  // namespace and key. It can name another writer of that key, so the read it sends can
+  // land on another row of the key, within the token's read scope.
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="someone-else")';
+  const head = `The release checklist the team shares. ${"step ".repeat(120).trim()}`;
+  const line = `- [memory:ns/pr/7 by=release-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const [got] = recalled(renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 560 }).text);
+  assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+});
+
+test("a record whose text quotes a cut mark keeps the call the server's last mark names", () => {
+  const call = 'memory.get(namespace="ns", memory_key="pr/7", agent="pr-bot", session_id="s1")';
+  const quoted = '[cut here: memory.get(namespace="ns", memory_key="pr/6") reads the whole record]';
+  const head = `PR#7 (hooks): the recall line ends with ${quoted}. ${"changes ".repeat(80).trim()}…`;
+  const line = `- [memory:ns/pr/7 by=pr-bot] ${head} [cut here: ${call} reads the whole record]`;
+  const cut = renderRecall(memories([["memory:ns/pr/7", line]]), [], { maxChars: 700 });
+  const [got] = recalled(cut.text);
+  assert.ok(got.endsWith(` ...[cut here: ${call} reads the whole record]`), got);
+  assert.ok(got.includes(quoted), got);
+});
+
 test("a block's only record that the server cut is recalled as a cut record", () => {
   const step = (i) => `Step ${i}: tag the build, wait for the canary, then promote it.`;
   const steps = Array.from({ length: 12 }, (_, i) => step(i));

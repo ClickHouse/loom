@@ -13,6 +13,7 @@ from datetime import UTC
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.core.ch_names import NamedClient, otel_database, otel_table
+from server.core.hashing import as_valid_unicode
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -522,7 +523,8 @@ def _attrs_to_map(attrs: Any) -> dict[str, str]:
     if not attrs:
         return {}
     if hasattr(attrs, "items"):
-        return {k: _stringify_attr(v) for k, v in attrs.items()}
+        # `?` stands for what UTF-8 cannot encode, so the insert encodes every row it carries.
+        return {k: as_valid_unicode(_stringify_attr(v)) for k, v in attrs.items()}
     return {}
 
 
@@ -570,7 +572,7 @@ def _span_to_row(span: Any, service_name: str) -> dict[str, Any]:
         ln_attrs.append(_attrs_to_map(ln.attributes))
 
     status_code = _STATUS_NAMES.get(int(span.status.status_code.value), "Unset")
-    status_msg = span.status.description or ""
+    status_msg = as_valid_unicode(span.status.description or "")
 
     return {
         "Timestamp": ts,
@@ -629,7 +631,7 @@ def _log_to_row(record: Any, service_name: str) -> dict[str, Any]:
         ("INFO", int(lr.severity_number.value) if lr.severity_number else 9),
     )
 
-    body = lr.body if isinstance(lr.body, str) else str(lr.body or "")
+    body = as_valid_unicode(lr.body if isinstance(lr.body, str) else str(lr.body or ""))
     log_attrs = _attrs_to_map(lr.attributes)
     resource_attrs = _attrs_to_map(record.resource.attributes if record.resource else {})
 

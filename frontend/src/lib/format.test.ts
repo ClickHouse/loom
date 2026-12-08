@@ -6,7 +6,6 @@ import {
   daysLeftToRestore,
   displaySubject,
   formatBytesShort,
-  refreshDetail,
   isServiceSubject,
   relativeTime,
   restoreText,
@@ -132,14 +131,6 @@ describe("formatBytesShort", () => {
   it("shows megabytes from 1024 KB up", () => {
     expect(formatBytesShort(1024 * 1024)).toBe("1.0 MB");
     expect(formatBytesShort(5 * 1024 * 1024 * 1024)).toBe("5120.0 MB");
-  });
-});
-
-describe("refreshDetail", () => {
-  it("drops the fields a code.refresh caller left empty", () => {
-    expect(refreshDetail("agent=catchup expected_head=")).toBe("agent=catchup");
-    expect(refreshDetail("agent=ci expected_head=4645c25c46fc")).toBe("agent=ci expected_head=4645c25c46fc");
-    expect(refreshDetail("")).toBe("");
   });
 });
 

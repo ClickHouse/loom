@@ -40,6 +40,7 @@ _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
     "blacklist.remove",
     "erasure.status",
+    "knowledge.source.worker.claim",
     "memory.get_by_id",
     "memory.redact",
     "memory.update_by_id",
@@ -127,7 +128,12 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     """The flag moves the namespace check from the transport into the
     handler; a handler that forgot it would serve any namespace's row.
     `namespace_for_id` keeps only the namespaces `row_in_scope` admits."""
-    gates = ("row_in_scope", "_authorize_status_read", "namespace_for_id")
+    # A worker subject's claim names no row: it reads only the sources assigned to the
+    # caller, an agent's in its own namespace and any other subject's across the org,
+    # where a turn starts only in a namespace the caller's token writes
+    # (`_writer_gate`), and only as a service account calling as itself
+    # (`_worker_subject`).
+    gates = ("row_in_scope", "_authorize_status_read", "namespace_for_id", "_worker_subject")
     for name in _ROW_SCOPED:
         src = inspect.getsource(_op(name).handler)
         assert any(g in src for g in gates), name

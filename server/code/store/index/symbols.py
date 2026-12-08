@@ -25,6 +25,8 @@ from server.code.store.index.symbol_rank import (
 from server.core.ch_params import FIELD_BYTES, chunks
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
+# The kinds `functions_for_paths` reads unless asked for others.
+FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 
 
 def _concat_key_parts(refs: list[str]) -> str:
@@ -436,18 +438,21 @@ class SymbolsMixin(CodeRepoBase):
         paths: list[str],
         *,
         limit: int = 400,
-        kinds: tuple[str, ...] = ("function", "method", "fixture"),
+        kinds: tuple[str, ...] = FUNCTION_KINDS,
         with_extent_only: bool = False,
         per_statement: int = 20,
         with_revision: bool = False,
+        source_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Live function/method symbols defined in the given paths, both
-        tiers (scip preferred). Powers code.ask mechanism expansion: match
-        question terms against the symbol table of the retrieved files to
-        find the implementing function whose chunk retrieval ranked below
-        the context cutoff. `per_statement` paths share one statement (the
-        read is a skip-index scan that costs the same whatever the IN list
-        holds; the weekly builder passes a whole round).
+        tiers (scip preferred), or the parser tier's rows alone, uncollapsed
+        (`source_only`, named as a parse of the file names them). Powers
+        code.ask mechanism expansion: match question terms against the
+        symbol table of the retrieved files to find the implementing
+        function whose chunk retrieval ranked below the context cutoff.
+        `per_statement` paths share one statement (the read is a skip-index
+        scan that costs the same whatever the IN list holds; the weekly
+        builder passes a whole round).
         The ORDER BY closes with (path, start_line, symbol_id): two
         single-line compiler rows tie on (tier, extent), and the row order
         decides which symbol's callees fill a chunk's risk hop first, so
@@ -475,6 +480,7 @@ class SymbolsMixin(CodeRepoBase):
                   AND tombstoned_at IS NULL
                 """
                     + ("  AND end_line > start_line\n" if with_extent_only else "")
+                    + ("  AND tier = 'treesitter'\n" if source_only else "")
                     + """
                 ORDER BY tier DESC, end_line - start_line DESC, path, start_line, symbol_id
                 LIMIT {limit:UInt32}
@@ -488,7 +494,7 @@ class SymbolsMixin(CodeRepoBase):
                     },
                 )
             )
-        return _prefer_scip(rows)
+        return rows if source_only else _prefer_scip(rows)
 
     async def outline_for_path(
         self,
@@ -756,23 +762,23 @@ class SymbolsMixin(CodeRepoBase):
     async def symbols_named(
         self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
-        """Live `(name, qualified_name, path)` rows whose bare name is one of `names`, at
-        most `per_name` live keys per name: a name with that many says nothing about
-        where it is defined. `qualified` holds the dotted spellings a caller reads some
-        of those names by (`Model.save`): the keys whose qualified name ends with one
-        are bounded apart, so the one `save` a spelling names is not lost among the
-        others. Keys come from the name-keyed side table (a point read per name) and
-        the live rows from the full key, as in `symbols_by_name`. The side table keeps
-        every version of a key and its dead keys, so the bound is taken after the
-        newest version decides liveness, as in `name_candidate_views`: a caller that
-        gets `per_name` rows for a name, or for a spelling, knows the read stopped
-        there. Tree-sitter rows only: a chunk's scope is their qualified name (the
-        compiler tier names some differently)."""
+        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of
+        `names`, at most `per_name` live keys per name: a name with that many says
+        nothing about where it is defined. `qualified` holds the dotted spellings a
+        caller reads some of those names by (`Model.save`): the keys whose qualified
+        name ends with one are bounded apart, so the one `save` a spelling names is not
+        lost among the others. Keys come from the name-keyed side table (a point read
+        per name) and the live rows from the full key, as in `symbols_by_name`. The side
+        table keeps every version of a key and its dead keys, so the bound is taken
+        after the newest version decides liveness, as in `name_candidate_views`: a
+        caller that gets `per_name` rows for a name, or for a spelling, knows the read
+        stopped there. Tree-sitter rows only: a chunk's scope is their qualified name
+        (the compiler tier names some differently)."""
         if not names:
             return []
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
-            SELECT name, qualified_name, path
+            SELECT name, qualified_name, path, kind
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name, symbol_id) IN (
@@ -896,7 +902,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """
-            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name IN {qns:Array(String)}

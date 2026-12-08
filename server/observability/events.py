@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import get_client
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import batched_insert_settings, encodable_row
 from server.observability.instance import stamp_row
 
 log = logging.getLogger(__name__)
@@ -147,7 +147,7 @@ class AgentEvent:
             "impersonated_by": self.impersonated_by,
             "subject": self.subject,
             "kind": self.kind,
-            "args": dict(self.args),
+            "args": self.args,
             "model": self.model,
             "llm_calls": self.llm_calls,
             "transport": self.transport,
@@ -162,7 +162,8 @@ class AgentEvent:
             # Which process (hostname:pid) and which launcher
             # label. `stamp_row` adds build_commit, instance, instance_label.
         }
-        return stamp_row(row)
+        # `?` stands for what UTF-8 cannot encode, so the insert encodes every row it carries.
+        return encodable_row(stamp_row(row))
 
 
 @dataclass

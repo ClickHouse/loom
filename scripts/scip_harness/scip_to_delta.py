@@ -750,8 +750,7 @@ def _ctor_overloads(records, scip_pb2) -> dict[str, list[str]]:
     for field, payload in records:
         if field != 2:
             continue
-        doc = scip_pb2.Document()
-        doc.ParseFromString(payload)
+        doc = _document(payload, scip_pb2)
         for occ in doc.occurrences:
             parsed = _parse_symbol(occ.symbol)
             if parsed is None or parsed[1] != "function" or not _is_ctor_qname(parsed[0]):
@@ -831,7 +830,15 @@ def _factory_type_ref_span(
 
 def _top_level_records(data: bytes):
     """Yield (field, payload) for every length-delimited top-level record of
-    an Index message (1 = metadata, 2 = documents, 3 = external_symbols).
+    an Index message (1 = metadata, 2 = documents, 3 = external_symbols),
+    read as `_record_spans` reads them."""
+    for field, start, stop in _record_spans(data):
+        yield field, data[start:stop]
+
+
+def _record_spans(data: bytes):
+    """Yield (field, start, stop) for every length-delimited top-level record of
+    a message: its payload is `data[start:stop]`.
 
     Every other field is skipped the way the protobuf parser skips it, and
     anything the parser refuses is refused here with a ValueError: a record,
@@ -910,9 +917,8 @@ def _top_level_records(data: bytes):
         if wire == 2:  # length-delimited
             length, pos = word32(pos)
             stop = span(pos, length)
-            payload = data[pos:stop]
+            yield field, pos, stop
             pos = stop
-            yield field, payload
         else:
             pos = skip(pos, wire, field, 0)
 
@@ -950,9 +956,64 @@ def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered:
             keyed.sort(key=lambda kp: kp[0])
         records = (payload for _path, payload in keyed)
     for payload in records:
-        doc = scip_pb2.Document()
+        yield _document(payload, scip_pb2)
+
+
+def _document(payload: bytes, scip_pb2):
+    """The scip.Document of a serialized record. python-protobuf refuses a string field
+    that is not UTF-8, and scip-typescript can write one in a symbol's documentation, so
+    such a record is parsed again with each of those bytes in its text read as `?`
+    (`_text_as_utf8`). A path or a symbol that is not UTF-8 is still refused."""
+    from google.protobuf.message import DecodeError
+
+    doc = scip_pb2.Document()
+    try:
         doc.ParseFromString(payload)
-        yield doc
+    except (DecodeError, UnicodeDecodeError):  # the pure-Python parser raises the second
+        try:
+            doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
+        except (DecodeError, UnicodeDecodeError) as e:
+            raise DecodeError(
+                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
+                f"symbol or the record itself is malformed ({e})"
+            ) from e
+        path = doc.relative_path
+        if path not in _TEXT_REPAIRED:
+            _TEXT_REPAIRED.add(path)
+            print(f"scip_to_delta: {path}: read text that is not UTF-8 as '?'", file=sys.stderr)
+    return doc
+
+
+# The documents whose text this run read as `?`, each named once on stderr.
+_TEXT_REPAIRED: set[str] = set()
+
+# The string fields that name something: a byte of theirs made `?` could make one
+# file or symbol another, so they are never rewritten.
+_NAME_FIELDS = frozenset({"relative_path", "symbol", "enclosing_symbol"})
+
+
+def _text_as_utf8(payload: bytes, descriptor) -> bytes:
+    """`payload`, a message of `descriptor`, with each byte that is not UTF-8 in its text
+    fields, and those of the messages it holds, made `?`: one byte for one, so every
+    length in the message stays as it was. Name fields (`_NAME_FIELDS`), bytes fields,
+    packed numbers and unknown fields are kept; a record the walk cannot read is
+    returned as it is, for the parser to refuse."""
+    from google.protobuf.descriptor import FieldDescriptor
+
+    out = bytearray(payload)
+    try:
+        for number, start, stop in _record_spans(payload):
+            field = descriptor.fields_by_number.get(number)
+            if field is None:
+                continue
+            if field.type == FieldDescriptor.TYPE_MESSAGE:
+                out[start:stop] = _text_as_utf8(bytes(payload[start:stop]), field.message_type)
+            elif field.type == FieldDescriptor.TYPE_STRING and field.name not in _NAME_FIELDS:
+                text = bytes(payload[start:stop]).decode("utf-8", "surrogateescape")
+                out[start:stop] = text.encode("utf-8", "replace")
+    except ValueError:
+        return payload
+    return bytes(out)
 
 
 _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
@@ -1493,9 +1554,15 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    if not path:
-        return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
+    """The paths a list file names, one per line. A name that is not UTF-8 is dropped
+    with a warning: an index document's path is a `string`, so no tier holds a row under
+    such a name, and one of them must not fail the pass."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    lines = Path(path).read_bytes().splitlines() if path else []
+    return [name for name in (n.strip() for n in utf8_names(lines)) if name]
 
 
 def _summary(counts: dict) -> str:

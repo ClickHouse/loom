@@ -15,6 +15,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
     delete_scoped,
@@ -145,7 +146,6 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "entity",
     "subject",
 )
-ERASED = "<erased>"
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
 # One UPDATE: the identity column, the memory_key column (kept '' when it was
 # '' so "no key" stays distinguishable from "a scrubbed key"), and the
@@ -693,9 +693,10 @@ _CODE_LINK_TABLES = ("loom.memory_code_links", "loom.memory_code_link_queue")
 _CURSORS = "loom.code_index_state"
 _LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`code_link_pass.Cursor`)
 _LINK_CURSOR_KEYS = ("queue", "backfill", "sweep")
+_SEEN_PREFIX = "seen/"  # one checkpoint per repository, its name the org and namespace
 _NO_MEMORY = "00000000-0000-0000-0000-000000000000"
 # A queue position is (queued_at, version, *IDENTITY); backfill's `after` is an IDENTITY,
-# sweep's a link key.
+# sweep's and each `seen/<org>/<namespace>` checkpoint's a link key.
 _QUEUED = 2
 _ORG, _NS, _UID = (IDENTITY.index(c) for c in ("org", "namespace", "user_id"))
 _LINK_ORG, _LINK_NS = (LINK_KEY.index(c) for c in ("org", "namespace"))
@@ -721,7 +722,8 @@ def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str
             v if c in ("org", "namespace") else "" for c, v in zip(IDENTITY, after, strict=True)
         ]
         return json.dumps({**data, "after": kept})
-    if key == "sweep" and after[_LINK_ORG] == org and (after[_LINK_NS] in namespaces or user_id):
+    is_link_key = key == "sweep" or key.startswith(_SEEN_PREFIX)
+    if is_link_key and after[_LINK_ORG] == org and (after[_LINK_NS] in namespaces or user_id):
         kept = [_NO_MEMORY if c == "memory_id" else v for c, v in zip(LINK_KEY, after, strict=True)]
         return json.dumps({**data, "after": kept})
     return None
@@ -732,12 +734,18 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not."""
+    does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
+    names no memory of this one, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-        "WHERE org = '' AND namespace = {ns:String} AND state_key IN {keys:Array(String)}",
-        params={"ns": _LINK_CURSOR_NS, "keys": list(_LINK_CURSOR_KEYS)},
+        "WHERE org = '' AND namespace = {ns:String} "
+        "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+        params={
+            "ns": _LINK_CURSOR_NS,
+            "keys": list(_LINK_CURSOR_KEYS),
+            "seen": f"{_SEEN_PREFIX}{org}/",
+        },
     )
     for r in rows:
         version = int(r["version"])

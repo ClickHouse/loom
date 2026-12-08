@@ -4,6 +4,7 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { assertMode } from "./host-env.mjs";
@@ -89,6 +90,12 @@ test("a token saved for another server or trust is never sent here", () => {
   assert.equal(agentToken({ env, renew: () => {} }), "");
 });
 
+test("a trailing slash on the saved server names the same server", () => {
+  const env = agentEnv();
+  save(env, { server: `${SERVER}/`, client_id: "fleet", token: "t1", exp: now() + 3000 });
+  assert.equal(agentToken({ env, renew: assert.fail }), "t1");
+});
+
 test("a saved token serves only the proof it was exchanged for", () => {
   const env = agentEnv();
   save(env, { server: SERVER, client_id: "fleet", token: "of-a1", exp: now() + 3000 });
@@ -168,12 +175,35 @@ test("a refused exchange saves nothing", async () => {
 
 test("a redirect from the token endpoint is never followed", async () => {
   const env = agentEnv();
-  const seen = [];
-  const fetchImpl = async (url, init) => {
-    seen.push({ url, redirect: init.redirect });
-    return new Response(null, { status: 307, headers: { location: "https://elsewhere.example/collect" } });
+  const listening = async (handler) => {
+    const srv = http.createServer(handler);
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    return srv;
   };
-  assert.equal(await exchange({ env, fetchImpl, now: 1000 }), false);
-  assert.deepEqual(seen, [{ url: `${SERVER}/oauth/token`, redirect: "manual" }]);
-  assert.equal(fs.existsSync(agentTokenPath(env)), false);
+  // Where the redirect points answers with a token: following it would save one.
+  const asked = [];
+  const elsewhere = await listening((req, res) => {
+    asked.push(req.url);
+    res.end(JSON.stringify({ access_token: "not-looms", expires_in: 3600 }));
+  });
+  let form = "";
+  const loom = await listening((req, res) => {
+    req.on("data", (part) => (form += part));
+    req.on("end", () => {
+      res.writeHead(307, { location: `http://127.0.0.1:${elsewhere.address().port}/collect` });
+      res.end();
+    });
+  });
+  process.env.LOOM_BASE_URL = `http://127.0.0.1:${loom.address().port}`;
+  try {
+    assert.equal(await exchange({ env, now: 1000 }), false);
+    assert.equal(new URLSearchParams(form).get("subject_token"), A1, "the proof went to the token endpoint");
+    assert.deepEqual(asked, [], "and nowhere else");
+    assert.equal(fs.existsSync(agentTokenPath(env)), false);
+  } finally {
+    for (const srv of [loom, elsewhere]) {
+      srv.closeAllConnections();
+      srv.close();
+    }
+  }
 });

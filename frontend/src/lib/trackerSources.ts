@@ -1,4 +1,3 @@
-import { ApiError } from "./errors";
 import { joinState, type JoinPolicy, type JoinState } from "./joinActions";
 
 /**
@@ -102,14 +101,6 @@ export function sortSources(sources: readonly TrackerSource[]): TrackerSource[] 
   const reads = (s: TrackerSource) => (s.namespaces.some((n) => namespaceState(n) === "member") ? 1 : 0);
   const instant = (s: TrackerSource) => (s.namespaces.some((n) => namespaceState(n) === "open") ? 1 : 0);
   return [...sources].sort((a, b) => reads(b) - reads(a) || instant(b) - instant(a) || a.name.localeCompare(b.name));
-}
-
-/** An absent op is a stated result, never an error banner. The transport answers an op
- *  this deployment does not serve with 404, or with an unknown-op code. */
-export function isOpAbsent(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false;
-  if (err.status === 404 || err.status === 405) return true;
-  return /^(UNKNOWN_OP|OP_NOT_FOUND|NOT_FOUND|UNKNOWN_OPERATION)$/.test(err.code);
 }
 
 /** The words a person knows a namespace by: its name, and its repos when

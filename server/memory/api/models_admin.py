@@ -20,7 +20,8 @@ class MemoryConsolidateInput(_Identity):
       4. Write the merged memory; tombstone the merged-from keys; audit
       5. Return one entry per merge
 
-    `dry_run=True` skips step 4 (preview only). Cost: one LLM call per cluster.
+    `dry_run=True` skips step 4 (preview only). Cost: one LLM call per cluster, under
+    `dry_run` too; a consolidation run is recorded per cluster outside `dry_run`.
     """
 
     # At most this many of the identity's newest eligible rows are clustered.
@@ -36,9 +37,14 @@ class MemoryConsolidateInput(_Identity):
             "from being consolidated away before retrieval can use them."
         ),
     )
-    # True still runs the merge LLM calls but writes nothing: no canonical row, no
-    # tombstones.
-    dry_run: bool = False
+    dry_run: bool = Field(
+        default=False,
+        description=(
+            "True previews: one model call per cluster, no memory written and no "
+            "consolidation run recorded; a merging call asks the model again, so its "
+            "merges can differ."
+        ),
+    )
 
 
 class MemoryConsolidateResult(BaseModel):
@@ -63,13 +69,19 @@ class MemoryConsolidateOutput(BaseModel):
     # Clusters not merged: the merge LLM call failed or returned an unparseable or
     # incomplete JSON object, the merge guard refused it, a merged row changed since
     # the read, the summary's keys were taken, or the summary could not be embedded.
-    # Each is logged and recorded in loom.consolidation_runs with status='failed' or
-    # 'refused_lossy' (never silently skipped).
+    # Each is logged and, outside `dry_run`, recorded in loom.consolidation_runs with
+    # status='failed' or 'refused_lossy'.
     clusters_failed: int = 0
     # Of the failed clusters, those the merge guard refused because the merged
     # text lost a date, quantity, identifier, name or negation one source
     # carried; the sources stay as they were.
     clusters_refused_lossy: int = 0
+    # Clusters left as they are because a required regression suite covers one of their
+    # keys: left out before the merge model is asked (recorded with status='skipped'), or
+    # refused when the model named such a key for the summary (also counted in
+    # `clusters_failed`). A person revises such a key once the suite holds passing
+    # results for the new text.
+    clusters_checks_required: int = 0
     # Always 0: rows newer than `min_age_seconds` are left out of the read, not
     # counted.
     skipped_in_flight: int = 0

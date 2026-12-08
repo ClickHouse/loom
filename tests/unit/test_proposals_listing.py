@@ -1,0 +1,622 @@
+"""`memory.proposals` locates the pending rows with no value and reads a preview only for
+the rows it returns: the fetch names the page, a `high` row is never fetched, the graded
+counts bind their keys in slices, and the answer is the one-statement listing's."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from server.core import ch_params
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
+from server.memory.app import proposals, proposals_ops
+from server.memory.domain.proposal_advice import REASON_TITLES
+from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.store import proposals as store
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+_DEPLOY, _SECRET, _TEA, _LONG, _MINE, _THEIRS, _GONE, _ELSEWHERE, _REJECTED, _ACCEPTED = (
+    f"00000000-0000-0000-0000-0000000000{i:02d}" for i in range(1, 11)
+)
+_HASH = "ab" * 32
+_OWN_USER = ReadFilters(scope="own_user", user_id="u", session_id=None)
+_OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s1")
+_POLICY = ProposalPolicy(mode="auto", min_passes=2, max_fails=0, reject_after_fails=2)
+# When the listing is read: every fixture row has waited more than 14 days.
+_NOW = datetime(2026, 2, 1)
+# 600 bytes of two-byte characters, then enough to pass the stored preview's 2,048 bytes.
+_LONG_VALUE = "é" * 300 + "x" * 2000
+
+
+def _memory_row(
+    mid: str,
+    key: str,
+    value: str,
+    *,
+    ns: str = "n",
+    agent: str = "a",
+    user: str = "-",
+    session: str = "-",
+    kind: str = "lesson",
+    status: str = "proposed",
+    sensitivity: str = "",
+    actor: str = "human:alice",
+    tags: tuple[str, ...] = (),
+    conflict_with: tuple[str, ...] = (),
+    created: str = "2026-01-01 00:00:00",
+    version: int = 1,
+    tombstoned: bool = False,
+) -> str:
+    gone = f"'{created}'" if tombstoned else "NULL"
+    return (
+        f"('o', '{ns}', '{agent}', '{user}', '{session}', '{mid}', '{key}', '{kind}', "
+        f"'{value}', '{status}', '{sensitivity}', '{actor}', '{_HASH}', {list(tags)}, "
+        f"{list(conflict_with)}, '{created}', {version}, {gone})"
+    )
+
+
+_INSERT_MEMORY = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+    "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
+    "conflict_with, created_at, version, tombstoned_at) VALUES "
+)
+# The namespace `n`: four pending proposals, and beside them every row a listing leaves
+# out. `lesson_deploy` holds an older version with another value, so a fetch that read
+# the key and not the located version would answer the wrong text.
+_MEMORY = _INSERT_MEMORY + ", ".join(
+    [
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "an earlier draft",
+            user="u",
+            session="s1",
+            created="2026-01-05 00:00:00",
+            version=2,
+        ),
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "deploy on Tuesday",
+            user="u",
+            session="s1",
+            tags=("deploy", "ops"),
+            conflict_with=(_MINE, _THEIRS),
+            created="2026-01-05 00:00:00",
+            version=3,
+        ),
+        _memory_row(
+            _SECRET,
+            "lesson_secret",
+            "door code 4412",
+            sensitivity="high",
+            actor="process:session_contrast",
+            created="2026-01-04 00:00:00",
+        ),
+        _memory_row(
+            _TEA,
+            "fact_tea",
+            '"likes tea"',
+            agent="b",
+            user="v",
+            session="s9",
+            kind="fact",
+            actor="human:bob",
+            created="2026-01-03 00:00:00",
+        ),
+        _memory_row(_LONG, "lesson_long", _LONG_VALUE, created="2026-01-02 00:00:00"),
+        _memory_row(_MINE, "mine", "decided", user="u", session="s1", status="active"),
+        _memory_row(_THEIRS, "theirs", "decided", user="v", session="s9", status="active"),
+        _memory_row(_GONE, "lesson_gone", "deleted", tombstoned=True),
+        _memory_row(_ELSEWHERE, "lesson_elsewhere", "another namespace", ns="n2"),
+        _memory_row(_REJECTED, "lesson_rejected", "turned down", status="rejected"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "on trial"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "accepted", status="active", version=2),
+    ]
+)
+
+
+def _run_row(run_id: str, user: str, session: str, used: list[str], grade: str) -> str:
+    return (
+        f"('o', 'n', 'a', '{user}', '{session}', '{run_id}', 'completed', {used}, "
+        f"'{grade}', '2026-01-06 03:04:05.000', 1)"
+    )
+
+
+# `lesson_deploy` passed twice for user `u`; `fact_tea` failed twice; `lesson_long` passed once.
+_RUNS = (
+    "INSERT INTO loom.agent_runs (org, namespace, agent, user_id, session_id, run_id, "
+    "status, memories_used, grade, graded_at, version) VALUES "
+    + ", ".join(
+        [
+            _run_row("r1", "u", "s1", ["lesson_deploy", "lesson_long"], "pass"),
+            _run_row("r2", "u", "s2", ["lesson_deploy"], "pass"),
+            _run_row("r3", "v", "s9", ["fact_tea"], "fail"),
+            _run_row("r4", "-", "-", ["fact_tea"], "fail"),
+        ]
+    )
+)
+_USAGE = (
+    "INSERT INTO loom.memory_usage_totals (memory_id, org, namespace, evidence_count, "
+    "recall_count, used_count, harm_count, last_recalled_at, bumped_at) VALUES "
+    f"('{_DEPLOY}', 'o', 'n', 0, 0, 2, 1, '2026-01-06 00:00:00', '2026-01-06 00:00:00'), "
+    f"('{_DEPLOY}', 'o', 'n', 0, 0, 1, 0, '2026-01-06 00:00:00', '2026-01-06 00:00:00'), "
+    f"('{_TEA}', 'o', 'n', 0, 0, 1, 0, '2026-01-06 00:00:00', '2026-01-06 00:00:00')"
+)
+# Not folded on insert: a key's older version is stored beside its newer one, as it is
+# until a merge.
+_SETUP = (
+    "SET optimize_on_insert = 0",
+    ddl("memory"),
+    ddl("agent_runs"),
+    ddl("memory_usage_totals"),
+    # The namespace holds no regression suite: no proposal lists checks.
+    ddl("knowledge_suites"),
+    _MEMORY,
+    _RUNS,
+    _USAGE,
+)
+
+# The listing as one statement, which reads a value under FINAL for every row it scans:
+# the reference the locate and the fetch are compared with.
+_ONE_STATEMENT = """
+    SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
+           if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
+           tags, toString(created_at) AS created, conflict_with,
+           cross_promoted_from_namespace AS copied_from, source_trace
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND tombstoned_at IS NULL AND status = 'proposed'
+    ORDER BY created_at DESC, version DESC, memory_id
+    LIMIT {cap:UInt32}
+"""
+
+
+def _reasons(*codes: str) -> list[dict[str, str]]:
+    return [{"code": code, "title": REASON_TITLES[code]} for code in codes]
+
+
+def _answer(
+    mid: str,
+    key: str,
+    preview: str,
+    created: str,
+    *,
+    graded: tuple[int, int] = (0, 0),
+    used: tuple[int, int] = (0, 0),
+    ready: str = "",
+    advice: str = "",
+    reasons: tuple[str, ...] = ("untested", "stale"),
+    **fields: Any,
+) -> dict[str, Any]:
+    """One proposal as the one-statement listing answers it, with the advice on it."""
+    return {
+        "memory_key": key,
+        "memory_id": mid,
+        "content_sha256": _HASH,
+        "agent": "a",
+        "actor": "human:alice",
+        "memory_type": "lesson",
+        "value_preview": preview,
+        "sensitivity": "",
+        "tags": [],
+        "created_at": created,
+        "graded_passes": graded[0],
+        "graded_fails": graded[1],
+        "last_graded_at": "2026-01-06 03:04:05.000" if any(graded) else "",
+        "used_count": used[0],
+        "harm_count": used[1],
+        "ready": ready,
+        "conflict_with": [],
+        "advice": advice,
+        "advice_reasons": _reasons(*reasons),
+        "checks": None,
+        "copied_from": "",
+        "copy_rule": "",
+        # No row of the fixture cites a document.
+        "citation_check": None,
+    } | fields
+
+
+# The one-statement listing's answer for the namespace `n`, read by the whole namespace
+# and recorded from it over `_SETUP`: newest first.
+_ANSWERS = {
+    "lesson_deploy": _answer(
+        _DEPLOY,
+        "lesson_deploy",
+        "deploy on Tuesday",
+        "2026-01-05 00:00:00",
+        graded=(2, 0),
+        used=(3, 1),
+        ready="accept",
+        # At the pass threshold, and blocked twice.
+        reasons=("policy_ready", "contradicts_fact", "harm_reported"),
+        tags=["deploy", "ops"],
+        conflict_with=[_MINE, _THEIRS],
+    ),
+    "lesson_secret": _answer(
+        _SECRET,
+        "lesson_secret",
+        "",
+        "2026-01-04 00:00:00",
+        content_sha256="",
+        actor="process:session_contrast",
+        sensitivity="high",
+        reasons=("sensitive", "untested", "stale"),
+    ),
+    "fact_tea": _answer(
+        _TEA,
+        "fact_tea",
+        '"likes tea"',
+        "2026-01-03 00:00:00",
+        graded=(0, 2),
+        used=(1, 0),
+        ready="reject",
+        advice="reject",
+        reasons=("policy_reject",),
+        agent="b",
+        actor="human:bob",
+        memory_type="fact",
+    ),
+    # 400 bytes of the value: 200 of its two-byte characters.
+    "lesson_long": _answer(
+        _LONG,
+        "lesson_long",
+        "é" * 200,
+        "2026-01-02 00:00:00",
+        graded=(1, 0),
+        reasons=("policy_unmet", "stale"),
+    ),
+}
+# A row of another user is not named to a caller bound to user `u`, and a run in the
+# caller's other session is not counted under `own_session`.
+_OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE]}
+_OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {
+    "graded_passes": 1,
+    "ready": "",
+    "advice_reasons": _reasons("contradicts_fact", "harm_reported", "policy_unmet"),
+}
+_EVERY = list(_ANSWERS.values())
+_UNCHANGED: list[tuple[str, ReadFilters, dict[str, Any], list[dict[str, Any]], int]] = [
+    ("every proposal", WHOLE_NAMESPACE, {}, _EVERY, 4),
+    ("a page", WHOLE_NAMESPACE, {"limit": 2}, _EVERY[:2], 4),
+    ("ready", WHOLE_NAMESPACE, {"only": "ready"}, [_EVERY[0], _EVERY[2]], 4),
+    ("a ready page", WHOLE_NAMESPACE, {"only": "ready", "limit": 1}, _EVERY[:1], 4),
+    ("prefix and tags", WHOLE_NAMESPACE, {"prefix": "lesson_", "tags": ["deploy"]}, _EVERY[:1], 1),
+    (
+        "named keys",
+        WHOLE_NAMESPACE,
+        {"memory_keys": ["fact_tea", "lesson_long", "mine"]},
+        _EVERY[2:],
+        2,
+    ),
+    ("own_user", _OWN_USER, {}, [_OWN_USER_DEPLOY], 1),
+    ("own_session", _OWN_SESSION, {}, [_OWN_SESSION_DEPLOY], 1),
+    ("a count", WHOLE_NAMESPACE, {"count_only": True}, [], 4),
+    ("a narrowed count", _OWN_USER, {"count_only": True, "prefix": "lesson_"}, [], 1),
+]
+_PAIRS = "{pairs:Array(Tuple(UUID, UInt64))}"
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`. `graded`
+    answers the graded counts in place of their statement; the usage counters read empty
+    unless `usage` leaves them to their statement."""
+
+    async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
+        return _POLICY
+
+    async def _no_usage(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(proposals, "policy_for", _policy)
+    monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
+
+    async def read(
+        ch: Any,
+        scope: ReadFilters = WHOLE_NAMESPACE,
+        *,
+        graded: dict[str, proposals.GradedCounts] | None = None,
+        usage: bool = False,
+        **asked: Any,
+    ) -> MemoryProposalsOutput:
+        async def _graded(*_a: Any, **_k: Any) -> dict[str, proposals.GradedCounts]:
+            return graded or {}
+
+        if graded is not None:
+            monkeypatch.setattr(proposals, "graded_counts", _graded)
+        if not usage:
+            monkeypatch.setattr(proposals_ops, "_usage_counts", _no_usage)
+        monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+        monkeypatch.setattr(proposals_ops, "request_scope", lambda: scope)
+        return await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org="o", namespace="n", **asked)
+        )
+
+    return read
+
+
+def _located(mid: str, key: str, version: int, *, sensitivity: str = "") -> dict[str, Any]:
+    """A row as the locate statement answers it."""
+    return {
+        "memory_key": key,
+        "mid": mid,
+        "version": version,
+        "content_sha256": _HASH,
+        "agent": "a",
+        "actor": "human:alice",
+        "memory_type": "lesson",
+        "sensitivity": sensitivity,
+        "tags": [],
+        "created": "2026-01-01 00:00:00",
+        "conflict_with": [],
+    }
+
+
+def _text_of(mid: str, version: int) -> str:
+    return f"text of {mid} at {version}"
+
+
+def _pending(*rows: dict[str, Any]) -> RecordingCH:
+    """A client whose locate answers `rows` and whose fetch answers a text for every
+    pair it is asked for, so a pair bound by mistake would be served. The namespace
+    holds no regression suite."""
+    return (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on("FROM loom.memory FINAL", list(rows))
+        .on(
+            _PAIRS,
+            lambda _sql, params: [
+                {"mid": mid, "version": version, "preview": _text_of(mid, version)}
+                for mid, version in params["pairs"]
+            ],
+        )
+    )
+
+
+_FIVE = [
+    _located(mid, key, version)
+    for mid, key, version in (
+        (_DEPLOY, "one", 11),
+        (_SECRET, "two", 12),
+        (_TEA, "three", 13),
+        (_LONG, "four", 14),
+        (_MINE, "five", 15),
+    )
+]
+
+
+async def test_the_fetch_names_only_the_returned_rows(listing: Any) -> None:
+    """Fails when the fetch binds more (memory_id, version) pairs than the page holds, or
+    reads a row `only` dropped."""
+    ch = _pending(*_FIVE)
+    out = await listing(ch, graded={}, limit=2)
+    [fetch] = ch.statements(_PAIRS)
+    assert fetch.params["pairs"] == [(_DEPLOY, 11), (_SECRET, 12)]
+    assert out.total == 5
+    assert [(p.memory_key, p.value_preview) for p in out.proposals] == [
+        ("one", _text_of(_DEPLOY, 11)),
+        ("two", _text_of(_SECRET, 12)),
+    ]
+
+    # `only` drops rows before the page is cut: the fetch names what the answer keeps.
+    passed = proposals.GradedCounts(passes=2)
+    ch = _pending(*_FIVE)
+    out = await listing(ch, graded={"three": passed, "five": passed}, only="ready", limit=1)
+    [fetch] = ch.statements(_PAIRS)
+    assert fetch.params["pairs"] == [(_TEA, 13)]
+    assert [(p.memory_key, p.value_preview) for p in out.proposals] == [
+        ("three", _text_of(_TEA, 13))
+    ]
+
+    # No pending row, or none the answer keeps: no fetch at all.
+    for rows, asked in (([], {}), (_FIVE, {"only": "ready"})):
+        ch = _pending(*rows)
+        assert (await listing(ch, graded={}, **asked)).proposals == []
+        assert ch.statements(_PAIRS) == []
+
+    # The largest page is one statement: its pairs fit one parameter.
+    with pytest.raises(ValidationError):
+        MemoryProposalsInput(org="o", namespace="n", limit=501)
+    assert ch_params.fits([(_DEPLOY, 2**64 - 1)] * 500)
+
+
+async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
+    """Fails when the locate reads a value, or the fetch names a `high` row."""
+    ch = _pending(_located(_DEPLOY, "plain", 7), _located(_SECRET, "secret", 8, sensitivity="high"))
+    out = await listing(ch, graded={})
+    [locate] = ch.statements("FROM loom.memory FINAL")
+    assert "value" not in locate.sql
+    [fetch] = ch.statements(_PAIRS)
+    assert fetch.params["pairs"] == [(_DEPLOY, 7)]
+    assert "sensitivity != 'high'" in fetch.sql and "FINAL" not in fetch.sql
+    assert {
+        p.memory_key: (p.sensitivity, p.value_preview, p.content_sha256) for p in out.proposals
+    } == {"plain": ("", _text_of(_DEPLOY, 7), _HASH), "secret": ("high", "", "")}
+
+    # A page of high rows alone sends no fetch.
+    ch = _pending(_located(_SECRET, "secret", 8, sensitivity="high"))
+    out = await listing(ch, graded={})
+    assert [(p.memory_key, p.value_preview) for p in out.proposals] == [("secret", "")]
+    assert ch.statements(_PAIRS) == []
+
+
+async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> None:
+    """Fails when the locate or the fetch drops the org, the namespace or the read scope."""
+    ch = _pending(*_FIVE[:1])
+    await listing(ch, _OWN_SESSION, graded={})
+    [locate] = ch.statements("FROM loom.memory FINAL")
+    [fetch] = ch.statements(_PAIRS)
+    for statement in (locate, fetch):
+        for predicate in (
+            "org = {org:String}",
+            "namespace = {ns:String}",
+            "user_id = {scope_uid:String}",
+            "session_id = {scope_sid:String}",
+        ):
+            assert predicate in statement.sql
+        assert {k: statement.params[k] for k in ("org", "ns", "scope_uid", "scope_sid")} == {
+            "org": "o",
+            "ns": "n",
+            "scope_uid": "u",
+            "scope_sid": "s1",
+        }
+
+
+async def test_long_keys_are_bound_in_chunks() -> None:
+    """Fails when one statement carries every key of a full listing, which ClickHouse
+    refuses past its field limit, or when a slice's counts are lost."""
+    keys = [f"{i:04d}" + "k" * 400 for i in range(2000)]
+    assert not ch_params.fits(keys)
+
+    def _first_key_passed(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"key": params["keys"][0], "passes": 1, "fails": 0, "last_graded_at": ""}]
+
+    ch = RecordingCH().on("FROM loom.agent_runs FINAL", _first_key_passed)
+    counts = await proposals.graded_counts(ch, "o", "n", keys, WHOLE_NAMESPACE)
+    bound = [s.params["keys"] for s in ch.statements("FROM loom.agent_runs FINAL")]
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    # Every key is asked once, and each slice's answer reaches the result.
+    assert [k for part in bound for k in part] == keys
+    assert counts == {part[0]: proposals.GradedCounts(passes=1) for part in bound}
+
+
+@needs_clickhouse
+async def test_the_answer_is_unchanged_for_the_fixture_namespace(listing: Any) -> None:
+    """Fails when the listing answers the fixture namespace differently from the
+    one-statement listing: another row, order, total, preview, count or contradiction."""
+    ch = LocalCH(*_SETUP)
+    for name, scope, asked, expected, total in _UNCHANGED:
+        out = await listing(ch, scope, usage=True, **asked)
+        assert out.model_dump(mode="json") == {
+            "proposals": expected,
+            "total": total,
+            "policy": _POLICY.model_dump(mode="json"),
+        }, name
+
+
+@needs_clickhouse
+async def test_order_oldest_lists_the_longest_waiting_first(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `order="oldest"` sorts the other way, or when the page or the scan cap
+    is cut from the newest end and then turned around."""
+    ch = LocalCH(*_SETUP)
+    out = await listing(ch, usage=True, order="oldest")
+    assert out.model_dump(mode="json") == {
+        "proposals": _EVERY[::-1],
+        "total": 4,
+        "policy": _POLICY.model_dump(mode="json"),
+    }
+    page = await listing(ch, usage=True, order="oldest", limit=2)
+    assert [p.memory_key for p in page.proposals] == ["lesson_long", "fact_tea"]
+    assert page.total == 4
+    # `only` drops rows before the page is cut, from the oldest end too.
+    ready = await listing(ch, usage=True, order="oldest", only="ready", limit=1)
+    assert [p.memory_key for p in ready.proposals] == ["fact_tea"]
+
+    # A queue past the scan cap: each order reads its own end of it.
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
+    capped = await listing(ch, usage=True, order="oldest")
+    assert [p.memory_key for p in capped.proposals] == ["lesson_long", "fact_tea"]
+    assert capped.total == 2
+    newest = await listing(ch, usage=True)
+    assert [p.memory_key for p in newest.proposals] == ["lesson_deploy", "lesson_secret"]
+
+
+# The namespace `ties`: proposals of one `created_at` second, whose versions are not in
+# the order of their keys, and two of them at one version.
+_TIES = _INSERT_MEMORY + ", ".join(
+    _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
+    for mid, key, v in (
+        ("00000000-0000-0000-0000-000000000101", "a", 2),
+        ("00000000-0000-0000-0000-000000000102", "b", 1),
+        ("00000000-0000-0000-0000-000000000103", "c", 3),
+        # One version: "e", stored after "d", has the lower id, so it comes first.
+        ("00000000-0000-0000-0000-000000000105", "d", 4),
+        ("00000000-0000-0000-0000-000000000104", "e", 4),
+    )
+)
+
+
+@needs_clickhouse
+async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
+    """Fails when the proposals of one `created_at` second come back in the order they are
+    stored, not by version from the end `order` names, and those of one version by id."""
+    ch = LocalCH(*_SETUP, _TIES)
+
+    async def keys(oldest_first: bool) -> list[str]:
+        rows = await store.locate_pending(
+            ch,
+            "o",
+            "ties",
+            prefix="",
+            tags=[],
+            keys=[],
+            scope=WHOLE_NAMESPACE,
+            cap=10,
+            oldest_first=oldest_first,
+        )
+        return [r["memory_key"] for r in rows]
+
+    assert await keys(oldest_first=True) == ["b", "a", "c", "e", "d"]
+    assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
+
+
+async def test_count_only_ignores_order(listing: Any) -> None:
+    """Fails when a count sent with an `order` is refused, locates a row, or counts with
+    another statement than the same count without one."""
+    counted = []
+    for asked in ({}, {"order": "newest"}, {"order": "oldest"}):
+        ch = RecordingCH().on("SELECT count() AS n", [{"n": 7}])
+        out = await listing(ch, count_only=True, prefix="lesson_", **asked)
+        # One read of the table, the count: no row is located and none is sorted.
+        [count] = ch.statements("FROM loom.memory")
+        assert "ORDER BY" not in count.sql
+        counted.append((out.model_dump(mode="json"), count.sql, count.params))
+    assert counted[0][0]["total"] == 7 and counted[0][0]["proposals"] == []
+    assert counted[1] == counted[0] and counted[2] == counted[0]
+
+    with pytest.raises(ValidationError):
+        MemoryProposalsInput(org="o", namespace="n", order="key")
+
+
+@needs_clickhouse
+async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> None:
+    """Fails when the two statements, run against one table, return other rows than the
+    one statement: the located version's text, cut at the same byte, none for a `high`
+    row. Fails too when the fetch answers a version other than the one a pair names."""
+    ch = LocalCH(*_SETUP)
+    old = run(list(_SETUP), _ONE_STATEMENT, {"org": "o", "ns": "n", "cap": 2000})
+    located = await store.locate_pending(
+        ch, "o", "n", prefix="", tags=[], keys=[], scope=WHOLE_NAMESPACE, cap=2000
+    )
+    pairs = [(r["mid"], int(r["version"])) for r in located]
+    # Every located row is named, the high one too: the statement itself withholds it.
+    previews = await store.fetch_previews(ch, "o", "n", pairs, WHOLE_NAMESPACE)
+    assert (_SECRET, 1) in pairs and (_SECRET, 1) not in previews
+    new = [
+        {k: v for k, v in r.items() if k != "version"}
+        | {
+            "preview": previews[at].text
+            if (at := (r["mid"], int(r["version"]))) in previews
+            else ""
+        }
+        for r in located
+    ]
+    assert [r["memory_key"] for r in old] == list(_ANSWERS)
+    assert new == old
+    # The table holds the draft beside the located version, and a pair reads its own text.
+    draft = await store.fetch_previews(ch, "o", "n", [(_DEPLOY, 2)], WHOLE_NAMESPACE)
+    # With the text come the two columns that hold a citing proposal's references.
+    assert draft == {(_DEPLOY, 2): store.Preview("an earlier draft", "", "")}

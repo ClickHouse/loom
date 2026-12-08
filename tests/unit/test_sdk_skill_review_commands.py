@@ -1,0 +1,413 @@
+"""`loom skill diff | publish | reject | archive`, against the handlers.
+
+Without `--apply` a decision only reads. With it, the fields a publish sends are the
+flags given. These tests fail when a run without `--apply` decides, when `--apply`
+reads the skill or fills the hash from a read, when a plan the server would refuse
+exits 0, when the command a plan prints reads back as another note, when a diff ends
+with a command for another revision or hash than the one it showed or says no file
+differs of files whose text differs, or when a read these commands make is not marked
+as an inspection.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli, cli_skill
+
+from server.auth.jwt import AuthInfo
+from server.core.errors import LoomServerError
+from server.identity.api.models_skills import (
+    SkillCheckInput,
+    SkillDecideInput,
+    SkillGetInput,
+    SkillListInput,
+    SkillSaveInput,
+)
+from server.identity.app.skill_decide import handle_skill_decide
+from server.identity.app.skill_save import handle_skill_save
+from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
+from server.observability.consumer import CLI_INSPECT_CONSUMER
+from tests.unit import skill_store
+from tests.unit.principals import acting_as, principal
+from tests.unit.skill_store import Skills
+
+HANDLERS = {
+    "skill.check": (SkillCheckInput, handle_skill_check),
+    "skill.list": (SkillListInput, handle_skill_list),
+    "skill.get": (SkillGetInput, handle_skill_get),
+    "skill.save": (SkillSaveInput, handle_skill_save),
+    "skill.decide": (SkillDecideInput, handle_skill_decide),
+}
+SCOPE = {"org": "dev", "namespaces": ("team",), "service_account": False}
+ALICE = principal("admin", subject="alice@example.com", **SCOPE)
+BOB = principal("admin", subject="bob@example.com", **SCOPE)
+SKILL = "team/deploy-notes"
+SKILL_MD = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\n{body}\n"
+WRONG = "0" * 64
+
+
+class _Server:
+    """A deployment that serves the skill ops to `caller`."""
+
+    def __init__(self, store: Skills) -> None:
+        self.store = store
+        self.caller: AuthInfo = BOB
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        op = request.url.path.removeprefix("/v1/")
+        if op == "ops.capabilities":
+            ops = [{"name": n, "required_role": "VIEWER"} for n in sorted(HANDLERS)]
+            return httpx.Response(
+                200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
+            )
+        self.calls.append((op, body))
+        model, handler = HANDLERS[op]
+        try:
+            with acting_as(self.caller):
+                answer = await handler(model(**body))
+        except LoomServerError as refused:
+            return httpx.Response(refused.status_code, json={"detail": refused.to_detail()})
+        return httpx.Response(200, content=answer.model_dump_json())
+
+    def ops(self) -> list[str]:
+        return [op for op, _ in self.calls]
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Server:
+    wire = _Server(skill_store.install(monkeypatch))
+    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
+    monkeypatch.setenv("LOOM_API_KEY", "private-pipeline-bearer")
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(wire)
+        kwargs.pop("http2", None)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    return wire
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    root = tmp_path / "deploy-notes"
+    root.mkdir()
+    (root / "SKILL.md").write_text(SKILL_MD.format(body="Roll back with the last tag."))
+    (root / "reference.md").write_text("# Reference\n")
+    return root
+
+
+def _saved(server: _Server, folder: Path, body: str, expected: int) -> str:
+    """Alice saves the folder with `body` as the next revision; its hash."""
+    (folder / "SKILL.md").write_text(SKILL_MD.format(body=body))
+    server.caller = ALICE
+    flags = ["--apply", "--expected-revision", str(expected)]
+    assert cli.main(["skill", "save", str(folder), "--namespace", "team", *flags]) == 0
+    server.caller = BOB
+    server.calls.clear()
+    return str(server.store.rows[-1]["content_sha256"])
+
+
+def _acts(server: _Server) -> list[tuple[str, int]]:
+    return [(r["act"], r["revision"]) for r in server.store.rows]
+
+
+def test_save_says_who_the_draft_waits_for(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _saved(server, folder, "First.", 0)
+    assert capsys.readouterr().out.endswith(
+        "as a draft (content_sha256 " + server.store.rows[0]["content_sha256"] + ")\n"
+        "Waits for an administrator other than its author, signed in as a person.\n"
+    )
+
+
+def test_publish_without_apply_reads_and_prints_the_plan(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = _saved(server, folder, "First.", 0)
+    capsys.readouterr()
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1\n"
+        f"  content_sha256  {sha}\n"
+        "  author          human:alice@example.com\n"
+        "  state now       draft\n"
+        "  state after     published\n"
+        "nothing was decided. To publish:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
+    # One read, marked as an inspection, and no decision.
+    ((op, sent),) = server.calls
+    assert (op, sent["revision"], sent["consumer"]) == ("skill.get", 1, CLI_INSPECT_CONSUMER)
+    assert _acts(server) == [("save", 1)]
+
+
+def test_publish_sends_the_flags_given_and_reads_nothing(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--apply` fills the revision or the hash from a read: a publish
+    approves the files its caller saw, which only the caller can name."""
+    sha = _saved(server, folder, "First.", 0)
+    # The hash of other files: the server refuses, and the command asked for no read
+    # that could have corrected it.
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", WRONG, "--apply"])
+    ((op, sent),) = server.calls
+    assert (op, sent["decision"], sent["revision"]) == ("skill.decide", "publish", 1)
+    assert sent["approved_sha256"] == WRONG and "note" not in sent
+    assert _acts(server) == [("save", 1)]
+
+    server.calls.clear()
+    capsys.readouterr()
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is published; the skill is published: revision 1 is served\n"
+    )
+    assert server.ops() == ["skill.decide"] and server.calls[0][1]["approved_sha256"] == sha
+    assert _acts(server) == [("save", 1), ("publish", 1)]
+
+
+@pytest.mark.parametrize("flags", [["--revision", "1"], ["--sha256", WRONG], []])
+def test_publish_takes_no_run_without_its_revision_and_hash(
+    server: _Server, flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `publish` runs without `--revision` or `--sha256`."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["skill", "publish", SKILL, *flags, "--apply"])
+    assert stopped.value.code == 2 and server.calls == []
+    assert "the following arguments are required" in capsys.readouterr().err
+
+
+def test_a_plan_the_server_would_refuse_exits_1(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = _saved(server, folder, "First.", 0)
+    capsys.readouterr()
+    # A hash that is not the revision's.
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", WRONG]) == 1
+    assert "the --sha256 given is not this revision's content_sha256" in capsys.readouterr().out
+    # A revision nobody saved, and a skill nobody saved.
+    assert cli.main(["skill", "publish", SKILL, "--revision", "9", "--sha256", sha]) == 1
+    assert cli.main(["skill", "archive", "team/no-such-skill"]) == 1
+    assert capsys.readouterr().err.count("no such skill or revision") == 2
+    # Nothing is served, so there is nothing to archive.
+    assert cli.main(["skill", "archive", SKILL]) == 1
+    out = capsys.readouterr().out
+    assert "state now       unpublished" in out and "`archive` would be refused" in out
+    assert _acts(server) == [("save", 1)] and "skill.decide" not in server.ops()
+    # Not named <namespace>/<name>.
+    assert cli.main(["skill", "archive", "deploy-notes"]) == 2
+    # A revision that is not the latest: the server publishes only the latest revision
+    # and rejects only the open draft, whatever state the older one is in.
+    first = ["--revision", "1", "--note", "Names the wrong tag."]
+    assert cli.main(["skill", "reject", SKILL, *first, "--apply"]) == 0
+    second = _saved(server, folder, "Second.", 1)
+    _saved(server, folder, "Third.", 2)
+    capsys.readouterr()
+    refused = [
+        ("rejected", ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]),
+        ("draft", ["skill", "publish", SKILL, "--revision", "2", "--sha256", second]),
+        ("draft", ["skill", "reject", SKILL, "--revision", "2", "--note", "Replaced."]),
+    ]
+    for state, decide in refused:
+        assert cli.main(decide) == 1, decide
+        out = capsys.readouterr().out
+        assert f"state now       {state}\n" in out, decide
+        assert f"`{decide[1]}` would be refused" in out and "--apply" not in out, decide
+        # The server refuses what the plan said it would.
+        assert cli.main([*decide, "--apply"]), decide
+        assert "[PRECONDITION_FAILED]" in capsys.readouterr().err, decide
+    # A reject of the older rejected revision changes nothing, and the server agrees.
+    assert cli.main(["skill", "reject", SKILL, *first]) == 0
+    assert "nothing would change" in capsys.readouterr().out
+    assert cli.main(["skill", "reject", SKILL, *first, "--apply"]) == 0
+    assert _acts(server) == [("save", 1), ("reject", 1), ("save", 2), ("save", 3)]
+
+
+def test_reject_and_archive_plan_then_decide(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = _saved(server, folder, "First.", 0)
+    capsys.readouterr()
+    reject = ["skill", "reject", SKILL, "--revision", "1", "--note", "Names the wrong tag."]
+    assert cli.main(reject) == 0
+    out = capsys.readouterr().out
+    assert "state now       draft\n  state after     rejected\n" in out
+    assert out.endswith(
+        f"  loom skill reject {SKILL} --revision 1 --note 'Names the wrong tag.' --apply\n"
+    )
+    assert _acts(server) == [("save", 1)]
+    assert cli.main([*reject, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is rejected; the skill is unpublished: no revision is served\n"
+    )
+    assert server.store.rows[-1]["note"] == "Names the wrong tag."
+
+    # A rejected revision is published later; then the skill is archived.
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha, "--apply"]) == 0
+    capsys.readouterr()
+    server.calls.clear()
+    assert cli.main(["skill", "archive", SKILL]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"{SKILL} revision 1\n  content_sha256  {sha}\n")
+    assert "state now       published\n  state after     archived\n" in out
+    assert out.endswith(f"  loom skill archive {SKILL} --apply\n")
+    assert server.ops() == ["skill.get"]
+    assert cli.main(["skill", "archive", SKILL, "--note", "Retired.", "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is withdrawn; the skill is archived: no revision is served\n"
+    )
+    assert _acts(server) == [("save", 1), ("reject", 1), ("publish", 1), ("archive", 1)]
+    # Archived already: the plan says nothing would change, and exits 0.
+    assert cli.main(["skill", "archive", SKILL]) == 0
+    assert "nothing would change" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        'Costs $5 more: `tag` isn\'t "v2", née v1.',
+        "Names the wrong tag.\n\tThe runbook's last line has the right one.",
+    ],
+    ids=["expansions", "line-feed-and-tab"],
+)
+def test_the_command_a_plan_prints_reads_back_as_the_note_given(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str], note: str
+) -> None:
+    """Fails when a shell reads the printed command as another note than the one given:
+    a `$` or a backtick it expands, or a line feed or a tab printed as an escape it
+    keeps."""
+    _saved(server, folder, "First.", 0)
+    capsys.readouterr()
+    assert cli.main(["skill", "reject", SKILL, "--revision", "1", "--note", note]) == 0
+    # The command is what follows its heading: a line feed in the note is one in it.
+    printed = capsys.readouterr().out.partition("To reject:\n")[2].strip()
+    assert printed.startswith("loom skill reject ")
+    # The words a POSIX shell makes of the line, in place of running `loom`.
+    shell = subprocess.run(
+        ["sh", "-c", "printf '%s\\0' " + printed.removeprefix("loom ")],
+        capture_output=True,
+        check=True,
+    )
+    words = shell.stdout.decode().split("\0")[:-1]
+    assert words == ["skill", "reject", SKILL, "--revision", "1", "--note", note, "--apply"]
+
+
+def test_diff_compares_the_published_revision_with_the_open_draft(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the diff's last command names another revision or hash than the side
+    it showed, or when its reads are not marked as inspections."""
+    first = _saved(server, folder, "Roll back with the last tag.", 0)
+    assert (
+        cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", first, "--apply"]) == 0
+    )
+    second = _saved(server, folder, "Roll back with the tag before the last.", 1)
+    capsys.readouterr()
+    assert cli.main(["skill", "diff", SKILL]) == 0
+    out = capsys.readouterr().out
+    assert f"--- {SKILL}@1/SKILL.md\n+++ {SKILL}@2/SKILL.md\n" in out
+    assert "-Roll back with the last tag.\n+Roll back with the tag before the last.\n" in out
+    assert "reference.md" not in out  # the file that did not change
+    assert out.endswith(
+        f"revision 2 (draft)  content_sha256 {second}\n"
+        "To publish the revision this diff showed:\n"
+        f"  loom skill publish {SKILL} --revision 2 --sha256 {second} --apply\n"
+    )
+    assert [(op, sent["revision"], sent["include_files"]) for op, sent in server.calls] == [
+        ("skill.get", 0, True),
+        ("skill.get", 2, True),
+    ]
+    assert {sent["consumer"] for _, sent in server.calls} == {CLI_INSPECT_CONSUMER}
+
+    # Named revisions, the other way round.
+    assert cli.main(["skill", "diff", SKILL, "--from", "2", "--to", "1", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["from"], report["revision"]) == (f"{SKILL}@2", 1)
+    assert (report["content_sha256"], report["revision_state"]) == (first, "published")
+    assert "+Roll back with the last tag." in report["diff"]
+
+
+def test_diff_compares_a_folder_with_the_revision_under_review(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+    # The folder as saved: no file differs, and the command names the draft.
+    assert cli.main(["skill", "diff", SKILL, str(folder)]) == 0
+    assert capsys.readouterr().out == (
+        "no file differs\n\n"
+        f"revision 1 (draft)  content_sha256 {sha}\n"
+        "To publish the revision this diff showed:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
+    # A folder that moved on, and one with a file the revision lacks.
+    (folder / "SKILL.md").write_text(SKILL_MD.format(body="Edited here."))
+    (folder / "extra.md").write_text("Only here.\n")
+    assert cli.main(["skill", "diff", SKILL, str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert f"--- {folder}/SKILL.md\n+++ {SKILL}@1/SKILL.md\n" in out
+    assert "-Edited here.\n+Roll back with the last tag.\n" in out
+    assert f"--- {folder}/extra.md\n+++ /dev/null\n" in out
+
+
+def test_diff_names_a_file_whose_text_differs_with_no_line_to_show(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the diff says no file differs above a publish command whose hash is
+    not the folder's: files equal line by line (other line endings, no final newline)
+    and an empty file one side lacks."""
+    sha = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+    crlf = (folder / "SKILL.md").read_bytes().replace(b"\n", b"\r\n")
+    (folder / "SKILL.md").write_bytes(crlf)
+    (folder / "reference.md").write_bytes(b"# Reference")
+    (folder / "empty.md").write_bytes(b"")
+    assert cli.main(["skill", "diff", SKILL, str(folder)]) == 0
+    endings = "\\ The files differ only in line endings or the final newline.\n"
+    assert capsys.readouterr().out == (
+        f"--- {folder}/SKILL.md\n+++ {SKILL}@1/SKILL.md\n{endings}"
+        f"--- {folder}/empty.md\n+++ /dev/null\n\\ The file is empty.\n"
+        f"--- {folder}/reference.md\n+++ {SKILL}@1/reference.md\n{endings}"
+        "\n"
+        f"revision 1 (draft)  content_sha256 {sha}\n"
+        "To publish the revision this diff showed:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
+
+
+def test_diff_exits_without_a_diff_when_a_side_is_missing(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["skill", "diff", "team/no-such-skill"]) == 1
+    sha = _saved(server, folder, "First.", 0)
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha, "--apply"]) == 0
+    capsys.readouterr()
+    # Published, and no draft waits: the revision under review must be named.
+    assert cli.main(["skill", "diff", SKILL]) == 1
+    assert "no open draft; name the revision with --to" in capsys.readouterr().err
+    assert cli.main(["skill", "diff", SKILL, "--to", "7"]) == 1
+    assert "there is no revision 7" in capsys.readouterr().err
+    assert cli.main(["skill", "diff", SKILL, str(folder), "--from", "1"]) == 2
+    assert cli.main(["skill", "diff", SKILL, str(folder / "missing"), "--to", "1"]) == 2
+    assert cli.main(["skill", "diff", "deploy-notes"]) == 2
+
+
+def test_show_is_an_inspection(server: _Server, folder: Path) -> None:
+    _saved(server, folder, "First.", 0)
+    assert cli.main(["skill", "show", SKILL, "--revision", "1"]) == 0
+    ((_, sent),) = server.calls
+    assert sent["consumer"] == cli_skill.INSPECT_CONSUMER == CLI_INSPECT_CONSUMER

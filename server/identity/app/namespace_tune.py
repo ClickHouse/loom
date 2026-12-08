@@ -129,6 +129,7 @@ _CATEGORY_REFS = [
     "namespace.search_categories",
     "memory.assign_category",
     "namespace.list_categories",
+    "if_match_sha256",
 ]
 
 _HISTORICAL_EXTRACTION = (
@@ -442,11 +443,12 @@ async def _category_proposals(
                         "namespace": i.namespace,
                         "name": tag,
                         "description": description,
+                        "if_match_sha256": "absent",
                     },
                     required_role="writer",
                     guard=(
-                        "None: registering a name that exists updates that category, so list "
-                        "the categories again just before applying."
+                        "The name must still be unregistered: a category of this name "
+                        "registered since the draft was read refuses the write."
                     ),
                 ),
                 limits=_spelling_limits(tag, spellings.get(tag.lower(), []))

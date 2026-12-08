@@ -6,7 +6,7 @@ Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), a self-ho
 npm install @clickhouse/loom
 ```
 
-Node ≥ 20 (uses the platform `fetch`). Zero runtime dependencies.
+Node ≥ 22.13.0 (uses the platform `fetch`). Zero runtime dependencies.
 
 The SDK's version is the server release's; which servers it works with is in
 [supported versions](https://github.com/ClickHouse/loom/blob/main/docs/operations/supported-versions.md).
@@ -88,7 +88,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.knowledge.upload`, `loom.knowledge.ingest` and `loom.knowledge.waitForIngest` are its steps on their own.
 
-`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
+`OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget, audit, read-only, client timeout, and the time and coverage fields of an op that answers for another time). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
 
 ## Application-owned session protection
 
@@ -192,7 +192,7 @@ const loom = new LoomClient({
 await loom.memory.set(input, { idempotencyKey: "order-1234-confirmed", timeoutMs: 5_000 });
 ```
 
-A client-wide `timeoutMs` applies to every op. Left unset, each attempt waits 60 s, and 300 s for the ops the server declares a longer client timeout for: `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move` and `knowledge.restore`. Under the Postgres storage authority each of them can wait until no server process can still be copying what it removes into ClickHouse. With a client-wide value set, give them a longer per-call `timeoutMs`.
+A client-wide `timeoutMs` applies to every op. Left unset, each attempt waits 60 s, and 300 s for the ops the server declares a longer client timeout for: `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. Under the Postgres storage authority each of the first five can wait until no server process can still be copying what it removes into ClickHouse; the preview runs a selection proof inline, and an export runs its section reads one after another. With a client-wide value set, give them a longer per-call `timeoutMs`.
 
 The policy is one object, set on the client and overridable per call; every field is optional and validated by name:
 
@@ -319,7 +319,7 @@ console.log(await whoami());
 await logout();
 ```
 
-`login(server?, { profile, openBrowser, echo })` runs the OAuth device authorization grant (RFC 8628): it prints a URL and a short code, opens the page when stdout is a terminal, and resolves once you approve with your password or single sign-on. The access and refresh tokens go to `~/.loom/credentials` (mode 0600), the file `loom login` and the Python SDK's `loom.login()` use, so a session made by any of them serves all three. A client refreshes the hour-long access token a minute before it expires and once more on a 401, and sends a session only to the server it signed in to. `profile: "staging"` (or `LOOM_PROFILE=staging`) keeps a second server's session beside the first, and `new LoomClient({ profile: "staging" })` uses it (Node 20.16 or later, or 22.3 or later on Node 22: the constructor reads the profile's server synchronously). `logout(profile?)` revokes the session on the server and forgets it here; `accessToken(profile?)` returns a live token for requests of your own.
+`login(server?, { profile, openBrowser, echo })` runs the OAuth device authorization grant (RFC 8628): it prints a URL and a short code, opens the page when stdout is a terminal, and resolves once you approve with your password or single sign-on. The access and refresh tokens go to `~/.loom/credentials` (mode 0600), the file `loom login` and the Python SDK's `loom.login()` use, so a session made by any of them serves all three. A client refreshes the hour-long access token a minute before it expires and once more on a 401, and sends a session only to the server it signed in to. `profile: "staging"` (or `LOOM_PROFILE=staging`) keeps a second server's session beside the first, and `new LoomClient({ profile: "staging" })` uses it (the constructor reads the profile's server synchronously). `logout(profile?)` revokes the session on the server and forgets it here; `accessToken(profile?)` returns a live token for requests of your own.
 
 A refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the Python SDK takes too, and re-reads the file first, so two processes never spend the same refresh token. A process takes the lock by renaming a private directory that holds an owner file (its pid and host) onto that path, so a lock always names its holder, and touches it every 10 s by its own clock while it holds it. A waiter breaks a lock untouched for 60 s, or one untouched for 20 s whose holder on this machine is no longer running; a Python waiter on Windows does not check the pid and waits the 60 s. Breaking a lock and releasing one both rename it away under the claim directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a lock taken after a release. Signing in is Node-only.
 
@@ -504,7 +504,7 @@ import { loomTools } from "@clickhouse/loom/integrations/ai-sdk";
 const tools = loomTools(bot, { userId: "u-42" }); // generateText({ model, tools, prompt }) from ai
 ```
 
-Loom's agent verbs (`AgentTools`) as an AI SDK `ToolSet` built with `tool()` and `jsonSchema()` from `ai`, an optional peer dependency (7.x, which needs Node 22.12 or later).
+Loom's agent verbs (`AgentTools`) as an AI SDK `ToolSet` built with `tool()` and `jsonSchema()` from `ai`, an optional peer dependency (7.x).
 
 ## Claude API memory tool
 
@@ -571,7 +571,7 @@ import { loomTools } from "@clickhouse/loom/integrations/mastra";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ id, name, model, instructions, tools }) from @mastra/core/agent
 ```
 
-Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, which needs Node 22.13 or later).
+Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, whose dependencies need Node 22.22 or later).
 
 `LoomMemoryStorage` implements Mastra's native memory storage domain for one resource:
 
@@ -593,7 +593,7 @@ const memory = new Memory({
 });
 ```
 
-Install `@mastra/memory` next to the SDK. Construct a separate storage and `Memory`
+Run `npm install --save-exact @mastra/memory@1.41.2`. Construct a separate storage and `Memory`
 instance for each end-user: `resourceId` is the actual Loom `user_id`, so user erasure
 includes all threads, messages and working memory. Keep the same Loom agent and optional
 `storeId` when resuming in another process. Resource reassignment, observational memory,

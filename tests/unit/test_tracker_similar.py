@@ -16,6 +16,7 @@ import server.tracker.store.source as src
 import server.tracker.store.source.base as src_base
 import server.tracker.store.source.qa_intel as qi
 from server.code.app.symbol import trace as code_trace
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -704,11 +705,14 @@ async def test_similar_text_query_and_unavailable_source(monkeypatch) -> None:
     # one leg down: named, the others serve; every leg down: tracker_unavailable
     s = _Src(item=_item(), down={"frames"})
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
+    degradations.begin()
     out = await tsim.handle_tracker_similar(
         TrackerSimilarInput(org=ORG, namespace=NS, issue_number=117352)
     )
     assert out.legs["frames"] == "tracker_unavailable" and out.legs["lexical"] == "served"
     assert not out.tracker_unavailable and out.items
+    # the answer without the leg names it in `degraded` too
+    assert degradations.current() == ["tracker: frames_leg_dropped (TrackerUnavailable)"]
     s = _Src(item=_item(), down={"lexical", "frames", "mentions"})
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
     out = await tsim.handle_tracker_similar(

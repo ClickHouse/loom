@@ -378,6 +378,7 @@ class EdgesMixin(CodeRepoBase):
         *,
         limit: int = 2000,
         paths: list[str] | None = None,
+        production_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Live declined-call rows whose bare callee is one of `names`, full
         mirrored columns (the closure repair tombstones some and the
@@ -390,10 +391,13 @@ class EdgesMixin(CodeRepoBase):
         restricts that slice before limiting it. `limit` bounds a hub name
         (`parse`, `execute`) that thousands of sites declined — the rows
         beyond it are not lost, their paths re-resolve when the paths
-        themselves change."""
+        themselves change. `production_only` leaves out the test paths before the
+        limit, as `edges_for_symbols` does."""
         if not names or paths == []:
             return []
         path_sql = "AND path IN {paths:Array(String)}" if paths is not None else ""
+        if production_only:
+            path_sql += " AND NOT match(path, {test_path_pattern:String})"
         rows = await self._ch.query_all(
             f"""
             SELECT
@@ -420,6 +424,7 @@ class EdgesMixin(CodeRepoBase):
                 "names": names[:1000],
                 "limit": int(limit),
                 **({"paths": paths} if paths is not None else {}),
+                **({"test_path_pattern": TEST_PATH_PATTERN} if production_only else {}),
             },
         )
         for r in rows:
@@ -489,6 +494,7 @@ class EdgesMixin(CodeRepoBase):
         per_match: int | None = None,
         with_revision: bool = False,
         tests_only: bool = False,
+        production_only: bool = False,
         caller_revision: str = "",
         sites_per_caller: int = 1,
         first_paths: Sequence[str] = (),
@@ -534,6 +540,8 @@ class EdgesMixin(CodeRepoBase):
         cannot crowd out test examples. `caller_revision` reads live incoming
         edges at one revision and keeps up to `sites_per_caller` per caller ID.
         With `tests_only`, that read also excludes fixture and data paths.
+        `production_only` is the inverse: the test paths are left out before LIMIT, so a
+        read capped there was cut among production call sites.
 
         `first_paths` are call-site paths ordered ahead of tier and confidence, so
         `limit` cuts the other paths' sites first: the test modules named after the
@@ -551,6 +559,8 @@ class EdgesMixin(CodeRepoBase):
         """
         if not symbol_ids:
             return []
+        if tests_only and production_only:
+            raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
@@ -566,6 +576,8 @@ class EdgesMixin(CodeRepoBase):
             ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
         )
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
+        if production_only:
+            tests_sql = "AND NOT match(path, {test_path_pattern:String})"
         if tests_only and caller_revision:
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
@@ -599,7 +611,11 @@ class EdgesMixin(CodeRepoBase):
                 "kinds": kinds,
                 "limit": limit,
                 "minc": float(min_confidence),
-                **({"test_path_pattern": TEST_PATH_PATTERN} if tests_only else {}),
+                **(
+                    {"test_path_pattern": TEST_PATH_PATTERN}
+                    if tests_only or production_only
+                    else {}
+                ),
                 **(
                     {"source_revision": caller_revision, "caller_sites": sites_per_caller}
                     if caller_revision
@@ -620,22 +636,27 @@ class EdgesMixin(CodeRepoBase):
         self,
         org: str,
         ns: str,
-        symbol_ids: list[str],
+        definitions: dict[str, str],
     ) -> dict[str, dict[str, int]]:
-        """Live hop-1 call sites per target symbol, both tiers, one grouped
-        read on the edge table's (org, namespace, tier, to_symbol_id) prefix
-        (the brief's `callers_hop1` per touched function).
-        `{to_symbol_id: {"call_sites": n, "registration": m}}` — `m` of the
-        `n` sites are registration functions (the class is
-        reached through a registry; `is_registration_caller`'s shape, as
-        one regular expression the statement applies to the caller's name)."""
-        ids = [s for s in dict.fromkeys(symbol_ids) if s][:200]
+        """Live hop-1 call sites per definition, both tiers, one grouped read on the
+        edge table's (org, namespace, tier, to_symbol_id) prefix (the brief's
+        `callers_hop1` per touched function). `definitions` maps an edge target id to the
+        definition it is an id of (a compiler row's `tier_ids`: parser-tier edges point at
+        the parser's id); a site both tiers record, at one file and line, counts once.
+        `{definition: {"call_sites": n, "registration": m}}` — `m` of the `n` sites are
+        registration functions (the class is reached through a registry;
+        `is_registration_caller`'s shape, as one regular expression the statement applies
+        to the caller's name)."""
+        ids = [s for s in definitions if s][:200]
         if not ids:
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT to_symbol_id, count() AS call_sites,
-                   countIf(match(caller_bare, {registrar:String})) AS registration
+            SELECT transform(to_symbol_id, {ids:Array(String)}, {defs:Array(String)},
+                             to_symbol_id) AS definition,
+                   uniqExact(path, line) AS call_sites,
+                   uniqExactIf(path, line, match(caller_bare, {registrar:String}))
+                       AS registration
             FROM (
                 SELECT to_symbol_id, from_symbol_id, path, line,
                        argMax(tombstoned_at IS NULL, version) AS is_live,
@@ -648,12 +669,18 @@ class EdgesMixin(CodeRepoBase):
                 GROUP BY to_symbol_id, from_symbol_id, path, line
                 HAVING is_live = 1
             )
-            GROUP BY to_symbol_id
+            GROUP BY definition
             """,
-            {"org": org, "ns": ns, "ids": ids, "registrar": REGISTRAR_NAME_RE},
+            {
+                "org": org,
+                "ns": ns,
+                "ids": ids,
+                "defs": [definitions[s] for s in ids],
+                "registrar": REGISTRAR_NAME_RE,
+            },
         )
         return {
-            str(r["to_symbol_id"]): {
+            str(r["definition"]): {
                 "call_sites": int(r["call_sites"]),
                 "registration": int(r["registration"]),
             }

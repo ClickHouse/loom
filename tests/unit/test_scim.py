@@ -177,6 +177,7 @@ class _Table:
         self.token_inserts = 0
         self.claimed: set[tuple[str, str]] = set()  # token names a claim holds
         self.shuffle: random.Random | None = None  # the store's rows come in no set order
+        self.worker_owners: list[dict[str, str]] = []  # owners of worker source rows
 
     def token(self, org: str, name: str) -> dict[str, Any] | None:
         rows = [r for r in self.tokens if (r["org"], r["name"]) == (org, name)]
@@ -299,6 +300,8 @@ class _Table:
                 for s in subjects
                 for o in self.reached_in.get(s, ["acme"])
             ]
+        if "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources" in sql:
+            return self.worker_owners
         return self.listed(sql, params)[params["skip"] : params["skip"] + params["count"]]
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -1371,6 +1374,28 @@ def test_a_provider_creates_finds_and_deactivates_a_person(client: TestClient, w
     assert client.delete(f"/scim/v2/Users/{uid}").status_code == 204
     assert client.get(f"/scim/v2/Users/{uid}").status_code == 404
     assert client.get("/scim/v2/Users").json()["totalResults"] == 0
+
+
+def test_a_delete_erases_the_users_worker_sources(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import connected_accounts
+
+    erased: list[tuple[str, str]] = []
+
+    async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:
+        erased.append((org, owner))
+
+    async def own_spelling(_org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", erase_worker_sources)
+    monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", own_spelling)
+    world.accounts["lee@example.com"] = ["lee"]
+    world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
+    uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 204
+    assert erased == [("acme", "lee")]
 
 
 def test_bad_requests_answer_scim_errors(client: TestClient) -> None:
@@ -2631,8 +2656,8 @@ async def test_a_quick_reactivation_keeps_a_token_an_ahead_clock_issued_before_i
     # A replica whose clock runs ahead issued a token just before the deactivation.
     world.person("lee@example.com", "lee")
     uid = await _create("lee@example.com")
-    await scim.update(uid, active=False)
     ahead = int(time.time()) + revocation.CLOCK_SKEW_S
+    await scim.update(uid, active=False)
     await scim.update(uid, active=True)  # at once
     assert await world.keeps_out("lee", issued_at=ahead)
 
@@ -3202,6 +3227,27 @@ async def test_requests_at_once_keep_the_invariants() -> None:
     assert refused_late > 10  # a deactivation landed between a sign-in's two checks
 
 
+async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
+    from server.auth import account_lifecycle
+    from server.auth import scim as scim_module
+    from server.core.errors import PreconditionFailedError
+
+    revoked: list[list[str]] = []
+
+    async def refuse(*_args, **_kw):
+        raise PreconditionFailedError("an owner has worker source history")
+
+    async def revoke_created_by(subjects, *, revoked_by):
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
+    monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
+    row = {"subjects": ["person"], "deleted": 1}
+    with pytest.raises(PreconditionFailedError):
+        await scim_module._revoke_tokens(row)
+    assert revoked == [["person"]]
+
+
 async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[list[str]] = []
     emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
@@ -3232,3 +3278,73 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
     assert await scim.any_deactivated([]) is False
+
+
+async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import account_lifecycle
+
+    revoked: list[list[str]] = []
+
+    async def fail(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("source_worker_owner_bound")
+
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> None:
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
+    monkeypatch.setattr(service_accounts, "revoke_created_by", revoke_created_by)
+    with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
+        await scim._revoke_tokens({"subjects": ["person"], "deleted": 1})
+    assert revoked == [["person"]]
+
+
+async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Stopping and then erasing may together outlast one stop window; the repair bounds
+    # only its directory lookup, so the erasure is not cut off and swallowed.
+    from server.auth import account_lifecycle
+
+    finished: list[list[str]] = []
+
+    async def subjects(email: str) -> dict[str, set[str]]:
+        return {"alias": set()}
+
+    async def stop(subjects: list[str], **kwargs: Any) -> None:
+        await asyncio.sleep(0.25)
+        finished.append(subjects)
+
+    monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(scim, "_subjects", subjects)
+    monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
+    await scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    assert finished == [["alias", "owner"]]
+
+
+async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import account_lifecycle
+
+    stopped: list[list[str]] = []
+
+    async def hanging(email: str) -> dict[str, set[str]]:
+        await asyncio.Event().wait()
+        return {}
+
+    async def stop(subjects: list[str], **kwargs: Any) -> None:
+        stopped.append(subjects)
+
+    monkeypatch.setattr(scim.settings, "knowledge_connected_stop_timeout_s", 0.1)
+    monkeypatch.setattr(scim, "_subjects", hanging)
+    monkeypatch.setattr(account_lifecycle, "stop_connections", stop)
+    # The repair shields itself from cancellation, so the test waits on it as a task.
+    task = asyncio.create_task(
+        scim._repair_failed_connections({"subjects": ["owner"], "email": "e"}, erase_owner=True)
+    )
+    done, _ = await asyncio.wait({task}, timeout=2)
+    if task not in done:
+        task.cancel()
+    assert task in done and stopped == []

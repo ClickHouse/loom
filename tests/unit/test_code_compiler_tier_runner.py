@@ -168,7 +168,9 @@ async def test_a_refused_delta_holds_the_tier_without_running_it(
     async def no_git(*_: Any, **__: Any) -> None:
         raise AssertionError("a held tier moved its checkout")
 
-    monkeypatch.setattr(w, "git", no_git)
+    # scip_delta moves its checkout through `scip_full.move_checkout`, which calls the helper
+    monkeypatch.setattr(compiler_tier, "git", no_git)
+    monkeypatch.setattr(w, "git", no_git, raising=False)
     from server.code.app.index.delta_file import delta_caps
 
     shape = {

@@ -61,7 +61,7 @@ async def _committed_above(
     try:
         return await memory_repo.versions_above(org, namespace, memory_rows, ch=ch)
     except Exception as e:  # noqa: BLE001 — the fence must not fail the write it guards
-        degradations.note("write_fence", "versions_kept", e)
+        degradations.partial("write_fence", "versions_kept", e)
         log.warning("write fence: committed versions unread, rows keep their versions: %s", e)
         return None
 

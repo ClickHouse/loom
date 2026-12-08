@@ -215,7 +215,11 @@ async def _run_steps(
         scope = parse_namespace_list(input.scope_value)
     if input.scope_type == "user_id":
         await marks.bump(input.org, marks.ORG_WIDE, "erasure")
-    with erasure_mutations.saga_scope(erasure_id), erasure_mutations.purge_scope(purge):
+    with (
+        erasure_mutations.saga_scope(erasure_id),
+        erasure_mutations.purge_scope(purge),
+        erasure_mutations.recorded_scope(row["requested_at"]),
+    ):
         for name, step in steps:
             with erasure_mutations.step_scope(name):
                 try:

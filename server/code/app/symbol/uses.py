@@ -14,6 +14,7 @@ from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.search_scope import LANG_EXTENSIONS, build_scope
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,7 @@ async def _symbol_uses(
             spans = await _unit_spans(repo, org, ns, chunks)
             span_attrs(sp, chunks_matched=len(chunks))
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("code_index", "uses_leg_dropped", e)
         logger.debug("code.symbol uses leg failed: %s", e)
         return None, False, "read_failed"
     definition_spans = [

@@ -13,6 +13,12 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
+from server.core.principals import USER
+from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.tasks.domain.reminders import REMINDER_KIND
+
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
@@ -145,6 +151,11 @@ MEMORY_NS_EQ = "memory_namespace = {ns:String}"
 # A cached code.ask answer belongs to an erased namespace when it was asked in it (its
 # text quotes that repository's code) or when it quoted that namespace's memories.
 ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
+# A copy rule belongs to an erased namespace when it is stored in it or reads from it: a
+# rule left behind would name a source that is gone. FROM_NS_EQ contains NS_EQ, so a
+# namespace list rewrites it to `IN` the same way.
+FROM_NS_EQ = "from_namespace = {ns:String}"
+COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of
@@ -186,6 +197,88 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A knowledge report the user filed, as its reporter or under their user id, under any of
+# the user's spellings, compared as MISS_ASKER compares them.
+REPORT_FILED = (
+    "(has({spellings:Array(String)}, lowerUTF8(reporter))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# A knowledge report the user maintained: took it, wrote a version (`written_by`, the person
+# its token stood for, folded as the reporter is: a service account's `actor` names the
+# account, not its creator) or gave its reason or the worded resolution of a report with
+# no target (`reason_by`); a reference is an address, no one's words. The report stays its
+# reporter's.
+REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
+REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
+REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
+REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
+REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
+# A correction that rests on the user: one of the persons in `people` (the opener's person
+# and a report's filer, folded; the user of a memory row among its inputs, as stored) or
+# the row's own user, under any of the user's spellings, compared as MISS_ASKER compares
+# them.
+CORRECTION_PEOPLE = (
+    "(arrayExists(p -> has({spellings:Array(String)}, lowerUTF8(p)), people)"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# The corrections a step read and deletes whole, each by its namespace and id. A stage
+# adds people to the version that stores it, so the names on one version do not say
+# whether the correction rests on a user, and a mutation takes no subquery.
+CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, String))}"
+# A correction the user decided: cancelled, accepted or rejected. `decided_by` holds that
+# person folded, as `people` holds the opener's, never an `actor`, which names a service
+# account and not the person behind it. The correction stays its opener's.
+CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
+CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
+# A receipt of a read the user made: as the end user the read ran as, or as the token's
+# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
+# columns keep the case the token gave them, so both are lower-cased here.
+RECEIPT_READER = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+)
+# What a census counts of them: the reads stamped up to the second the erasure was
+# recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
+# a read answered earlier in it came before the erasure. The saga's step deletes every one
+# it finds; a user who is still reading writes more behind it, and those are not the
+# erasure's to delete, so a re-verify of the completed erasure runs the step up to that
+# second.
+RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A namespace's receipts that a re-verify of its completed erasure counts and deletes:
+# those stamped before the second the census finished in (`verified_at`). That second
+# counts as later, as for an orphan row link: keeping one receipt is safer than deleting
+# a reused namespace's.
+RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
+# `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
+LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A stewardship row that names the user: as the steward (an account's subject, stored
+# lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
+# (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
+STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
+# A reminder task whose brief names the user: `brief.accounts` lists the accounts that
+# should act, stored lower-cased, as `spellings` are bound. The kind is reserved and its
+# brief is never edited, so every row version of a reminder holds the one brief it was
+# posted with.
+REMINDER_ACCOUNTS = (
+    f"(kind = '{REMINDER_KIND}' AND hasAny(JSONExtract(brief, 'accounts', 'Array(String)'), "
+    "{spellings:Array(String)}))"
+)
+
+
+def label_actors(spellings: Iterable[str]) -> list[str]:
+    """The principals a label the user posted carries: each of the user's spellings, as a
+    person (`human:<spelling>`), as an end user (`human:user:<id>`), and as a
+    service-account token under that spelling (`process:<spelling>`), such as a trusted
+    caller acting for the user (`X-Loom-On-Behalf-Of` replaces only the subject, so the
+    bearer's kind stays) or a `loom mint-token --subject <spelling>` token; case-folded as
+    `label_actor` stamps them (`fold_principal`). Sorted: a mutation's tag hashes the
+    values bound, so a rerun whose spellings came in another order finds its own pending
+    mutation."""
+    kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
+    return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
 # the identity of a retired row it owes the record of.
 PAYLOAD_UID = (

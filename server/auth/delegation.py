@@ -359,8 +359,10 @@ def _primary(token: AuthInfo) -> bool:
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
     the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there. A restricted namespace needs the role from the
-    token too (`_check_restricted`), so the token role stays a cap there."""
+    takes that grant there; a platform admin's own authority over every
+    standard namespace (`authz._platform_covers`) is never delegated either. A
+    restricted namespace needs the role from the token too (`_check_restricted`),
+    so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 
@@ -375,21 +377,32 @@ def ceiling_role(
 ) -> Role | None:
     """The most `token` itself allows on `namespace`, at most admin. A scoped
     token's `ns_roles` entry; a delegated flat token's role where its claim
-    covers the namespace (`write`: its write claim); a primary flat token's
-    role anywhere, since it reads through its subject's grants by design.
-    A write also stays inside a scoped token's `ns_write` claim when it has one."""
+    covers the namespace (`write`: and its write claim, which a child inherits
+    whole from its parent); a primary flat token's role anywhere, since it reads
+    through its subject's grants by design. A write also stays inside a scoped
+    token's `ns_write` claim when it has one."""
     if token.has_ns_roles():
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
         return token.effective_role(org, namespace)
-    flat = max(token.roles, default=None)
+    flat = max(token.wielded_roles, default=None)
     if flat is None:
         return None
     if token.creator:
-        covered = token.can_write(org, namespace) if write else token.can_access(org, namespace)
-        if not covered:
+        if not token.can_access(org, namespace):
+            return None
+        if write and not token.can_write(org, namespace):
             return None
     return min(flat, Role.ADMIN)
+
+
+def write_ceiling(token: AuthorizationClaims, org: str, namespace: str) -> Role | None:
+    """The most `token` itself allows for a write on `namespace`: `ceiling_role` at write,
+    and the token's write claim (`ns_write`) holds the namespace when it has one, a
+    primary token's included."""
+    if token.write_namespaces and not token.can_write(org, namespace):
+        return None
+    return ceiling_role(token, org, namespace, write=True)
 
 
 @dataclass(frozen=True)
@@ -483,4 +496,5 @@ __all__ = [
     "creator_best_grant",
     "delegable_role",
     "delegate",
+    "write_ceiling",
 ]

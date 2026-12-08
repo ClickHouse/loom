@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.code.domain.anchor import mentions
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import configured_repos, derived_once
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app.code_link_reads import (
     code_namespace_for,
@@ -94,8 +94,11 @@ async def unlinked(
     heads = await asyncio.to_thread(lambda: [h for h in linkable if _names_code(h)])
     if not heads:
         return out
-    named = {h["mid"]: code_namespace_for(org, namespace, list(h.get("tags") or [])) for h in heads}
-    readable = await readable_namespaces(org, set(named.values()) - {""})
+    with derived_once():  # each memory is asked for its trunk, and the gate for each trunk
+        named = {
+            h["mid"]: code_namespace_for(org, namespace, list(h.get("tags") or [])) for h in heads
+        }
+        readable = await readable_namespaces(org, set(named.values()) - {""})
     made: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for a in await store.link_states(
         org, namespace, [m for m, c in named.items() if c in readable]

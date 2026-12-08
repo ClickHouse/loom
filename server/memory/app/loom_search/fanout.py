@@ -4,7 +4,9 @@ Memory (plus the scoped repository's decisions), knowledge (plus the scoped
 repository's documents), profile, conversations and authorized tracker records
 are searched in parallel after their capture consent is resolved; the
 sections are assembled into one payload and trimmed by the answer-first
-rules (answer_first.py). An ordinary leg failure returns
+rules (answer_first.py). An issue that a served knowledge hit and a general
+tracker row both name is served once, as the hit (`drop_documented_issues`).
+An ordinary leg failure returns
 `{"error": ..., "results": []}` under its section and the others still
 answer. Typed input refusals propagate instead of producing partial results.
 The MCP `loom_search` tool renders this payload as its text and lean result;
@@ -18,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from server.core import request_tail
 from server.core.ch import set_query_tag
@@ -29,12 +32,16 @@ from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import render_reader_block
-from server.memory.app.loom_search.answer_first import answer_first
+from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.loom_search.answer_first import Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.cut_mark import marked
+from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -185,6 +192,36 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
 
 
+def _address(link: object) -> str:
+    """`link` as two sections compare it: without its fragment or the trailing slash of
+    its path; "" for no link or one that does not parse, which equals no other."""
+    if not isinstance(link, str) or not link:
+        return ""
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return ""
+    return parts._replace(path=parts.path.rstrip("/"), fragment="").geturl()
+
+
+def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
+    """The tracker section without the rows a served knowledge hit already names: in a
+    `mode: "search"` section, a row whose `url` is the `source_link` of a hit of
+    `knowledge`, with `duplicate_dropped` counting them. The hit is the form that stays:
+    it carries the passage, the link and the date. The row carries the kind, number, title,
+    state and link, so the answer then names the issue's state only where the passage does.
+    The section is not refilled, and a duplicate-check section is returned as is: its rows
+    answer whether the issue is already reported."""
+    rows, hits = tracker.get("results"), knowledge.get("results")
+    if tracker.get("mode") != "search" or not isinstance(rows, list) or not isinstance(hits, list):
+        return tracker
+    served = {_address(h.get("source_link")) for h in hits if isinstance(h, dict)} - {""}
+    kept = [r for r in rows if not isinstance(r, dict) or _address(r.get("url")) not in served]
+    if len(kept) == len(rows):
+        return tracker
+    return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
+
+
 async def _conversation_leg(conv_input: Any, scope: ReadFilters) -> Any:
     """The conversation leg. Its rows carry no user bound the leg could apply,
     so a read scoped below the namespace gets no conversations."""
@@ -240,20 +277,26 @@ async def _ordinary_knowledge(
     agent: str,
 ) -> dict[str, Any]:
     await first.ordinary()
+    served_wider = False
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
+        nonlocal served_wider
         if wider is not None:
             # A wider fallback is additive; served_hits keeps the first on failure.
             await wider.ordinary()
+            served_wider = True
             return wider.output
         request = first.request.wider(k)
         # The saved authorized scopes run without any new mirror discovery.
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
 
-    return await _filtered_knowledge(
+    section = await _filtered_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
+    if wider is not None and not served_wider:
+        wider.discard()  # unused or failed: its legs' notes go with it, its renders' too
+    return section
 
 
 async def _knowledge_section(
@@ -264,49 +307,64 @@ async def _knowledge_section(
     top_k = int(first.request.base.input.top_k)
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
-        nonlocal wider, widening_error
+        nonlocal wider
+        wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
+        return wider.output
+
+    async def eager(k: int) -> KnowledgeSearchOutput:
+        nonlocal widening_error
         try:
-            wider = await repo_docs.run_repo_search(first.request.wider(k), plan)
-        except Exception as error:
+            return await expanded(k)
+        except Exception as error:  # noqa: BLE001 — the ranking that is served names it
+            # A first ranking whose widening failed is never served: `cached` raises the
+            # error again for the renewed ranking if it still needs the wider result.
             widening_error = error
-            raise
-        return wider.output
+            return first.output
 
-    if not plan.marked:
-        return await _filtered_knowledge(first.output, expanded, agent, top_k)
-    set_query_tag("knowledge.mirror.fanout")
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, None, agent)
-    initial = await _filtered_knowledge(first.output, expanded, agent, top_k)
-    if wider is None and widening_error is None:
-        if first.fresh():
-            for proof in first.publication_proofs:
+    try:
+        if not plan.marked:
+            return await _filtered_knowledge(first.output, expanded, agent, top_k)
+        set_query_tag("knowledge.mirror.fanout")
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, None, agent)
+        initial = await _filtered_knowledge(first.output, eager, agent, top_k)
+        if wider is None and widening_error is None:
+            if first.fresh():
+                for proof in first.publication_proofs:
+                    source_publication.retain(proof)
+                return initial
+            return await _ordinary_knowledge(first, None, agent)
+        await first.current()
+        if not first.fresh():
+            return await _ordinary_knowledge(first, wider, agent)
+        used_wider = False
+
+        async def cached(_k: int) -> KnowledgeSearchOutput:
+            nonlocal used_wider
+            used_wider = True
+            if widening_error is not None:
+                raise widening_error
+            assert wider is not None
+            # Renew only when the renewed first pass still needs the wider result.
+            await wider.current()
+            return wider.output
+
+        final = await _filtered_knowledge(first.output, cached, agent, top_k)
+        if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
+            return await _ordinary_knowledge(first, wider, agent)
+        for result in (first, wider) if used_wider and wider is not None else (first,):
+            for proof in result.publication_proofs:
                 source_publication.retain(proof)
-            return initial
-        return await _ordinary_knowledge(first, None, agent)
-    await first.current()
-    if not first.fresh():
-        return await _ordinary_knowledge(first, wider, agent)
-    used_wider = False
-
-    async def cached(_k: int) -> KnowledgeSearchOutput:
-        nonlocal used_wider
-        used_wider = True
-        if widening_error is not None:
-            raise widening_error
-        assert wider is not None
-        # Renew only when the renewed first pass still needs the wider result.
-        await wider.current()
-        return wider.output
-
-    final = await _filtered_knowledge(first.output, cached, agent, top_k)
-    if not first.fresh() or (used_wider and wider is not None and not wider.fresh()):
-        return await _ordinary_knowledge(first, wider, agent)
-    for result in (first, wider) if used_wider and wider is not None else (first,):
-        for proof in result.publication_proofs:
-            source_publication.retain(proof)
-    return final
+        if wider is not None and not used_wider:
+            wider.discard()  # built for the first ranking, unused by the renewed one
+        return final
+    except BaseException:
+        # the section is an error, which the caller names: nothing of either search is served
+        for search in (first, wider):
+            if search is not None:
+                search.discard()
+        raise
 
 
 async def _published_knowledge(
@@ -319,6 +377,18 @@ async def _published_knowledge(
         return section
 
 
+def _conversations_section(conv_result: Any) -> dict[str, Any]:
+    """The thread-history section, bundled so "have we discussed X" lands in the same
+    call: the search's dump with its hits under `results` alone, or the leg's error."""
+    if isinstance(conv_result, Exception):
+        return {"error": _leg_error("conversations", conv_result), "results": []}
+    conv_dump = conv_result.model_dump()
+    conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
+    # One list, not the same hits twice under `hits` and `results`.
+    conv_dump.pop("hits", None)
+    return {**conv_dump, "results": conv_hits}
+
+
 async def search_sections(
     *,
     org: str,
@@ -327,6 +397,7 @@ async def search_sections(
     query: str,
     top_k: int,
     tags: list[str],
+    kinds_first: list[str],
     namespace_scope: Literal["this", "all_mine"],
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"],
     bodies: Literal["full", "excerpt", "none", "unit"],
@@ -360,6 +431,8 @@ async def search_sections(
         namespace_scope=namespace_scope,
         recipe=recipe,
         bodies=bodies,
+        # A summary is read by its head; memory.get holds the rest.
+        short_summaries=True,
         # The agent surface always gets the "there is more" affordance.
         paging=True,
         page=page,
@@ -438,43 +511,78 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if not isinstance(know_result, Exception):
+        if isinstance(know_result, Exception):
+            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+        else:
             try:
                 payload["knowledge"] = await _published_knowledge(know_result, plan, agent)
             except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-                know_result = error
-        if isinstance(know_result, Exception):
-            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
-        payload["profile"] = {
-            "results": [] if isinstance(profile_rows, Exception) else list(profile_rows)
-        }
+                payload["knowledge"] = {"error": _leg_error("knowledge", error), "results": []}
+        payload["profile"] = (
+            {"error": _leg_error("profile", profile_rows), "results": []}
+            if isinstance(profile_rows, Exception)
+            else {"results": list(profile_rows)}
+        )
 
-        # Conversations: thread-history search, bundled so "have we discussed X"
-        # lands in the same call.
-        conv_hits: list[dict[str, Any]] = []
-        if isinstance(conv_result, Exception):
-            payload["conversations"] = {
-                "error": _leg_error("conversations", conv_result),
-                "results": [],
-            }
-        else:
-            conv_dump = conv_result.model_dump()
-            conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
-            # One list, not the same hits twice under `hits` and `results`.
-            conv_dump.pop("hits", None)
-            payload["conversations"] = {**conv_dump, "results": conv_hits}
+        payload["conversations"] = _conversations_section(conv_result)
 
-        payload = answer_first(payload, namespace, explain=explain, moved=moved)
+        lead = answer_first(payload, namespace, explain=explain, moved=moved)
+        if "tracker" in payload:
+            # After the trimming: only a knowledge hit the answer serves stands for its issue.
+            payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
+        read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
+        # `kinds_first` does not reorder a later page
+        _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
-            mem = payload["memory"]
-            served = [models[id(hit)][1] for hit in mem["results"]]
             label = "" if repo_namespace == namespace else repo_namespace
-            mem["reader_block"] = render_reader_block(served, settled.query, label_namespace=label)
+            payload["memory"]["reader_block"] = render_reader_block(
+                [marked(m, READER_EXCERPT_CHARS) for m in read_in],
+                settled.query,
+                label_namespace=label,
+            )
+        payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload
+
+
+# The key `search_sections` returns the search models of the served memory rows under.
+# It is no section of the answer: the op's handler takes it off the payload and keeps the
+# models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
+# beside it, so a function that stands in for the fan-out returns sections alone.
+SERVED_MEMORY_HITS = "_memory_hits"
+
+
+def _served_models(
+    payload: dict[str, Any], models: dict[int, tuple[dict[str, Any], _MemorySearchHit]]
+) -> list[_MemorySearchHit]:
+    """The search models of the memory rows served (`models`, by the dumped row's id), in
+    the order they are served."""
+    return [models[id(d)][1] for d in payload["memory"].get("results") or []]
+
+
+def _serve_kinds_first(
+    payload: dict[str, Any],
+    models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
+    kinds_first: list[str],
+    lead: Lead,
+) -> None:
+    """Serve the memory rows of the named kinds first, in place. A row `keeps_served_place`
+    names keeps its position, as do the home fact `answer_first` leads with and, under
+    `explain`, the rows it would have withheld, so `explain` serves the order served
+    without it with those rows in their places."""
+    tags = kind_tags(kinds_first)
+    rows = payload["memory"].get("results") or []
+    if not tags or not rows:
+        return
+    held = {id(models[id(d)][1]) for d in rows if d is lead.row or id(d) in lead.kept_by_explain}
+    served = serve_kinds_first(
+        _served_models(payload, models), tags, lambda m: id(m) in held or keeps_served_place(m)
+    )
+    dump_of = {id(m): d for d, m in models.values()}
+    payload["memory"]["results"] = [dump_of[id(m)] for m in served]
 
 
 def _note_code_of_served(memory: dict[str, Any]) -> None:
@@ -489,7 +597,8 @@ def _leg_error(leg: str, e: Exception) -> str:
     """A failed leg's error as the payload shows it: a Loom error leads with
     its code (`EMBED_TIMEOUT: ...`), so an agent can tell what to do. Any other
     error names its kind: its text can carry a statement or a server address,
-    so it goes to the server log."""
+    so it goes to the server log. The leg is noted in `degraded` too."""
+    degradations.partial("loom_search", f"{leg}_leg_dropped", e)
     if not isinstance(e, LoomServerError):
         log.warning("loom_search: the %s leg failed: %s: %s", leg, type(e).__name__, e)
     return caller_text(e)

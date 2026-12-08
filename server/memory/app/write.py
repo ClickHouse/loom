@@ -15,7 +15,7 @@ from server.code.app.member_writes import assert_own_row
 from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -56,6 +56,7 @@ from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.rows import next_version, version_over
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -166,8 +167,9 @@ async def handle_memory_set(
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
     silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx is a `rejected` refusal, and anything else — including the
-    non-HTTPException failures a ClickHouse outage actually raises — is `error`.
+    unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
+    anything else — including the non-HTTPException failures a ClickHouse outage
+    actually raises — is `error`.
     """
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
@@ -181,6 +183,12 @@ async def handle_memory_set(
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
         count_write(input.namespace, outcome)
+        raise
+    except ChecksRequiredError as e:
+        # A required suite's refusal is the namespace's rule, not a failure of the store.
+        # The request carried the held value, so the hash of a `high` row is its own.
+        count_write(input.namespace, "rejected")
+        e.mark_value_carried()
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -241,6 +249,7 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
         except customer.HOLDS:
             raise  # a refusal or an unread switch, not a classifier fault
         except Exception as e:  # noqa: BLE001 — classify failure keeps the caller-supplied type
+            degradations.partial("classify", "caller_type_kept", e)
             log.warning("classify failed (non-fatal); using caller-supplied type: %s", e)
     resolved_memory_type = input.memory_type
 
@@ -547,10 +556,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
+    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
+    source_trace = getattr(input, "_trace", "") or input.source_trace
     source_class = _prov.source_class_for(
         default="asserted",
         requested=getattr(input, "source_class", None),
-        source_trace=input.source_trace,
+        source_trace=source_trace,
     )
 
     memory_row = {
@@ -567,7 +578,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # dict-shaped values, primitives stay in `value`.
         "value_json": (serialized_value if isinstance(input.value, dict) else "{}"),
         "confidence": input.confidence,
-        "source_trace": input.source_trace,
+        "source_trace": source_trace,
         "actor": writer_actor,
         "source_class": source_class,
         # The embedding row below carries it too; the row every mirror copies from must.
@@ -611,6 +622,11 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
+    if input._grounding:
+        # What the row rests on: the document an accepted curator's draft cites, or the
+        # checked references of a proposal's citations.
+        memory_row["grounding"] = input._grounding
+        memory_row["evidence"] = input._evidence
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -635,6 +651,11 @@ async def _handle_memory_set(
     to their insert, as a resolver write does, so a retirement never lands between them."""
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
+    if input.citations:
+        # Once, before any lock and any retry: the checked references ride the input.
+        from server.memory.app import proposal_citations
+
+        await proposal_citations.attach(input)
     if not (input.if_match_sha256 or input.pinned):
         return await _memory_set_phases(input)
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -739,6 +760,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # Non-searchable type, or a 'high' sensitivity row: single insert is the
     # only work — no embedding row means no search leg can return it.
     if not is_embedded(w.input.memory_type, w.effective_sensitivity):
+        _stamp_lifecycle(w.memory_row, None, w.input)
         return await finished(w, _set_plain_insert(w, ch))
 
     # Searchable: prepare the embedding too, validating its width before calling
@@ -800,10 +822,11 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 def _stamp_lifecycle(
     memory_row: dict[str, Any], conflict_result: Any, input: MemorySetInput
 ) -> str:
-    """The row's lifecycle status before insert; returns `duplicate_of`.
+    """The row's lifecycle status before either insert; returns `duplicate_of`.
     A duplicate verdict (the canonical already holds the fact) wins over
-    `proposed` (a fact on trial)."""
-    if conflict_result.verdict == "duplicate":
+    `proposed` (a fact on trial). The plain insert checks no peer and passes no
+    verdict: its proposal waits for review like any other."""
+    if conflict_result is not None and conflict_result.verdict == "duplicate":
         dup = conflict_result.duplicate_of_id or ""
         memory_row["status"], memory_row["duplicate_of"] = "duplicate", dup
         return dup
@@ -830,7 +853,9 @@ async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
                 "message": (
                     f"{input.memory_key!r} already holds an accepted fact in "
                     f"{input.namespace}; a proposal would retire it. Propose "
-                    "under a new key, or revise the fact without `proposed`."
+                    "under a new key, or revise the fact without `proposed`; under a "
+                    "required regression suite the direct write needs passing results "
+                    "first."
                 ),
             },
         )

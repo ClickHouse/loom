@@ -104,6 +104,19 @@ def test_codex_session_end_runs_only_fire_and_forget_scripts() -> None:
     assert {"loom-capture", "loom-run", "loom-session-memory"} <= end
 
 
+def test_codex_hands_session_memory_off_before_a_compaction_and_at_stop() -> None:
+    """Session memory is handed off in windows, and Codex starts each script as a
+    hook of its own: wired at SessionEnd alone, a session that is never ended
+    has none of its turns extracted."""
+    hooks = _hooks(CODEX / "hooks" / "hooks.json")
+    for event in ("PreCompact", "Stop", "SessionEnd"):
+        scripts = {
+            re.search(r"hooks/([a-z-]+)\.mjs", c).group(1)
+            for _, c in _commands({event: hooks[event]})
+        }
+        assert "loom-session-memory" in scripts, event
+
+
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""

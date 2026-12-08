@@ -2,6 +2,7 @@
 type: tool_used
 tool: mcp__plugin_loom_loom__loom_memory_set
 input_match: '"value"\s*:\s*"\s*[\[{]\\"'
+min: 0
 max: 0
 ---
 

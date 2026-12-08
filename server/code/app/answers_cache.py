@@ -23,6 +23,7 @@ from server.code.app.answers_entry import (
 )
 from server.code.store.index import CodeRepo, build_row
 from server.core.shielded import shielded
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -209,13 +210,17 @@ async def _negative(ctx: _AskCtx) -> AskResult | None:
 
 
 def _trunk_of(org: str, ns: str) -> str:
+    """The namespace whose answers this one borrows: an operator entry's
+    `embed_reuse_from`. A branch added from the page takes only vectors from its
+    source: a borrowed answer is copied into the branch, and that copy's later hits
+    check the branch alone, not the source grant."""
     try:
         from server.code.domain.index.repos import repo_for_namespace
 
         cfg = repo_for_namespace(org, ns)
     except Exception:  # noqa: BLE001 — no repo config: no trunk to reuse
         return ""
-    src = cfg.embed_reuse_from.strip() if cfg else ""
+    src = cfg.embed_reuse_from.strip() if cfg and cfg.source == "config" else ""
     return src if src and src != ns and cache_namespace_ok(src) else ""
 
 
@@ -329,8 +334,10 @@ def _exact_cached(llm: Any, org: str, ns: str) -> Any:
 
 
 async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
-    """Store a memoizable answer, or a negative entry for an abstain."""
-    if res.partial:
+    """Store a memoizable answer, or a negative entry for an abstain. A partial answer,
+    one served from a fallback (a note of the unit `ask` builds it in) and one whose read
+    was cut short (`degradations.unkeepable`) are not stored."""
+    if res.partial or not degradations.keepable():
         return
     try:
         if res.abstain:

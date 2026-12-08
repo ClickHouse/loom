@@ -311,8 +311,8 @@ export function lastLookup(root, tmp = os.tmpdir(), asked = {}) {
  *  are the entry's (`own`, by `ownRepository`). A hit through `upstream`, another remote, a
  *  fork's parent or the configured `code_repo`, and a name that matches on
  *  another host, are other repositories' indexes. The prompt's code pointers
- *  under `auto`, and the instruction block setup writes for them, follow
- *  this. */
+ *  under `auto`, and with them whether setup writes the instruction block,
+ *  follow this. */
 export function ownIndexed(entry) {
   return Boolean(entry && entry.indexed === true && entry.own === true);
 }
@@ -340,9 +340,10 @@ export function scopeHeader(entry) {
 }
 
 // --- what the connection carries ------------------------------------------------
-// The headers helper notes the scope it gave the checkout's MCP connection
-// ("" for none), and the SessionStart hook, which cannot see the connection,
-// reads the note to tell whether its session has to be told the namespace.
+// The headers helper notes, under the session's receipt (`projectReceiptKey`),
+// the scope it gave the connection, and the SessionStart hook, which cannot see
+// the connection, reads the note to tell whether its session has to be told
+// the namespace. No note reads as no scope.
 
 /** A note older than this is another session's connection. */
 export const HEADER_NOTE_MS = 15 * 1000;
@@ -354,7 +355,8 @@ function headerNotePath(key, tmp) {
   return checkoutStatePath("mcp-scope", key, tmp);
 }
 
-/** Note that the checkout's connection was given `entry`'s scope, or none. */
+/** Note that the connection `key` names (a session's receipt,
+ *  `projectReceiptKey`) was given `entry`'s scope. */
 export function noteHeaderScope(key, entry, { tmp = os.tmpdir(), now = Date.now() } = {}) {
   writeJsonFile(headerNotePath(key, tmp), { scope: scopeHeader(entry)[SCOPE_HEADER] || "", at: now });
 }
@@ -389,20 +391,23 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it); "" if none. */
+/** owner/name as the remote spells it (the primer prints it), read from the
+ *  shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
   const m = String(remoteUrl || "")
     .trim()
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}` : "";
 }
 
-/** A remote on github.com whose path is the owner and the name: a URL or
- *  `[user@]github.com:owner/name`. The host may be `ssh.github.com` or
- *  `www.github.com`, which the server reads as github.com too. */
+/** A remote on github.com whose path is the owner and the name, with or
+ *  without a trailing `/`: a URL or `[user@]github.com:owner/name`. The host
+ *  may be `ssh.github.com` or `www.github.com`, which the server reads as
+ *  github.com too. */
 const GITHUB_REMOTE =
-  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+$/i;
+  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+\/*$/i;
 
 /** The candidate as `code.repos` is told it. A remote on github.com is named
  *  with its host (`github.com/owner/name`), which lets the server ask GitHub
@@ -648,7 +653,8 @@ async function askIndexedRepo(
 ) {
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
-  let entry = { ts: now(), indexed: false };
+  const started = now();
+  let entry = { ts: started, indexed: false };
   if (slugs.length && bearer) {
     // Name the repository so the server answers with that
     // entry alone, give the once-per-window lookup its own bound, and never
@@ -686,7 +692,16 @@ async function askIndexedRepo(
     }
   }
   const key = scopeKey(root, env);
-  if (key && cache) writeCache(key, entry, tmp, { serverUrl, token: bearer });
+  const asked = { serverUrl, token: bearer };
+  if (key && cache) {
+    // A lookup that timed out does not replace an answer another process
+    // wrote while it asked (the hook beside a slower headers helper): it takes
+    // it. An answer from before the lookup began is not one.
+    const current = entry.unresolved ? readCache(key, now(), tmp, asked) : null;
+    if (current && !current.unresolved && current.ts >= started)
+      return { entry: current, status: current.status || null, remotes };
+    writeCache(key, entry, tmp, asked);
+  }
   return { entry, status: entry.status || null, remotes };
 }
 

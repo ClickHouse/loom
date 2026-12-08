@@ -93,8 +93,10 @@ async def test_residue_census_counts_the_whole_list() -> None:
     ch = _CensusCH()
     out = await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)
     assert out and all(v == 0 for v in out.values())
-    # loom.idempotency has no namespace column and is counted org-wide.
-    scoped = [q for q, _ in ch.queries if "FROM loom.idempotency" not in q]
+    # loom.idempotency and loom.instance_transfer_orgs have no namespace column and are
+    # counted org-wide.
+    org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
+    scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
     assert all("namespace IN {ns:Array(String)}" in q for q in scoped)
     assert all(p["ns"] == ["a", "b"] for _, p in ch.queries)
 
@@ -571,6 +573,59 @@ async def test_inside_a_saga_the_tag_is_deterministic_and_a_pending_mutation_is_
     assert erasure_mutations.mutation_tag(
         "loom.memory", "DELETE", "x"
     ) != erasure_mutations.mutation_tag("loom.memory", "DELETE", "x")
+
+
+class _Mutations(_CH):
+    """`system.mutations` as a rerun meets it: a mutation submitted under a tag is still
+    pending when a later pass probes for that tag, and ends while it waits. Its reads of a
+    step's namespaces answer in the order `order` holds, as a DISTINCT read may."""
+
+    def __init__(self) -> None:
+        super().__init__(count=1)
+        self.order: list[str] = []
+        self.submitted: list[str] = []
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None):
+        await super().execute(sql, params)
+        self.submitted.append((params or {})["erasure_mutation_tag"])
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        if "SELECT DISTINCT namespace" in sql:
+            return [{"namespace": n} for n in self.order]
+        self.polls.append((" ".join(sql.split()), dict(params or {})))
+        if (params or {}).get("pat", "").strip("%") not in self.submitted:
+            return []
+        done = 0 if "is_done = 0" in sql else 1
+        return [{"mutation_id": "m1", "is_done": done, "parts_to_do": 0, "latest_fail_reason": ""}]
+
+
+@pytest.mark.parametrize("step", ["memory_usage_events.scrub", "search_misses.delete"])
+async def test_a_rerun_over_the_same_namespaces_in_another_order_waits_for_its_own_mutation(
+    monkeypatch, step: str
+) -> None:
+    """A user step binds the namespaces a DISTINCT read found, which has no order: the
+    rerun's read can list them otherwise. It binds them sorted, so its tag is the first
+    pass's and it waits for that mutation instead of submitting a second one."""
+    from server.erasure.store import steps_ledgers
+
+    _no_sleep(monkeypatch)
+    ch = _Mutations()
+
+    async def run() -> None:
+        if step == "memory_usage_events.scrub":
+            names = await steps_ledgers.usage_label_namespaces("o", ["u42"], ch=ch)
+            await steps_ledgers.scrub_usage_labels_by_user("o", ["u42"], names, ch=ch)
+        else:
+            await steps_ledgers.delete_knowledge_gaps_by_user("o", ["u42"], ch=ch)
+
+    with erasure_mutations.saga_scope("e-9"), erasure_mutations.step_scope(step):
+        ch.order = ["n1", "n2"]
+        await run()
+        ch.order = ["n2", "n1"]
+        await run()
+    assert len(ch.submitted) == 1
+    ((_, sent),) = ch.commands
+    assert sent["ns"] == ["n1", "n2"]
 
 
 async def test_the_dispatcher_sets_the_saga_id_for_the_run_and_resets_it(monkeypatch) -> None:

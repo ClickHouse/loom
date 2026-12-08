@@ -458,7 +458,7 @@ async function main() {
     if (post) postFireAndForget(OBSERVE_OP, observation, opts);
   }
 
-  // Hard, unref'd exit. fetch is detached; this guarantees we never hold
+  // Hard, unref'd exit. The post is detached; this guarantees we never hold
   // the prompt boundary open past the grace window.
   scheduleExit(0);
 }

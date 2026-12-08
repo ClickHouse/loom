@@ -173,8 +173,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     "server/core/leases.py": {
-        ("", "INSERT INTO", "{LOCK_TABLE}"): 1,
-        ("", "ALTER TABLE", "{LOCK_TABLE}"): 4,
+        ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
+        ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
     },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
@@ -193,10 +193,17 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
+    # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata tables.
+    "server/erasure/store/steps_pg.py": {("_delete_worker_metadata", "DELETE FROM", "{table}"): 1},
     "server/erasure/store/steps_memory.py": {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },
     "server/erasure/store/steps_principals.py": {("_rewrite", "INSERT INTO", "{table}"): 1},
+    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    "server/identity/store/instance_transfers.py": {
+        ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
+        ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+    },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1
@@ -258,9 +265,17 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_misses", "DELETE FROM", "{MISSES}"): 1,
         ("delete_builds", "DELETE FROM", "{GAPS}"): 1,
     },
+    # An owner's deletion binds (org, subject) and iterates the fixed subject-keyed tables.
+    "server/knowledge/store/pg_mcp_worker_enrollment.py": {
+        ("_delete_subject", "DELETE FROM", "{table}"): 1
+    },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
-    # The stopped owner and namespace lease scope deletion to knowledge sources.
-    "server/knowledge/store/sources.py": {("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1},
+    # The stopped owner and namespace lease scope deletion to knowledge sources; an
+    # erased owner's worker rows go the same way.
+    "server/knowledge/store/sources.py": {
+        ("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_owner", "DELETE FROM", "{TABLE}"): 1,
+    },
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,

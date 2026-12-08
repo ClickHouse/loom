@@ -11,8 +11,9 @@ wire, and the canonical form (`sort_keys=True`, compact separators) lives here s
 caller can drift.
 
 The text forms those hashes and comparisons read live here too: `canonical_document_text`
-for documents and chunks, and `query_text` and `valid_unicode` for a query, which the
-knowledge-gap grouping and the term leg read alike.
+for documents and chunks, `query_text` and `valid_unicode` for a query, which the
+knowledge-gap grouping and the term leg read alike, and `as_valid_unicode` for text a
+store or a printed line must be able to encode.
 """
 
 from __future__ import annotations
@@ -111,6 +112,12 @@ def valid_unicode(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def as_valid_unicode(text: str) -> str:
+    """`text` with each lone surrogate (JSON can hold one; UTF-8 cannot) as `?`, so
+    `valid_unicode` holds of it."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def sha256_document_text(text: str) -> str:

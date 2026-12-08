@@ -64,11 +64,12 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
     the calibrated risk priors (`jit_risk` and `author_revert_prior`, ranking signals,
-    never a gate) — or a build on the first miss. `rationale`, read on every call and
-    never stored, lists the repository's design decisions and constraints that govern the
-    PR's files. `tier` selects sections (trivial: paths + symbols;
-    standard: + tests, settings, history, risk, rationale; full: + blame, qa);
-    `sections` narrows further; a positive `token_budget` limits the returned rows."""
+    never a gate) — or a build on the first miss, or again for a brief stored at an older
+    payload version. `rationale`, read on every call and never stored, lists the
+    repository's design decisions and constraints that govern the PR's files. `tier`
+    selects sections (trivial: paths + symbols; standard: + tests, settings, history,
+    risk, rationale; full: + blame, qa); `sections` narrows further; a positive
+    `token_budget` limits the returned rows."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -98,8 +99,9 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # Estimated-token cap on served sections; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Whether a brief this call builds on a miss is stored for the next reader (the
-    # default). A measurement consumer (`eval-*`, the bench sentinels) never stores,
-    # whatever it passes.
+    # default), and whether a stored brief of an older payload version is rebuilt: a read
+    # that does not store serves it as stored. A measurement consumer (`eval-*`, the bench
+    # sentinels) never stores, whatever it passes.
     store: bool = True
     # "pr_number or merge_sha" is checked by the handler, not a model validator: the
     # namespace gate answers a refused principal (403/404) before any shape complaint,
@@ -117,13 +119,29 @@ class CodeReviewBriefOutput(BaseModel):
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return _drop_unset_overlay(handler(self))
 
+    # The brief's answer, read off its sections before any of them: gaps (act on
+    # `verdict_causes`) | no_source_change | nothing_to_check (each source line it
+    # changes is in no function and one the brief exempts: a blank line or a C++ `//`,
+    # prose or doxygen comment line, with the limits the code-index history page names)
+    # | covered_no_gaps (never on a coverage claim that rests on a co-changed test
+    # alone), each only when every check it rests on ran in full | unsettled; '' when no
+    # brief was found.
+    verdict: Literal[
+        "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
+    ] = ""
+    # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
+    # `rationale_check`), or each check that did not run in full, decide or rest on more
+    # than a co-change, as `<section>:<verdict or cause>` (`tests:not_claimed:3`,
+    # `tests:cooccurrence_only:2`, `rationale:not_requested`).
+    verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
     pr_number: int = 0
     # The PR's merge commit; '' on an open brief or when no brief was found.
     merge_sha: str = ""
     # precomputed (the ingest built it) | built (this call built it from the ledger's
-    # row) | built_from_mirror (no ledger row; the merge commit, title and files came
-    # from the mirror's first-parent chain and the reviewers from the tracker record) |
+    # row) | built_from_mirror (no ledger row; the files, and the title when the tracker
+    # record has none, came from the mirror at the named merge commit, else at the
+    # first-parent merge for the PR number, and the reviewers from the tracker record) |
     # missing (neither the ledger nor the mirror names the PR, or no mirror to build
     # from)
     source: Literal["precomputed", "built", "built_from_mirror", "missing"] = "missing"
@@ -133,9 +151,11 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
-    # A mirror-built brief's disclosure — source, ledger, merge_commit, files, title (qa
-    # | mirror), qa status, reviewers, author, has_test, is_backport_pr; {} for a
-    # ledger- or ingest-built brief
+    # A mirror-built brief's disclosure — source, ledger, merge_commit
+    # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:
+    # the commit the read or the stored row named), files, title (tracker | mirror),
+    # tracker status, reviewers, author, has_test, is_backport_pr; {} for a ledger- or
+    # ingest-built brief
     provenance: dict[str, Any] = Field(default_factory=dict)
     # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
     # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's
@@ -148,8 +168,11 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`);
-    # when one was served, '' or how many changed files its overlay did not fully read
-    # (a brief whose overlay left files unreached is not stored).
+    # when one was served, '', why its overlay was off (the same reasons), or how many
+    # changed files its overlay did not fully read (a brief whose overlay was off, left
+    # files unreached or parsed another head is not stored; one that left unparsed a file
+    # over `code_ingest_max_file_bytes` whose added lines it would place, or whose parse of
+    # a file raised or ran past its limits, which every build repeats, is).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
@@ -167,7 +190,12 @@ class CodeReviewBriefOutput(BaseModel):
     # symbol_with_regressions, uncovered_symbol, randomized_setting,
     # deleted_lines_blamed
     decisions: dict[str, bool] = Field(default_factory=dict)
-    # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}
+    # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
+    # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
+    # the reads of a section that raised, among its causes except the advice reads
+    # (`code.test_home`, `code.test_gate`); `symbols` adds `collapsed` ({registration |
+    # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
+    # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

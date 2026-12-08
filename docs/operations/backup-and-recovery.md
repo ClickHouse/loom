@@ -172,6 +172,14 @@ and verifies deletion of historical account and source rows. Failure refuses com
 keep the deployment stopped and rerun after resolving the cause. Owners establish their
 connections again. Remote revocation is bounded and best effort after all local cleanup.
 
+A deployment holding any source worker history refuses `loom reconcile`, dry run or
+`--apply`, before it holds anything, and the script above, dry run included, and no
+rerun clears the refusal: an owner's erasure of their worker sources after the restore
+point is not in the erasure ledger, and this cleanup removes no worker row, so it would
+bring erased rows back ([document sources](../architecture/document-sources.md)). A
+worker history that cannot be read refuses the same way, and a rerun clears it once
+ClickHouse answers.
+
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
 remains required before serving mirrored content.
@@ -404,15 +412,17 @@ recovery worker would resume that row with a census.
 It refuses before writing anything when the point is later than now, when a worker
 reported a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute
 by default), when the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's
-ledger reads keep 89 days), and for `--restored both`: erasures and redactions made
-after both restore points are in neither store, and must be issued again from the audit
-export. Both ledgers keep an erasure by when it was requested, so a point within the
-longest an erasure runs of that edge can miss one requested before the edge and
-completed after the point: keep backups younger than the ledger's days by that much. It
-reads the code repository registry before it writes, and refuses when that read fails.
-Every step it runs is idempotent, so a reconcile cut off, or one that exits 1, is run
-again whole before the deployment starts; deliveries it held are listed as parked by
-`GET /v1/health?include=postgres` until a run completes.
+ledger reads keep 89 days), when the deployment holds source worker history or that
+history cannot be read ([above](#connected-account-authority-after-a-restore)), and for
+`--restored both`: erasures and redactions made after both restore points are in neither
+store, and must be issued again from the audit export. Both ledgers keep an erasure by
+when it was requested, so a point within the longest an erasure runs of that edge can
+miss one requested before the edge and completed after the point: keep backups younger
+than the ledger's days by that much. It reads the code repository registry before it
+writes, and refuses when that read fails. Every step it runs is idempotent, so a
+reconcile cut off, or one that exits 1, is run again whole before the deployment starts;
+deliveries it held are listed as parked by `GET /v1/health?include=postgres` until a run
+completes.
 
 ## What is and is not recoverable
 
@@ -538,9 +548,10 @@ when that colour has no workers container does the rolled-forward one keep runni
 
 A new Loom process pointed at the same ClickHouse (and Postgres, under
 `LOOM_STORAGE_AUTHORITY=postgres`), or at a moved or restored one, gets back every
-feature. Under the Postgres authority, stop the source before copying either store;
-restoring one store from a backup taken at another time is a
-[one-store restore](#restoring-one-store). Carry these:
+feature. To land some orgs in another deployment that keeps serving its own, see
+[moving orgs into another deployment](consolidation.md). Under the Postgres authority,
+stop the source before copying either store; restoring one store from a backup taken at
+another time is a [one-store restore](#restoring-one-store). Carry these:
 
 - ClickHouse: the same service, a copy with its Keeper state, or a `dev/backup_loom.py`
   dump restored into a ClickHouse that `loom migrate` prepared;

@@ -3,14 +3,14 @@ each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
 Both tables are ReplacingMergeTree(version): every write is a full version row and every
-read uses FINAL. A registry row changes only on add, update, rotate, remove and the
-retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
-`collection.delete`, the erasure step `knowledge_sources.retire`), all under the
-namespace's lease, and on `loom secrets reseal`, the one writer outside it. The reseal
-writes the row it read at version + 1, so any later write wins while the ClickHouse
-servers' clocks differ by less than the time between the two writes; a crawl approval is
-resealed in place across its raw versions, under the namespace's lease. The sync state
-is a separate row, so a sync never rewrites the row that holds the credential.
+read uses FINAL. A registry row changes only on add, a worker source's registration or
+assignment, update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
+`namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
+all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
+lease, reads the row again under it, leaves one that was erased since its scan, and
+writes the rest at version + 1; a crawl approval is resealed in place across its raw
+versions, under the namespace's lease. The sync state is a separate row, so a sync never
+rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -27,21 +27,39 @@ import json
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.ch import own_write_reads, sequential_reads
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
+from server.core.grant_sql import LIVE_GRANT
+from server.core.hashing import hash_text
+from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
+from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
+from server.knowledge.domain.mcp_worker_source import decode_worker_source
+from server.knowledge.domain.restore import RestoreRefused
+from server.knowledge.domain.source_bindings import (
+    NATIVE_ACCOUNT_BINDING,
+    WORKER_HISTORY,
+    worker_owner_rows,
+)
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    STATE_KEY_PREFIX,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    WorkerSourceHistory,
     id_list_config,
+    is_worker_source,
     items_from_config,
     json_object,
     options_in,
     state_key,
     stored_config,
+    stored_items,
+    worker_source_marker,
 )
 from server.settings import settings
 
@@ -52,15 +70,20 @@ STATE_TABLE = "loom.code_index_state"
 DOCUMENTS_LIMIT = 200
 # Rows one statement of a revision read returns; the read pages by address to the end.
 REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
+# Liveness of the chunks a statement here reads: those of the namespace it binds as `ns`.
+_LIVE_SQL = live_chunk_sql(namespace="ns")
 
-_COLUMNS = (
+# A registry row without its version: the raw history read tells versions apart by
+# what they hold.
+_HISTORY_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, config_json, items_json, "
     "credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, "
     "options_json, registrant_subject, approval_enc, crawl_generation, "
-    "crawl_customer_id, crawl_credential_hash, "
+    "crawl_customer_id, crawl_credential_hash, worker_subject, "
     "created_by, active, pending_delete, created_at, "
     "updated_at"
 )
+_COLUMNS = f"{_HISTORY_COLUMNS}, version"
 
 
 async def crawl_approval_page(
@@ -132,7 +155,7 @@ async def crawl_history(
         raise ValueError("crawl history scope refused")
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT DISTINCT {_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
+            f"SELECT DISTINCT {_HISTORY_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
             "AND credential_mode = 'crawl' "
             "ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
             params={"org": org, "limit": maximum + 1},
@@ -140,14 +163,14 @@ async def crawl_history(
     if len(rows) > maximum or any(
         row["org"] != org or row["credential_mode"] != "crawl" for row in rows
     ):
-        raise RuntimeError("crawl_history_unverified")
+        raise RestoreRefused("crawl_history_unverified")
     return [_source(row) for row in rows]
 
 
 async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
     """Every org with a crawl registration in raw history, retired ones included."""
     if maximum <= 0:
-        raise RuntimeError("crawl_restore_inventory_unverified")
+        raise RestoreRefused("crawl_restore_inventory_unverified")
     with own_write_reads():
         rows = await ch.query_all(
             f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
@@ -160,7 +183,7 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
         or orgs != sorted(set(orgs))
         or any(not isinstance(org, str) or not org or "\0" in org for org in orgs)
     ):
-        raise RuntimeError("crawl_restore_inventory_unverified")
+        raise RestoreRefused("crawl_restore_inventory_unverified")
     return orgs
 
 
@@ -182,22 +205,13 @@ async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
         raise RuntimeError("crawl_restore_approval_residue")
 
 
-def _items(raw: str) -> list[dict[str, Any]]:
-    """The stored items, or [] (the source's config names them)."""
-    try:
-        data = json.loads(raw or "[]")
-    except ValueError:
-        return []
-    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
-
-
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
     try:
         return Options.parse(json.loads(raw)).stored()
-    except ValueError:
+    except (ValueError, RecursionError):
         # A retired row holds none (this build's retirement writes {}, and an N-1 one the
         # column's default); crawl authority refuses a source whose options do not parse.
         return {}
@@ -206,34 +220,56 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
-    kind = str(row.get("source_kind") or row.get("kind") or "")
-    config = json_object(str(row.get("config_json") or ""))
+    legacy_kind = str(row.get("kind") or "")
+    source_kind = str(row.get("source_kind") or "")
+    kind = source_kind or legacy_kind
+    mode = str(row.get("credential_mode") or "shared")
+    raw_config = str(row.get("config_json") or "")
+    raw_items = str(row.get("items_json") or "")
+    # The raw columns, as WORKER_HISTORY tests them: the merged kind can hide a legacy mark.
+    history: WorkerSourceHistory | None = None
+    if worker_source_marker(source_kind, legacy_kind, mode):
+        # Config and items stay empty; the raw bytes go into `WorkerSourceHistory`.
+        config, items = {}, []
+        options = str(row.get("options_json") or "")
+        history = WorkerSourceHistory(legacy_kind, source_kind, raw_config, raw_items, options)
+    else:
+        legacy_config = json_object(raw_config)
+        config = options_in(kind, legacy_config)
+        # A row an older build wrote holds its items in its config alone.
+        items = stored_items(raw_items) or items_from_config(kind, legacy_config)
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
         name=str(row.get("name") or ""),
         kind=kind,
         source_id=str(row.get("source_id") or ""),
-        config=options_in(kind, config),
-        # A row an older build wrote holds its items in `config` alone.
-        items=_items(str(row.get("items_json") or "")) or items_from_config(kind, config),
+        config=config,
+        items=items,
+        worker_history=history,
         credential_enc=str(row.get("credential_enc") or ""),
         secret_enc=str(row.get("secret_enc") or ""),
         access=str(row.get("access") or NAMESPACE_ACCESS),
-        credential_mode=str(row.get("credential_mode") or "shared"),
+        credential_mode=mode,
         owner_subject=str(row.get("owner_subject") or ""),
         connection_id=str(row.get("connection_id") or ""),
-        crawl_options=_crawl_options(row),
+        # A worker row's options are another build's bytes, kept only in its history.
+        crawl_options={} if history is not None else _crawl_options(row),
         registrant_subject=str(row.get("registrant_subject") or ""),
         approval_enc=str(row.get("approval_enc") or ""),
         crawl_generation=str(row.get("crawl_generation") or ""),
         crawl_customer_id=str(row.get("crawl_customer_id") or ""),
         crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
+        worker_subject=str(row.get("worker_subject") or ""),
+        # Off only where a native row's options say so: a row without the key mines.
+        mine_decisions=history is not None
+        or json_object(str(row.get("options_json") or "")).get("mine_decisions") is not False,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
+        version=int(row.get("version") or 0),
     )
 
 
@@ -268,11 +304,12 @@ async def sources_in(
 async def connected_sources(
     org: str, subject: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
-    """Every owned source, including inactive rows whose cleanup may still be owed."""
+    """Every native connected source the subject owns, including inactive rows whose
+    cleanup may still be owed; worker-marked rows are left out."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
         "AND credential_mode = 'connected' AND owner_subject = {subject:String} "
-        "ORDER BY namespace, name LIMIT {limit:UInt64}",
+        f"AND NOT {WORKER_HISTORY} ORDER BY namespace, name LIMIT {{limit:UInt64}}",
         params={
             "org": org,
             "subject": subject,
@@ -371,10 +408,14 @@ async def active_count(
     owner_subject: str = "",
     ch: _CHClient | None = None,
 ) -> int:
+    """The namespace's active sources of one quota class: with `connected`, the sources on a
+    person's own account, connected and worker sources alike; otherwise the rest, a
+    source assigned to a worker subject among them, which has no owner."""
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        "AND (credential_mode = 'connected') = {connected:Bool} "
+        "AND (credential_mode IN ('connected', 'worker') AND owner_subject != '') "
+        "= {connected:Bool} "
         "AND ({owner:String} = '' OR owner_subject = {owner:String})",
         params={"org": org, "ns": namespace, "connected": connected, "owner": owner_subject},
     )
@@ -389,8 +430,7 @@ async def connected_owner_namespaces(
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {TABLE} "
         "WHERE org = {org:String} AND owner_subject = {owner:String} "
-        "AND credential_mode = 'connected' AND source_kind = {kind:String} "
-        "ORDER BY namespace LIMIT {limit:UInt64}",
+        f"AND {NATIVE_ACCOUNT_BINDING} ORDER BY namespace LIMIT {{limit:UInt64}}",
         params={"org": org, "owner": subject, "kind": kind, "limit": maximum + 1},
     )
     if len(rows) > maximum:
@@ -404,19 +444,91 @@ async def erase_connected_owner(
     """The caller holds the stopped account and this namespace's source lease."""
     await (ch or _default_client()).execute(
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        "AND owner_subject = {owner:String} AND credential_mode = 'connected' "
-        "AND source_kind = {kind:String}",
+        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
         settings={"lightweight_deletes_sync": 2},
     )
 
 
-async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
-    """Write `src` as a new full version row; `created_at` is carried forward. The
-    version is left to the column's DEFAULT, the ClickHouse servers' clocks, not the
-    writing replica's: the lease-serialized writes stay ordered while those clocks
-    differ by less than the lease's handoff between writes."""
-    now = naive_utc_now_seconds()
+async def worker_owner_namespaces(
+    org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces holding a raw worker row `worker_owner_rows(before)` matches,
+    read with sequential consistency so a row written on another replica is found."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} WHERE {worker_owner_rows(before)} "
+            "ORDER BY namespace LIMIT {limit:UInt64}",
+            params={"org": org, "owner": subject, "before": before, "limit": maximum + 1},
+        )
+    if len(rows) > maximum:
+        raise RuntimeError("worker_source_owner_bound")
+    return [str(row["namespace"]) for row in rows]
+
+
+async def worker_owner_sources(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by name and id, among the namespace's raw worker rows
+    `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT name, toString(source_id) AS source_id "
+            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
+            "ORDER BY name, source_id",
+            params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        )
+    return [
+        KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=str(row["name"]),
+            kind="mcp",
+            source_id=str(row["source_id"]),
+            access=MIRRORED_ACCESS,
+            credential_mode="worker",
+            owner_subject=subject,
+            active=False,
+        )
+        for row in rows
+    ]
+
+
+async def erase_worker_owner(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> None:
+    """Delete every raw version of the owner's worker rows in the namespace that
+    `worker_owner_rows(before)` matches. The caller holds this namespace's source lease,
+    after the owner's Postgres worker rows are gone."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
+        params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
+def _history_columns(src: KnowledgeSource, history: WorkerSourceHistory) -> dict[str, str]:
+    """A worker row's raw columns, its history unchanged except a crawl row's selected
+    addresses, which retirement clears as it does a native crawl's."""
+    return {
+        "kind": history.legacy_kind,
+        "source_kind": history.source_kind,
+        "config_json": history.config_json,
+        "items_json": history.items_json,
+        "options_json": "{}" if src.credential_mode == "crawl" else history.options_json,
+    }
+
+
+def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
+    """The columns whose bytes another build may own. A worker row is written here only
+    inactive; `insert_worker_registration` and `insert_assigned_source` write the
+    active ones."""
+    if is_worker_source(src):
+        history = src.worker_history
+        if src.active or history is None:
+            raise ValueError("only inactive worker source history may be written")
+        return _history_columns(src, history)
     # A live crawl source's options are written strictly; retirement and restore write a
     # retired one with none.
     retired_without = not src.active and not src.crawl_options
@@ -425,28 +537,249 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
         if src.credential_mode == "crawl" and not retired_without
         else {}
     )
-    options = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+    if src.credential_mode != "crawl" and not src.mine_decisions:
+        # A crawl source's options are its selectors alone: it is mirrored, never mined.
+        stored = {"mine_decisions": False}
+    return {
+        "kind": src.kind if id_list_config(src) is not None else "",
+        "source_kind": src.kind,
+        "config_json": json.dumps(stored_config(src), sort_keys=True),
+        "items_json": json.dumps(src.items, sort_keys=True),
+        "options_json": json.dumps(stored, sort_keys=True, separators=(",", ":")),
+    }
+
+
+async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write `src` as a new full version row; `created_at` is carried forward. The
+    version is left to the column's DEFAULT, the ClickHouse servers' clocks, not the
+    writing replica's: the lease-serialized writes stay ordered while those clocks
+    differ by less than the lease's handoff between writes."""
+    await _insert(src, _raw_columns(src), ch=ch)
+
+
+async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write a new worker source registration: the only active worker row any path
+    writes, and only one that decodes as a current registration. Every other write of a
+    worker row goes through `insert_source`, which writes it inactive."""
+    history = src.worker_history
+    if not src.active or history is None:
+        raise ValueError("only an active worker source registration may be written here")
+    # Raises WorkerSourceRefused, a ValueError, for anything but a current registration.
+    decode_worker_source(src)
+    await _insert(src, _history_columns(src, history), ch=ch)
+
+
+async def insert_assigned_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write a source assigned to a worker subject, new or changed: the only writer of an
+    active assigned row, and only of one that decodes as a current assignment."""
+    history = src.worker_history
+    if not src.active or history is None:
+        raise ValueError("only an active assigned source may be written here")
+    # Raises AssignedSourceRefused, a ValueError, for anything but a current assignment.
+    decode_assigned_source(src)
+    await _insert(src, _history_columns(src, history), ch=ch)
+
+
+async def is_agent_home(
+    org: str, namespace: str, *, tag: str, agent: str, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace's directory row is active, carries `tag` and names `agent`
+    as its owner: the row `auth.agents.ensure_namespace` writes for an agent's own
+    namespace."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND has(tags, {tag:String}) AND owner_email = {agent:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "tag": tag, "agent": agent},
+    )
+    return row is not None
+
+
+async def trust_made(
+    org: str, namespace: str, *, prefix: str, claim_tag: str, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace's directory row, active or released, carries a tag that
+    starts with `prefix` and is not `claim_tag`: the mark a workload trust leaves on
+    each agent's own namespace (`auth.agents.tag`), which no caller can set. An agent
+    claim's mark starts the same way and names no trust."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
+        "LIMIT 1",
+        params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
+    )
+    return row is not None
+
+
+async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a live grant `subject` made to another subject
+    (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
+    agent's own namespace starts with names the agent on both sides and is no share."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS x FROM loom.namespace_grants FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND granted_by = {{by:String}} AND subject != {{by:String}} AND {LIVE_GRANT} LIMIT 1",
+        params={"org": org, "ns": namespace, "by": subject},
+    )
+    return row is not None
+
+
+async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds an active source assigned to a worker subject."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS x FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
+async def assigned_to(
+    org: str, namespace: str, subject: str, *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The namespace's active sources assigned to the worker subject `subject`, by name,
+    `limit` at most: one read of the namespace's key range."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject = {subject:String} AND worker_subject != '' "
+        "ORDER BY name LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "subject": subject, "limit": limit},
+    )
+    return [_source(r) for r in rows]
+
+
+# Sources one worker subject is offered across an org: a subject serves no more, and
+# further sources take another subject.
+SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
+
+
+class SubjectSource(NamedTuple):
+    """An active source assigned to a worker subject as that subject's poll reads it:
+    its key, its row version and its registration, without its items."""
+
+    namespace: str
+    name: str
+    version: int
+    config_json: str
+
+
+async def assigned_across(
+    org: str, subject: str, *, ch: _CHClient | None = None
+) -> list[SubjectSource]:
+    """The org's active sources assigned to the worker subject `subject`, whichever
+    namespace holds them, by namespace and name, SUBJECT_SOURCES_MAX at most: the poll of
+    a subject with no namespace of its own. One read on the sorting key prefix `org`
+    that answers only rows naming `subject`, and never their items."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, version, config_json FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject = {subject:String} AND worker_subject != '' "
+        f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}",
+        params={"org": org, "subject": subject},
+    )
+    return [
+        SubjectSource(
+            str(r["namespace"]), str(r["name"]), int(r["version"]), str(r["config_json"] or "")
+        )
+        for r in rows
+    ]
+
+
+# Rows one scan of the assigned sources returns; the scan resumes past the last.
+ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
+
+
+class AssignedRow(NamedTuple):
+    """An active assigned source as the copy age scan reads it: its identity, when it
+    was created, and its org's SHA-256 in hex, which the scan orders and resumes by (an
+    org is up to 2,048 bytes, a worker's resume cursor 512 characters)."""
+
+    org: str
+    namespace: str
+    name: str
+    source_id: str
+    created_at: datetime
+    org_cursor: str
+
+
+async def assigned_sources_page(
+    after: tuple[str, str, str], *, ch: _CHClient | None = None
+) -> list[AssignedRow]:
+    """The active sources assigned to a worker subject, of every org, past `after` (an
+    org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
+    retirement worker's discovery, which reads no config, item or subject."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' "
+        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
+        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
+        params={"org_hash": after[0], "ns": after[1], "name": after[2]},
+    )
+    return [
+        AssignedRow(
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            as_aware_utc(r["created_at"]),
+            str(r["org_cursor"]),
+        )
+        for r in rows
+    ]
+
+
+class TurnHolder(NamedTuple):
+    """Who holds a source's turn lease, since when, and whether the hold has lapsed, all
+    on the lease store's clock."""
+
+    holder: str
+    acquired_at: datetime
+    stale: bool
+
+
+async def turn_holder(lease_name: str, *, ch: _CHClient | None = None) -> TurnHolder | None:
+    """The row of a source's turn lease (`domain.turn_lease_name`), or None when nobody
+    holds it."""
+    row = await (ch or _default_client()).query_one(LOCK_HOLDER, {"name": lease_name})
+    if row is None:
+        return None
+    return TurnHolder(str(row["holder"]), as_aware_utc(row["acquired_at"]), bool(row["stale"]))
+
+
+async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = None) -> None:
+    """Delete a source's turn lease while `holder` holds it: a turn a worker subject
+    claimed is released by a later request, which holds no `Lease` of it."""
+    await (ch or _default_client()).execute(LOCK_RELEASE, params={"name": lease_name, "me": holder})
+
+
+async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
+    now = naive_utc_now_seconds()
     row = {
         "org": src.org,
         "namespace": src.namespace,
         "name": src.name,
         "source_id": src.source_id,
-        "kind": src.kind if id_list_config(src) is not None else "",
-        "source_kind": src.kind,
-        "config_json": json.dumps(stored_config(src), sort_keys=True),
-        "items_json": json.dumps(src.items, sort_keys=True),
+        **raw,
         "credential_enc": src.credential_enc,
         "secret_enc": src.secret_enc,
         "access": src.access,
         "credential_mode": src.credential_mode,
         "owner_subject": src.owner_subject,
         "connection_id": src.connection_id,
-        "options_json": options,
         "registrant_subject": src.registrant_subject,
         "approval_enc": src.approval_enc,
         "crawl_generation": src.crawl_generation,
         "crawl_customer_id": src.crawl_customer_id,
         "crawl_credential_hash": src.crawl_credential_hash,
+        "worker_subject": src.worker_subject,
         "created_by": src.created_by,
         "active": src.active,
         "pending_delete": src.pending_delete,
@@ -476,6 +809,97 @@ async def read_states(
         }
         for r in rows
     }
+
+
+async def read_states_of(
+    org: str, sources: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
+    """{(namespace, name): {state_value, detail}} of the `(namespace, name)` sources of
+    `org` that have a sync state: one statement for sources that span namespaces, on
+    the sorting key `(org, namespace, state_key)`."""
+    if not sources:
+        return {}
+    keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, state_key, state_value, detail FROM {STATE_TABLE} FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}",
+        params={"org": org, "keys": list(keys)},
+    )
+    return {
+        keys[(str(r["namespace"]), str(r["state_key"]))]: {
+            "state_value": str(r.get("state_value") or ""),
+            "detail": str(r.get("detail") or ""),
+        }
+        for r in rows
+    }
+
+
+# The org's sources shown to every reader of their namespace (`domain.served`) whose last
+# turn failed, newest failure first, each row with how many there are. The state of a
+# removed source stays, so the registry's active row is joined in; a mirror's own state
+# rows and a mirrored or worker source's are left out. `provider_removed` ends only a meet
+# recording source's turn, which the sync does not count as failed.
+def _failing_sources_sql(scope: str) -> str:
+    return f"""
+SELECT
+    namespace,
+    substring(state_key, {{start:UInt64}}) AS source_name,
+    JSONExtractString(detail, 'status') AS status,
+    count() OVER () AS failing
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND {not_reserved_sql()}{scope}
+  AND JSONExtractString(detail, 'status') NOT IN ('', 'ok', 'provider_removed')
+  AND (namespace, state_key) IN (
+      SELECT namespace, concat({{prefix:String}}, name)
+      FROM {TABLE} FINAL
+      WHERE org = {{org:String}} AND active
+        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+        AND NOT {WORKER_HISTORY}
+  )
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )
+ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
+LIMIT {{limit:UInt64}}
+"""
+
+
+async def failing_sources(
+    org: str,
+    *,
+    sample: int,
+    scope: str,
+    scope_params: dict[str, Any],
+    ch: _CHClient | None = None,
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources shown to their namespace's readers ended their last
+    turn failing, and `sample` of them ({namespace, name, status}), the latest first.
+    `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
+    the caller cannot read (`collection_clause`), `""` only for a caller that reads
+    every one."""
+    rows = await (ch or _default_client()).query_all(
+        _failing_sources_sql(scope),
+        params={
+            **scope_params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "limit": sample,
+        },
+    )
+    failing = int(rows[0]["failing"]) if rows else 0
+    return failing, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["source_name"]),
+            "status": str(r["status"]),
+        }
+        for r in rows
+    ]
 
 
 async def write_state(
@@ -524,6 +948,33 @@ async def source_documents(
         params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR},
     )
     return [dict(r) for r in rows]
+
+
+async def copies_at(
+    org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, bool]:
+    """Which of `uris` hold a live document the sync wrote under `tag`, every one asked
+    for however many the namespace holds, each with whether its metadata names the
+    host's document (`source_document_id`), which a search hit's `synced_from` needs."""
+    if not uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, JSONExtractString(metadata, 'source_document_id') != '' AS named "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -583,7 +1034,8 @@ async def _revisions(
     (`only`), every copy flagged `searchable` (`flag`), or every copy (`ignore`)."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND source_uri > {after:String}"
+        "AND source_uri > {after:String}",
+        _LIVE_SQL,
     )
     only = f"AND {has_live_chunks} " if searchable == "only" else ""
     # A mirror's flagged read also takes each copy's list, which no other caller reads.
@@ -653,35 +1105,296 @@ async def count_documents(
     return int((row or {}).get("n") or 0)
 
 
+# An assigned source's live copies: its own key range of the documents table
+# (`assigned_prefix`) and the sync's actor. Never the `source:<name>` tag: a source
+# assigned again under the name owns no copy of the earlier one, and a document a member
+# wrote at a look-alike address is that member's.
+_ASSIGNED_COPIES = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) "
+    "AND actor = {actor:String} AND superseded_at IS NULL"
+)
+
+
+async def assigned_copies(
+    org: str,
+    namespace: str,
+    source_id: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The addresses of the live copies the assigned source `source_id` owns, in address
+    order past `after`, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri {_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "after": after,
+            "limit": limit,
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+# What a turn reads of a copy: its address, the host's document id and revision its
+# metadata names, and its document hash.
+_STORED_COLUMNS = (
+    "source_uri, "
+    "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+    "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+    "content_sha256"
+)
+
+
+def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source_uri": str(row["source_uri"]),
+        "document_id": str(row.get("document_id") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
+async def assigned_stored(
+    org: str,
+    namespace: str,
+    source_id: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """One page of what the assigned source `source_id` holds (`assigned_copies`), in
+    address order past `after`: each live copy's address, the host's document id and
+    revision its metadata names, its document hash, and whether its chunks are live
+    (`searchable`): a write cut between its document row and its chunks leaves a copy
+    nobody can search. No document text is read.
+
+    Two statements: the page's addresses, then the copies, with the chunks read up to
+    the page's last address, so a page reads its own chunks and not the rest of the
+    source's. When a copy of the page is retired between the two, the copy that takes
+    its place lies past that address and reads as not searchable: its next upload is
+    answered `unchanged`."""
+    client = ch or _default_client()
+    uris = await assigned_copies(org, namespace, source_id, after, limit, ch=client)
+    if not uris:
+        return []
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) "
+        "AND source_uri > {after:String} AND source_uri <= {last:String}",
+        _LIVE_SQL,
+    )
+    rows = await client.query_all(
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "after": after,
+            "last": uris[-1],
+            "limit": limit,
+        },
+    )
+    return [_stored_copy(r) for r in rows]
+
+
+async def assigned_stored_at(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What the assigned source `source_id` holds at `uris`, as `assigned_stored` answers
+    a copy, in address order: an address with no live copy of the source is left out.
+
+    One statement. In `loom.documents` each address is a point of the sort key inside
+    `(org, namespace)`, so the documents read follow the addresses asked for.
+    `loom.chunks` sorts by embedding model before address, in granules of up to 8,192
+    rows, so each address selects the whole granules its chunks lie in: the source's
+    whole chunk range once the addresses reach every granule of it."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return []
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+        _LIVE_SQL,
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_STORED_COLUMNS}, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": wanted,
+            "limit": len(wanted),
+        },
+    )
+    return [_stored_copy(r) for r in rows]
+
+
+async def document_at(
+    org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The live document at `uri`, whoever wrote it: its actor, the revision its
+    metadata names, its document hash and whether its chunks are live; None when no
+    live document is there."""
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        _LIVE_SQL,
+    )
+    row = await (ch or _default_client()).query_one(
+        "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"content_sha256, {has_live_chunks} AS searchable "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": uri},
+    )
+    if row is None:
+        return None
+    return {
+        "actor": str(row.get("actor") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
+async def assigned_held(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Which of `uris` are live copies the assigned source `source_id` owns
+    (`assigned_copies`), in address order."""
+    if not uris:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri {_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": sorted(set(uris)),
+            "limit": len(set(uris)),
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def count_assigned_copies(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many live copies the assigned source `source_id` owns (`assigned_copies`)."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n {_ASSIGNED_COPIES}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+        },
+    )
+    return int((row or {}).get("n") or 0)
+
+
 __all__ = [
+    "ASSIGNED_PAGE_SIZE",
+    "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "REVISIONS_PAGE",
+    "SUBJECT_SOURCES_MAX",
+    "SubjectSource",
     "TABLE",
     "active_count",
     "all_active_sources",
+    "assigned_across",
+    "assigned_copies",
+    "assigned_held",
+    "assigned_sources_page",
+    "assigned_stored",
+    "assigned_stored_at",
+    "copies_at",
+    "count_assigned_copies",
     "count_documents",
     "directory_row",
+    "document_at",
     "every_copy",
     "get_source",
+    "holds_assigned",
     "inactive_namespaces",
+    "insert_assigned_source",
     "insert_source",
+    "insert_worker_registration",
+    "is_agent_home",
     "latest_source",
+    "lent_by",
     "list_sources",
     "pending_delete_sources",
     "read_states",
+    "read_states_of",
     "source_documents",
     "source_revisions",
     "sources_in",
+    "trust_made",
+    "worker_history_exists",
+    "worker_history_owners",
     "write_state",
 ]
+
+
+async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
+    """Whether any raw registry row carries a worker marker, read without FINAL so an
+    older version a merge has not yet replaced counts too."""
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
+        )
+    return row is not None
+
+
+async def worker_history_owners(
+    *, org: str | None = None, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """Every (org, owner_subject) that owns a worker-marked row in any namespace, read
+    without FINAL like `worker_history_exists`; a larger set than the registry scan
+    bound refuses rather than truncates."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    where = WORKER_HISTORY
+    params: dict[str, Any] = {"limit": maximum + 1}
+    if org is not None:
+        where += " AND org = {org:String}"
+        params["org"] = org
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT org, owner_subject FROM {TABLE} WHERE {where} "
+            "AND owner_subject != '' ORDER BY org, owner_subject LIMIT {limit:UInt64}",
+            params=params,
+        )
+    if len(rows) > maximum:
+        raise RuntimeError("worker_source_owner_bound")
+    return [(str(row["org"]), str(row["owner_subject"])) for row in rows]
 
 
 async def connected_history(
     *, owner: tuple[str, str, str] | None = None, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
-    """Metadata of every historical connected source id, including replaced names."""
-    where = "credential_mode = 'connected'"
+    """Metadata of every historical native connected source id, including replaced
+    names; worker-marked rows are left out."""
+    where = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
     if owner:
         where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
     maximum = settings.knowledge_connected_registry_scan_limit
@@ -693,14 +1406,14 @@ async def connected_history(
         params={"owner": owner or ("", "", ""), "limit": maximum + 1},
     )
     if len(rows) > maximum:
-        raise RuntimeError("connected_restore_inventory_bound")
+        raise RestoreRefused("connected_restore_inventory_bound")
     return [
         KnowledgeSource(
             org=row["org"],
             namespace=row["namespace"],
             name=row["name"],
             kind=row["source_kind"],
-            source_id=row["source_id"],
+            source_id=str(row["source_id"]),
             owner_subject=row["owner_subject"],
             connection_id=row["connection_id"],
             credential_mode="connected",

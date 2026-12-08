@@ -686,6 +686,7 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert rows[-1]["path_prefixes"] == ["src/"] and rows[-1]["git_branch"] == "release/1.2"
     assert [r["row_kind"] for r in rows] == ["page", "page"]
+    assert [r["base_namespace"] for r in rows] == ["", "code-widgets"]
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="not-a-repo", branch="x")
@@ -1371,7 +1372,7 @@ async def test_remote_branches_lists_a_branch_held_under_another_name_without_it
     async def _in_scope(org: str, ns: str, *a: Any, **k: Any) -> bool:
         return ns == "code-ch"
 
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "row_reach", _in_scope)
     out = await admin.handle_code_repo_remote_branches(
         NS(org=ORG, repo="https://github.com/clickhouse/ClickHouse.git", access_token="")
     )
@@ -1380,6 +1381,20 @@ async def test_remote_branches_lists_a_branch_held_under_another_name_without_it
         {"branch": "master", "namespace": "code-ch"},
     ]
     assert "26.3" not in out.suggested
+
+    async def _unverified(org: str, ns: str, *a: Any, **k: Any) -> bool | None:
+        return True if ns == "code-ch" else None
+
+    # a grant that could not be read: the namespace is not named, and the answer says so
+    from server.observability import degradations
+
+    monkeypatch.setattr(authz, "row_reach", _unverified)
+    degradations.begin()
+    out = await admin.handle_code_repo_remote_branches(
+        NS(org=ORG, repo="https://github.com/clickhouse/ClickHouse.git", access_token="")
+    )
+    assert out.indexed[0] == {"branch": "26.3", "namespace": ""}
+    assert degradations.current() == ["identity: branch_namespace_unverified"]
 
 
 @pytest.mark.asyncio
@@ -1618,3 +1633,130 @@ def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity:
         with pytest.raises(WireError, match="git_proxy_identity"):
             model(org=ORG, repo="acme/widgets", git_proxy_identity=identity)
         assert model(org=ORG, repo="acme/widgets").git_proxy_identity == ""
+
+
+# --- a branch added from the page reuses its source's vectors -----------------------------
+
+
+def test_row_to_config_reuses_the_vectors_of_the_namespace_a_branch_was_added_from() -> None:
+    assert reg.row_to_config(_row()).embed_reuse_from == ""
+    assert reg.row_to_config(_row(base_namespace="")).embed_reuse_from == ""
+    assert (
+        reg.row_to_config(_row(base_namespace="code-acme-main")).embed_reuse_from
+        == "code-acme-main"
+    )
+
+
+class _SliceRepo:
+    """Enough of the code repository for the real `index_slice` and `ingest_file`: the chunk
+    rows written are kept, and a vector lookup in another namespace reads what `held` keeps
+    for it."""
+
+    def __init__(self, held: dict[str, list[dict[str, Any]]] | None = None) -> None:
+        self.state: dict[str, str] = {}
+        self.chunks: list[dict[str, Any]] = []
+        self.held = held or {}
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.state.get(key, "")
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
+        self.state[key] = value
+
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return (len(self.chunks), len(self.chunks))
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if table == "code_chunks":
+            self.chunks.extend(rows)
+
+    async def embeddings_for_texts(
+        self, org: str, ns: str, *, embedding_model: str, path: str, content_hashes: list[str]
+    ) -> list[dict[str, Any]]:
+        return [r for r in self.held.get(ns, []) if r["path"] == path]
+
+    async def name_candidates(self, *_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    def __getattr__(self, name: str) -> Any:
+        if not name.startswith("live_") and name != "chunks_full_by_ids":
+            raise AttributeError(name)
+
+        async def nothing(*_: Any, **__: Any) -> Any:
+            return {} if name.endswith("_for_paths") else []
+
+        return nothing
+
+
+class _CountingEmbedder:
+    model_name, dim = "m", 4
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+        self.texts: list[str] = []
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.texts.extend(texts)
+        return [[self.value] * 4 for _ in texts]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import bootstrap as bs
+    from server.code.app.index import denylist as dl
+    from server.code.app.index import gitrepo, ingest_headers
+    from server.embedding import embedder as emb
+    from server.settings import settings
+
+    async def ls_tree(git_dir: str, head: str, prefixes: Any) -> list[str]:
+        return ["a.py"]
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        return b"def f():\n    return 1\n"
+
+    async def no_denylist(cfg: Any, head: str, show: Any) -> None:
+        return None
+
+    async def stamps(repo: Any, org: str, ns: str) -> None:
+        return None
+
+    monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(dl, "load_denylist", no_denylist)
+    monkeypatch.setattr(ingest_headers, "headers_first", lambda paths: list(paths))
+    monkeypatch.setattr(bs, "record_backfill_stamps", stamps)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    bs.reset_embed_breaker()
+
+    async def first_index(cfg: Any, repo: _SliceRepo, embedder: _CountingEmbedder) -> None:
+        monkeypatch.setattr(emb, "get_embedder", lambda: embedder)
+        monkeypatch.setattr(bs, "bootstrap_embedder", lambda: embedder)
+        progress = await bs.index_slice(cfg, repo, "f" * 40)
+        assert progress["stage"] in ("ready", "embedding")
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    source = repos.repo_for_namespace(ORG, "code-widgets")
+    branch = repos.repo_for_namespace(ORG, out.namespace)
+    assert source is not None and branch is not None
+    assert (source.embed_reuse_from, branch.embed_reuse_from) == ("", "code-widgets")
+
+    source_repo, source_embedder = _SliceRepo(), _CountingEmbedder(0.25)
+    await first_index(source, source_repo, source_embedder)
+    assert source_embedder.texts and source_repo.chunks, "the source embeds its own chunks"
+
+    # The branch holds the same file: every chunk has a twin in the source.
+    branch_repo = _SliceRepo({"code-widgets": source_repo.chunks})
+    branch_embedder = _CountingEmbedder(0.75)
+    await first_index(branch, branch_repo, branch_embedder)
+    assert branch_embedder.texts == []
+    assert [c["embedding"] for c in branch_repo.chunks] == [
+        c["embedding"] for c in source_repo.chunks
+    ]

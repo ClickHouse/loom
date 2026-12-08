@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -27,7 +28,12 @@ const LIVE: MemoryDetail = {
   user_id: "alice",
 };
 
-vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("./Toast", () => ({
+  toast: vi.fn(),
+  toastError: vi.fn(),
+  toastWithId: vi.fn(),
+  ToastViewport: () => null,
+}));
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true), ConfirmViewport: () => null }));
 
 vi.mock("../api", async (importOriginal) => {
@@ -78,7 +84,7 @@ vi.mock("../api/memoryLifecycle", () => ({
 import * as api from "../api";
 import * as lc from "../api/memoryLifecycle";
 import { confirmAction } from "./ConfirmDialog";
-import { toast, toastError } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
 
 const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace: "team",
@@ -125,6 +131,27 @@ afterEach(() => {
 });
 
 describe("MemoryInspector lifecycle actions", () => {
+  it.each([{ agent: "other-agent" }, { user_id: "other-user" }, { session_id: "-" }])(
+    "hides a namesake returned by a writer-checked lookup (%j)",
+    async (otherWriter) => {
+      vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...otherWriter });
+      render(
+        <MemoryInspector identity={row} memoryKey="coffee_pref" verifyWriter onClose={() => {}} onChanged={() => {}} />,
+      );
+      expect(await screen.findByText(/Memory not found/)).toBeInTheDocument();
+      expect(screen.queryByText("oat milk, no sugar")).toBeNull();
+      expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", { include_recall_breakdown: true });
+    },
+  );
+
+  it("shows the selected row when the lookup returns its writer", async () => {
+    vi.mocked(api.getMemory).mockResolvedValue(LIVE);
+    render(
+      <MemoryInspector identity={row} memoryKey="coffee_pref" verifyWriter onClose={() => {}} onChanged={() => {}} />,
+    );
+    expect(await screen.findByText("oat milk, no sugar")).toBeInTheDocument();
+  });
+
   it("shows a viewer each lifecycle action unavailable, with the role it needs, and sends nothing", async () => {
     await open("viewer");
     const list = await menu();
@@ -349,6 +376,86 @@ describe("MemoryInspector lifecycle actions", () => {
     await open("admin", { ...LIVE, lock_mode: "read_only" });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Unlock" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory carried no lock", "info"));
+  });
+
+  // The attestation is of what the drawer shows: the call names that row and its hash.
+  it("verifies the row it shows with the hash of the value it shows", async () => {
+    const attested = {
+      found: true,
+      changed: true,
+      verified_by: "human:o@example.com",
+      verified_at: "2026-09-18T10:00:00Z",
+      verification: "human" as const,
+      content_sha256: "abc",
+    };
+    vi.mocked(api.verifyMemory).mockResolvedValue(attested);
+    await open("writer", { ...LIVE, content_sha256: "abc" });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "abc" }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:o@example.com", "ok"));
+
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Remove verification" }));
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: true, ifMatchSha256: "abc" }),
+    );
+  });
+
+  it("reads the memory again when a verify is refused because the content changed", async () => {
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    vi.mocked(api.verifyMemory).mockRejectedValueOnce(refused);
+    await open("writer", { ...LIVE, content_sha256: "abc" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, value: "oat milk, one sugar", content_sha256: "ghi" });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() =>
+      expect(toastWithId).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+        refused,
+      ),
+    );
+    expect(await screen.findByText("oat milk, one sugar")).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
+    // The next try attests the text now shown, never the hash the refusal returned unread.
+    vi.mocked(api.verifyMemory).mockResolvedValueOnce({
+      found: true,
+      changed: true,
+      verified_by: "human:o@example.com",
+      verified_at: "2026-09-18T10:00:00Z",
+      verification: "human",
+      content_sha256: "ghi",
+    });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenLastCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "ghi" }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:o@example.com", "ok"));
+    expect(toastError).not.toHaveBeenCalled();
+    cleanup();
+
+    const down = new ApiError({ status: 503, code: "ADMISSION_CONTENDED" });
+    vi.mocked(api.verifyMemory).mockRejectedValueOnce(down);
+    await open("writer", { ...LIVE, content_sha256: "abc" });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Verify failed", down));
+  });
+
+  it("says a memory is gone when the verify finds no row", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValueOnce({
+      found: false,
+      changed: false,
+      verified_by: "",
+      verified_at: null,
+      verification: "none",
+      content_sha256: "",
+    });
+    await open("writer", { ...LIVE, content_sha256: "abc" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, found: false });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
+    expect(await screen.findByText("Memory not found. It may have been deleted.")).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Verified as"), "ok");
   });
 
   it("says why a share was refused", async () => {

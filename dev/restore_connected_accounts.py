@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import reads, run_connected, writes
-from server.knowledge.app.connected_restore import restore_all
+from server.knowledge.app.connected_restore import failure_text, restore_all
 from server.knowledge.app.crawl_restore import restore_all as restore_crawls
 
 
@@ -48,9 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         return run_connected(run, org_free=gate)
-    except Exception:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+        step = "check" if args.dry_run else "cleanup"
         print(
-            "connected-account or crawl restore cleanup failed; keep the deployment stopped",
+            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
+            "keep the deployment stopped",
             file=sys.stderr,
         )
         return 1

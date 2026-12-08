@@ -498,7 +498,9 @@ def test_merge_prefers_the_freshest_report_per_worker_and_unions_unknown_workers
         "c": {"enabled": True, "effective": True, "interval_seconds": 60},
     }
     rows = [
-        _store_row("a", "deploy:workers:blue", now - timedelta(minutes=2), status="idle"),
+        _store_row(
+            "a", "deploy:workers:blue", now - timedelta(minutes=2), status="idle", deadline_s=90.0
+        ),
         _store_row(
             "a",
             "deploy:workers:green",
@@ -507,8 +509,9 @@ def test_merge_prefers_the_freshest_report_per_worker_and_unions_unknown_workers
             error="boom",
             error_class="RuntimeError",
             consecutive_failures=2,
+            deadline_s=600.0,
         ),
-        _store_row("b", "deploy:workers:green", now - timedelta(minutes=9)),
+        _store_row("b", "deploy:workers:green", now - timedelta(minutes=9), deadline_s=240.0),
         _store_row("d", "deploy:workers:green", now - timedelta(seconds=30)),
     ]
     out = store.merge_status(base, rows)
@@ -520,13 +523,18 @@ def test_merge_prefers_the_freshest_report_per_worker_and_unions_unknown_workers
     assert a["consecutive_failures"] == 2 and a["last_duration_ms"] == 2000
     assert a["reporters"] == ["deploy:workers:blue", "deploy:workers:green"]
     assert a["total_runs"] == 3  # registry-only fields survive
+    assert a["max_pass_seconds"] == 600.0  # the freshest row's deadline
     b = out["b"]
     assert (
         b["source"] == "registry" and b["last_pass_status"] == "failed" and b["last_error"] == "X"
     )
+    # The pass bound is the store row's even when this process's report is the fresher.
+    assert b["max_pass_seconds"] == 240.0
     assert out["c"]["source"] is None and "last_pass_status" not in out["c"]
+    assert out["c"]["max_pass_seconds"] is None
     d = out["d"]
     assert d["effective"] is True and d["source"] == "store" and d["interval_seconds"] == 60.0
+    assert d["max_pass_seconds"] is None  # its row states no deadline
     assert list(out) == ["a", "b", "c", "d"]
 
 
@@ -607,6 +615,39 @@ async def test_admin_workers_status_returns_the_union_with_its_provenance(
     # Workers the store has not heard of keep their meta row, unreported.
     unreported = [k for k, v in w.items() if v.get("source") is None]
     assert unreported and all("last_run_at" not in w[k] for k in unreported)
+
+
+async def test_admin_workers_status_states_how_long_a_pass_may_run(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row lacks its pass bound: the health page judges a stall by the
+    cadence alone, and a worker inside one long pass reads as stalled. The bound is the
+    one the worker's last pass row states, so the read imports no worker's module."""
+    from server.insights.app import admin_routes as admin
+    from server.settings import settings
+    from server.workers import registry
+
+    def _no_import(row: Any) -> WorkerSpec:
+        raise AssertionError(f"the status read built the spec of {row.name}")
+
+    monkeypatch.setattr(registry, "_spec_for", _no_import)
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    now = datetime.now(UTC)
+    # Not this process's setting: the process that ran the pass enforced 432 s.
+    assert float(settings.knowledge_source_sync_max_pass_seconds) != 432.0
+    ch.latest = [
+        _store_row("knowledge_source_requests", "deploy:workers:green", now, deadline_s=432.0),
+        # A pass with no deadline, as an operator's command leaves it.
+        _store_row("code_scip_delta", "deploy:workers:green", now, deadline_s=0.0),
+    ]
+    w = (await admin.admin_workers_status()).workers
+    row = w["knowledge_source_requests"]
+    assert (row["interval_seconds"], row["max_pass_seconds"]) == (60, 432.0)
+    assert w["code_scip_delta"]["source"] == "store"
+    assert w["code_scip_delta"]["max_pass_seconds"] is None
+    # No pass row: the worker reads as waiting and needs no bound.
+    assert w["knowledge_source_sync"]["source"] is None
+    assert w["knowledge_source_sync"]["max_pass_seconds"] is None
 
 
 # --------------------------------------------------------------------------- namespace and trigger

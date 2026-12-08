@@ -14,6 +14,7 @@ Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, th
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
 | Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom/SKILL.md`, `skills/loom-memory/SKILL.md`, `skills/loom-code/SKILL.md` and `skills/loom-status/SKILL.md`; the last three also state it under the title              |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
+| Install commands in the docs  | every `clickhouse-loom==`, `clickhouse-loom[<extras>]==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md`                                                                           |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Rust SDK                      | `sdk/rust/Cargo.toml` (its own version; bump it by hand when `sdk/rust/` has changed since the last published crate, and check it with `scripts/release/rust_sdk.py check-version`)                                                                                                     |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -25,7 +26,7 @@ The server reads its version from `server/__init__.py` only; the OpenAPI documen
 | `tests/unit/test_release_version.py`           | every surface reports the server's version, and `server.json` keeps the registry listing's shape                                      |
 | `npm run check:version` (TypeScript SDK)       | its four version sources agree                                                                                                        |
 | `tests/unit/test_codex_plugin.py`              | both plugin manifests carry one version, and `MIN_SERVER_VERSION` is no newer than the server's version                               |
-| `tests/unit/test_release_prepare.py`           | every file `prepare.py` bumps names the server's version                                                                              |
+| `tests/unit/test_release_prepare.py`           | every file `prepare.py` bumps names the server's version, and every install command in `docs/` and `README.md` is one the bump moves  |
 | `prepare.py check`, `check-tag`, `check-chart` | the release's `version` job ([step 1](#what-the-release-workflow-does)): one version everywhere, the candidate order, the chart moved |
 
 Two plugin pull requests that bump to the same number merge without a conflict, and the second ships nothing to clients the first already updated. Check the plugin version on `main` before bumping.
@@ -35,22 +36,25 @@ Two plugin pull requests that bump to the same number merge without a conflict, 
 Use `prep/release-X.Y.Z` for the preparation pull request unless the release owner specifies a
 branch name. Keep all three version components in the branch name. The pull request's base depends on the release:
 
-| Purpose                            | Branch or tag           | Starts from                                                                   | Pull request base                                     |
-| ---------------------------------- | ----------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                 | `main`                                                |
-| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
-| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
-| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                                         | Receives backport and patch preparation pull requests |
-| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix            | —                                                     |
-| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, or the highest candidate's soaked commit | —                                                     |
+| Purpose                            | Branch or tag           | Starts from                                                                                                                        | Pull request base                                     |
+| ---------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                                                                      | `main`                                                |
+| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                                                                               | `release/X.Y`                                         |
+| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                                                                               | `release/X.Y`                                         |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit, or the commit that should ship after a dead `vX.Y.0`                                                        | Receives backport and patch preparation pull requests |
+| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix                                                                 | —                                                     |
+| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, a later commit of its target a gating run passed on, or the highest candidate's soaked commit | —                                                     |
 
 Reserve `release/` for maintained `release/X.Y` lines. Check the repository's branch rules before
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
 branch or changing its target does not resolve the refusal.
 
-Create the maintained line after publishing its first final release. Preparation branches carry
-the version bump and notes through their pull request; they do not become maintained lines. Keep
-published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
+Create the maintained line after publishing its first final release, or, after a final tag whose run
+published nothing, from the commit that should ship ([what the release workflow
+does](#what-the-release-workflow-does)). Preparation branches carry the version bump and notes
+through their pull request; they do not become maintained lines. Keep published tags fixed. Select
+backports according to the [supported release
+lines](../operations/supported-versions.md#release-lines).
 
 ## Release notes
 
@@ -69,12 +73,12 @@ section fails there, and a candidate only warns. Add the section to the merged p
 description, then use "Re-run failed jobs" on that run. A dispatch on the tag skips the check, and
 `github-release` reads the section again as it creates the GitHub Release.
 The section is written from `release-notes.md` (not committed), which `prepare.py` writes from the
-squash merges since the highest final tag below the release, and holds every operator step (new
-settings, backfills, table rebuilds) and client-visible wire change, including every removed request
-field and retired flag. No registry of removed fields exists, so the release notes are where a
-client learns of one. A pull request's description holds at most 65,536 characters, so where
-`release-notes.md` is longer the changelog entries are condensed into highlights; the operator
-steps and client breaks stay whole. `release-notes.md` holds:
+squash merges since the highest released final tag below the release (`prepare.py previous`), and
+holds every operator step (new settings, backfills, table rebuilds) and client-visible wire change,
+including every removed request field and retired flag. No registry of removed fields exists, so the
+release notes are where a client learns of one. A pull request's description holds at most 65,536
+characters, so where `release-notes.md` is longer the changelog entries are condensed into
+highlights; the operator steps and client breaks stay whole. `release-notes.md` holds:
 
 - each pull request's changelog entry under its category, in the template's order, or its title when
   the entry is empty; one whose description names no single category is listed under "Unclassified"
@@ -105,15 +109,16 @@ final's run reads it there.
    gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event schedule --branch main -L 1 --json conclusion,createdAt,headSha
    ```
 
-   Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and read
-   it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as the
-   release does, and a scheduled run's failure notifies only the last editor of its schedule. The
-   scan also fails a pull request whose title starts with `Release ` (as the release pull request's
-   does), a pull request into a `release/X.Y` line and a push there; on other pull requests and on
-   `main` it warns. A red
-   scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or base-image digest,
-   or a lock file) on `main` first. The base image's own packages move only with a new base-image
-   digest; a package an `apt-get install` layer adds moves with any uncached build.
+   Or start a fresh one with `gh workflow run docker-smoke.yml -R ClickHouse/loom --ref main` and
+   read it with `--event workflow_dispatch` in place of `--event schedule`. It scans both images as
+   the release does, and a scheduled run's failure notifies only the last editor of its schedule.
+   The runs that gate a release build both images uncached and fail on a scan finding: a weekly or
+   dispatched run, a pull request or pushed commit titled `Release X.Y.Z`, with or without ` (#N)`
+   (the release pull request and its merge commit), and a pull request into a `release/X.Y` line and
+   a push there (`scripts/gates/docker_smoke_gate.sh`). On other pull requests and pushes the scan
+   warns. A red scan names the package: move the pin that brings it in (a `Dockerfile` `ARG` or
+   base-image digest, or a lock file) on `main` first. The base image's own packages move only with
+   a new base-image digest; a package an `apt-get install` layer adds moves with any uncached build.
 
 2. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from
@@ -123,39 +128,78 @@ final's run reads it there.
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
-3. After the release pull request merges, push the final tag once the checks pass. For a requested
-   candidate soak, push `vX.Y.Z-rc.1` first and publish the final on the highest candidate's
-   commit after the soak.
+   Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
+   a one-commit pull request's squash title is otherwise its commit's subject, and only the
+   release title makes the merge commit's docker-smoke run gate.
+3. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
+   created within the six hours before the tag (a re-run keeps its creation time): that run builds
+   and scans the commit the tag will name, as the tag run does with a newer vulnerability database,
+   and a pushed `vX.Y.Z` tag is never moved or deleted. A gating run
+   (`scripts/gates/docker_smoke_gate.sh`) is a push titled `Release X.Y.Z`, with or without ` (#N)`,
+   a push to `release/X.Y`, a weekly run or a dispatch; any other push run only warns on a scan
+   finding.
+   - By default, wait for the push run titled `Release X.Y.Z (#N)` on the merge commit and push the
+     final tag once it passed; for a run too old, dispatch as below. After any failure other than a
+     scan finding (a CVE the log names), use "Re-run failed jobs" on that run: a re-run reads the
+     same event and title, so the run still gates.
+   - With another title, a run too old, or after a scan fix merged to the target, name the target's
+     commit and the time first, dispatch `docker-smoke.yml` on the target, and tag that commit once
+     a run dispatched on it since then passed: `gh workflow run` returns before the run exists, so a
+     listing without both filters can show an older dispatch. When no such run appears after a
+     minute, the target moved: name its new head and dispatch again. After any failure other than a
+     scan finding, a scan that could not run included, dispatch again. When that commit is past the
+     release pull request, refresh the [release notes](#release-notes) there first.
+   - For a requested candidate soak, push `vX.Y.Z-rc.1` on the merge commit instead, without
+     waiting: a candidate whose scan fails publishes nothing and costs only its number, and a
+     candidate fix is tagged on its merge commit the same way.
+   - After the soak, publish the final on the highest candidate's commit once a dispatch on that
+     candidate's tag passed, listed by the tag's commit as the code block does: the final's images
+     are built again, uncached, so a CVE fixed during the soak can fail its scan. After a scan
+     finding, tag its fix as the next candidate, and the soak restarts; after any other failure, a
+     scan that could not run included, dispatch again. When the highest candidate's commit is past
+     the release pull request, refresh the [release notes](#release-notes) there first.
 
    ```bash
-   git tag vX.Y.Z <merge commit>
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --commit <merge commit> --json status,conclusion,event,displayTitle,createdAt   # push, Release X.Y.Z (#N), completed, success, within six hours
+   # Name the commit, then dispatch. Another title, a run too old, or after a scan fix: the target.
+   git fetch origin <target> && sha=$(git rev-parse origin/<target>) && ref=<target>
+   # After a soak: the highest candidate's tag.
+   git fetch origin --tags && sha=$(git rev-parse 'vX.Y.Z-rc.N^{commit}') && ref=vX.Y.Z-rc.N
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ) && gh workflow run docker-smoke.yml -R ClickHouse/loom --ref "$ref"
+   gh run list -R ClickHouse/loom --workflow docker-smoke.yml --event workflow_dispatch --commit "$sha" --created ">=$since" --json status,conclusion   # completed, success: tag $sha; none after a minute on <target>: it moved
+   git tag vX.Y.Z <commit>   # the merge commit, or $sha
    git push origin vX.Y.Z
    ```
 
 4. Follow the tag run. It publishes both images and the signed GitHub Release with the notes
    from the merged release pull request. After the outside installer and signature checks
-   pass, the same run publishes PyPI, npm, crates.io and the MCP Registry. Approve pending
-   deployments under the configured environments and watch the SDK install checks finish.
+   pass, the same run publishes PyPI, npm, crates.io and the MCP Registry, with no approval
+   step: each registry environment deploys only from a `v*` tag. Watch the SDK install checks
+   finish.
    The crate uses the independent version in `sdk/rust/Cargo.toml`. Change that version in
    the release pull request when the source has changed since the last published crate.
 
 A release candidate is a `vX.Y.Z-rc.N` tag, and makes a GitHub pre-release; the release refuses any
 other prerelease tag. The first candidate goes on the release pull request's merge commit, whose
 files name `X.Y.Z`, so the candidate's server already reports `X.Y.Z`; a later one, after a fix,
-goes on a later commit of `main`. The final `vX.Y.Z` tag goes on the highest-numbered candidate's
-commit after the soak. The final's bundle keeps the ClickHouse release of the highest-numbered
-candidate on that commit with a published bundle; its images are built again from the same
-commit, uncached, so an OS package may be newer than in the soaked image. A run of a
+goes on the fix's merge commit on the release target. The final `vX.Y.Z` tag goes on the
+highest-numbered candidate's commit after the soak. The final's bundle keeps the ClickHouse release
+of the highest-numbered candidate on that commit with a published bundle; its images are built again
+from the same commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
-numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
-tag stays. Any other is a stray: it
-also fails the final's later runs until it is deleted. The chart's `appVersion` names `X.Y.Z` too,
+numbered below the highest-numbered candidate on the final's commit has nothing to run, and its tag
+stays. Any other is a stray: its tag stays too, as every `v*` tag does, and it fails a later
+dispatch of the final or a "Re-run all jobs" on the final's run. "Re-run failed jobs" on the final's
+own run does not repeat that check, but it cannot get past a scan finding or a build that needs a
+fix, a refused ClickHouse downgrade (it fails again), a run older than 30 days (it cannot be re-run)
+or a "Re-run all jobs" (it ran that check again). Each of those ships as the next patch, with
+`vX.Y.Z` in `UNRELEASED` if the run published nothing. The chart's `appVersion` names `X.Y.Z` too,
 so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
 
 Only the highest final version becomes the repository's Latest release (`releases/latest` serves the
 installer) and moves `:latest`: a prerelease or a patch to an older line leaves both where they are.
-The versions are read from the repository's tags, so delete a final tag that will not ship, or
-Latest stays below it.
+The versions are read from the repository's tags: a final tag whose run published nothing stays,
+and holds Latest below it until a higher final ships, normally the next patch of its line.
 
 ## Rehearsing a release
 
@@ -184,17 +228,19 @@ A release publishes public packages, and a registry version can never be reused,
 refuses a release from a private repository. The `preflight` job checks what only an owner can grant,
 in seconds, before any build, and names the fix for each one it finds missing:
 
-| Prerequisite                                                                                                                                                                                                      | Checked by                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| The repository is public                                                                                                                                                                                          | `preflight`                                          |
-| `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                                                                                  | `preflight` (an upload session it opens and cancels) |
-| Both packages are public, since an install pulls without signing in                                                                                                                                               | `preflight` (an anonymous pull token)                |
-| A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                                                                               | the `pypi` job                                       |
-| An `npm` environment and an npm trusted publisher for `release.yml`                                                                                                                                               | the `npm` job                                        |
-| A `crates-io` environment with the same protection rules as `pypi` and `npm`, and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
-| An `mcp-registry` environment with the same protection rules as `pypi` and `npm`                                                                                                                                  | the `mcp-registry` job                               |
-| The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                                                                      | nothing                                              |
-| `release/**` branches protected like `main` (required checks, no direct pushes)                                                                                                                                   | nothing                                              |
+| Prerequisite                                                                                                                                                  | Checked by                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| The repository is public                                                                                                                                      | `preflight`                                          |
+| `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                              | `preflight` (an upload session it opens and cancels) |
+| Both packages are public, since an install pulls without signing in                                                                                           | `preflight` (an anonymous pull token)                |
+| A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                           | the `pypi` job                                       |
+| An `npm` environment and an npm trusted publisher for `release.yml`                                                                                           | the `npm` job                                        |
+| A `crates-io` environment and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
+| An `mcp-registry` environment                                                                                                                                 | the `mcp-registry` job                               |
+| The `pypi`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                                          | nothing                                              |
+| The `npm-n8n` environment deploys only from `v*` and `n8n-v*` tags, with no required reviewer                                                                 | nothing                                              |
+| The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                  | nothing                                              |
+| `release/**` branches take changes only through pull requests and cannot be deleted or force-pushed                                                           | nothing                                              |
 
 Only a push creates a ghcr.io package, and it creates it private. For an image no release has pushed
 yet, `preflight` warns instead of failing, and that run's `docker-smoke` jobs fail to pull it: set
@@ -342,10 +388,17 @@ Never move a published `X.Y.Z` tag: `published_images.sh` fails when a published
 from another commit than the run's, and a fix needs a new version.
 
 A tag run that fails before `docker-tag` (a scan, a build) publishes nothing, and its `vX.Y.Z` tag
-stays, since the repository's tag rules refuse moving or deleting one. Release the fix as the next
-patch from the line's `release/X.Y` branch, cut from that tag, and add the tag to `UNRELEASED` in
-`scripts/release/prepare.py`, so that no release's notes start from it and no upgrade rehearsal
-installs it.
+stays, since the repository's tag rules refuse moving or deleting one; so does a final that
+`check-tag` refused for standing off its highest candidate's commit. Create `release/X.Y` from
+the commit that should ship when the line has none (the tag's commit after a failed scan or
+build, the highest candidate's for a misplaced final), and release the fix as the next patch
+there. That patch's release pull request adds the tag to `UNRELEASED` in
+`scripts/release/prepare.py` before `prepare.py bump` runs, so that no release's notes start from
+it and no upgrade rehearsal installs it. The entry reaches `main` too, whose next release
+could otherwise start from the dead tag. When `main` still names the dead version, merge a branch
+at `release/X.Y`'s head into `main` with a merge commit, not a squash: `main` gets the entry and
+the version files naming the published patch, and a later merge of the line starts from this
+one. Otherwise a one-line pull request adds the entry. `release/X.Y` itself is never deleted.
 
 A re-run after a partial publish is safe: each publish job skips what already exists. The one
 exception is a tag run whose file signing failed, which [a failed tag or
@@ -432,23 +485,25 @@ A run that stopped in `clickhouse` published nothing.
 - **The release does not dump the tag's `schemas/schema.sql`**: regenerate it on that release (the
   [schema dump](./migrations.md#schema-dump-and-check) commands with
   `LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:A.B.C.D`) and commit it. For a candidate, tag
-  the next `-rc.N` on the fix's commit. For a final (one with no candidate on its commit that
-  published a bundle, as only that one resolves `latest`), delete its tag
-  (`git push origin :refs/tags/vX.Y.Z`, and `git tag -d vX.Y.Z` in every clone that fetched it, as a
-  fetch never removes a tag), then tag a new candidate on the fix's commit. Either way dispatch the
-  new candidate with the same `-f clickhouse_image=...`, as its tag push resolves `latest` again;
-  soak it, and tag the final there, which keeps that release.
+  the next `-rc.N` on the fix's commit, dispatch it with the same `-f clickhouse_image=...`, as its
+  tag push resolves `latest` again, soak it, and tag the final there, which keeps that release. A
+  final (one with no candidate on its commit that published a bundle, as only that one resolves
+  `latest`) published nothing and its tag stays: release the fix as the next patch, with the same
+  `-f clickhouse_image=...` on its dispatch, and add the final's tag to `UNRELEASED`, as for
+  [a tag run that published nothing](#what-the-release-workflow-does).
 - **A downgrade during the soak**: a final carrying its candidate's release is checked too, so a
   patch to an older line published during the soak with a newer release stops it. Two ways out:
-  - delete the final's tag as above (it published nothing), tag a new candidate on that commit,
-    soak it, and tag the final there again. The candidate's tag push resolves `latest`; when that
-    is older than the release the error names, dispatch the candidate with that release:
-    `gh workflow run release.yml --ref vX.Y.Z-rc.N -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`;
+  - the final published nothing and its tag stays: release the next patch from that tag's commit,
+    adding the final's tag to `UNRELEASED` as above, and soak its `vX.Y.<Z+1>-rc.1` first, as the
+    dead final was soaked. The candidate's tag push resolves `latest`; when that is older than the
+    release the error names, dispatch the candidate with that release:
+    `gh workflow run release.yml --ref vX.Y.<Z+1>-rc.1 -f clickhouse_image=clickhouse/clickhouse-server:A.B.C.D`,
+    and the patch's final keeps it;
   - or dispatch the final with `-f allow_clickhouse_downgrade=true` and accept the downgrade for
     that patch's installs.
 
-A recovery dispatch reaches the same registry jobs after the outside checks pass. GitHub
-environment approvals govern each registry upload.
+A recovery dispatch reaches the same registry jobs after the outside checks pass, under the same
+environment rules as the tag run.
 
 ### A bad SDK
 
@@ -497,7 +552,7 @@ Agents and people find Loom through these listings. Each reads files in this rep
 | Docs index for coding agents                   | `context7.json`                                                                                                                                                                      | refreshed from the default branch after the repository is added once                                                                                                                                                                         |
 | Agent Skills index                             | the root `skills/` and the Claude Code plugin's skills; the contributor skills are marked internal in their frontmatter and are not offered                                          | ranked by `npx skills add ClickHouse/loom` installs; nothing to submit                                                                                                                                                                       |
 
-The `mcp-registry` job runs in the `mcp-registry` environment. Give it the same protection rules as `pypi` and `npm` before the first release. Set the same protections on `crates-io` before registering its trusted publisher. GitHub creates a missing environment without protection rules.
+The `mcp-registry` job runs in the `mcp-registry` environment. Limit it to `v*` tags before the first release, as `pypi` and `npm` are, and `crates-io` before registering its trusted publisher. GitHub creates a missing environment without that rule.
 
 After changing the Claude manifest or the marketplace entry, and before pushing, run `claude plugin validate integrations/claude-code-plugin --profile directory --strict` for the plugin and `claude plugin validate .` for the marketplace: they run the directory's structural checks, and the plugin's must pass with no warning.
 

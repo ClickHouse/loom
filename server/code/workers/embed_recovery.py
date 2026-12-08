@@ -111,9 +111,13 @@ class CodeEmbedRecoveryResult:
 
 
 async def run_pass() -> CodeEmbedRecoveryResult:
+    from server.code.domain.index.repos import derived_once
+
     result = CodeEmbedRecoveryResult()
     with record_pass("code_embed_recovery") as rec:
-        await _run(result)
+        # the entries to scan, then each namespace with a chunk is asked for its entry
+        with derived_once():
+            await _run(result)
         if result.idle:
             pass_context.mark_idle()
         rec.outcome = {

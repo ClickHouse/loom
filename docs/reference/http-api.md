@@ -19,14 +19,14 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                        |
-| ---------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                       |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                     |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                        |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                        |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                   |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                          |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                        |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                           |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                           |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`. |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles`, `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one.                                                                                                                                      |
 
 ### Health and keys
 
@@ -38,6 +38,13 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 The health body, its problem codes and how to use it as a readiness check are
 in [Monitoring](../operations/monitoring.md).
+
+`?include=events` adds `events`, the answering process's own counts: `agent_events`
+(the ledger's queue depth and the rows it lost), `stream` (the same for the events
+stream) and `audit`, the rows of the
+[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
+whose insert raised since the process started, as `dropped` (the total) and
+`by_event_type` (a count per event type; `{}` while none raised).
 
 ### Streams and downloads
 
@@ -75,7 +82,7 @@ change in any release.
 | ------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page. |
 | `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves) and revoke, for **Settings → Tokens**.                                                                                                                                                                    |
-| `POST /v1/me/set-default-namespace`                                             | bearer | Set the caller's default workspace.                                                                                                                                                                                                                                                                                                                        |
+| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants.                                                                                                                                                                                           |
 | `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                        |
 
 ### Operator routes
@@ -97,7 +104,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 
 | Method and path | Needs | What it is |
 | --- | --- | --- |
-| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window. |
+| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
 | `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot: its namespaces and roles, key or issuer, and limits. |
@@ -120,7 +127,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging. |
-| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window. |
+| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
@@ -191,10 +198,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   every agent's rows, and `memory.update` finds the key in the whole namespace. A
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
-  names its own namespace and agent; on a single-user server with no token, a blank
-  or `"-"` namespace on one that requires a namespace (code and tracker ops aside)
-  is refused as missing. A call with a token (one the Python SDK finds by itself
-  included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
+  names its own namespace and agent. A call with a token (one the Python SDK finds by
+  itself included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
   neither does any call in another identity mode.
 - **`consumer`.** Any body may carry `consumer`, a short tag for the product or
   module calling; it is stored on the request and audit ledgers. A token minted
@@ -229,10 +234,14 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A padded
-  `org` or `namespace` is stripped. Over MCP, a connection's `X-Loom-Code-Scope`
-  names the repository for any `code.*` call that names none, the `code.repo.*`
-  writes included.
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
+  `"-"` namespace that nothing fills is left out of the body before validation: an
+  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
+  it is optional runs without it, except a `code.*` op, which takes the code
+  namespace. No op runs on the literal namespace, which the gate never checks. A
+  padded `org` or `namespace` is stripped. Over MCP, a connection's `X-Loom-Code-Scope`
+  names the repository for any `code.*` call that names none, the `code.repo.*` writes
+  included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal.
 - A rate limiter or traffic classifier that fails lets the request through and
@@ -270,8 +279,8 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 
 ## Unknown and removed fields
 
-Input models ignore keys they have no field for, so Loom names them instead of
-dropping them silently (`server/transport/arg_check.py`):
+An op's input model ignores a top-level key it has no field for, so Loom names
+the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
@@ -282,8 +291,17 @@ dropping them silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- The nested objects of `memory.apply` (`target`, `target.filter`,
+  `target.search` and the `expire`, `lock`, `label` and `demote` blocks) refuse
+  a key they have no field for with `422 VALIDATION_FAILED`: a filter the
+  caller did not write must not select rows. The key's entry in
+  `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
+  (`["target", "filter", "tag_any"]`). The call is refused before it runs, with
+  `dry_run` on or off. Over MCP the refusal also names the field a near miss
+  most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
-  `ignored_args`, so an older client keeps running without the feature.
+  `ignored_args`, so an older client keeps running without the feature. A field
+  removed from one of `memory.apply`'s nested objects is refused instead.
 - An op may report a field it reads but did not apply. That field is listed
   first in `ignored_args` and in the header, before the unread keys.
   `memory.set_from_messages` does this for `agent_learnings=true` while
@@ -296,6 +314,95 @@ Ordinary field names such as `unknown_field` have the same header spelling.
 Operations and fields can change between releases. Nothing keeps a registry of removed
 fields: `ignored_args` is how a client finds out that the server no longer reads something it
 sends, and the catalogue below is how it checks what the server serves before relying on it.
+
+## Degraded answers
+
+A response served from a fallback or a partial read names it in `degraded`, a list of
+`provider: effect (kind)` entries such as `rerank: input_order_kept (ReadTimeout)` or
+`code_index: calls_tests_dropped (DatabaseError)` (`server/observability/degradations.py`).
+The transport adds the request's entries to every op's response, over HTTP and MCP, and
+leaves the key out when no fallback was noted. A budget or token cut is not a fallback
+and is not listed (below): an answer without `degraded` may still be cut to its budget.
+The HTTP status stays 200. An entry names a Loom error's code and message, or another
+error's kind only; the full text is in the server log.
+
+- `degraded` is the one field to check. A fallback the op also reports in its own
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+  section's `failed`, an `unknown` verdict) is listed there too.
+- An op whose output declares `degraded` (`memory.set`, `memory.search`,
+  `memory.set_from_messages`) lists its own entries first; the request's other entries
+  follow. An entry is listed once, and a request records at most 8.
+- A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
+  slowly. One cut by what is left of the request's own deadline is the budget working,
+  not a fallback, and is not listed.
+- Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
+  sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
+  replay answers the `degraded` its first answer carried, on either transport.
+- An answer served from a fallback is not kept as a whole answer: `code.search` and
+  `code.ask` do not cache it, `code.map` does not keep its map, the PR overlay that
+  `code.callers` and `code.impact` read is not kept, `memory.ask` stores no precedent,
+  `tracker.duplicate_check` keeps no answer for `code.bisect_candidates` to reuse, and
+  `code.review_brief` serves the brief unstored (`stored: false`). Each judges the
+  entries its own reads recorded, so one the request recorded before it does not stop
+  the cache.
+- A `code.search` literal read cut at its bound lists nothing, since a literal that many
+  functions hold names no definition, and counts `retrieval_work.literal_read_cut`. A slow
+  store can cut a rare literal's read too, so `code.search` and `code.ask` do not cache an
+  answer built on it, `memory.ask` stores no precedent from it, and a decision's code
+  discovery is deferred.
+- Loom never takes back an entry of a fallback the served answer used. `degraded` can
+  also name one from work the served answer replaced, which costs that answer a cache
+  entry and hides nothing. Loom takes back entries of the work it drops here:
+  - a document search that lost access to a mirrored document mid-request and answers
+    from its ordinary pass takes back the lost render's entries, and the `memory.ask`
+    attempt discarded for the same reason takes back all of its own;
+  - a search pass or section the answer leaves out takes back its renders' entries: a
+    wider pass it did not need, a repository-docs leg dropped past its deadline, an
+    ordinary render that failed, and a `context.pack` knowledge section dropped for a
+    failed read, whose failure the caller names;
+  - a `context.pack` memory-stack section dropped for a failed read takes back all of
+    its build's entries;
+  - `loom_search`'s repository search also takes back what its legs recorded, as one
+    group, when the whole search is dropped: a wider pass the section did not need, a
+    search whose base search failed, and the knowledge section dropped for a failed read.
+- Elsewhere an entry of replaced work stays, for example:
+  - what a dropped pass's legs recorded before it rendered, such as
+    `knowledge: lexical_leg_dropped`, unless the whole repository search is dropped;
+  - `knowledge: widened_hits_dropped` from `loom_search`'s renewed knowledge ranking
+    when the ordinary section is served in its place;
+  - what a repository-docs leg's own legs recorded, when the leg is dropped at its
+    renewal, and that renewal's `knowledge: repo_docs_dropped` when the search it
+    belongs to is left out;
+  - the first pass's render entries when the wider pass is served.
+- Some caches keep a fallback with its entries and name them on each answer served from
+  it, for:
+  - `LOOM_CODE_STATUS_TTL_S`: a `code.index_status` or `code.repos` status;
+  - 30 seconds: a failed constructor-coverage or `overrides` probe, `code.index_status`'
+    symbol-stats or unit-risk count, and `code.coverage`'s gap counts, which are not
+    published to other processes;
+  - 60 seconds: a failed lag read of the `as_of` block, and a block built from it
+    30 seconds more, so about 90 seconds in all; `code.search`'s coverage note;
+  - 300 seconds: `code.search`'s personalization directories and the `code.path_guards`
+    guard stage;
+  - `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_TTL_SECONDS`, `LOOM_MEMORY_SUMMARY_ENTITY_TTL_S`
+    and `LOOM_MEMORY_CALIBRATION_NAMESPACE_MISS_TTL_S`: `memory.search`'s key-axis
+    probe, summary-entity vocabulary and namespace calibration;
+  - `LOOM_MEMORY_PENDING_DISCLOSURE_TTL_S` and
+    `LOOM_MEMORY_NAMESPACE_HEALTH_FAILURE_TTL_S`: the pending-extraction count and
+    namespace health;
+  - `LOOM_CODE_FORK_UPSTREAM_MISS_TTL_S`: a fork lookup of `code.repos` that failed;
+  - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
+    including a parse or call extraction that failed, which each overlay built from them
+    names;
+  - 5 seconds: `ops.incidents`' worker streaks and the org's request counts; 60
+    seconds: its failing sources per collection reach. A read that failed is cached as
+    long.
+- A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
+  run that ranked its pool. What each page reads for itself (the risk block, context
+  lines, definitions, tags, bodies) it notes on its own.
+- Whether Loom is degraded now, rather than one answer, is
+  [`ops.incidents`](./operations/ops.md#opsincidents)
+  ([incidents](../operations/monitoring.md#opsincidents)).
 
 ## Discovering what a deployment serves
 
@@ -314,14 +421,22 @@ Read the catalogue once at start-up rather than probing routes and reading
 operation with its `name` and (`server/operations/capabilities.py`,
 `capability_snapshot`; `server/insights/api/models_ops.py`, `OpCapability`):
 
-| Field                               | Meaning                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `path`, `mcp_tool`                  | the HTTP path and the MCP tool name                                                                         |
-| `required_role`                     | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                  |
-| `budget_p99_ms`                     | the declared latency budget; per-shape budgets are on `GET /v1/operations` (`shape_budgets_p99_ms`)         |
-| `idempotent`, `audit`               | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                |
-| `request_fields`, `response_fields` | the input and output fields, sorted                                                                         |
-| `mcp_tier`, `toolsets`              | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op |
+| Field                                     | Meaning                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`, `mcp_tool`                        | the HTTP path and the MCP tool name                                                                                                                                                                 |
+| `required_role`                           | minimum role, `VIEWER` to `PLATFORM_ADMIN`                                                                                                                                                          |
+| `budget_p99_ms`, `shape_budgets_p99_ms`   | the build's declared p99 target, overall and per request shape                                                                                                                                      |
+| `held_budget_ms`, `held_shape_budgets_ms` | the p99 target this deployment holds your requests to, for the consumer this request resolves to: the declared one after its per-consumer and per-op overrides and `LOOM_LATENCY_BUDGET_MULTIPLIER` |
+| `idempotent`, `audit`                     | safe to retry with an `Idempotency-Key`; whether success writes an audit row                                                                                                                        |
+| `request_fields`, `response_fields`       | the input and output fields, sorted                                                                                                                                                                 |
+| `mcp_tier`, `toolsets`                    | `core`, `code`, `extended` or `hidden` on the MCP surface, and the `?toolset=` listings that include the op                                                                                         |
+
+Set a client timeout with headroom above `held_budget_ms`: a call may run past it. Send
+`ops.capabilities` the same `consumer` as your other calls, so it resolves the consumer they
+do. The held budgets follow the deployment's runtime overrides, which an administrator may
+change at any time: read them again after a run of timeouts. A held budget of `0` or less
+(an override of `0`, or a `LOOM_LATENCY_BUDGET_MULTIPLIER` of `0` or below), or none (an
+older build; the Rust SDK reads it as `0`), is not usable: read `budget_p99_ms`.
 
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may
@@ -399,16 +514,22 @@ Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
-`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` aside),
-`knowledge.add`, `code`, `insights.query`, `assistant.ask` (its chat route too) and
-`default` (`server/core/ratelimit.py`,
+`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
+`knowledge.citations.check` aside, the admin reads `knowledge.suites.get`,
+`knowledge.suites.list` and `knowledge.suites.results`, and the writer reads
+`knowledge.corrections.get` and `knowledge.corrections.list`), `knowledge.citations.check`,
+`knowledge.add`,
+`code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
+`source.worker.poll` (`knowledge.source.worker.claim` and
+`knowledge.source.worker.stored`), `source.worker.write`
+(`knowledge.source.worker.commit` and `knowledge.source.worker.put`) and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Three tiers must all admit it:
 
-| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                 |
-| --------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `default` 50 / 10 |
-| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget                                                                                                                                                   |
-| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                               |
+| Tier      | Key                            | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
+| --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| namespace | (namespace, op class)          | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
+| org       | (verified token org, op class) | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
+| actor     | (namespace, token subject)     | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
 
 - The limits are deployment-wide targets: each process holds the limit divided by
   the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
@@ -424,6 +545,10 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
+- `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
+  calling agent's own namespace, or for a subject that is no agent's on a slot of its
+  own per subject, and its 429 carries `Retry-After` and `detail.retry_after_s` without
+  the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

@@ -296,6 +296,8 @@ test("close admission deducts preparation from the shared deadline", async (t) =
       );
       const script = `
         import fs from "node:fs";
+        import http from "node:http";
+        import { Readable } from "node:stream";
         let now = 0;
         let bound;
         let prepared = false;
@@ -313,11 +315,13 @@ test("close admission deducts preparation from the shared deadline", async (t) =
           bound = ms;
           return new AbortController().signal;
         };
-        globalThis.fetch = async (url) => {
-          const op = url.split("/").at(-1);
+        http.request = (url, options, answered) => {
+          const op = String(url).split("/").at(-1);
           requests.push({ op, bound, at: now });
           if (op === "run.begin") now += 200;
-          return { status: 200, json: async () => ({ run_id: "r-budget" }) };
+          const body = Buffer.from('{"run_id":"r-budget"}');
+          const answer = Object.assign(Readable.from([body]), { statusCode: 200, headers: {} });
+          return { on() {}, destroy() {}, end: () => answered(answer) };
         };
         process.on("exit", () => fs.writeSync(1, JSON.stringify({ requests, now, prepared })));
         process.argv = [process.execPath, ${JSON.stringify(HOOK)}, "SessionEnd"];

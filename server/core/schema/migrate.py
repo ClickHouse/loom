@@ -47,7 +47,7 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild
+from server.core.schema import table_rebuild, vector_index_ddl
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -150,8 +150,6 @@ def _stmt_experimental_settings(stmt: str) -> dict[str, int] | None:
     # even though its own text never names the function.
     if "STEM(" in up or "LEMMATIZE(" in up or ("ALTER TABLE" in up and "MEMORY_EMBEDDINGS" in up):
         settings["allow_experimental_nlp_functions"] = 1
-    if "VECTOR_SIMILARITY" in up or "'HNSW'" in up:
-        settings["allow_experimental_vector_similarity_index"] = 1
     return settings or None
 
 
@@ -512,6 +510,16 @@ def _install_vector_width(ch: Client) -> int | None:
     return None if plain else int(settings.embedding_dim)
 
 
+def _configured_vector_width() -> int:
+    """LOOM_EMBEDDING_DIM: the width a plain install's vectors have unless a model
+    chosen in the dashboard left the setting behind. The index then keeps this width
+    until an embedding rebuild's publication declares it again. A coded install stores
+    the width of its codec, which `_new_table_layout` reads."""
+    from server.settings import settings
+
+    return int(settings.embedding_dim)
+
+
 def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str]:
     """The width new vector tables are coded at (None: plain), and a line saying why."""
     from server.core.schema.vector_codec_ddl import CHAIN_SETTING, CODEC_SETTING, codable
@@ -634,6 +642,10 @@ def _apply_file(
             if rewritten != stmt:
                 print("    ~ vector columns created with the Quantized codec")
             stmt, codec_settings = codec.statement(rewritten)
+        if vector_index_ddl.declares_index(stmt):
+            width = codec_dim or _configured_vector_width()
+            stmt = vector_index_ddl.rewrite_statement(stmt, width)
+            print(f"    ~ vector index declared for {width}-wide vectors")
         stmt = definer_rewrite(stmt)
         if dims:
             stmt = dimensions_rewrite(stmt)

@@ -350,9 +350,14 @@ class FacetsMixin(CodeRepoBase):
         self, org: str, ns: str, paths: list[str], *, limit: int = 30, coverage: bool = True
     ) -> list[dict[str, Any]]:
         """The strongest `limit` (src_path, test_path) rows for the first 50
-        `paths`. The order is total: nearly every row ties
-        at one confidence, and a page cut from a tied `ORDER BY confidence
-        DESC` follows the server's whim — two processes could serve different
+        `paths`, each with the sorted `methods` that mined it. Strongest is by
+        class first, then confidence: a row the file changed with in merged
+        PRs, then one any other method than `coverage` found, then a coverage
+        run alone, which a suite that runs every function of a directory has
+        at a high confidence for each of them (`test_gate._map_class`), so
+        the cut at `limit` drops those first. The order is total: nearly
+        every row ties at one confidence, and a page cut from a tied order
+        follows the server's whim — two processes could serve different
         `impacted_tests` pages for one shape. `src_path, test_path` closes
         the tie; the caller decides which 50 paths arrive (and in what
         order), so it must hand them over in a fixed order too. `coverage=False`
@@ -362,13 +367,16 @@ class FacetsMixin(CodeRepoBase):
             return []
         return await self._ch.query_all(
             """
-            SELECT src_path, test_path, max(confidence) AS confidence
+            SELECT src_path, test_path, max(confidence) AS confidence,
+                   arraySort(groupUniqArray(method)) AS methods
             FROM loom.code_test_map FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND src_path IN {paths:Array(String)} AND tombstoned_at IS NULL
               AND ({coverage:Bool} OR method != 'coverage')
             GROUP BY src_path, test_path
-            ORDER BY confidence DESC, src_path, test_path
+            ORDER BY countIf(method = 'pr_cooccurrence') > 0 DESC,
+                     countIf(method != 'coverage') > 0 DESC,
+                     confidence DESC, src_path, test_path
             LIMIT {limit:UInt32}
             """,
             {"org": org, "ns": ns, "paths": paths[:50], "limit": limit, "coverage": coverage},

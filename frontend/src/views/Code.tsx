@@ -23,15 +23,20 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime, refreshDetail } from "../lib/format";
+import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { SubjectHelp } from "../components/SubjectHelp";
+import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
+import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -61,9 +66,6 @@ import {
   codeIndexErrors,
   codeRecentCommits,
   listCostRollup,
-  joinNamespace,
-  cancelNamespaceRequest,
-  leaveNamespace,
   approveGrant,
   reregisterNamespace,
   addCodeRepo,
@@ -90,6 +92,7 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
@@ -118,7 +121,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
-import { callReason, loadingLine, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { callReason, loadingLine, manageLine, needsMaintainer, unreadLine } from "../lib/callReason";
 import { isRecord } from "../lib/guards";
 import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -221,7 +224,6 @@ export function CodeView() {
 
 /** The two roles a repository has: viewer = reader, admin = maintainer. */
 type RepoRole = "viewer" | "admin";
-const ROLE_WORD: Record<RepoRole, string> = { viewer: "reader", admin: "maintainer" };
 const REPO_ROLES: ReadonlyArray<{ value: RepoRole; label: string }> = [
   { value: "viewer", label: "reader (read-only)" },
   { value: "admin", label: "maintainer (approves readers, sets the rule)" },
@@ -282,7 +284,7 @@ function useJoinActions(onChanged: () => void) {
       failed = 0;
     for (const b of plan.join) {
       try {
-        const res = await joinNamespace(b.org, b.namespace, { role: "viewer" });
+        const res = await joinMembership(b.org, b.namespace, { role: "viewer" });
         if (res.status === "pending") requested++;
         else joined++;
       } catch {
@@ -291,7 +293,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.leave) {
       try {
-        await leaveNamespace(b.org, b.namespace);
+        await leaveMembership(b.org, b.namespace);
         left++;
       } catch {
         failed++;
@@ -299,7 +301,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.withdraw) {
       try {
-        await cancelNamespaceRequest(b.org, b.namespace);
+        await withdrawRequest(b.org, b.namespace);
         withdrawn++;
       } catch {
         failed++;
@@ -313,6 +315,7 @@ function useJoinActions(onChanged: () => void) {
       failed && `${failed} failed`,
     ].filter((x): x is string => typeof x === "string");
     toast(parts.join(" · ") + (joined || requested ? " · read-only" : ""), failed ? "error" : "ok");
+    invalidateShared("mine:");
     setBusy(null);
     onChanged();
   };
@@ -2489,7 +2492,7 @@ function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void
             {open ? "Hide" : "Show"} body{u.elided ? " (elided)" : ""}
           </Button>
           {open && (
-            <pre className="mt-2 p-3 rounded-lg bg-bg border border-border text-xs font-mono overflow-x-auto max-h-96">
+            <pre className="mt-2 p-3 rounded-lg bg-surface-2 border border-border text-xs font-mono overflow-x-auto max-h-96">
               {u.body}
             </pre>
           )}
@@ -2632,7 +2635,7 @@ function ExploreTab({ id }: { id: CodeId }) {
       {error && <div className="text-sm text-danger">{error}</div>}
 
       {sym && (
-        <div className="p-4 rounded-xl border border-accent/40 bg-surface space-y-4">
+        <div className="p-4 rounded-xl border border-border bg-surface space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="font-mono text-sm break-all inline-flex items-center gap-2 flex-wrap">
               {sym.name}
@@ -3040,6 +3043,11 @@ export function AccessTab({
   // grants.list refused the caller (a viewer read): not a reader, so not a maintainer.
   const [refused, setRefused] = useState(false);
   const [subject, setSubject] = useState("");
+  // The invitations adds made, newest first, each with its link to copy (Loom keeps only its
+  // hash, so a link taken off the screen is gone); and how many, which reads the open
+  // invitations again.
+  const [sent, setSent] = useState<{ email: string; result: InviteResult }[]>([]);
+  const [invited, setInvited] = useState(0);
   const [role, setRole] = useState<GrantRole>("viewer");
   const [busy, setBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -3101,11 +3109,9 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    if (scopedUnseen(whoami, !!myGrant)) return serverDecides(repoName);
-    return needsMaintainer(repoName);
+    return manageLine(whoami, !!myGrant, true, repoName);
   };
   const manageReason = manageNeeds();
-  const roleWord = (r: string) => (r === "viewer" ? "reader" : r === "admin" ? "maintainer" : r);
   const active = (grants || []).filter((g) => g.status === "active");
   // Two shapes of "waiting" (namespace.join): no access yet (status pending),
   // or a reader asking to become a maintainer (active + pending_role).
@@ -3186,8 +3192,22 @@ export function AccessTab({
     if (!s || !canManage) return;
     setBusy("add");
     try {
-      await createGrant(id, s, role);
-      toast(`${s} is now a ${roleWord(role)}`, "ok");
+      // A person by handle or email goes through grants.invite, which grants at once or
+      // answers a link to copy. Any other principal goes to grants.create as typed.
+      let granted = s;
+      let told = "";
+      if (isPersonSpelling(s)) {
+        const out = await invite(id, s, role);
+        if (out.outcome === "invited") {
+          setSent((x) => [{ email: s, result: out }, ...x]);
+          setInvited((n) => n + 1);
+          setSubject("");
+          return;
+        }
+        granted = out.subject; // the handle the server granted, which may differ from what was typed
+        if (out.emailed) told = ", and was emailed";
+      } else await createGrant(id, s, role);
+      toast(`${granted} is now a ${repoRoleWord(role)}${told}`, "ok");
       setSubject("");
       load();
     } catch (err) {
@@ -3392,7 +3412,7 @@ export function AccessTab({
               >
                 <span className="font-mono flex-1 min-w-48 truncate">{g.subject}</span>
                 <span className="text-text-muted">
-                  asks to be a <span className="font-medium text-text">{ROLE_WORD[asked]}</span>
+                  asks to be a <span className="font-medium text-text">{repoRoleWord(asked)}</span>
                   {g.status !== "pending" && g.role === "viewer" && asked === "admin" ? " (reads today)" : ""}
                 </span>
                 <span className="text-text-muted tabular hidden md:inline">
@@ -3445,7 +3465,7 @@ export function AccessTab({
                       onClick={() => void decide(g, "approve")}
                       disabled={busy !== null}
                     >
-                      Approve as {ROLE_WORD[asked]}
+                      Approve as {repoRoleWord(asked)}
                     </Button>
                   </Unavailable>
                 </div>
@@ -3508,7 +3528,7 @@ export function AccessTab({
                   {
                     label: (
                       <Badge
-                        text={`${roleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
+                        text={`${repoRoleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
                         state="neutral"
                         size="sm"
                       />
@@ -3548,8 +3568,9 @@ export function AccessTab({
                 <TextField
                   value={subject}
                   onChange={(v) => setSubject(v)}
-                  placeholder="login handle (sign-in namespace), verified email or service-account subject"
-                  aria-label="Subject to add"
+                  placeholder="login handle or email"
+                  aria-label="Login handle or email of the reader to add"
+                  aria-describedby="add-reader-help"
                   disabled={!canManage}
                 />
               </div>
@@ -3583,10 +3604,23 @@ export function AccessTab({
                   Add
                 </Button>
               </Unavailable>
-              <span className="text-xs text-text-muted basis-full">
-                Adding someone by name works under every rule. Agents read with a token that names this repository.
-              </span>
+              <div className="basis-full space-y-1">
+                <SubjectHelp id="add-reader-help" />
+                <p className="text-xs text-text-muted">
+                  Adding someone by name works under every rule. Agents read with a token that names this repository.
+                </p>
+              </div>
             </form>
+          )}
+          {canManage && <InviteLinks links={sent} className="mt-3 space-y-2" />}
+          {canManage && (
+            <OpenInvitations
+              scope={id}
+              version={invited}
+              onJoined={() => load()}
+              onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
+              roleWord={repoRoleWord}
+            />
           )}
         </section>
       )}

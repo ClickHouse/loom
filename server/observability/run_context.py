@@ -17,6 +17,12 @@ retrieval path reads it, so a threaded read is exactly the unthreaded read plus 
 An explicit `run_id` on the request still wins everywhere: a caller inside a
 run scope keeps the scope semantics and the `next` nudge; the implicit run
 never produces that nudge (the op it names is not on the default surface).
+
+An MCP call binds a second value: the id its session's reads are labelled with
+(`set_session_run`), whether or not the call itself takes that label. An assistant call
+binds none: its session has no run. `run.begin` never takes the label and opens a run
+under its own id, so it records this value on the run's row, which ties the session's
+reads to the run.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from server.core.naming import named
 RUN_ID_MAX_CHARS = 128
 
 ledger_run_var: ContextVar[str] = ContextVar("loom_ledger_run", default="")
+session_run_var: ContextVar[str] = ContextVar("loom_session_run", default="")
 
 
 def clean_run_id(value: object) -> str:
@@ -57,12 +64,26 @@ def ledger_run_for(explicit: object) -> str:
     return clean_run_id(explicit) or current_ledger_run()
 
 
+def current_session_run() -> str:
+    """The id the calling MCP session's reads are labelled with ('' over HTTP, in an
+    assistant call, and in a session that has no run)."""
+    return session_run_var.get()
+
+
+def set_session_run(run_id: object) -> Token[str]:
+    """Bind the id the call's MCP session labels its reads with."""
+    return session_run_var.set(clean_run_id(run_id))
+
+
 __all__ = [
     "RUN_ID_MAX_CHARS",
     "clean_run_id",
     "current_ledger_run",
+    "current_session_run",
     "ledger_run_for",
     "ledger_run_var",
     "reset_ledger_run",
+    "session_run_var",
     "set_ledger_run",
+    "set_session_run",
 ]

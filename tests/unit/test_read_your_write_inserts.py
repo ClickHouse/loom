@@ -225,7 +225,7 @@ class _RecordingCH:
     def __init__(self) -> None:
         self.settings: list[dict] = []
 
-    async def insert(self, table, rows, *, settings=None):
+    async def insert(self, table, rows, *, settings=None, **_):
         self.settings.append(settings)
 
 
@@ -241,7 +241,9 @@ async def test_usage_flush_a_request_waits_on_takes_the_short_window(
     monkeypatch.setattr(settings, "ch_batched_inserts", switch)
     monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
     usage._reset_for_tests()
-    usage._USAGE_BUFFER.extend({"memory_id": "m"} for _ in range(usage._USAGE_BUFFER_MAX - 1))
+    usage._USAGE_BUFFER.extend(
+        {"memory_id": "m", "actor": ""} for _ in range(usage._USAGE_BUFFER_MAX - 1)
+    )
     ch = _RecordingCH()
     try:
         await usage.record_usage_event(
@@ -267,7 +269,7 @@ async def test_usage_flush_of_the_timer_takes_the_background_window(
     monkeypatch.setattr(usage, "_default_client", lambda: ch)
     monkeypatch.setattr(usage, "_USAGE_FLUSH_INTERVAL_S", 0.01)
     usage._reset_for_tests()
-    usage._USAGE_BUFFER.append({"memory_id": "m"})
+    usage._USAGE_BUFFER.append({"memory_id": "m", "actor": ""})
     loop = asyncio.create_task(usage._usage_flush_loop())
     try:
         await asyncio.sleep(0.1)

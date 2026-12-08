@@ -34,6 +34,7 @@ import jwt
 
 from server.auth.keyring import MIN_RSA_BITS
 from server.core.ch import get_client, own_write_reads
+from server.core.errors import GrantBusyError
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -113,6 +114,12 @@ class Refused(Exception):
 
 def subject(name: str) -> str:
     return f"sa:{name}"
+
+
+def moved(name: str) -> GrantBusyError:
+    """A replace moved bot `name` to another org after its org was admitted or read: the
+    caller retries, and the org it is in then is admitted or read."""
+    return GrantBusyError(f"bot {name!r} moved to another org; send this again")
 
 
 async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine | None:
@@ -394,7 +401,7 @@ async def _signed(token: str, m: Machine) -> dict[str, Any]:
             options={"require": ["exp", "iat", "iss", "aud", "sub"]},
             leeway=_LEEWAY_S,
         )
-    except (httpx.HTTPError, jwt.PyJWKClientConnectionError, _Undiscovered) as e:
+    except (*oidc.PROVIDER_AWAY, _Undiscovered) as e:
         # The answer is unauthenticated: the keys' URL and the network error are logged.
         log.warning(
             "workload token: the issuer's keys could not be read: %s: %s", type(e).__name__, e

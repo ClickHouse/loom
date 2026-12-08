@@ -16,6 +16,10 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_python_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
+# the path-list filter is real; the converter and the identity query are stubbed
+case "$1" in
+  *utf8_paths.py) exec python3 "$@" ;;
+esac
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
   if [[ -n "${FAKE_IDENT_EXIT:-}" ]]; then echo "identity failed" >&2; exit "$FAKE_IDENT_EXIT"; fi

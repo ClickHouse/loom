@@ -574,7 +574,7 @@ async def test_a_conditional_revision_audits_the_head_it_wrote_from(
     from server.memory.api.models_crud import MemoryUpdateByIdInput
 
     stale, head = _row(source_class="observed"), _row(source_class="derived")
-    ch = audited([], stale)
+    ch = audited([], head)  # the store holds the head the re-read returns
     reads = iter([stale, head])
 
     async def _get_by_id(memory_id: str, **_: Any) -> MemoryRow:

@@ -5,18 +5,23 @@ uses, hierarchy and neighbour legs read beside them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_symbol import (
+    DIFF_NAMES_LISTED,
+    EDIT_CONTEXT_MAX_NAMES,
+    EDIT_NAME_CHARS,
     EDIT_TEST_CONTEXT_LINES,
     CodeEditContextInput,
     CodeEditContextTarget,
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app import lead as code_lead
 from server.code.app import symbol_uses as _uses_brief
 from server.code.app.common import (
     answer_args,
@@ -35,8 +40,10 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
+from server.code.app.symbol.edit_calls import edit_calls, merge_calls
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.hierarchy import _symbol_hierarchy
 from server.code.app.symbol.named_examples import named_test_examples, owning_type
 from server.code.app.symbol.neighbours import (
@@ -53,13 +60,17 @@ from server.code.app.symbol.resolve import (
     _seed_ids_of,
     near_misses,
     symbol_body,
+    symbols_at_locations,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
+from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.symbol.edit_target import EditTarget
@@ -101,8 +112,9 @@ async def _symbol_neighbours(
         entries, _capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
+    except Exception as e:  # the definitions are served without the block
         logger.warning("code.symbol: neighbours block failed for %r", input.name, exc_info=True)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], 0
     return entries, tokens
 
@@ -111,10 +123,11 @@ async def _dependency_presence(
     input: CodeSymbolInput, org: str, ns: str
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """When the namespace defines no such symbol and its entry names `depends_on`
-    namespaces, the definition's presence per dependency (the shared presence run: every
-    namespace authorized at VIEWER first, fail closed, one deadline). A location, a
-    symbol_id or an entry without dependencies asks nothing; an authorization failure
-    answers nothing rather than failing the miss."""
+    namespaces, the definition's presence per dependency the caller may read (the shared
+    presence run, one deadline). Loom added those namespaces, so one the caller cannot
+    read is left out unnamed; one whose grant could not be read is noted, unnamed, as a
+    possibly short answer. A location, a symbol_id or an entry without dependencies asks
+    nothing."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
     from server.code.domain.index.repos import repo_for_namespace
@@ -123,7 +136,9 @@ async def _dependency_presence(
     deps = tuple(d for d in cfg.depends_on if d != ns) if cfg is not None else ()
     if not deps:
         return [], {}
+    from server.auth.authz import row_reach
     from server.code.app import presence as code_presence
+    from server.operations.base import Role
 
     def sub_for(dep: str) -> CodeSymbolInput:
         return input.model_copy(
@@ -136,21 +151,29 @@ async def _dependency_presence(
                 "include_examples": False,
                 "include_lessons": False,
                 "uses": False,
+                "lead": False,
             }
         )
 
     try:
-        with code_span("symbol.dependency", seeds=len(deps)):
+        verdicts = await asyncio.gather(*(row_reach(org, d, Role.VIEWER) for d in deps))
+        if None in verdicts:  # a grant read failed: a dependency may be missing, unnamed
+            degradations.partial("identity", "dependency_unverified")
+        readable = [d for d, ok in zip(deps, verdicts, strict=True) if ok]
+        if not readable:
+            return [], {}
+        with code_span("symbol.dependency", seeds=len(readable)):
             rows = await code_presence.run(
                 input,
-                list(deps),
+                readable,
                 sub_for,
                 handle_code_symbol,
                 row_of=code_presence._symbol_row,
                 op="code.symbol",
             )
-    except Exception:
+    except Exception as e:  # the miss is served without its dependency rows
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
+        degradations.partial("code_index", "dependency_presence_unread", e)
         return [], {}
     return rows, code_presence.summarize(rows)
 
@@ -162,11 +185,45 @@ async def _staged(name: str, coro: Any) -> Any:
         return await coro
 
 
+async def _pinned_leads(
+    org: str,
+    ns: str,
+    head: list[dict[str, Any]],
+    input: CodeSymbolInput,
+    *,
+    started: float,
+    shape: str,
+) -> code_lead.Block:
+    """The lead block as of `input.at_commit`. A commit that does not resolve raises, so the
+    call is refused where the block is joined, as on code.test_gate; one the wall leaves no
+    time to place serves no block. With no definition to lead with, the commit is not
+    read."""
+    at = input.at_commit if code_lead.lead_definition(head) is not None else ""
+    limit = code_lead.wall_s("code.symbol", started, shape) if at else 0.0
+    try:
+        pin = await code_lead.pin(org, ns, at, op="code.symbol", limit_s=limit)
+    except TimeoutError:
+        degradations.partial("code_index", "lead_at_commit_deadline", "lead_wall")
+        return code_lead.Block([], ran=False)
+    return await code_lead.definition_leads(
+        "code.symbol",
+        org,
+        ns,
+        head,
+        agent=input.agent,
+        user_id=input.user_id,
+        started=started,
+        shape=shape,
+        pin=pin,
+    )
+
+
 class _SymbolLegs:
     """The reads of a code.symbol answer that need only the resolved definitions, started
-    together the moment the rows are in hand and awaited where their result is joined.
-    Every leg is fail-open on its own (a missing block never fails the definitions);
-    `cancel()` reaps the ones still running when the handler fails before joining them."""
+    together the moment the rows are in hand and awaited where their result is joined. Every
+    leg is fail-open on its own (a missing block never fails the definitions), but for the
+    lead's `at_commit` refusal; `cancel()` reaps the ones still running when the handler
+    fails before joining them."""
 
     def __init__(
         self,
@@ -179,6 +236,7 @@ class _SymbolLegs:
         for_edit: bool,
         matched_members: bool,
         related_test_names: tuple[str, ...],
+        started: float,
     ) -> None:
         head = rows if matched_members else rows[:MAX_DEFINITIONS]
         self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
@@ -190,9 +248,9 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins
+        # (the full list) wins.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
+        self.brief_declined = want_brief and not _uses_brief.one_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -206,6 +264,36 @@ class _SymbolLegs:
             if want_brief and not self.brief_declined
             else None
         )
+        # an edit read's production callers and own callees
+        self.calls = (
+            asyncio.ensure_future(_staged("symbol.edit_calls", edit_calls(repo, org, ns, head)))
+            if for_edit
+            else None
+        )
+        # the budget shape the call is priced by, known before the lead legs start
+        self.shape = _call_shape(input, brief_started=self.brief is not None)
+        # the lead block (callers through overrides, coverage, the PRs that changed it)
+        # under that shape's wall. An edit read builds no block.
+        self.lead = (
+            asyncio.ensure_future(
+                _staged(
+                    "symbol.lead",
+                    _pinned_leads(
+                        org,
+                        ns,
+                        head,
+                        input,
+                        started=started,
+                        shape=self.shape,
+                    ),
+                )
+            )
+            if input.lead and not for_edit
+            else None
+        )
+        if self.lead is not None:
+            # read when it is dropped unjoined, so a refused commit is not logged as lost
+            self.lead.add_done_callback(code_lead.retrieved)
         self.enrich = asyncio.ensure_future(
             _enrichment(
                 repo,
@@ -229,11 +317,22 @@ class _SymbolLegs:
             _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
         )
 
+    def drop_lead_unless_served(self, head: list[dict[str, Any]], units: list[CodeUnit]) -> None:
+        """Cancel the lead legs when `units` (after `min_fan_in`) leave out the definition
+        they read: `code_lead.fit` would withhold the block, so the call neither waits for
+        the legs nor is priced by them."""
+        picked = code_lead.lead_definition(head)
+        if self.lead is not None and not (picked and code_lead.served([picked], units)):
+            self.lead.cancel()
+            self.lead = None
+
     def cancel(self) -> None:
         for t in (
             self.hashes,
+            self.lead,
             self.uses,
             self.brief,
+            self.calls,
             self.enrich,
             self.documented_in,
             self.block,
@@ -255,7 +354,8 @@ async def _chunk_hashes(
         return await repo.chunk_hashes_for_symbols(
             org, ns, [str(r.get("symbol_id") or "") for r in head], rows=head
         )
-    except Exception:  # noqa: BLE001 — additive, never fatal
+    except Exception as err:  # noqa: BLE001 — additive, never fatal
+        degradations.partial("code_index", "body_hash_unread", err)
         return {}
 
 
@@ -362,6 +462,14 @@ async def _no_enrichment() -> None:
     return None
 
 
+async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[degradations.Entry]]:
+    """`coro`'s result and the degradation notes it recorded, kept out of the request's
+    until the caller lists them (`degradations.restore`)."""
+    with degradations.scoped() as notes:
+        result = await coro
+    return result, notes
+
+
 def _member_lessons(
     names: list[str], groups: list[list[dict[str, Any]] | None], unread: list[str]
 ) -> list[dict[str, Any]]:
@@ -388,6 +496,48 @@ def _member_lessons(
             if more := [m for m in note.get("code_moved", []) if m not in listed]:
                 linked["code_moved"] = [*listed, *more]
     return list(notes.values())
+
+
+async def _owner_and_test_links(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodeSymbolInput,
+    row: dict[str, Any],
+    out: dict[str, Any],
+    *,
+    read_owner: bool,
+    read_links: bool,
+) -> None:
+    """Add the owning type's context and, when no test example turned up, the test links
+    to `out`. The links read starts beside the owner's and is cancelled once the owner
+    supplies an example."""
+    from server.code.app import enrich as code_enrich
+
+    links_read = (
+        asyncio.create_task(
+            _with_own_notes(
+                _staged(
+                    "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, row), {})
+                )
+            )
+        )
+        if read_links
+        else None
+    )
+    try:
+        if read_owner:
+            with code_span("enrich.owner_context"):
+                out.update(
+                    await code_enrich.bounded(_owner_context(repo, org, ns, input, row, out), {})
+                )
+        if links_read is not None and not out["examples"]:
+            test_links, link_notes = await links_read
+            out.update(test_links)
+            degradations.restore(link_notes)
+    finally:
+        if links_read is not None and not links_read.done():
+            links_read.cancel()
 
 
 async def _enrichment(
@@ -513,14 +663,13 @@ async def _enrichment(
         out["lessons"] = lessons_out
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
-    if for_edit and (matched_members or _uses_brief.single_declaration(head)):
-        with code_span("enrich.owner_context"):
-            out.update(
-                await code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {})
-            )
-    if for_edit and input.test_examples_only and examples is not None and not out["examples"]:
-        with code_span("enrich.test_links"):
-            out.update(await code_enrich.bounded(_test_links(repo, org, ns, head[0]), {}))
+    # the test links stand in when neither the definition nor its owner has a test example
+    read_owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
+    read_links = for_edit and input.test_examples_only and examples is not None and not examples
+    if read_owner or read_links:
+        await _owner_and_test_links(
+            repo, org, ns, input, head[0], out, read_owner=read_owner, read_links=read_links
+        )
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
@@ -553,7 +702,33 @@ def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:
     if not units or not enrichment:
         return
     for field, value in enrichment.items():
-        setattr(units[0], field, value)
+        setattr(
+            units[0], field, code_lessons.validate_python(value) if field == "lessons" else value
+        )
+
+
+def _alternatives(input: CodeSymbolInput, units: list[Any]) -> set[tuple[str, str]]:
+    """The distinct definitions the answer leaves the caller to choose between. A
+    `path:line` answers the definition at the line, served with the ones around it: a
+    definition whose span holds another one of another name in the same file, such as the
+    function around a lambda or an inner function, is that one's context, not an
+    alternative to it. Overloads of one name stay alternatives, and a name's matches are
+    all alternatives."""
+    if input.symbol_id or _parse_location(input.name) is None:
+        return {(u.symbol, u.signature) for u in units}
+
+    def encloses(outer: Any, inner: Any) -> bool:
+        return (
+            outer.path == inner.path
+            and outer.symbol != inner.symbol
+            and outer.start_line <= inner.start_line
+            and inner.end_line <= outer.end_line
+            and (outer.start_line, outer.end_line) != (inner.start_line, inner.end_line)
+        )
+
+    return {
+        (u.symbol, u.signature) for u in units if not any(encloses(u, other) for other in units)
+    }
 
 
 def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any], int, int]:
@@ -599,15 +774,137 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
     return kept, tokens, left_out
 
 
+def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
+    """Put an edit read's calls on the definition served first (they are read for one
+    declaration, whose tiers can be served as several rows) and answer their tokens.
+    An edit read takes no `token_budget`, so nothing is cut for them."""
+    from server.code.domain.units import estimate_json_tokens
+
+    if not (budgeted and calls):
+        return 0
+    for field, value in calls.items():
+        setattr(budgeted[0], field, value)
+    return estimate_json_tokens(calls)
+
+
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
+    if input.diff:
+        return await _edit_context_for_diff(input)
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
-        return await _batched_edit_context(input)
-    if not input.name and not input.clues:
+    elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    return await _single_edit_context(input)
+    if input.at_commit:
+        return await _edit_context_at_commit(input)
+    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for a diff: its changed lines' names (`changed_line_names`), the first
+    `code_edit_context_diff_names` read as one batch of `names` (`_read_edit_targets` reads
+    `EDIT_CONTEXT_MAX_NAMES` at a time), the next `DIFF_NAMES_LISTED` listed in
+    `names_not_read` and any past them counted in `names_not_listed`."""
+    from server.code.app.symbol.diff import changed_line_names
+
+    if input.name or input.names or input.clues:
+        raise ValidationError("code.edit_context diff cannot be combined with name, names or clues")
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    changed = changed_line_names(input.diff)
+    if not changed:
+        raise ValidationError(
+            "code.edit_context diff changes no line of a file it keeps that a path:line name "
+            "can spell: it only adds, copies, deletes or renames files, or changes only paths "
+            "a name cannot spell (one without an extension such as Makefile, with a space, or "
+            "quoted), or it is not a unified diff with file headers (--- a/path, +++ b/path) "
+            "and hunks"
+        )
+    names = await _source_lines(CodeRepo(), org, ns, changed)
+    if not names:
+        raise ValidationError(
+            "code.edit_context diff changes only files the index reads no definitions from "
+            "(docs, plain config, a language it does not parse, or a path the repository "
+            "entry leaves out)"
+        )
+    if long := next((name for name in names if len(name) > EDIT_NAME_CHARS), ""):
+        raise ValidationError(
+            f"code.edit_context diff names {long[:200]!r}, longer than the "
+            f"{EDIT_NAME_CHARS} characters a name allows"
+        )
+    limit = settings.code_edit_context_diff_names
+    # model_copy skips validation: a diff's batch may pass the eight names a caller may send
+    asked = input.model_copy(update={"diff": "", "names": names[:limit]})
+    out = await handle_code_edit_context(asked)
+    rest = names[limit:]
+    out.names_not_read = rest[:DIFF_NAMES_LISTED]
+    out.names_not_listed = len(rest) - len(out.names_not_read)
+    return out
+
+
+async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
+    """The `path:line` names in files the index reads definitions from (`is_lane`): by the
+    language the index recorded for the file, or by its path for a file whose last ingest
+    failed (a file over the size cap records no language) and for a file the index does
+    not hold, which counts only where the namespace's repository entry takes it
+    (`takes_path`: its path prefixes and its config's denylist, without the ignore and
+    attributes files; a file refused only as generated is kept, since the ingest still
+    declares its definitions). Docs, plain config and paths the repository entry leaves
+    out take none of the reads a diff's names get."""
+    from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
+    from server.code.app.index.ingest_parse import detect_lang, is_lane
+    from server.code.domain.index.repos import repo_for_namespace
+
+    paths = {name: name.rsplit(":", 1)[0] for name in names}
+    rows = await repo.file_rows_for_paths(org, ns, list(dict.fromkeys(paths.values())))
+    cfg = repo_for_namespace(org, ns)
+    deny = denylist_for(cfg) if cfg is not None else default_denylist()
+    prefixes = tuple(cfg.path_prefixes) if cfg is not None else ()
+
+    def source(path: str) -> bool:
+        if path in rows and not rows[path].get("index_error"):
+            return is_lane(path, rows[path]["lang"])
+        in_scope = path in rows or takes_path(prefixes, deny, path, declared=True)
+        return in_scope and is_lane(path, detect_lang(path, b""))
+
+    kept = {path for path in set(paths.values()) if source(path)}
+    return [name for name in names if paths[name] in kept]
+
+
+async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for names read at `at_commit`: each name as the head reads it
+    (`lines_at`), the targets under the caller's own names."""
+    from server.code.app import at_commit
+    from server.code.app.symbol.lines_at import names_at_head
+
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    if input.clues:
+        raise ValidationError(
+            "code.edit_context at_commit reads `names` or a `path:line` / `path:symbol` "
+            "name; clues are text of the indexed head"
+        )
+    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op="code.edit_context")
+    assert at is not None  # resolve answers None only for an empty at_commit
+    asked = input.names or [input.name]
+    at_head, differs = await names_at_head(at, asked)
+    # a name of a file the head no longer holds ('') is answered not found, unresolved
+    kept = [name for name in at_head if name]
+    out = CodeSymbolOutput(definitions=[])
+    if kept and input.names:
+        out = await _batched_edit_context(input.model_copy(update={"names": kept}))
+    elif kept:
+        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+    if input.names:
+        answered = iter(out.edit_targets)
+        out.edit_targets = [
+            CodeEditContextTarget(name=name, status="not_found")
+            if not head
+            else next(answered).model_copy(update={"name": name})
+            for name, head in zip(asked, at_head, strict=True)
+        ]
+    if differs:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
+    return out
 
 
 async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -632,9 +929,12 @@ async def _edit_context_for_target(
         )
     out = await handle_code_symbol(
         CodeSymbolInput(
-            **input.model_dump(exclude={"name", "clues", "names", "include_related_source"}),
+            **input.model_dump(
+                exclude={"name", "clues", "names", "include_related_source", "at_commit"}
+            ),
             name=target.name,
             include_history=False,
+            lead=False,
             test_examples_only=True,
             example_context_lines=EDIT_TEST_CONTEXT_LINES,
         ),
@@ -704,13 +1004,22 @@ async def _named_edit_targets(
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    # The changed lines of one hunk share a file: each file's rows are read once.
+    lines = {name: loc for name in names if (loc := _parse_location(name))}
+    named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        found = await asyncio.gather(
-            *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in names)
+        at_lines, found = await asyncio.gather(
+            symbols_at_locations(repo, org, ns, list(lines.values())),
+            asyncio.gather(
+                *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
+            ),
         )
-    resolved = dict(zip(names, found, strict=True))
+    named_rows = dict(zip(named, found, strict=True))
+    resolved = {
+        name: at_lines[lines[name]] if name in lines else named_rows[name] for name in names
+    }
     # `path:line` and `path:symbol` name their file; every other name is bare.
-    spelled = {name for name in names if _parse_location(name) or _parse_file_symbol(name)}
+    spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
@@ -738,7 +1047,6 @@ async def _batched_edit_context(
     from server.code.app.enrich import (
         deduplicate_indirect_caller_sources,
         merge_indirect_caller_sources,
-        share_edit_example_reads,
     )
     from server.code.app.symbol.edit_reads import batch_read_sources
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
@@ -750,34 +1058,30 @@ async def _batched_edit_context(
     requested = list(declarations) if declarations else input.names
     names = list(dict.fromkeys(requested))
     lookups = declarations or await _named_edit_targets(input, names)
-
-    async def read_target(name: str) -> CodeSymbolOutput:
-        with code_span("edit_context.target"):
-            return await _edit_context_for_target(input, lookups[name], in_batch=True)
-
-    with code_span("edit_context.batch", seeds=len(names)):
-        async with share_edit_example_reads():
-            results = await asyncio.gather(
-                *(read_target(name) for name in names),
-                return_exceptions=True,
-            )
-    by_name = dict(zip(names, results, strict=True))
+    by_name = await _read_edit_targets(input, names, lookups)
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
     for name in requested:
         result = by_name[name]
-        if isinstance(result, BaseException):
-            raise result
         indices: list[int] = []
         for unit in result.definitions:
-            # Optional enrichment can complete for one spelling of the same definition.
-            key = unit.model_dump_json(exclude={"examples": {"__all__": {"via": {"context"}}}})
+            # Optional enrichment and calls can complete for one spelling of the same
+            # definition: the key leaves them out and the merge keeps either's.
+            key = unit.model_dump_json(
+                exclude={
+                    "examples": {"__all__": {"via": {"context"}}},
+                    "callers": True,
+                    "callees": True,
+                    "callees_truncated": True,
+                }
+            )
             index = positions.setdefault(key, len(definitions))
             if index == len(definitions):
                 definitions.append(unit)
             else:
                 merge_indirect_caller_sources(definitions[index], unit)
+                merge_calls(definitions[index], unit)
             indices.append(index)
         status: Literal["resolved", "ambiguous", "dependency", "not_found"]
         if result.resolved_by == "dependency":
@@ -803,7 +1107,12 @@ async def _batched_edit_context(
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
-    shape = "declaration_batch" if located else "named_batch"
+    if located:
+        shape = "declaration_batch"
+    elif len(names) > EDIT_CONTEXT_MAX_NAMES:  # only a diff's batch, priced for its 64
+        shape = "diff_batch"
+    else:
+        shape = "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
     tokens = (
@@ -850,6 +1159,48 @@ async def _batched_edit_context(
         tokens_returned=tokens,
         trace_run_id=trace_id,
     )
+
+
+async def _read_edit_targets(
+    input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
+) -> dict[str, CodeSymbolOutput]:
+    """Each name's read, at most eight at a time; names that resolved to the same
+    definitions read them once (`_shared_read_key`). A failed read cancels the others
+    (their shared example reads are shielded) and fails the batch."""
+    from server.code.app.enrich import share_edit_example_reads
+
+    async def read_target(name: str) -> CodeSymbolOutput:
+        with code_span("edit_context.target"):
+            return await _edit_context_for_target(input, lookups[name], in_batch=True)
+
+    keys = {name: _shared_read_key(lookups[name]) for name in names}
+    first: dict[str, str] = {}
+    for name in names:
+        first.setdefault(keys[name], name)
+    readers = list(first.values())
+    with code_span("edit_context.batch", seeds=len(readers)):
+        failed: Exception | None = None
+        async with share_edit_example_reads():
+            # Raised inside the example-read group, the error would come out wrapped in an
+            # ExceptionGroup, and in place of a cancel that lands while the group's reads stop.
+            try:
+                results = await gather_edit_reads(readers, read_target)
+            except Exception as e:  # noqa: BLE001 — raised once the example-read group has closed
+                failed = e
+        if failed is not None:
+            raise failed
+    read = dict(zip(readers, results, strict=True))
+    return {name: read[first[keys[name]]] for name in names}
+
+
+def _shared_read_key(target: EditTarget) -> str:
+    """What a target's read depends on besides the batch: every field of the target but
+    its name, and whether the name is a `path:line`. A name that resolved nothing keeps
+    its own read, since its candidates come from the name."""
+    if not target.rows:
+        return f"name:{target.name}"
+    rest = dataclasses.replace(target, name="")
+    return repr((_parse_location(target.name) is not None, rest))
 
 
 def _matches_source(unit: Any, matches: list[dict[str, Any]]) -> bool:
@@ -927,6 +1278,23 @@ async def _rank_by_fan_in(
     return code_fan_in.order_by_fan_in(units) if input.sort_by == "fan_in" else units
 
 
+def _unverified_clues(
+    input: CodeSymbolInput, org: str, ns: str, started: float, op_name: str
+) -> CodeSymbolOutput:
+    """The answer when a matched definition's source does not hold a literal match at its
+    line (`_matches_source`): no definition, traced and counted as an abstention."""
+    route = "file_clues_unverified"
+    trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
+    set_code_span_attributes(
+        route=route,
+        results=0,
+        abstain=True,
+        retrieval_risk="abstain",
+        consumer=input.consumer,
+    )
+    return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+
+
 async def handle_code_symbol(
     input: CodeSymbolInput,
     *,
@@ -964,7 +1332,7 @@ async def handle_code_symbol(
     # Every read that needs only the resolved definitions starts here (the defining-chunk
     # hashes, the uses legs, the enrichment, the citing documents and the neighbours
     # block) and the bodies are read side by side too, so none of them waits on the
-    # bodies. Each leg stays fail-open on its own.
+    # bodies. Each leg stays fail-open on its own, but for the lead's `at_commit` refusal.
     head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
@@ -975,6 +1343,7 @@ async def handle_code_symbol(
         for_edit=op_name == "code.edit_context",
         matched_members=matched_members,
         related_test_names=related_test_names,
+        started=started,
     )
     try:
         with code_span("symbol.bodies", results=len(head)):
@@ -985,16 +1354,7 @@ async def handle_code_symbol(
         units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
-            route = "file_clues_unverified"
-            trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
-            set_code_span_attributes(
-                route=route,
-                results=0,
-                abstain=True,
-                retrieval_risk="abstain",
-                consumer=input.consumer,
-            )
-            return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+            return _unverified_clues(input, org, ns, started, op_name)
 
         # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
         # every definition when the weekly stats are enabled, and an explicit filter/sort
@@ -1004,14 +1364,17 @@ async def handle_code_symbol(
         if legs.brief is not None:
             brief, brief_stats = await legs.brief
         units = await _rank_by_fan_in(repo, org, ns, units, input, brief_stats)
+        legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
         # the documents that cite the definition, beside it
         documented_in = await legs.documented_in
         hierarchy = await legs.hierarchy
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
+        lead_rows, lead_ran = await legs.lead if legs.lead is not None else ([], False)
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
+        calls: dict[str, Any] = await legs.calls if legs.calls is not None else {}
     except BaseException:
         legs.cancel()
         raise
@@ -1021,7 +1384,8 @@ async def handle_code_symbol(
 
     from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the compact block is budgeted before the bodies are trimmed
+    # the uses brief is budgeted first, the definitions in what it leaves and the lead
+    # block in what both leave
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
@@ -1030,11 +1394,12 @@ async def handle_code_symbol(
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens)
         )
-    tokens += uses_tokens
+    lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, uses_tokens + tokens)
+    tokens += uses_tokens + lead_tokens + _attach_calls(budgeted, calls)
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens
-    ambiguous = not matched_members and len({(u.symbol, u.signature) for u in budgeted}) > 1
+    ambiguous = not matched_members and len(_alternatives(input, budgeted)) > 1
     read_sources = (
         await read_sources_for_definitions(org, ns, budgeted, set(range(len(budgeted))))
         if standalone_edit and include_related_source and not ambiguous
@@ -1059,12 +1424,8 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    # The shape this call served prices its budget and is written on the trace row, so the
-    # ranked lookup's own p99 is measurable.
-
-    shape = "ranked" if (input.near_paths or input.pr_number) else ("uses_brief" if brief else "")
+    shape = legs.shape if lead_ran else _served_shape(input, brief)
     note_budget_shape(shape)
-
     tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
         input,
@@ -1080,6 +1441,7 @@ async def handle_code_symbol(
             "pr_number",
             "uses_brief",
             "uses",
+            "at_commit",
             test_examples_only=(
                 True if input.include_examples and input.test_examples_only else None
             ),
@@ -1089,6 +1451,8 @@ async def handle_code_symbol(
             near_paths_n=len(input.near_paths) or None,
             picked_by=picked_by or None,
             shape=shape or None,
+            lead=False if not input.lead else None,
+            lead_unread=code_lead.unread_of(lead_rows) or None,
         ),
     )
     set_code_span_attributes(
@@ -1100,8 +1464,10 @@ async def handle_code_symbol(
         abstain=not budgeted,
         retrieval_risk="low" if budgeted else "abstain",
         consumer=input.consumer,
+        lead_unread=code_lead.unread_of(lead_rows) or None,
     )
     return CodeSymbolOutput(
+        lead=lead,
         definitions=budgeted,
         read_sources=read_sources or None,
         lessons_left_out=lessons_left_out,
@@ -1121,6 +1487,27 @@ async def handle_code_symbol(
         anchors=len(block),
         neighbour_tokens=block_tokens,
     )
+
+
+def _call_shape(input: CodeSymbolInput, *, brief_started: bool) -> str:
+    """The shape a lookup is priced by: it bounds the lead legs' wall, prices the request's
+    budget and is written on the trace row, so each shape's p99 is measurable. A ranked
+    lookup and one that reads the compact uses block keep their own budgets, which cover
+    the lead legs they run; any other prices the `lead` shape when its legs ran."""
+    if input.near_paths or input.pr_number:
+        return "ranked"
+    return "uses_brief" if brief_started else code_lead.LEAD_SHAPE
+
+
+def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
+    """The shape of a lookup whose lead legs did not run (`lead: false`, no time left,
+    their definition filtered out, or every leg refused, denied or unresolved at once),
+    priced as without the block: a ranked lookup `ranked`, one that serves the uses brief
+    `uses_brief`, any other the op's base budget. A brief withheld by `token_budget` or
+    empty prices nothing."""
+    if input.near_paths or input.pr_number:
+        return "ranked"
+    return "uses_brief" if brief else ""
 
 
 def _symbol_trace(

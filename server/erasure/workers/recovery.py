@@ -227,7 +227,8 @@ async def _recover_one(
         else:
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
-            # max_attempts.
+            # max_attempts. "in_progress": another run of the saga holds a step's
+            # claim and is still working, and writes the row itself.
             last_error = out.failure_reason or last_error
             completed_now |= set(out.steps_completed or [])
     except Exception as e:
@@ -241,16 +242,20 @@ async def _recover_one(
 
     if request_row is not None and request_row.get("mirror_marked"):
         row["mirror_marked"] = True
+    # The attempts the saga left: one less when a step found a claim another erasure
+    # holds (`saga._gives_back_attempt`).
+    attempts = int(request_row["attempts"]) if request_row is not None else new_attempts
 
-    # Permanent-fail once attempts hit max and the Saga still didn't complete.
-    if new_attempts >= cfg.max_attempts and (out is None or out.status != "completed"):
+    # Permanent-fail once attempts hit max and the Saga failed (not completed, nor left
+    # to another run of it).
+    if attempts >= cfg.max_attempts and (out is None or out.status == "failed"):
         from server.erasure.app.saga import verify_columns_from_output
 
         await _abandon(
             row=row,
             cfg=cfg,
             result=result,
-            attempts=new_attempts,
+            attempts=attempts,
             last_error=last_error,
             completed=completed_now,
             verify=verify_columns_from_output(out),

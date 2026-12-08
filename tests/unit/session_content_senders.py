@@ -25,6 +25,7 @@ _SEND = frozenset(
         "postBoundedResult",
         "postFireAndForget",
         "requestJson",
+        "httpFetch",
         "fetch",
     }
 )

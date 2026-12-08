@@ -331,9 +331,22 @@ pub enum Error {
     Input(String),
     #[display("HTTP transport failed: {_0}")]
     Transport(reqwest::Error),
-    /// The whole advice call exceeded its limit, including retries and waits.
-    #[display("advice call exceeded its time limit")]
+    /// The call exceeded its time limit.
+    #[display("call exceeded its time limit")]
     Timeout,
+    /// An accepted Assistant generation failed; partial text is not an answer.
+    #[display("assistant stream failed: {_0}")]
+    Stream(crate::AssistantStreamError),
+    #[display("file I/O failed: {_0}")]
+    FileIo(std::io::Error),
+    #[display("file background task failed: {_0}")]
+    FileTask(tokio::task::JoinError),
+    #[display("{context}: {source}")]
+    #[non_exhaustive]
+    Ingest {
+        context: Box<crate::IngestContext>,
+        source: Box<Error>,
+    },
     #[display("invalid JSON response (HTTP {status}): {source}")]
     #[non_exhaustive]
     Protocol {
@@ -342,11 +355,29 @@ pub enum Error {
     },
     #[display("{_0}")]
     Api(Box<ApiError>),
+    /// The request asked the operation for another time (`known_as_of`, `as_of` or
+    /// `version`) and the answer carries no coverage block: the server that answered
+    /// did not read the time field, as an older build during a rolling upgrade does
+    /// not, and served today's state. The answer is not one for the time asked; send
+    /// the request again. `fields` names the time fields the request sent.
+    #[display(
+        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+    )]
+    #[non_exhaustive]
+    PastTimeNotAnswered { op: String, fields: String },
 }
 
 impl Error {
+    /// Recovery information from a file ingestion or a standalone wait.
+    pub fn ingest_context(&self) -> Option<&crate::IngestContext> {
+        match self {
+            Self::Ingest { context, .. } => Some(context),
+            _ => None,
+        }
+    }
+
     /// Whose move the error is, for every variant. An API error resolves as
-    /// [`ApiError::category`]. A transport failure or advice timeout is
+    /// [`ApiError::category`]. A transport failure or timeout is
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
     /// new login is needed and `Dependency` when renewal can be retried.
@@ -360,8 +391,12 @@ impl Error {
                 }
             }
             Self::Api(error) => error.category(),
-            Self::Transport(_) | Self::Timeout => ErrorCategory::Dependency,
-            Self::Protocol { .. } => ErrorCategory::Internal,
+            Self::Ingest { source, .. } => source.category(),
+            Self::Transport(_)
+            | Self::Timeout
+            | Self::FileIo(_)
+            | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
+            Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
     }
@@ -371,11 +406,15 @@ impl Error {
     /// transport failure is retryable here only if it happened during
     /// connection setup. This error does not know the operation's retry
     /// policy. A temporary credential failure is retryable before sending.
+    /// For file ingestion this describes the failed request, not permission
+    /// to restart the workflow. Resume a known job before considering resubmission.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,
             Self::Api(error) => error.retryable(),
+            Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
+            Self::PastTimeNotAnswered { .. } => true,
             _ => false,
         }
     }
@@ -385,8 +424,12 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(source) => Some(source),
+            Self::Stream(source) => Some(source),
             Self::Protocol { source, .. } => Some(source),
             Self::Api(error) => Some(error.as_ref()),
+            Self::FileIo(source) => Some(source),
+            Self::FileTask(source) => Some(source),
+            Self::Ingest { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }
@@ -397,6 +440,48 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn file_errors_preserve_public_auto_traits() {
+        fn traits<T: Send + Sync + Unpin>() {}
+        traits::<Error>();
+        traits::<crate::CallFailure>();
+    }
+
+    #[test]
+    fn file_errors_keep_original_sources_and_do_not_retry() {
+        use std::error::Error as _;
+        let error = Error::FileIo(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(error.category(), ErrorCategory::Dependency);
+        assert!(!error.retryable());
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let original = runtime.block_on(async {
+            tokio::task::spawn_blocking(|| panic!("file task failed"))
+                .await
+                .unwrap_err()
+        });
+        let error = Error::FileTask(original);
+        assert_eq!(error.category(), ErrorCategory::Internal);
+        assert!(!error.retryable());
+        assert!(error
+            .source()
+            .unwrap()
+            .downcast_ref::<tokio::task::JoinError>()
+            .unwrap()
+            .is_panic());
+    }
 
     #[test]
     fn retry_after_seconds_and_dates_use_an_explicit_clock() {
@@ -462,6 +547,7 @@ mod tests {
 
     #[test]
     fn display_preserves_each_error_kind_and_its_context() {
+        assert_eq!(Error::Timeout.to_string(), "call exceeded its time limit");
         for (error, expected) in [
             (
                 Error::Configuration("timeout must be positive".into()),

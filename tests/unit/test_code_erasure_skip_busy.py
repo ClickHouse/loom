@@ -4,7 +4,7 @@ The purge refuses, retryably, while work begun before the erasure was recorded m
 write the namespace, and succeeds once it has ended; a pass that starts after the record
 skips the namespace; a refusal on a worker's pass ends at that pass's deadline even when
 the worker never reports again. CH-free: the ledger, the leases and the worker-status
-rows are fakes."""
+rows are fakes, and the purge runs in the scopes its saga binds."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from server.code.app.index import pass_budget as ingest_budget
 from server.core import ch, leases
 from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads, saga_steps
-from server.erasure.store import ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_memory as memory_steps
 from server.workers import registry, status_store
@@ -80,9 +79,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     def enabled_workers() -> list[Any]:
         return [SimpleNamespace(name=n, deadline_seconds=lambda: 900.0) for n in world.enabled]
 
-    async def request(erasure_id: str, **_: Any) -> dict[str, Any]:
-        return {"requested_at": world.recorded.replace(tzinfo=None)}
-
     async def purge(org: str, namespace: Any, **_: Any) -> int:
         world.purged.append(namespace)
         return 7
@@ -90,13 +86,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(leases, "has_live_holder", has_live_holder)
     monkeypatch.setattr(status_store, "latest_rows", latest_rows)
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
-    monkeypatch.setattr(ledger, "fetch_request_status", request)
     monkeypatch.setattr(memory_steps, "purge_code_index_by_namespace", purge)
     return world
 
 
-async def _purge(namespaces: Any = ("code-a",)) -> int:
-    with erasure_mutations.saga_scope("00000000-0000-0000-0000-000000000001"):
+async def _purge(world: _World, namespaces: Any = ("code-a",)) -> int:
+    with (
+        erasure_mutations.saga_scope("00000000-0000-0000-0000-000000000001"),
+        # The ledger's `requested_at`: naive UTC, as a resumed saga reads it back.
+        erasure_mutations.recorded_scope(world.recorded.replace(tzinfo=None)),
+    ):
         return await saga_steps._step_purge_code_index_by_ns("o", list(namespaces))
 
 
@@ -105,13 +104,48 @@ async def test_a_pass_in_flight_refuses_the_purge_until_it_ends(world: _World) -
     # (its worker's newest row finished more than an interval before the record).
     world.ingest_row(world.recorded - timedelta(seconds=200))
     with pytest.raises(OverloadedError) as refused:
-        await _purge()
+        await _purge(world)
     assert "code_ingest pass that began before the erasure" in refused.value.message
     assert "repeat it" in refused.value.message
     assert world.purged == []
     world.ingest_row(world.recorded + timedelta(seconds=20))  # that pass has ended
-    assert await _purge() == 7
+    assert await _purge(world) == 7
     assert world.purged == [["code-a"]]
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_first_run_and_a_resume_hold_the_same_passes(world: _World, resumed: bool) -> None:
+    """The first run binds the time the erasure was recorded at and a resume the ledger's,
+    which holds it to the second. Both read that second: a pass due within it holds the
+    purge and one due after it does not."""
+    second = world.recorded.replace(microsecond=0)
+    world.recorded = second if resumed else second.replace(microsecond=900_000)
+    world.ingest_row(second + timedelta(seconds=0.5 - 120))  # its next pass: in the second
+    with pytest.raises(OverloadedError, match="code_ingest pass that began before"):
+        await _purge(world)
+    world.rows.clear()
+    world.ingest_row(second + timedelta(seconds=1.5 - 120))  # its next pass: after it
+    assert await _purge(world) == 7
+
+
+@pytest.mark.parametrize("first_pass", [False, True])
+async def test_a_hold_lasts_a_deadline_past_the_recorded_second(
+    world: _World, monkeypatch: pytest.MonkeyPatch, first_pass: bool
+) -> None:
+    """A pass that began late in the recorded second may write for its whole deadline, so
+    the purge waits that long past the second's end: for a worker's newest row and for an
+    enabled worker in its first pass alike."""
+    second = world.recorded = world.recorded.replace(microsecond=0)
+    if first_pass:
+        world.enabled = ["code_ingest", "code_summary"]  # code_summary has no row yet
+        world.ingest_row(second + timedelta(seconds=20))  # a supervisor reports
+    else:
+        world.ingest_row(second - timedelta(seconds=200))  # its pass began before
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=900.5))
+    with pytest.raises(OverloadedError, match="pass that began before"):
+        await _purge(world)
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=901))
+    assert await _purge(world) == 7
 
 
 @pytest.mark.parametrize(
@@ -124,30 +158,30 @@ async def test_a_lease_on_the_namespace_refuses_the_purge(
     world.ingest_row(world.recorded + timedelta(seconds=20))  # no pass in flight
     world.held.add(lease)
     with pytest.raises(OverloadedError, match=says):
-        await _purge(["code-b", "code-a"])
+        await _purge(world, ["code-b", "code-a"])
     world.held.clear()
-    assert await _purge(["code-b", "code-a"]) == 7
+    assert await _purge(world, ["code-b", "code-a"]) == 7
 
 
 async def test_a_worker_idle_at_the_record_or_a_memory_namespace_does_not_hold_it(
     world: _World,
 ) -> None:
     world.ingest_row(world.recorded - timedelta(seconds=60))  # next pass after the record
-    assert await _purge() == 7
+    assert await _purge(world) == 7
     world.rows.clear()
     world.ingest_row(world.recorded - timedelta(seconds=200))
     world.indexed = []  # no code index: a memory namespace
-    assert await _purge() == 7
+    assert await _purge(world) == 7
 
 
 async def test_an_unreadable_status_store_refuses_the_purge_retryably(world: _World) -> None:
     world.ingest_row(world.recorded + timedelta(seconds=20))
     world.unreadable = True
     with pytest.raises(OverloadedError, match="worker state unknown") as refused:
-        await _purge()
+        await _purge(world)
     assert refused.value.extra["retry_after_s"] == 60 and world.purged == []
     world.unreadable = False
-    assert await _purge() == 7
+    assert await _purge(world) == 7
 
 
 async def test_an_enabled_worker_with_no_finished_row_holds_the_purge_to_its_deadline(
@@ -156,15 +190,15 @@ async def test_an_enabled_worker_with_no_finished_row_holds_the_purge_to_its_dea
     world.enabled = ["code_ingest", "code_summary"]  # its first pass: no row yet
     world.ingest_row(world.recorded + timedelta(seconds=20))
     with pytest.raises(OverloadedError, match="code_summary pass that began before"):
-        await _purge()
+        await _purge(world)
     world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # its deadline is past
-    assert await _purge() == 7
+    assert await _purge(world) == 7
 
 
 async def test_no_supervised_row_holds_no_enabled_worker(world: _World) -> None:
     # No supervisor runs (a CLI-only install, a test job): no worker can be in a first pass.
     world.enabled = ["code_ingest", "code_summary"]
-    assert await _purge() == 7
+    assert await _purge(world) == 7
 
 
 async def test_the_refusal_ends_at_the_pass_deadline(world: _World) -> None:
@@ -172,9 +206,9 @@ async def test_the_refusal_ends_at_the_pass_deadline(world: _World) -> None:
     world.recorded = datetime.now(UTC) - timedelta(seconds=880)
     world.ingest_row(world.recorded - timedelta(seconds=200))
     with pytest.raises(OverloadedError):
-        await _purge()
+        await _purge(world)
     world.recorded = datetime.now(UTC) - timedelta(seconds=920)
-    assert await _purge() == 7
+    assert await _purge(world) == 7
 
 
 async def test_a_pass_that_starts_after_the_record_skips_the_namespace(

@@ -187,4 +187,16 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="namespace_autoregister_skip_prefixes",
+        old="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",
+        new="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
+        why=(
+            "A refused `stewardship.assign` on a name nobody registered no longer registers "
+            "the namespace: assigning a steward is an act on a namespace, as a grant is. A "
+            "deployment that sets the variable keeps its own list and should add "
+            "`stewardship.`."
+        ),
+    ),
 )

@@ -8,7 +8,6 @@ the handler. The outcome (telemetry, the result, a failure) is
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 import uuid
@@ -24,16 +23,20 @@ from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
 from server.core.errors import (
+    BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
+    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import home_namespace
+from server.identity.app.caller_home import caller_org, home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.budgets import request_time_left_s
+from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
 from server.operations.toolsets import (
@@ -41,7 +44,9 @@ from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
+    cap_assistant_lists,
 )
+from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
@@ -52,18 +57,39 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import IDENTITY_KEYS
-from server.transport.arg_feedback import feedback, refused_result, tool_error
+from server.transport.arg_check import (
+    PRIVATE_ARGUMENT_NAME_ERROR,
+    asks_namespace,
+    named_argument_error,
+    private_argument_names_fit,
+)
+from server.transport.arg_feedback import (
+    feedback,
+    filled_identity_keys,
+    refused_result,
+    tool_error,
+)
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import lean_result, search_reply_is_places
+from server.transport.lean_results import (
+    keep_coverage,
+    lean_result,
+    search_reply_is_places,
+    tool_text,
+)
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
+    TOOL_EXEC_FAILED,
     _err,
     _ok,
 )
 from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
-from server.transport.mcp_identity import _caller_defaults, note_default_namespace
+from server.transport.mcp_identity import (
+    _caller_defaults,
+    acting_org,
+    filled_org,
+    note_default_namespace,
+)
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
 from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP, hidden_refusal, is_hidden
 from server.transport.mcp_outcome import (
@@ -74,7 +100,7 @@ from server.transport.mcp_outcome import (
     _success_response,
 )
 from server.transport.mcp_primer import _render_primer_and_emit
-from server.transport.mcp_refusals import refusal_result
+from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
@@ -183,23 +209,92 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     defaults filled in moves to the caller's home among the fan-out set. The
     set is memory-kind only, so a caller whose saved default is a code
     namespace lands on its first memory namespace. An explicit namespace is
-    never rewritten (the gate refuses it if it must)."""
+    never rewritten (the gate refuses it if it must). The fan-out is read for the
+    org as the gates read it, so a padded org is that org."""
     if arguments.get("namespace_scope") != "all_mine":
         return
     from server.auth.fanout import resolve_fanout
 
+    org = present(arguments.get("org")) or ""
     try:
-        fanout = await resolve_fanout(str(arguments.get("org") or ""))
-    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        fanout = await resolve_fanout(org)
+        # The home is chosen from every namespace of the caller, before the cap.
+        accessible = list(fanout.namespaces)
+        if accessible:
+            default = str(arguments.get("namespace") or "")
+            arguments["namespace"] = await search_home(auth, org, accessible, default)
+    except Exception as e:  # noqa: BLE001 — the search keeps the namespace filled in
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
-        return
-    # The home is chosen from every namespace of the caller, before the cap.
-    accessible = list(fanout.namespaces)
-    if accessible:
-        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        arguments["namespace"] = home_namespace(
-            accessible, subject, str(arguments.get("namespace") or "")
+
+
+async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
+    """A search naming another org has no default namespace there, so whatever its
+    scope it addresses the caller's home among that org's fan-out, else its first.
+    Reaching none there, it is refused as having nothing to search (`loom_search`
+    drops a namespace, so asking for one would loop). First, in the gate's order
+    (`gates.authorize`), the subject the token acts for is checked, then whether this
+    cell holds the org: another cell's org reads no namespaces here, so the refusal
+    would say there is nothing to search instead of where the org is. A check or a
+    fan-out that fails is ledgered and raised, as there is no default to fall back to:
+    a refused subject answers the gate's refusal, a server fault answers as raised, any
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
+    name past the limit) a tool error, as the gate's."""
+    from server.auth import tenancy
+    from server.auth.fanout import resolve_fanout
+
+    org = present(arguments.get("org")) or ""
+    try:
+        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
+        # checks only the subject and the org's cell.
+        await tenancy.acted_for_and_held(org, auth)
+        fanout = await resolve_fanout(org)
+    except PermissionError:
+        emit_token_refusal(
+            SEARCH_OP, auth, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id
         )
+        raise
+    except Exception as e:  # any error is answered: not Loom's, as a 503
+        err = (
+            e
+            if isinstance(e, LoomServerError)
+            else BackendUnavailableError(
+                "the org's cell or namespaces could not be read", operation="fanout"
+            )
+        )
+        if err.status_code >= 500:
+            log.warning("loom_search in another org could not be addressed: %s", log_value(e))
+        emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
+        if err is e:
+            raise
+        raise err from e
+    if not fanout.namespaces:
+        # The refusal names no other tool: each toolset names the reads that take a
+        # namespace its own way, and this function is not passed the toolset.
+        err = LoomValidationError(
+            f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
+            "to search there",
+            operation=SEARCH_OP,
+        )
+        emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
+        raise err
+    subject = str(getattr(auth, "subject", "") or "")
+    arguments["namespace"] = home_namespace(list(fanout.namespaces), subject, "")
+    # No default filled it: the note says when it is not the caller's own.
+    note_default_namespace(True, arguments["namespace"], auth)
+
+
+def _takes_default_namespace(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
+) -> bool:
+    """Whether the caller's default memory namespace may fill the call's: the call acts in
+    the caller's own org, whose namespace that is (the org it names is none or the
+    defaults'; any, with no token on a single-user server). That namespace never names a
+    code or tracker index, as over HTTP: a code call's comes from the connection's code
+    scope or the code plane, and a tracker call names its own (`asks_namespace`)."""
+    if asks_namespace(op.name) or op.name.startswith("code."):
+        return False
+    org = present(arguments.get("org"))
+    return auth is None or org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -223,8 +318,6 @@ def _forbidden_result(
 ) -> dict[str, Any]:
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help."""
-    from server.transport import access_refusal as ar
-
     if ar.is_plane_op(op.name) and ns:
         # One answer whether or not the check ran, as the namespace screen gives.
         subject = str(getattr(auth, "subject", "") or "")
@@ -237,6 +330,13 @@ def _forbidden_result(
         **unverified_class(gates.ROLE_REFUSAL_CODE, bool(getattr(err, "unverified", False))),
     }
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
+
+
+async def _capture_level(op: Operation, identity: dict[str, Any]) -> str:
+    """The namespace's consent, or "off" for an op that retains no payload."""
+    if op.retains_no_payload:
+        return "off"
+    return await capture_consent.resolve_or_off(identity["org"], identity["namespace"])
 
 
 async def _call_tool(
@@ -279,17 +379,29 @@ async def _call_tool(
     refused = await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
-    explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
-    request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    # A scope the call names, which a retry example (made of the rest) would drop.
+    explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
+    try:
+        request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
+    except (WrongCellError, LoomValidationError, PermissionError) as e:
+        # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
+        # answers as the gate's refusal, the rest as the caller's tool error.
+        return _ok(
+            req_id,
+            _forbidden_result(op, e, auth, arguments.get("org"), None)
+            if isinstance(e, PermissionError)
+            else refusal_result(e),
+        )
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = _validated_input(
+    validated = await _named_input(
         req_id,
         op,
-        gates.with_resolved_org(op, arguments, auth),
+        arguments,
+        auth,
         request_id,
         toolset=toolset,
         include_example=not explicit_identity,
@@ -324,15 +436,16 @@ async def _call_tool(
     refused = await _admission_refusal(call)
     if refused is not None:
         return refused  # POLICY_FORBIDDEN, AUTH_INSUFFICIENT (read scope) or RATE_LIMITED
-    input_obj = call.input_obj  # names the user a scoped read binds
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
+    # Names the user a scoped read binds, and a stamped run its handler can read.
+    input_obj = await _input_with_readable_run(call)
 
     # Set before the replay gate and the handler: a replay's span needs the
     # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
         span_identity = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+            op, input_obj, auth, request_id, mcp_session_id, arguments, org=rl_org, namespace=rl_ns
         )
         otel.set_loom_attributes(**span_identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
@@ -348,16 +461,13 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        capture_level = await capture_consent.resolve_or_off(
-            span_identity["org"], span_identity["namespace"]
-        )
-        genai.set_capture_level(capture_level)
+        genai.set_capture_level(await _capture_level(op, span_identity))
 
     with required_call_exit(
         op_name=op.name,
         identity=ledger_identity(arguments),
         request_id=request_id,
-        run_id=run_id_of(arguments),
+        run_id=run_id_of(arguments, op.input_model.model_fields),
         **sli_columns(op.name, "mcp"),
     ):
         start = time.perf_counter()
@@ -401,6 +511,18 @@ async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dic
         await gates.session_content(op, auth)
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
+    except BackendUnavailableError as error:
+        # A proof that was not read is the named error a 5xx gets. No handler ran, so it
+        # stays retryable on an op that is not idempotent.
+        failure = server_failure(error)
+        assert failure is not None  # a 503 that carries its code
+        return _err(
+            req_id,
+            TOOL_EXEC_FAILED,
+            f"{op.name} did not run. {refusal_text(failure)} "
+            f"(retry after {failure['retry_after_s']} s)",
+            data={**failure, "op": op.name},
+        )
     return None
 
 
@@ -410,7 +532,8 @@ def _stamp_session_run(
     """Phase 3 of `_call_tool`: stamp the session run's id into a write that names
     no run, before validation; the run itself begins only once the call is
     admitted (`_bind_session_run`). Returns the caller the run is filed under
-    (None when the op takes no run) and whether `run_id` was stamped."""
+    (None when the op takes no run, and when the read scope the gate reads from
+    the op's input does not resolve) and whether `run_id` was stamped."""
     # A read is never stamped: its `run_id` field filters to the run's own rows, so
     # it is only labelled through the ledger ContextVar.
     try:
@@ -423,16 +546,34 @@ def _stamp_session_run(
         if assistant_call():
             return None, False
         # The run row lives in the caller's org and default namespace, whatever
-        # namespace a call names, so every web process files it under one key.
-        caller = _mcp_runs.Caller.of_call(current_auth(), arguments)
+        # namespace a call names, so every web process files it under one key. An op
+        # that reads its run in the call's namespace takes it only there.
+        caller = _mcp_runs.Caller.of_call(current_auth(), op, arguments)
         run_id = _mcp_runs.run_id_for(mcp_session_id, defaults, caller)
-        if run_id and _mcp_runs.stamps_run(op) and not named(str(arguments.get("run_id") or "")):
+        if not run_id or named(str(arguments.get("run_id") or "")):
+            return caller, False
+        if _mcp_runs.stamps_run(op, at_home=_mcp_runs.addressed_home(arguments, defaults)):
             arguments["run_id"] = run_id
             return caller, True
         return caller, False
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
         return None, False
+
+
+async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
+    """The admitted input, after `_bind_session_run`. An op whose handler reads its run
+    (`_mcp_runs.reads_run`) keeps the session run stamped into it only once the run's
+    row is written: the call waits for the begin `ensure` started, inside what is left
+    of the request's latency budget, and goes on naming no run when the row is not
+    there by then. Every other call is returned as it is."""
+    if not (call.stamped_run and _mcp_runs.reads_run(call.op)):
+        return call.input_obj
+    run_id = str(call.arguments.get("run_id") or "")
+    if not await _mcp_runs.row_written(run_id, request_time_left_s(call.op.name)):
+        call.arguments.pop("run_id", None)
+        call.input_obj = call.input_obj.model_copy(update={"run_id": ""})
+    return call.input_obj
 
 
 async def _bind_session_run(
@@ -442,10 +583,14 @@ async def _bind_session_run(
     caller: _mcp_runs.Caller | None,
 ) -> None:
     """Begin (or join) the session's implicit run for an admitted call and bind it
-    for the ledger, so a refused call never writes a run row."""
+    for the ledger, so a refused call never writes a run row. Every admitted call but an
+    assistant's also carries the id of its session's run, whether or not it takes that
+    label itself: `run.begin` records it on the run it opens. An assistant call's session
+    has no run, so it binds none."""
     session_run_id = ""
     try:
-        from server.observability.run_context import set_ledger_run
+        from server.auth.context import current_auth
+        from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
             run = await _mcp_runs.ensure(mcp_session_id, defaults, caller)
@@ -454,6 +599,9 @@ async def _bind_session_run(
         if assistant_call():
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
+        else:
+            subject = _mcp_runs.subject_of(current_auth())
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
@@ -487,9 +635,10 @@ async def _resolve_connection_tool(
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
     """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its forced arguments and consumer stamped over the model's own and the
-    arguments it drops (`run_id`) removed (in place), so the model cannot argue any of them
-    away. A token whose `consumer` claim names another consumer keeps its claim
+    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
+    then its forced arguments and consumer stamped over the model's own and the arguments
+    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
+    token whose `consumer` claim names another consumer keeps its claim
     (`resolve_consumer_and_source`)."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
@@ -502,6 +651,14 @@ async def _resolve_connection_tool(
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
     if not isinstance(tool, dict):
+        over = cap_assistant_lists(tool.name, arguments)
+        if over is not None:
+            # Ledgered as the assistant's refusal, as a tool off the roster is.
+            emit_token_refusal(
+                tool.name, auth, error_code="VALIDATION_FAILED", consumer=ASSISTANT_CONSUMER
+            )
+            msg = f"`{over}` takes at most one value on this connection; name one kind a call."
+            return _ok(req_id, tool_error(msg, {"error": msg, "code": "VALIDATION_FAILED"}))
         arguments.update(ASSISTANT_FORCED_ARGS.get(tool.name, {}))
         for dropped in ASSISTANT_DROPPED_ARGS:
             arguments.pop(dropped, None)
@@ -564,30 +721,38 @@ async def _resolve_tool(
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
-    """A call in the token's own org on a cell that does not hold it answers WRONG_CELL,
-    or the refusal of a new org's name past `cell.ORG_MAX_BYTES`, as a tool error before
-    the caller's defaults are read: they live in that org, so reading them would only
-    find none and refuse the call as a validation failure. A call naming another org is
-    the op gate's to check."""
+    """A call acting in the caller's own org (`caller_org`: an org-wide token's is the
+    sign-up org) on a cell that does not hold it answers WRONG_CELL, or the refusal of a
+    new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
+    are read: they live in that org, so reading them would only find none and refuse the
+    call as a validation failure. A call acting in another org is the op gate's to check.
+    As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
+    first: a refused one gets the gate's refusal, and learns nothing of where the org is
+    placed, nor places or records it."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
         return None
     from server.auth import tenancy
 
-    # The org the op gate would check (a plane's own org for code.* and tracker.*).
-    if gates.resolve_org(op, arguments.get("org"), auth) != auth.org:
+    org = acting_org(op, arguments, auth)
+    if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.ensure_held(auth.org, auth)
+        # The sign-up org, served to an org-wide or org-less token, is checked with no
+        # principal, as the middleware checks it: recorded or refused, never placed.
+        await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
+    except PermissionError as e:
+        emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
+        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
     except (WrongCellError, LoomValidationError) as e:
-        # The caller's to fix. The identity is not bound yet: the row names the token's
-        # org, which the ledger blanks with the rest of the tuple (`events.for_this_cell`).
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org)
+        # The caller's to fix. The identity is not bound yet: the row names the org, which
+        # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
         # The cell could not tell (a 503): counted against the server, then raised.
-        emit_token_refusal(op.name, auth, error_code=e.code, org=auth.org, server_fault=True)
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
         raise
     return None
 
@@ -610,7 +775,6 @@ async def _bind_caller_identity(
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
-    from server.observability.consumer import bind_current_consumer
     from server.observability.traffic_class import bind_claimed_class
 
     bind_current_consumer(arguments, auth)
@@ -619,13 +783,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # Fill in identity-tuple defaults the caller omitted (LLMs call with just
-    # the action args). Existing args win — explicit namespace is honored.
-    # code.* ops are EXEMPT: the gate authorizes them against the code plane's
-    # org and namespace (`with_resolved_org` and `with_target` fill an absent
-    # one, the handler a missing org), whereas the caller's MEMORY namespace
-    # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain.
+    # The caller's identity defaults fill what the call left out: the org `filled_org`
+    # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -635,37 +794,42 @@ async def _bind_caller_identity(
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent"))
-    # A blank or "-" namespace names none, as the gates read it.
-    unnamed = not present(arguments.get("namespace"))
+    # A call takes the default namespace when it names none (a blank or "-" names none,
+    # as the gates read it) and the default may fill it.
+    default_fits = _takes_default_namespace(op, arguments, defaults, auth)
+    unaddressed_away = not default_fits and not present(arguments.get("namespace"))
+    if unaddressed_away:
+        # No default fills it there: a required namespace fails validation naming it, an
+        # optional one runs org-wide.
+        arguments.pop("namespace", None)
+    takes_default_ns = not present(arguments.get("namespace")) and default_fits
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
         bool(defaults and defaults["namespace"])
         and "namespace" in op.input_model.model_fields
-        and unnamed
+        and takes_default_ns
         and not op.name.startswith("code.")
     )
-    if defaults and not op.name.startswith("code."):
-        field_names = set(op.input_model.model_fields.keys())
-        for k, v in defaults.items():
-            # A blank or "-" org names none, as the gates read it.
-            if k == "namespace":
-                missing = unnamed
-            elif k == "org":
-                missing = not present(arguments.get(k))
-            else:
-                missing = not arguments.get(k)
-            if v and k in field_names and missing:
-                arguments[k] = v
-    if defaults and defaults["namespace"] and "lesson_namespaces" in op.input_model.model_fields:
-        # a code read's lessons include the caller's own memories, from its memory home
-        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
-    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and unnamed:
+    if defaults:
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
+    if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
     _scope_arguments(op.name, arguments, defaults, explicit_agent)
+    if (
+        defaults
+        and defaults["namespace"]
+        and gates.org_for_op(op.name, arguments.get("org"), auth) in (None, defaults["org"])
+        and "lesson_namespaces" in op.input_model.model_fields
+    ):
+        # A code read's lessons include the caller's own memories, from its memory home,
+        # when the read acts in the caller's org (its code scope or plane may be another's).
+        arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and filled_ns:
+    if op.name == SEARCH_OP and unaddressed_away:
+        await _address_away(arguments, auth, request_id)  # no default there
+    elif op.name == SEARCH_OP and filled_ns:
         await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
@@ -686,6 +850,28 @@ async def _bind_caller_identity(
         elif isinstance(agent_field.default, str) and op.name not in _MCP_CROSS_AGENT_READS:
             arguments["agent"] = agent_field.default
     return request_id, defaults
+
+
+def _fill_identity_defaults(
+    op: Operation,
+    arguments: dict[str, Any],
+    defaults: dict[str, Any],
+    takes_default_ns: bool,
+    auth: Any,
+) -> None:
+    """Fill the caller's defaults into the fields `op` takes that the call left unset (in
+    place): the org `filled_org` names; on every op but code.* the default namespace
+    where the call takes it, and the agent, user and session."""
+    # A blank or "-" org names none, as the gates read it.
+    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+        arguments["org"] = org
+    if op.name.startswith("code."):
+        return
+    field_names = set(op.input_model.model_fields.keys())
+    for k, v in defaults.items():
+        missing = takes_default_ns if k == "namespace" else not arguments.get(k)
+        if v and k != "org" and k in field_names and missing:
+            arguments[k] = v
 
 
 def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
@@ -753,20 +939,63 @@ async def _idempotency_gate(
             replay.body_hash,
         )
     if replay.hit is not None:
-        cached = lean_result(replay.hit.body, arguments)
+        cached = keep_coverage(
+            op.output_model, replay.hit.body, lean_result(replay.hit.body, arguments)
+        )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )
         result = {
-            "content": [{"type": "text", "text": json.dumps(cached, default=str)}],
+            "content": [{"type": "text", "text": tool_text(op.output_model, cached)}],
             "isError": False,
             "structuredContent": cached if isinstance(cached, dict) else {"result": cached},
             "_meta": {"idempotentReplay": True},
         }
         return _ok(req_id, result), replay.scope, replay.body_hash
     return None, replay.scope, replay.body_hash
+
+
+async def _named_input(
+    req_id: Any,
+    op: Operation,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+    *,
+    toolset: str | None = None,
+    include_example: bool = True,
+) -> BaseModel | dict[str, Any]:
+    """Phase 4 of `_call_tool` with a `<repository>@<branch>` namespace resolved to
+    its branch's (`gates.with_branch_name`, as HTTP does), on the arguments as the gate
+    reads them (`gates.with_resolved_org`). The resolved name is written into
+    `arguments`, as the screen writes it, so the ledger and admission rows name the
+    namespace the call runs on. Returns the input model, or the refusal response:
+    UNKNOWN_BRANCH for a branch the caller cannot read, the gate's refusal
+    (`_authorize_call`) when a read check could not run, else `_validated_input`'s."""
+    try:
+        named = await gates.with_branch_name(op, arguments, auth)
+    except UnknownBranchError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return _ok(req_id, refusal_result(e))
+    except PermissionError as e:
+        _emit_refused(
+            op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
+        )
+        org = gates.resolve_org(op, arguments.get("org"), auth)
+        ns = str(arguments.get("namespace") or "")
+        return _ok(req_id, _forbidden_result(op, e, auth, org, ns))
+    if named is not arguments:
+        arguments["namespace"] = named["namespace"]
+    return _validated_input(
+        req_id,
+        op,
+        gates.with_resolved_org(op, arguments, auth),
+        request_id,
+        toolset=toolset,
+        include_example=include_example,
+    )
 
 
 def _validated_input(
@@ -781,8 +1010,12 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    from server.transport.arg_check import named_argument_error
-
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
+        _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
+        return _ok(
+            req_id,
+            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
+        )
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(

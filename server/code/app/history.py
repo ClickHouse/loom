@@ -32,13 +32,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.core import bm25
 from server.embedding.normalize import normalize_whitespace
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +216,7 @@ async def _tracker_facts(org: str, ns: str, nums: list[int]) -> dict[int, dict[s
             return {}
         return await tracker_facts_for_numbers(org, tracker_ns, nums)
     except Exception as e:  # noqa: BLE001 — additive
+        degradations.partial("tracker", "history_facts_dropped", e)
         logger.debug("qa history enrichment skipped: %s", e)
         return {}
 
@@ -242,7 +244,7 @@ async def history_for_phrase(
     )
     if n_prs <= 0 or n_prs < min_prs:
         return {"intent": "phrase", "items": [], "prs": [], "skipped": "sparse", "n_prs": n_prs}
-    idfs = [math.log(1.0 + (n_prs - df + 0.5) / (df + 0.5)) for df in dfs]
+    idfs = [bm25.idf(df, n_prs) for df in dfs]
     rows = await repo.pr_history_search(
         org,
         ns,

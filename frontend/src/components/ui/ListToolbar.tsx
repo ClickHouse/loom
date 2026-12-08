@@ -59,7 +59,8 @@ export function ListToolbar({ label, search = true, children, count, selection }
   }, []);
 
   // The selection's Clear button leaves with it (Clear itself, or a bulk action that empties
-  // the selection): focus that fell to the page goes to the search the bar brings back.
+  // the selection): focus that fell to the page goes to the search the bar brings back. A
+  // bar with no search leaves that focus to its page.
   const bar = useRef<HTMLDivElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const Bar = search ? "search" : "div";
@@ -69,7 +70,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
   useLayoutEffect(() => {
     if (wasSelecting.current && !selecting) {
       const lost = !document.activeElement || document.activeElement === document.body;
-      if (lost) bar.current?.querySelector<HTMLElement>("input, button")?.focus();
+      if (lost && search) bar.current?.querySelector<HTMLElement>("input, button")?.focus();
     }
     wasSelecting.current = selecting;
   }, [selecting]);

@@ -72,7 +72,7 @@ def test_help_lists_matching_ops_name_matches_first_and_never_a_hidden_one() -> 
     listed = {r["op"] for r in mcp_op.catalog("", limit=1000)["ops"]}
     assert listed and not (listed & _MCP_HIDDEN_OPS)
     flaky = next(r for r in mcp_op.catalog("tracker.flaky")["ops"])
-    assert flaky["required"] == ["test_name"] and flaky["purpose"]
+    assert flaky["required"] == ["namespace", "test_name"] and flaky["purpose"]
 
 
 def test_loom_op_runs_the_target_through_the_listed_tool_path(
@@ -93,13 +93,14 @@ def test_loom_op_runs_the_target_through_the_listed_tool_path(
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     r = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call("tracker.flaky", {"test_name": "02346_text_index"})
+        "/mcp",
+        json=_call("tracker.flaky", {"test_name": "02346_text_index", "namespace": "tracker-n"}),
     )
     body = r.json()["result"]
     assert not body.get("isError"), body
     assert body["structuredContent"]["verdict"] == "no_flaky_signal"
-    # identity defaults were filled exactly as for a listed call
-    assert seen and seen[0].test_name == "02346_text_index" and seen[0].namespace == "n"
+    # the target runs on the arguments the call gave, as a listed call does
+    assert seen and seen[0].test_name == "02346_text_index" and seen[0].namespace == "tracker-n"
 
 
 def test_a_handler_over_mcp_names_mentor_ops_for_the_listing(
@@ -124,7 +125,8 @@ def test_a_handler_over_mcp_names_mentor_ops_for_the_listing(
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     r = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call("tracker.flaky", {"test_name": "02346_text_index"})
+        "/mcp",
+        json=_call("tracker.flaky", {"test_name": "02346_text_index", "namespace": "tracker-n"}),
     )
     assert r.json()["result"]["structuredContent"]["test_name"] == "loom_search"
 
@@ -148,7 +150,7 @@ def test_a_handler_failure_names_the_op_routed_through_loom_op(
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
     response = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call(op.name, {"test_name": "probe"})
+        "/mcp", json=_call(op.name, {"test_name": "probe", "namespace": "tracker-n"})
     )
     assert response.status_code == 200
     error = response.json()["error"]
@@ -173,6 +175,81 @@ def test_a_hidden_op_is_refused_as_a_direct_call_is(monkeypatch: pytest.MonkeyPa
     assert (
         body["isError"] and "is not callable on this MCP connection" in body["content"][0]["text"]
     )
+
+
+def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With auth on, the agent that owns the namespace runs conflicts.resolve through
+    loom_op with its writer's token, and is refused once its owner grant is lowered.
+    The Review queue's suggestions and allowlist stay off MCP."""
+    import time
+
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    held = {"fleet-a": "admin"}
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        mine = held if subject == "sa:fleet:a" else {}
+        return grant_cache.GrantMap(ranks={ns: grant_rank(role) for ns, role in mine.items()})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    seen: list[Any] = []
+    tool = "loom_conflicts_resolve"
+    op = mcp_call.TOOLS_BY_NAME[tool]
+
+    async def _handler(inp: Any) -> Any:
+        seen.append(inp)
+        return op.output_model(
+            resolved=True, decision=inp.decision, affected_memory_ids=[inp.memory_id]
+        )
+
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, tool, dataclasses.replace(op, handler=_handler))
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "acme", "namespace": "fleet-a", "agent": "a"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    now = int(time.time())
+    tok = mint_token(  # as a workload trust's exchange mints it for agent `a`
+        subject="sa:fleet:a",
+        org="acme",
+        namespaces=["fleet-a"],
+        roles=[],
+        ns_roles={"fleet-a": "writer"},
+        ttl_seconds=300,
+        is_service_account=True,
+        parent_subjects=["sa:fleet"],
+        parent_iats=[now],
+        issued_at=now,
+    )
+    client = _client(monkeypatch, authed=True)
+
+    def post(op_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        r = client.post(
+            "/mcp", json=_call(op_name, arguments), headers={"Authorization": f"Bearer {tok}"}
+        )
+        return r.json()["result"]
+
+    settle = {"memory_id": "m1", "decision": "revise"}
+    body = post("conflicts.resolve", settle)
+    assert not body.get("isError"), body
+    assert body["structuredContent"]["affected_memory_ids"] == ["m1"]
+    assert [(i.namespace, i.decision) for i in seen] == [("fleet-a", "revise")]
+    # Another admin op stays an admin's, and so does this one without the owner grant.
+    assert post("memory.reindex")["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    held["fleet-a"] = "writer"
+    assert post("conflicts.resolve", settle)["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert len(seen) == 1
+
+    by_name = {r["op"] for r in mcp_op.catalog("conflicts", limit=1000)["ops"]}
+    assert {"conflicts.list", "conflicts.resolve"} <= by_name
+    listed = {t["name"] for t in asyncio.run(_tools_descriptor(toolset="all"))}
+    assert {"loom_conflicts_list", "loom_conflicts_resolve"} <= listed
+    for hidden in ("conflicts.propose_revision", "conflicts.allowlist_remove"):
+        refused = post(hidden)
+        assert refused["isError"] and refused["structuredContent"]["code"] == "OP_NOT_ON_MCP"
 
 
 def test_an_unknown_op_names_the_nearest_ones() -> None:

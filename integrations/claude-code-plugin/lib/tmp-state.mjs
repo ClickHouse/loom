@@ -160,9 +160,10 @@ export function writeCursor(file, n) {
 
 export const STALE_STATE_MS = 24 * 60 * 60 * 1000;
 // tmpStatePath's names but the code shunt's decision log (a log the user reads, not
-// session state), and the recalled-key and code-trace stashes named by session id.
+// session state) and the MCP project contexts (lib/mcp-project.mjs removes those once
+// their client exits), and the recalled-key and code-trace stashes named by session id.
 const STATE_FILE_RE =
-  /^loom-(?!shunt-log-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
+  /^loom-(?!shunt-log-|mcp-project-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
 
 /** Remove this user's state files in `tmp` untouched for `maxAgeMs`: a session's
  *  journal and cursors outlive it, since SessionEnd hooks run in parallel and none

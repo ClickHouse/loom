@@ -29,7 +29,7 @@ def _stored(**keys: tuple[str, str]):
     """A bulk's state over stored rows `keys` (key -> (memory_id, sha)), no entries yet."""
     from server.memory.app.bulk_rows import _BulkWriteState
 
-    state = _BulkWriteState(existing_lookup_ok=True)
+    state = _BulkWriteState()
     state.existing_ids = {k: mid for k, (mid, _sha) in keys.items()}
     state.existing_sha = {k: sha for k, (_mid, sha) in keys.items()}
     return state
@@ -274,7 +274,7 @@ def _batch(stored_sha: str, *entries: tuple[str, bool]):
     from server.memory.api.models_bulk import _BulkSetResult
     from server.memory.app.bulk_rows import _bulk_skip_gate, _BulkWriteState, _keep_row
 
-    state = _BulkWriteState(existing_lookup_ok=True)
+    state = _BulkWriteState()
     state.existing_ids, state.existing_sha = {"k": "e1"}, {"k": stored_sha}
     for sha, pinned in entries:
         if _bulk_skip_gate(NS(memory_key="k"), sha, state, {}):

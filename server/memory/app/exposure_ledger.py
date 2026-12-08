@@ -20,6 +20,7 @@ import hashlib
 import logging
 from typing import Any
 
+from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 
 log = logging.getLogger(__name__)
@@ -62,25 +63,27 @@ def build_row(
     request_id: str | None = None,
 ) -> dict[str, Any]:
     """Pure builder for one ledger row; unit-tested without ClickHouse."""
-    return {
-        "ts": naive_utc_now(),
-        "org": org,
-        "namespace": namespace,
-        "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
-        "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
-        "agent": str(agent or ""),
-        "user_id": _ident(user_id),
-        "session_id": _ident(session_id),
-        "run_id": _ident(run_id),
-        "operation": operation,
-        "request_id": str(request_id or ""),
-        "read_scope": str(read_scope or "namespace"),
-        "query_digest": query_digest(query),
-        "top_k": int(top_k or 0),
-        "returned_keys": [str(k) for k in keys],
-        "returned_count": len(keys),
-        "below_floor_count": int(below_floor or 0),
-    }
+    return encodable_row(
+        {
+            "ts": naive_utc_now(),
+            "org": org,
+            "namespace": namespace,
+            "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
+            "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
+            "agent": str(agent or ""),
+            "user_id": _ident(user_id),
+            "session_id": _ident(session_id),
+            "run_id": _ident(run_id),
+            "operation": operation,
+            "request_id": str(request_id or ""),
+            "read_scope": str(read_scope or "namespace"),
+            "query_digest": query_digest(query),
+            "top_k": int(top_k or 0),
+            "returned_keys": [str(k) for k in keys],
+            "returned_count": len(keys),
+            "below_floor_count": int(below_floor or 0),
+        }
+    )
 
 
 def enabled() -> bool:

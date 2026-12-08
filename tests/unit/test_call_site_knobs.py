@@ -63,7 +63,7 @@ async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.M
         await oidc._token_request({"grant_type": "authorization_code"})
 
     class _Jwk:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str]) -> None:
+        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str], **_: Any) -> None:
             seen.append(timeout)
 
         def get_signing_key_from_jwt(self, token: str) -> Any:
