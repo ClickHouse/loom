@@ -304,7 +304,8 @@ text that holds the run, where the command names no runner outside it
 (`echo "$(git stash; pytest -q; git stash pop)"`). `pop`, `apply` and `branch` bring the
 change back, and `list`, `show`, `drop`, `clear`, `create`, `store`, `export` and `import`
 leave the tree as it is. Any other is read as putting the change away, including a stash
-of a part of it (`--keep-index`, a path).
+of a part of it (`--keep-index`, a path). The words of a comment after a command on its
+line are no stash command (`cd repo  # git stash was dropped`).
 
 A command whose every runner follows a stash that put the change away lists no command and
 is no run. One with a runner on the change and another off it
@@ -312,8 +313,9 @@ is no run. One with a runner on the change and another off it
 verdict, like a run whose result was not seen. Neither has one with a part that does more
 than show text after the stash is brought back, which may be a run of the change that
 names no runner (`git stash; pytest -q; git stash pop; bin/test core`). Such a part before
-the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is no run. A
-command that names no runner may have run its tests before or after any of its stash
+the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is no run.
+
+A command that names no runner may have run its tests before or after any of its stash
 commands, so it has no verdict where one of them puts the change away. Nor has a command
 too long to be kept whole that keeps such a stash: it may be the words of a comment whose
 start was cut, or be brought back in the part that was cut. A session whose last run has no
@@ -338,7 +340,7 @@ pytest b`). A session gets no record, and its extraction prompt is the one above
 unchanged, when:
 
 - it changed nothing but tests, ran no test after its last change, its last test run
-  failed, or it sent no observations;
+  failed or has no verdict (a stashed run, above), or it sent no observations;
 - the summary of its last run is not in the stored output. The plugins store the last
   800 characters of what a command printed, from a line start, and the server the start
   and the end of a longer output a client sends whole. A runner that prints more than
@@ -356,7 +358,7 @@ unchanged, when:
   neither does `export X=1; bin/test a` or
   `source venv/bin/activate; bin/test a | tail -30`. With `&&` in place of `;` the last
   two get one. Quoted text is not read, except the script that `sh -c` or `bash -lc` is
-  handed;
+  handed, and a script that one hands to a shell in turn, three deep;
 - its runner prints no closing summary for the run (`go test` prints one line per
   package).
 

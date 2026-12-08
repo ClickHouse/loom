@@ -168,6 +168,9 @@ _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 # a runner or a stash it names is none, and the mark stays with what follows it, which
 # may be the kept end of the command.
 _COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?:.*?(?={_CUT.pattern})|.*\n?)", re.M)
+# A comment after a command on its line (`cd repo  # git stash was dropped`): its words
+# are no stash command and no runner.
+_TRAILING = re.compile(r"(?<=\s)#.*")
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
@@ -303,12 +306,17 @@ def _run_script(command: str, unended: bool = False) -> str:
     """The script `command` runs: its lines (`_script`), with each script a shell is
     handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
     A handed script loses the space it opens with, so its first command follows the
-    words before the call (`timeout 60 bash -c '...'`). `unended` is `_script`'s."""
+    words before the call (`timeout 60 bash -c '...'`). A script that a handed script
+    hands to a shell in turn is read the same way (`bash -lc "docker exec app sh -c
+    \\"...\\""`), three deep, which bounds the read. `unended` is `_script`'s."""
 
     def unwrapped(call: re.Match[str]) -> str:
         return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
 
-    return _HANDED.sub(unwrapped, "\n".join(_script(command, unended)))
+    script = "\n".join(_script(command, unended))
+    for _ in range(3):
+        script = _HANDED.sub(unwrapped, script)
+    return script
 
 
 def _shows_only(command: str) -> bool:
@@ -331,11 +339,12 @@ def _stashed(command: str) -> bool | None:
     where its run may be (`echo "$(git stash; pytest -q; git stash pop)"`); one that names
     none there either may have run its tests before or after any of its stash commands, so
     it is None where one of them puts the change away. So is a command that holds a cut
-    (`_CUT`) and a stash that puts the change away. A run with the change put away says
-    how the tree was without it."""
+    (`_CUT`) and a stash that puts the change away. The words of a comment after a
+    command on its line (`_TRAILING`) are neither a stash nor a runner. A run with the
+    change put away says how the tree was without it."""
     handed = _run_script(command)
-    script = _QUOTED.sub("''", handed)
-    script = script if _TEST_RUNNER.search(script) else handed
+    script = _TRAILING.sub("", _QUOTED.sub("''", handed))
+    script = script if _TEST_RUNNER.search(script) else _TRAILING.sub("", handed)
     moves = [
         (m.start(), m[1] not in _STASH_BACK)
         for m in _STASH.finditer(script)
@@ -348,11 +357,11 @@ def _stashed(command: str) -> bool | None:
         return None if any(put for _, put in moves) else False
     # Both lists are in the order of the script, so one walk reads each stash once.
     away: list[bool] = []
-    put, seen = False, 0
+    gone, seen = False, 0
     for run in runs:
         while seen < len(moves) and moves[seen][0] < run:
-            put, seen = moves[seen][1], seen + 1
-        away.append(put)
+            gone, seen = moves[seen][1], seen + 1
+        away.append(gone)
     if not any(away):
         return False
     # After the stash is brought back, a part that does more than show text may be a run

@@ -247,12 +247,12 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "while true; do grep -q passed /tmp/t.out && break; sleep 5; done; tail /tmp/t.out",
                 "for i in $(seq 1 30); do test -f /tmp/done && break; sleep 9; done; cat /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
-                # with a redirection after the word that ends the loop or the condition
-                "until grep -q passed /tmp/t.out; do sleep 5; done 2>/dev/null; tail /tmp/t.out",
-                "if pgrep -f runner >/dev/null; then wait; fi 2>/dev/null; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
                 "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
+                # with a redirection after the word that ends the loop or the condition
+                "until grep -q passed /tmp/t.out; do sleep 5; done 2>/dev/null; tail /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then wait; fi 2>/dev/null; tail /tmp/t.out",
                 # the shell named by its path
                 "timeout 110 /bin/bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 "/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
@@ -378,8 +378,6 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
             for command in (
                 "pytest tests/a.py -q; pytest tests/b.py -q",
                 "pytest tests/a.py -q\npytest tests/b.py -q",
-                # two runs in a script handed to a shell named from the home folder
-                "~/bin/sh -c 'pytest tests/a.py -q; pytest tests/b.py -q'",
                 "pytest tests/a.py 2>&1 | tail -20; pytest tests/b.py 2>&1 | tail -20",
                 "pytest tests/a.py -q || true; pytest tests/b.py -q",
                 "pytest tests/a.py -q ||\npytest tests/b.py -q",
@@ -392,7 +390,14 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # under a time limit
                 "if [ -d tests ]; then for t in a.py b.py; do pytest $t -q; done; fi",
                 "timeout 900 bash -c 'for t in a.py b.py; do pytest $t -q; done'",
+                # two runs in a script handed to a shell, one named from the home folder
                 'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
+                "~/bin/sh -c 'pytest tests/a.py -q; pytest tests/b.py -q'",
+                # and in a script that a handed script hands to a shell in turn, two and
+                # three deep
+                'bash -lc "docker exec app sh -c \\"pytest tests/a.py -q; pytest tests/b.py -q\\""',
+                "bash -lc 'docker exec app sh -c \"pytest tests/a.py -q; pytest tests/b.py -q\"'",
+                r'''bash -lc "ssh box sh -c \"docker exec app sh -c \\\"pytest a.py -q; pytest b.py -q\\\"\""''',
                 # no runner is named: either part may be the run
                 "bin/test sympy/core; bin/test sympy/solvers",
                 "{ bin/test sympy/core; bin/test sympy/solvers; } 2>&1 | tail -5",
@@ -1632,6 +1637,14 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         noted = _run(_PASS, f"{note}\npytest -q tests")
         activity = fix_record.session_activity([_edit(), noted])
         assert activity is not None and activity.commands == ("pytest -q tests",), note
+    # nor are the words of a comment after a command on its line: the run is on the change
+    for noted in (
+        "cd repo  # git stash was dropped\npytest -q tests",
+        "bin/test core  # git stash was dropped",
+    ):
+        assert fix_record.session_activity([_edit(), _run(_PASS, noted)]) is not None, noted
+        failing = [_edit(), _run(_PASS), _run(_FAIL, noted)]
+        assert fix_record.session_activity(failing) is None, noted
     # a comment line after a line that a backslash continues ends that line, as the shell
     # reads it: the line after the comment is no part of the run
     continued = _run(_PASS, "pytest -q tests \\\n# only the fast ones\n-k fast")
