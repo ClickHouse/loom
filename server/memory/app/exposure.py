@@ -45,7 +45,7 @@ async def handle_memory_exposure_summary(input: ExposureSummaryInput) -> Exposur
 
 
 async def handle_memory_owner_report(input: MemoryOwnerReportInput) -> MemoryOwnerReportOutput:
-    from server.auth.authz import row_in_scope, with_unwielded_note
+    from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
     from server.auth.context import (
         current_auth,
         every_namespace_scope,
@@ -63,7 +63,8 @@ async def handle_memory_owner_report(input: MemoryOwnerReportInput) -> MemoryOwn
     if input.namespace:
         if not await row_in_scope(input.org, input.namespace, Role.VIEWER):
             refused = f"namespace {input.namespace!r} is not readable by this token"
-            raise PermissionError(with_unwielded_note(refused, auth))
+            noted = await wielding_admits_read(auth, Role.VIEWER, input.org, input.namespace)
+            raise PermissionError(unwielded_note(refused, noted))
         scope = namespace_scope([input.namespace])
     elif auth is None or ("*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator):
         # Auth off, or a flat `*` token: every namespace the gate lets it read.

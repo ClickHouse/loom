@@ -109,7 +109,12 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
     refused = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if not ok]
     if refused:
-        raise scope_refusal(f"{op}: not authorized to read namespace(s) {refused} in org {org!r}")
+        raise await scope_refusal(
+            f"{op}: not authorized to read namespace(s) {refused} in org {org!r}",
+            Role.VIEWER,
+            org,
+            *refused,
+        )
 
 
 async def readable_subset(

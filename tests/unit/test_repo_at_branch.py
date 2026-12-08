@@ -610,7 +610,12 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
     assert refused is not None
     body = refused["result"]["structuredContent"]
-    assert body == {"error": message, "code": "AUTH_INSUFFICIENT"}
+    # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
+    assert body == {
+        "error": f"role check failed for code.search: {message}",
+        "code": "AUTH_INSUFFICIENT",
+        "required_role": "VIEWER",
+    }
     assert ledgered == [("AUTH_INSUFFICIENT", False)]
     assert args["namespace"] == "kj@26.7"
 

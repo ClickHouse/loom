@@ -143,11 +143,11 @@ async def acted_for_and_held(
 def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str:
     """Why `acted_for_and_held` refused `auth`, for the caller, read from the refusal's
     kind rather than its text."""
-    from server.auth.authz import ActedForRefused, with_unwielded_note
+    from server.auth import authz
 
-    if isinstance(e, ActedForRefused):
+    if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return with_unwielded_note("the token is for another org", auth)
+    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth))
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:

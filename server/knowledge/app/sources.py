@@ -434,7 +434,9 @@ def _wire_kind(src: KnowledgeSource) -> str:
 
 async def _require_source_admin(org: str, namespace: str) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise authz.scope_refusal("a namespace administrator is required for a shared source")
+        raise await authz.scope_refusal(
+            "a namespace administrator is required for a shared source", Role.ADMIN, org, namespace
+        )
 
 
 def _require_native(src: KnowledgeSource) -> None:
@@ -1483,7 +1485,8 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
         return
     refused = f"source {src.name!r} is managed where it was turned on; remove it there"
     raise AuthInsufficientError(
-        authz.with_unwielded_note(refused, auth), code="SOURCE_MANAGED_BY_REGISTRANT"
+        authz.unwielded_note(refused, authz.wielding_admits(auth)),
+        code="SOURCE_MANAGED_BY_REGISTRANT",
     )
 
 

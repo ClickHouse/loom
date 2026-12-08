@@ -244,8 +244,11 @@ async def handle_memory_cross_promote(
     # entry is its ceiling there, whatever its flat roles say.
     for ns in (input.from_namespace, input.to_namespace):
         if not await row_in_scope(input.from_org, ns, _Role.ADMIN):
-            raise scope_refusal(
-                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote"
+            raise await scope_refusal(
+                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote",
+                _Role.ADMIN,
+                input.from_org,
+                ns,
             )
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
@@ -354,13 +357,19 @@ async def handle_memory_copy_to(
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        raise scope_refusal(
-            f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it"
+        raise await scope_refusal(
+            f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it",
+            _Role.VIEWER,
+            input.from_org,
+            input.from_namespace,
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER):
-        raise scope_refusal(
+        raise await scope_refusal(
             f"{caller!r} is not a writer of "
-            f"{input.from_org}/{input.to_namespace}; cannot copy into it"
+            f"{input.from_org}/{input.to_namespace}; cannot copy into it",
+            _Role.WRITER,
+            input.from_org,
+            input.to_namespace,
         )
 
     identity = memory_repo.Identity(

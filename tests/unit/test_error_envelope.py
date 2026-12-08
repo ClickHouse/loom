@@ -377,7 +377,7 @@ def test_the_mcp_screen_refusal_carries_its_class_and_next_step(
     assert all({"category", "retryable"} <= set(b) for b in bodies.values()), bodies
 
 
-def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran() -> None:
+async def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran() -> None:
     """A restricted code namespace is refused before the grant read that fails, so a
     different answer for an unverified refusal would tell it from a missing one. A
     third-party session's held platform_admin is explained alike on both."""
@@ -395,8 +395,8 @@ def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran(
     op = OPERATIONS_BY_NAME["code.search"]
     tool = "loom_code_grep"
     for auth in (machine, session):
-        assert mcp_call._forbidden_result(op, failed, auth, "acme", "code-x") == (
-            mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
+        assert await mcp_call._forbidden_result(op, failed, auth, "acme", "code-x") == (
+            await mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
         )
         unverified = mcp_auth._not_accessible_result(
             tool, auth, "code-x", org="acme", unverified=True
@@ -651,7 +651,7 @@ def test_a_policy_refusal_whose_check_could_not_run_is_retryable() -> None:
     assert (detail["category"], detail["retryable"]) == ("auth", False)
 
 
-def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() -> None:
+async def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() -> None:
     """Where the answer already differs (a role refusal after the screen admitted the
     namespace, a collection), an unverified check says so in its class."""
 
@@ -661,7 +661,9 @@ def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() -> Non
     auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     failed = PermissionError("grants could not be read")
     failed.unverified = True  # type: ignore[attr-defined]
-    role = mcp_call._forbidden_result(OPERATIONS_BY_NAME["memory.set"], failed, auth, "dev", "a")
+    role = await mcp_call._forbidden_result(
+        OPERATIONS_BY_NAME["memory.set"], failed, auth, "dev", "a"
+    )
     collection = mcp_auth._not_accessible_result(
         "loom_memory_get", auth, "col-team-docs", org="dev", unverified=True
     )

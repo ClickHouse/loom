@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
 
-from server.auth.authz import ActedForRefused, may_act_in_org, with_unwielded_note
+from server.auth import authz
+from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -20,7 +21,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.core.naming import is_reserved_name, present
+from server.core.naming import present
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -84,7 +85,8 @@ def _not_accessible_result(
     if ar.is_plane_tool(str(tool_name or "")):
         # One answer whether or not the check ran: a restricted code namespace is refused
         # before the grant read that fails.
-        return ar.mcp_result(ar.refusal(auth, org, ns))
+        noted = authz.wielding_admits(auth, Role.VIEWER, org, ns)
+        return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -94,10 +96,10 @@ def _not_accessible_result(
     noun = "collection" if collection else "namespace"
     not_listed = f"{noun} {ns!r} is not in your accessible list."
     if sharing.is_personal(ns):
-        return _refusal_body(not_listed, ns, auth)
+        return _refusal_body(not_listed, ns, auth, org)
     if unverified and collection:
         return _refusal_body(
-            not_listed, ns, auth, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True)
+            not_listed, ns, auth, org, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True)
         )
     creator = ""
     if collection:
@@ -114,6 +116,7 @@ def _not_accessible_result(
                 f" a collection above it (directly, through a group or to everyone).{creator}",
                 ns,
                 auth,
+                org,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
@@ -145,17 +148,18 @@ def _not_accessible_result(
                 else "your namespaces"
             )
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
-        return _refusal_body(msg, ns, auth, next=NAMESPACE_NEXT)
-    return _refusal_body(msg, ns, auth)
+        return _refusal_body(msg, ns, auth, org, next=NAMESPACE_NEXT)
+    return _refusal_body(msg, ns, auth, org)
 
 
-def _refusal_body(msg: str, ns: str, auth: AuthInfo | None, **extra: Any) -> dict[str, Any]:
-    """The screen's refusal. The screen gets a yes or no from the gate, not its message, so
-    it says itself when the token holds a `platform_admin` it does not wield
-    (`authz.with_unwielded_note`): from the token alone, so the answer is the same whether
-    or not the namespace exists."""
-    if not is_reserved_name(ns):  # a mirror's or code store's name refuses every token
-        msg = with_unwielded_note(msg, auth)
+def _refusal_body(
+    msg: str, ns: str, auth: AuthInfo | None, org: str, **extra: Any
+) -> dict[str, Any]:
+    """The screen's refusal of a read in `org`. The screen gets a yes or no from the gate,
+    not its message, so it says itself when the token holds a `platform_admin` it does not
+    wield (`authz.wielding_admits`): from the token and the name alone, so the answer is
+    the same whether or not the namespace exists."""
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, Role.VIEWER, org, ns))
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -453,7 +457,9 @@ async def _screen_tool_call(
         # the message and can recover. Ledgered in the token's org, never
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
-        msg = with_unwielded_note(f"token org {auth.org!r} != request org {req_org!r}", auth)
+        msg = authz.unwielded_note(
+            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+        )
         return _ok(
             req.get("id"),
             {
@@ -482,13 +488,17 @@ async def _screen_tool_call(
             req, tool_name, args, auth, target_org, read_org, req_ns, consumer, away=away
         )
     except ActedForRefused as e:
-        # The subject's refusal: the gate's code and message, with no namespace, index
-        # reason or note, recorded in the org the call acts in.
+        # The subject's refusal, answered as the op gate's (no namespace, index reason or
+        # note) and recorded in the org the call acts in. A tool that is no op
+        # (`loom_activate`, an unknown name) has no op to name: the gate's words alone.
         from server.transport.gates import ROLE_REFUSAL_CODE
+        from server.transport.mcp_call import _forbidden_result
 
         _ledger_refusal(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
+        if op is not None:
+            return _ok(req.get("id"), await _forbidden_result(op, e, auth, target_org, req_ns))
         body = {"error": e.message, "code": ROLE_REFUSAL_CODE}
         refused = {"content": [{"type": "text", "text": e.message}], "isError": True}
         return _ok(req.get("id"), {**refused, "structuredContent": body})

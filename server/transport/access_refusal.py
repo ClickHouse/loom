@@ -15,9 +15,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from server.auth.authz import with_unwielded_note
+from server.auth.authz import unwielded_note
 from server.core.errors import AuthInsufficientError, unverified_class
-from server.core.naming import is_reserved_name
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -54,12 +53,15 @@ def _ways_in(subject: str, namespace: str) -> str:
     )
 
 
-def refusal(auth: AuthorizationClaims | None, org: str, namespace: str) -> dict[str, Any]:
+def refusal(
+    auth: AuthorizationClaims | None, org: str, namespace: str, *, noted: bool
+) -> dict[str, Any]:
     """The structured body of a code/tracker access refusal over MCP, made in place of the
     gate's message. It is the same whether or not the check ran: a restricted code
     namespace is refused before the grant read that fails, so a different answer would tell
-    it from one that does not exist. So it reads the token alone, and says, as the gate
-    does, when the token holds a `platform_admin` it does not wield."""
+    it from one that does not exist. `noted`: the refusal says why a `platform_admin` the
+    token holds counts as writer (`authz.wielding_admits`, which tells no namespace's kind
+    to a caller that cannot read it)."""
     subject = auth.subject if auth is not None else ""
     where = f"{org}/{namespace}" if org else namespace
     msg = (
@@ -68,9 +70,8 @@ def refusal(auth: AuthorizationClaims | None, org: str, namespace: str) -> dict[
         f"the same way — do not retry; fall back to local grep/Read. To get access: "
         f"{_ways_in(subject, namespace)}."
     )
-    # A mirror's or code store's name refuses every token alike.
     return {
-        "error": msg if is_reserved_name(namespace) else with_unwielded_note(msg, auth),
+        "error": unwielded_note(msg, noted),
         "code": AuthInsufficientError.code,
         **reason_fields(namespace),
     }

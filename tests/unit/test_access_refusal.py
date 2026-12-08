@@ -16,6 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import access_refusal as ar
+from server.transport.mcp_op import TOOLS_BY_NAME
 from tests.unit.principals import principal
 
 
@@ -29,7 +30,7 @@ def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
     machine = principal(
         Role.WRITER, org="clickhouse", subject="sa:agent-ubuntu-box-claude-c-2cfdb3"
     )
-    body = ar.refusal(machine, "clickhouse", "code-loom")
+    body = ar.refusal(machine, "clickhouse", "code-loom", noted=False)
     assert body["code"] == "AUTH_INSUFFICIENT" and body["reason"] == "NO_REPO_ACCESS"
     assert body["retry"] is False and body["namespace"] == "code-loom"
     assert "clickhouse/code-loom" in body["error"] and "do not retry" in body["error"]
@@ -37,18 +38,20 @@ def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
 
 
 def test_a_person_is_told_to_request_the_grant() -> None:
-    body = ar.refusal(_person(), "clickhouse", "code-loom")
+    body = ar.refusal(_person(), "clickhouse", "code-loom", noted=False)
     assert "dashboard's Repositories page" in body["error"] and "claim" not in body["error"]
 
 
-def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
+async def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
     auth = _person()
-    by_op = mcp_call._forbidden_result(
-        OPERATIONS_BY_NAME["tracker.item"],
-        PermissionError("cannot access"),
-        auth,
-        "clickhouse",
-        "tracker-loom",
+    by_op = (
+        await mcp_call._forbidden_result(
+            OPERATIONS_BY_NAME["tracker.item"],
+            PermissionError("cannot access"),
+            auth,
+            "clickhouse",
+            "tracker-loom",
+        )
     )["structuredContent"]["error"]
     by_tool = mcp_auth._not_accessible_result(
         "loom_tracker_search", auth, "tracker-loom", org="clickhouse"
@@ -61,9 +64,9 @@ def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
         )
 
 
-def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
+async def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
     auth = principal(Role.WRITER, org="clickhouse", subject="sa:agent-x")
-    out = mcp_call._forbidden_result(
+    out = await mcp_call._forbidden_result(
         OPERATIONS_BY_NAME["code.search"],
         PermissionError("cannot access"),
         auth,
@@ -72,7 +75,7 @@ def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
     )
     sc = out["structuredContent"]
     assert out["isError"] and (sc["code"], sc["reason"]) == ("AUTH_INSUFFICIENT", "NO_REPO_ACCESS")
-    mem = mcp_call._forbidden_result(
+    mem = await mcp_call._forbidden_result(
         OPERATIONS_BY_NAME["memory.get"], PermissionError("nope"), auth, "clickhouse", "jdoe"
     )
     assert mem["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
@@ -279,7 +282,7 @@ def _third_party_session(**fields: object) -> AuthInfo:
     )
 
 
-def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+async def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
     """The index refusal replaces the gate's message, so it carries the note itself:
     `/v1/whoami` lists the role as minted. The note reads the token alone, so the gate's
     refusal and the namespace screen's, which also refuses a name that does not exist,
@@ -291,8 +294,10 @@ def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> Non
         ("tracker.item", "loom_tracker_search", "tracker-loom"),
     ):
         for auth, noted in ((session, True), (writer, False)):
-            by_op = mcp_call._forbidden_result(
-                OPERATIONS_BY_NAME[op], PermissionError("refused"), auth, "clickhouse", ns
+            by_op = (
+                await mcp_call._forbidden_result(
+                    OPERATIONS_BY_NAME[op], PermissionError("refused"), auth, "clickhouse", ns
+                )
             )["structuredContent"]["error"]
             by_tool = mcp_auth._not_accessible_result(tool, auth, ns, org="clickhouse")[
                 "structuredContent"
@@ -329,8 +334,10 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     code store's name refuses every token."""
     session = _third_party_session()
     refused = ActedForRefused("the subject this request acts for is revoked or deprovisioned")
-    by_op = mcp_call._forbidden_result(
-        OPERATIONS_BY_NAME["code.search"], refused, session, "clickhouse", "code-loom"
+    by_op = (
+        await mcp_call._forbidden_result(
+            OPERATIONS_BY_NAME["code.search"], refused, session, "clickhouse", "code-loom"
+        )
     )["structuredContent"]
     assert by_op["code"] == "AUTH_INSUFFICIENT" and "reason" not in by_op
     assert UNWIELDED_NOTE not in by_op["error"]
@@ -347,8 +354,12 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
         call = {"id": 1, "params": {"name": tool, "arguments": {"namespace": ns}}}
         screened = await mcp_auth._screen_tool_call(call, session)
         assert screened is not None
-        body = screened["result"]["structuredContent"]
-        assert body == {"error": str(refused), "code": "AUTH_INSUFFICIENT"}, body
+        # The op gate's answer, in one shape on MCP.
+        gate = await mcp_call._forbidden_result(
+            TOOLS_BY_NAME[tool], refused, session, "clickhouse", ns
+        )
+        assert screened["result"] == gate
+        assert gate["structuredContent"]["error"].endswith(str(refused))
     # Recorded in the org the call acts in, which an org-wide token names.
     args = {"org": "acme", "namespace": "team-x"}
     call = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
@@ -358,4 +369,4 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     reserved = "acl-" + "0" * 24
     screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved, org="clickhouse")
     assert UNWIELDED_NOTE not in screen["structuredContent"]["error"]
-    assert UNWIELDED_NOTE not in ar.refusal(session, "clickhouse", reserved)["error"]
+    assert not authz.wielding_admits(session, Role.VIEWER, "clickhouse", reserved)

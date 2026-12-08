@@ -10,6 +10,7 @@ reads `wielded_roles` too."""
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from types import SimpleNamespace
@@ -32,14 +33,18 @@ from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.insights.app import admin_routes
 from server.knowledge.app import sources
+from server.memory.api.models_crud import MemoryVerifyInput
+from server.memory.api.models_exposure import MemoryOwnerReportInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import blacklist, procedure_evolve
+from server.memory.app import blacklist, exposure, procedure_evolve, verify
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.operations.base import Role, grant_rank
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.app import common as tasks_common
 from server.tasks.app import trust, watch_routes
 from server.tracker.app import registry_sources
 from server.tracker.app import sources as tracker_sources
+from server.transport import mcp_auth, mcp_call
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -248,12 +253,6 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
 ) -> None:
     """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer,
     beside a grant below the role too: its own sign-in would be admitted."""
-    for auth in HOLDS_ONLY.values():
-        assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
-    for auth in WIELDS.values():
-        assert authz.with_unwielded_note("refused", auth) == "refused"
-    # With auth off there is no token, so no role to explain.
-    assert authz.with_unwielded_note("refused", None) == "refused"
 
     async def _grant(org: str, namespace: str, subject: str) -> Role | None:
         return Role.WRITER if namespace == "granted" else None
@@ -294,6 +293,99 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
             await authz.check_authorized(session, role, HOME, CLOSED)
         assert "This is a repository namespace" in str(refused.value)
         assert (authz.UNWIELDED_NOTE in str(refused.value)) is noted, str(refused.value)
+    # A claim that covers the repository leaves only the role short, so the role wielded
+    # admits even an admin call there: a trusted caller acting for a subject is told so,
+    # and the operator token's own call passes.
+    acting = principal(
+        Role.PLATFORM_ADMIN, org=HOME, namespaces=("*",), subject="alice", impersonated_by="sa:gw"
+    )
+    with pytest.raises(PermissionError) as refused:
+        await authz.check_authorized(acting, Role.ADMIN, HOME, CLOSED)
+    assert "role ADMIN required; principal has ['WRITER']" in str(refused.value)
+    assert str(refused.value).count(authz.UNWIELDED_NOTE) == 1, str(refused.value)
+    assert isinstance(refused.value, authz.UnwieldedRefusal)
+    await authz.check_authorized(WIELDS["operator token"], Role.ADMIN, HOME, CLOSED)
+
+
+def test_the_note_is_one_rule(repository: None) -> None:
+    """`authz.wielding_admits` decides every refusal's note: a token holding the role
+    without wielding it, where the role wielded would admit the call, and on a namespace
+    whose kind the caller may not learn, only on a read."""
+    session = HOLDS_ONLY["third-party session"]
+    admits = authz.wielding_admits
+    for auth in (*WIELDS.values(), replace(session, roles=(Role.WRITER,)), None):
+        assert not admits(auth)
+        assert not admits(auth, Role.VIEWER, HOME, "team", covered=True)
+    # The role alone decides, or the refusing check found the claim covers the namespace.
+    assert admits(session)
+    assert admits(session, Role.ADMIN, HOME, CLOSED, covered=True)
+    # No tenant org, a mirror's or code store's name, a restricted namespace: never.
+    for org in ("", "-", "*"):
+        assert not admits(session, Role.VIEWER, org, "team", known=True)
+    assert not admits(session, Role.VIEWER, HOME, "acl-" + "0" * 24)
+    assert not admits(session, Role.VIEWER, HOME, "team", known=True, restricted=True)
+    # A namespace whose kind the caller may not learn: a read's refusal only, whatever it is.
+    for namespace in ("team", CLOSED, RESTRICTED):
+        assert admits(session, Role.VIEWER, HOME, namespace)
+        assert not admits(session, Role.WRITER, HOME, namespace)
+    # Known: platform reach, or a repository's read; a restricted one's gate decides.
+    for role, namespace, noted in (
+        (Role.VIEWER, "team", True),
+        (Role.ADMIN, "team", True),
+        (Role.VIEWER, CLOSED, True),
+        (Role.WRITER, CLOSED, False),
+        (Role.WRITER, RESTRICTED, False),
+    ):
+        assert admits(session, role, HOME, namespace, known=True) is noted, (role, namespace)
+    # Outside the token's `ns_write` claim, reach gives no write.
+    narrow = replace(session, write_namespaces=("personal",))
+    assert not admits(narrow, Role.WRITER, HOME, "team", known=True)
+    assert admits(narrow, Role.VIEWER, HOME, "team", known=True)
+    assert authz.unwielded_note("refused.", True) == f"refused. {authz.UNWIELDED_NOTE}"
+    assert authz.unwielded_note("refused.", False) == "refused."
+
+
+async def test_a_write_on_a_repository_it_reads_gets_no_note_on_either_transport(
+    repository: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Platform reach gives no write on a repository, so a reader's write there is told the
+    maintainers' grant alone, over MCP as over HTTP. On a namespace it reads where the
+    role wielded writes, both say why it counts as writer."""
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return Role.VIEWER
+
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    session = HOLDS_ONLY["third-party session"]
+    for op, namespace, noted in (
+        (OPERATIONS_BY_NAME["code.refresh"], CLOSED, False),
+        (OPERATIONS_BY_NAME["tracker.source.set_mapping"], "tracker-team", True),
+    ):
+        assert op.required_role == Role.WRITER
+        await authz.check_authorized(session, Role.VIEWER, HOME, namespace)  # it reads
+        with pytest.raises(PermissionError) as refused:  # the gate's answer, as HTTP gives it
+            await authz.check_authorized(session, op.required_role, HOME, namespace)
+        assert (authz.UNWIELDED_NOTE in str(refused.value)) is noted, str(refused.value)
+        result = await mcp_call._forbidden_result(op, refused.value, session, HOME, namespace)
+        assert (authz.UNWIELDED_NOTE in result["structuredContent"]["error"]) is noted
+
+
+async def test_an_index_it_cannot_read_is_refused_as_a_missing_one_over_mcp(
+    repository: None,
+) -> None:
+    """A restricted repository and a name that does not exist get one answer, the read's
+    note from the token alone and none above it, so the note tells neither apart."""
+    session = HOLDS_ONLY["third-party session"]
+    for op in (OPERATIONS_BY_NAME["code.search"], OPERATIONS_BY_NAME["code.refresh"]):
+        answers = []
+        for namespace in (RESTRICTED, "code-missing"):
+            with pytest.raises(PermissionError) as refused:
+                await authz.check_authorized(session, op.required_role, HOME, namespace)
+            result = await mcp_call._forbidden_result(op, refused.value, session, HOME, namespace)
+            answers.append(json.dumps(result).replace(namespace, "<namespace>"))
+        assert answers[0] == answers[1], answers
+        noted = op.required_role == Role.VIEWER
+        assert (authz.UNWIELDED_NOTE in answers[0]) is noted, answers[0]
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -301,11 +393,7 @@ async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
 ) -> None:
     """Write on the owner namespace admits a poster the inbox's list leaves out: the role
     wielded gives it on a standard namespace, never on a repository."""
-
-    async def reads_only(org: str, namespace: str, *, write: bool, **_k: Any) -> bool:
-        return not write
-
-    monkeypatch.setattr(trust, "_in_scope", reads_only)
+    monkeypatch.setattr(authz, "check_authorized", _gate_admitting(reads=True))
     writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
     for namespace, noted in (("team", True), (CLOSED, False)):
         inbox: Any = {"org": HOME, "owner_namespace": namespace, "inbox": "i", "posters": []}
@@ -421,12 +509,6 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
     "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
-    "standard namespace update": lambda a: namespace_app.require_admin_of_existing(
-        {"classification": "standard"}, HOME, "team", a.subject, visibility=None
-    ),
-    "shared source sync": lambda a: sources._require_syncable(_SHARED),
-    "inbox admin side": lambda a: tasks_common._require_admin_side(HOME, "team"),
-    "inbox owner side": lambda a: tasks_common._require_owner_side(HOME, "team"),
     "coverage watch": lambda a: coverage_watch._authorize(HOME, "team", "inbox-1"),
     "code search fan-out": lambda a: search_fanout.authorize(HOME, ["personal", "team"]),
     "procedure fork": lambda a: procedure_evolve._assert_can_read_namespace(HOME, "team"),
@@ -435,8 +517,61 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     ),
     "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
     "admin route in another org": lambda a: admin_routes.admit_org(a, OTHER, "list bots"),
-    "tracker source rotation": lambda a: tracker_sources._authority(HOME, "team-issues", "every"),
+    "admin route acting in another org": lambda a: admin_routes.refuse_foreign_org(
+        a, OTHER, "list bots"
+    ),
+    "owner report": lambda a: exposure.handle_memory_owner_report(
+        MemoryOwnerReportInput(org=HOME, namespace="team", user_id="u-1")
+    ),
 }
+
+
+def _inbox(namespace: str) -> Any:
+    return {"org": HOME, "owner_namespace": namespace, "inbox": "i", "posters": []}
+
+
+# Each refusal outside the gate of a call above viewer on a namespace: what the namespace
+# is decides its note, so it has one only where the caller reads the namespace.
+NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
+    "namespace update": lambda a, ns: namespace_app.require_admin_of_existing(
+        {"classification": "standard"}, HOME, ns, a.subject, visibility=None
+    ),
+    "shared source sync": lambda a, ns: sources._require_syncable(
+        SimpleNamespace(**{**vars(_SHARED), "namespace": ns})
+    ),
+    "inbox admin side": lambda a, ns: tasks_common._require_admin_side(HOME, ns),
+    "inbox owner side": lambda a, ns: tasks_common._require_owner_side(HOME, ns),
+    "inbox poster": lambda a, ns: trust._require_poster(_inbox(ns), a.subject, "-"),
+    "tracker source rotation": lambda a, ns: tracker_sources._authority(HOME, ns, "every"),
+    "memory verify": lambda a, ns: verify.handle_memory_verify(
+        MemoryVerifyInput(org=HOME, namespace=ns, memory_key="k")
+    ),
+}
+
+
+def _gate_admitting(*, reads: bool) -> Callable[..., Awaitable[None]]:
+    """A gate that refuses every call above viewer, and a read unless `reads`."""
+
+    async def check(auth: Any, required_role: Role, *_a: Any, **_k: Any) -> None:
+        if required_role.value > Role.VIEWER.value or not reads:
+            raise PermissionError("refused")
+
+    return check
+
+
+@pytest.fixture
+def off_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
+    # No grant anywhere, read without failing: each refusal is the role's.
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    # A self-service tracker source over the one namespace its name is.
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock())
+    monkeypatch.setattr(
+        registry_sources, "find", lambda org, name: SimpleNamespace(namespaces={name: {}})
+    )
+    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
 
 
 async def _refusal(auth: AuthInfo, check: Callable[[AuthInfo], Any]) -> str:
@@ -444,30 +579,97 @@ async def _refusal(auth: AuthInfo, check: Callable[[AuthInfo], Any]) -> str:
         try:
             made = check(auth)
             if inspect.isawaitable(made):
-                await made
+                made = await made
         except PermissionError as refused:  # AuthInsufficientError included
             return str(getattr(refused, "message", refused))
         except HTTPException as refused:
             assert refused.status_code == 403
             return str(refused.detail["message"])
+    if isinstance(made, dict):  # an MCP tool result, or the JSON-RPC answer holding one
+        result = made.get("result", made)
+        assert result["isError"], result
+        return str(result["structuredContent"]["error"])
     raise AssertionError("admitted")
 
 
 @pytest.mark.parametrize("site", list(NOTED))
 async def test_a_refusal_off_the_gate_says_why_a_held_platform_admin_does_not_count(
-    monkeypatch: pytest.MonkeyPatch, site: str
+    off_gate: None, site: str
 ) -> None:
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
-    # No grant anywhere, read without failing: each refusal is the role's.
-    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
-    # One self-service tracker source, over a standard namespace.
-    team_issues = SimpleNamespace(namespaces={"tracker-team": {}})
-    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock())
-    monkeypatch.setattr(registry_sources, "find", lambda org, name: team_issues)
-    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
     for auth in HOLDS_ONLY.values():
         assert (await _refusal(auth, NOTED[site])).endswith(f". {authz.UNWIELDED_NOTE}")
     writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
     assert authz.UNWIELDED_NOTE not in await _refusal(writer, NOTED[site])
+
+
+@pytest.mark.parametrize("site", list(NOTED_WHERE_READ))
+async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
+    off_gate: None, repository: None, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    """On a namespace it reads, the note goes where the role wielded would admit the call:
+    a standard namespace, not a repository. On one it cannot read, what the namespace is
+    stays unsaid, so there is no note."""
+    writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
+    for namespace, reads, noted in (
+        ("team", True, True),
+        (CLOSED, True, False),
+        ("team", False, False),
+    ):
+        if not reads and site == "inbox poster":
+            continue  # a poster that cannot read the namespace is told no inbox is there
+        monkeypatch.setattr(authz, "check_authorized", _gate_admitting(reads=reads))
+
+        def refuse(a: AuthInfo, ns: str = namespace) -> Any:
+            return NOTED_WHERE_READ[site](a, ns)
+
+        for auth in HOLDS_ONLY.values():
+            said = await _refusal(auth, refuse)
+            assert said.endswith(f". {authz.UNWIELDED_NOTE}") is noted, (namespace, reads, said)
+        assert authz.UNWIELDED_NOTE not in await _refusal(writer, refuse)
+
+
+# Every refusal that can say why a held platform_admin does not count, each made where the
+# token is refused.
+NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
+    **NOTED,
+    **{site: (lambda a, s=site: NOTED_WHERE_READ[s](a, "team")) for site in NOTED_WHERE_READ},
+    "gate, another org": lambda a: authz.check_authorized(a, Role.VIEWER, OTHER, "team"),
+    "gate, a role no namespace binds": lambda a: authz.check_authorized(
+        a, Role.PLATFORM_ADMIN, HOME, None
+    ),
+    "gate, a namespace": lambda a: authz.check_authorized(a, Role.WRITER, HOME, "team"),
+    "gate, a repository": lambda a: authz.check_authorized(a, Role.VIEWER, HOME, CLOSED),
+    "restricted gate": lambda a: authz._check_restricted(a, Role.ADMIN, HOME, "personal"),
+    "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
+        {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
+    ),
+    "index refusal over MCP, a read": lambda a: mcp_call._forbidden_result(
+        OPERATIONS_BY_NAME["code.search"], PermissionError("refused"), a, HOME, CLOSED
+    ),
+    "index refusal over MCP, a write": lambda a: mcp_call._forbidden_result(
+        OPERATIONS_BY_NAME["code.refresh"], PermissionError("refused"), a, HOME, CLOSED
+    ),
+    "index screen over MCP": lambda a: mcp_auth._not_accessible_result(
+        "loom_code_grep", a, CLOSED, org=HOME
+    ),
+    "namespace screen over MCP": lambda a: mcp_auth._not_accessible_result(
+        "loom_memory_get", a, "team", org=HOME
+    ),
+    "another org over MCP": lambda a: mcp_auth._screen_tool_call(
+        {"id": 1, "params": {"name": "loom_memory_get", "arguments": {"org": OTHER}}}, a
+    ),
+}
+
+
+@pytest.mark.parametrize("answer", [True, False])
+@pytest.mark.parametrize("site", list(NOTE_SITES))
+async def test_every_refusal_asks_the_one_rule(
+    off_gate: None, repository: None, monkeypatch: pytest.MonkeyPatch, site: str, answer: bool
+) -> None:
+    """Each refusal has the note exactly when `authz.wielding_admits` says so: no site
+    decides it another way."""
+    monkeypatch.setattr(authz, "wielding_admits", lambda *_a, **_k: answer)
+    monkeypatch.setattr(trust, "_in_scope", lambda *_a, write, **_k: _ok(not write))
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
+    said = await _refusal(HOLDS_ONLY["third-party session"], NOTE_SITES[site])
+    assert said.count(authz.UNWIELDED_NOTE) == int(answer), said
