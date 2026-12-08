@@ -292,9 +292,10 @@ _KeySet = set[tuple[str, str]]
 class _DirectoryState(NamedTuple):
     """The listing's one directory read, per configured (org, namespace): the resolved join
     policy, the directory row's kind, the caller's standing (`member` or `pending`; absent,
-    none), the caller's active role, the entries that HAVE an active admin (None when any
-    of the directory reads failed, which the caller renders as "maintained"), and the
-    entries whose directory row says `restricted` (`_is_restricted` reads the entry too)."""
+    none), the caller's role as the listing read it (`_known_grant_kw`), the entries that
+    HAVE an active admin (None when any directory read but the account row's failed, which
+    the caller renders as "maintained"), and the entries whose directory row says
+    `restricted` (`_is_restricted` reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
@@ -487,16 +488,17 @@ async def _read_inherited(
 ) -> None:
     """Fill `roles` and `standing` for each entry the token's `org` reaches (every
     configured org for an org-wide `*` token) where a service account that inherits its
-    creator's grants (`service_accounts.inheriting_creator`) holds no grant of its own,
-    from the creator's live one. As the gate (`authz._lookup_grant`), it reads the account
-    row in the entry's org, and as the other listings' gate (`CachedGate`), the creator's
-    cached grant map, which the gate's own read reads fresh. Not on a restricted entry
-    (`_is_restricted`), whose check reads no inheritance (`authz._check_restricted`)."""
+    creator's grants (`service_accounts.inheriting_creator`) holds no active grant of its
+    own, from the creator's live one. As the gate (`authz._lookup_grant`), it reads the
+    account row in the entry's org; as the other listings' gate (`CachedGate`), it reads
+    the creator's cached grant map, where the gate's own read (`grant_role_for`) reads the
+    creator's grant row fresh. Not on a restricted entry (`_is_restricted`), whose check
+    reads no inheritance (`authz._check_restricted`)."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
-    # One account row per org, read together: in every org but the account's an org-wide
-    # token's read is an uncached miss.
+    # For an org-wide token every org but the account's is an uncached miss, so the
+    # account rows are read together.
     orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
     creators = await asyncio.gather(*(inheriting_creator(o, subject) for o in orgs))
     found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]

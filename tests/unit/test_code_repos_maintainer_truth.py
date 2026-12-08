@@ -458,13 +458,13 @@ def _wire_inheriting_account(
         ranks = dict.fromkeys([MASTER, BRANCH, PRIVATE, snap, "code-other"], 1)
         return grant_cache.GrantMap(ranks=ranks if (org, subject) == (ORG, "ann") else {})
 
-    async def _unreadable(*_a: Any, **_k: Any) -> None:
+    async def _unreadable(org: str, *_a: Any, **_k: Any) -> None:
+        asked.append(org)
         raise RuntimeError("service_accounts unreachable")
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     if account_fails:
-        service_accounts._creators.clear()
         monkeypatch.setattr(service_accounts, "_creator_row", _unreadable)
     else:
         monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -568,11 +568,13 @@ async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
 
 @pytest.mark.asyncio
 async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) -> None:
-    """A failed read of the account row reads as no inheritance (`service_accounts.
-    sa_creator`), as the gate's own read does: the listing keeps the grants it read
-    (`maintained` set), and the account's own grant and request stand alone."""
-    _wire_inheriting_account(monkeypatch, account_fails=True)
+    """A failed read of the account row reads as no inheritance
+    (`service_accounts.sa_creator`), as the gate's own read does: the listing keeps the
+    grants it read (`maintained` set), and the account's own grant and request stand
+    alone."""
+    asked = _wire_inheriting_account(monkeypatch, account_fails=True)
     state = await repos_mod._repo_directory_state(_sa_token())
+    assert asked == [ORG]  # the failing read ran
     assert state.maintained is not None
     assert state.roles == {(ORG, BRANCH): "writer"}
     assert state.standing == {(ORG, BRANCH): "member", (ORG, MASTER): "pending"}
