@@ -1,5 +1,5 @@
-"""Edit-batch source reads retain each verified test site, and a batch's cancel passes
-through them."""
+"""Edit-batch source reads retain each verified test site, and a batch cancelled while they
+stop raises the cancel."""
 
 from __future__ import annotations
 
