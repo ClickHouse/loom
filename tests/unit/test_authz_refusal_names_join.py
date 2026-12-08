@@ -1,12 +1,13 @@
 """A refusal on a repository namespace says how to join it, where a join could help.
 
 Every code row is private and the join is the read, so a principal holding no grant on a
-code namespace is one click from access — the refusal text must say so, and so must a
-scoped token's refusal of a member's own write on a repository its write claim reaches,
-which a join admits. A caller who holds a grant there is a member already, whose remedy
-is a raised grant, and a scoped token whose own role refuses any other op, or a
-delegated token whose ceiling refuses, is not helped by a join: their refusals say
-nothing of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role
+code namespace is one click from access — the refusal text must say so, and so must the
+refusal of a member's own write on a repository that a scoped token's write claim or a
+delegated token's claim reaches, which a join admits at any ceiling. A caller who holds a
+grant there is a member already, whose remedy is a raised grant, and a scoped token whose
+own role refuses any other op, or a delegated token whose claim leaves the repository out
+or whose ceiling refuses any other op, is not helped by a join: their refusals say nothing
+of it, nor does a refusal on an ordinary memory namespace or a restricted one. A role
 refusal on a repository or a memory namespace also says how the role is held. Pure unit:
 the repo config and the grant lookup are patched; no CH (the scoped-resolve path is
 CH-free by invariant and this pins that it makes no read: the fake CH client raises on
@@ -201,23 +202,30 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ceiling", [Role.WRITER, Role.VIEWER], ids=["writer", "viewer"])
 async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creator_s_join(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, ceiling: Role
 ) -> None:
     """Through the transports' gate, a delegated token's memory.set on a repository whose
-    creator holds no grant there is told that its creator can join, as for any op."""
+    creator holds no grant there is told that its creator can join, as for any op, and is
+    admitted once the creator has joined: the member rule admits a member's own write at
+    any ceiling that reaches the repository, a viewer's included."""
+    joined = False
+
+    async def _grant(*_a: object, **_k: object) -> Role | None:
+        return Role.VIEWER if joined else None
 
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
-    monkeypatch.setattr(authz, "_lookup_grant", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
     auth = AuthInfo(
         subject="sa:bot",
         org=ORG,
         namespaces=(CODE_NS,),
-        roles=(Role.WRITER,),
+        roles=(ceiling,),
         is_service_account=True,
         creator="ann",
     )
@@ -228,6 +236,10 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
         "the account that created this token can join it from the dashboard's "
         "Repositories page."
     )
+
+    joined = True
+    await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+    assert member_writes.admitted_as_code_member()
 
 
 @pytest.mark.asyncio
@@ -443,8 +455,8 @@ async def test_a_repository_member_is_never_told_to_join(
 ) -> None:
     """A refusal of a caller who holds a grant on the repository (or whose token's
     creator does) leaves out the join hint: they are a member already, whose remedy is a
-    raised grant. So does one where the token's own ceiling refuses, which a join would
-    not lift."""
+    raised grant. So does one whose token's claim leaves the repository out, which a join
+    would not reach."""
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
         return grant_rank("viewer") if auth.ns_roles else None

@@ -328,7 +328,9 @@ async def _check_authorized_claims(
         return
 
     if auth.creator and org is not None and namespace is not None:
-        await _check_delegated(auth, required_role, org, namespace, known_grant, grants)
+        await _check_delegated(
+            auth, required_role, org, namespace, known_grant, grants, member_write=member_write
+        )
         return
 
     # Restricted reads retain their safety guards before repository admission.
@@ -544,6 +546,8 @@ async def _check_delegated(
     namespace: str,
     known_grant: Role | None | _Unknown = _UNKNOWN_GRANT,
     grants: GrantMap | None = None,
+    *,
+    member_write: bool = False,
 ) -> None:
     """The namespace gate for a delegated token (it carries `creator`). Its
     own claim is the ceiling and its creator's live grant must also reach the
@@ -553,8 +557,13 @@ async def _check_delegated(
     anyone in the org; on any other code namespace the creator's grant alone
     admits a read (the join is the read). `_check_creator` has checked the
     org. `known_grant` is the creator's grant and `grants` the subject's map, when
-    the caller already read them."""
+    the caller already read them. `member_write` as for `check_authorized`."""
     from server.auth.delegation import ceiling_role
+
+    async def _grant() -> Role | None:
+        if known_grant is not _UNKNOWN_GRANT:
+            return known_grant
+        return await _creator_grant(org, namespace, auth.creator)
 
     denied = f"principal {auth.subject!r} cannot access {org}/{namespace}"
     is_read = required_role.value <= Role.VIEWER.value
@@ -566,12 +575,18 @@ async def _check_delegated(
     elif not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
+            # A join lifts no ceiling, but the member rule admits a member's own write on a
+            # repository at any ceiling that reaches it (`member_writes`), so where the
+            # creator holds no grant there, the creator's join is the remedy.
+            if (
+                member_write
+                and ceiling is not None
+                and _is_code_namespace(org, namespace)
+                and await _grant() is None
+            ):
+                raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
             raise PermissionError(denied)
-    grant = (
-        known_grant
-        if known_grant is not _UNKNOWN_GRANT
-        else await _creator_grant(org, namespace, auth.creator)
-    )
+    grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
         return
     # A restricted namespace's refusal stays generic.
