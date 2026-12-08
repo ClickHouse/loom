@@ -364,7 +364,10 @@ async def _acted_for_refused(auth: Any, org: Any) -> None:
     raise ActedForRefused("the subject is deprovisioned")
 
 
-@pytest.mark.parametrize(("mode", "org"), [("enforced", "placed-elsewhere"), ("recording", "new")])
+@pytest.mark.parametrize(
+    ("mode", "org"),
+    [("enforced", "placed-elsewhere"), ("recording", "new"), ("enforced", "-"), ("enforced", "*")],
+)
 def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
 ) -> None:
@@ -387,6 +390,74 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(refused.value.detail)
     assert calls == [] and cell_pg.writes == []
+
+
+@pytest.mark.parametrize("org", ["", "-", "*"])
+def test_admit_org_checks_a_body_org_the_cell_does_not_check_as_the_gate_does(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """A body naming no org ("" or "-") is checked in the token's own org, and `*` in `*`,
+    as the op gate resolves them (`gates.resolve_org`); the cell checks neither."""
+    from server.auth import authz
+    from server.insights.app.admin_routes import admit_org
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    acted_in: list[str | None] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        acted_in.append(org)
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
+    assert acted_in == [gates.resolve_org(OPERATIONS_BY_NAME["memory.set"], org, None)]
+    assert calls == [] and cell_pg.writes == []
+
+
+def test_an_allowed_rate_limit_is_written_after_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's org limit checks the subject, then the cell with the admin as the
+    principal, then writes the override; for another cell's org nothing is written."""
+    from unittest.mock import MagicMock
+
+    from server.auth import authz
+    from server.core import ratelimit, runtime_overrides
+    from server.insights.app import admin_routes
+
+    order: list[tuple[str, Any]] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        order.append(("acted_for", org))
+
+    ensure_held = tenancy.ensure_held
+
+    async def _held(org: Any, auth: Any) -> None:
+        order.append(("cell", (org, auth)))
+        await ensure_held(org, auth)
+
+    async def _put(kind: str, key: tuple[str, ...], value: Any, **_kw: Any) -> None:
+        order.append(("put", (kind, key, value)))
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(runtime_overrides, "put", _put)
+    monkeypatch.setattr(ratelimit, "get_limiter", MagicMock())
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    body = {"op_class": "read", "capacity": 1, "rate": 1}
+    limit = admin_routes.RatelimitSetInput(org="held", **body)
+    assert asyncio.run(admin_routes.admin_ratelimit_set(limit, admin)).ok
+    assert order == [
+        ("acted_for", "held"),
+        ("cell", ("held", admin)),
+        ("put", (runtime_overrides.RATELIMIT_ORG, ("held", "read"), {"capacity": 1, "rate": 1})),
+    ]
+    elsewhere = admin_routes.RatelimitSetInput(org="placed-elsewhere", **body)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_ratelimit_set(elsewhere, admin))
+    assert [step for step, _ in order].count("put") == 1
 
 
 # Each platform-admin route that acts in the org its body names: its module, input model
@@ -486,7 +557,9 @@ def test_a_task_watch_of_another_orgs_token_says_so() -> None:
     with pytest.raises(HTTPException) as refused:
         asyncio.run(watch_routes._resolve_key("beta", "", True, "", _auth("acme")))
     assert refused.value.status_code == 403
-    assert "the token is for another org" in refused.value.detail["message"]
+    assert (
+        refused.value.detail["message"] == "cannot watch org 'beta': the token is for another org"
+    )
 
 
 @pytest.mark.asyncio
@@ -522,10 +595,11 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 
 # Every route outside the op registry, and how the org it acts in is checked:
 #   "token": it acts only in the verified token's own org, which the middleware checks;
-#   "named": its request names the org, and its module checks that org itself, in the
-#            gate's order (check_authorized, admit_org or acted_for_and_held), or, on a
-#            route with no verified principal (`_NO_PRINCIPAL`), with the cell check alone
-#            (ensure_held with none, or a fail-closed is_held);
+#   "named": its request names the org, and its module checks that org itself through a
+#            check that runs the gate's order (check_authorized, admit_org or
+#            acted_for_and_held) and calls no cell check of its own, or, on a route with no
+#            verified principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held
+#            with none, or a fail-closed is_held);
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -729,13 +803,18 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     named = {key for key, how in ROUTES.items() if how == "named"}
     assert not set(_NO_PRINCIPAL) - named, f"not named routes: {set(_NO_PRINCIPAL) - named}"
     endpoints = {key: ep for key, ep in _endpoints(app.routes)}
-    missing = [
-        key
-        for key in sorted(named)
-        if not _checks(endpoints[key], _CELL_CHECKS if key in _NO_PRINCIPAL else _GATE_CHECKS)
-    ]
+    gated = sorted(named - set(_NO_PRINCIPAL))
+    missing = [key for key in sorted(_NO_PRINCIPAL) if not _checks(endpoints[key], _CELL_CHECKS)]
+    missing += [key for key in gated if not _checks(endpoints[key], _GATE_CHECKS)]
     assert not missing, (
-        f"these routes name an org but do not check it in the gate's order: {missing}"
+        f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
+        f"principal, {sorted(_CELL_CHECKS)}): {missing}"
+    )
+    # The cell check, called beside a gate check, could run before the subject check.
+    bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
+    assert not bare, (
+        f"these routes call {sorted(_CELL_CHECKS)} themselves, not through "
+        f"{sorted(_GATE_CHECKS)}: {bare}"
     )
 
 

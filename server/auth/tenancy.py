@@ -1,8 +1,11 @@
 """The tenancy check: a cell serves only the orgs it holds (docs/architecture/cells.md,
 "The tenancy check and placement").
 
-With `LOOM_CELL` unset nothing here runs. With it set, the transports call `ensure_held`
-for the org a verified call acts in, before anything is written:
+The transports call `acted_for_and_held` for the org a verified call acts in, before
+anything is written: it checks the subject the token acts for (`authz.check_acted_for`) on
+every deployment, then the cell (`ensure_held`, which passes every org with `LOOM_CELL`
+unset). A route with no verified principal calls `ensure_held` alone. With `LOOM_CELL`
+set, `ensure_held` decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;

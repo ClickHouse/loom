@@ -554,9 +554,8 @@ async def admin_ratelimit_set(
             },
         )
     if org:
-        # A cell sets limits only for an org it holds, after the gate's subject check; the
-        # cell is checked with no principal, so the org is never placed.
-        await admit_org(info, org, "set a rate limit for", principal=False)
+        # A cell sets limits only for an org it holds, after the gate's subject check.
+        await admit_org(info, org, "set a rate limit for")
     limiter = get_limiter()
     if input.clear:
         if ns:
@@ -1009,26 +1008,23 @@ def refuse_browser_reach(request: Request, what: str) -> None:
         raise HTTPException(403, f"Cross-origin {what} is not allowed")
 
 
-async def admit_org(
-    info: AuthInfo | None, org: str, action: str, *, principal: bool = True
-) -> None:
+async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     """An admin acts inside its own org, a platform admin in any, and on a cell only in
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
     org it acts in admits it here before anything else. As at the op gate, the subject
-    the token acts for is checked in that org first (`authz.check_acted_for`), so one
-    the gate refuses there learns nothing of where the org is placed, nor records it.
-    `principal=False` checks the cell with no principal (`tenancy.acted_for_and_held`)."""
+    the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
+    the gate refuses there learns nothing of where the org is placed, nor records it."""
     from server.auth import tenancy
-    from server.core.cell import ORG_FREE
+    from server.core.naming import present
 
     refuse_foreign_org(info, org, action)
+    # As the gate reads it (`gates.resolve_org`): a body naming no org ("" or "-") is
+    # checked in the token's own org, and `*` in `*`.
+    named_org = present(org)
     try:
-        # A body naming no org ("every org") is checked in the token's own, as the gate does.
-        await tenancy.acted_for_and_held(
-            None if org in ORG_FREE else org, info, principal=principal
-        )
+        await tenancy.acted_for_and_held(named_org, info)
     except PermissionError as e:
-        where = "the token's own org" if org in ORG_FREE else f"org {org!r}"
+        where = "the token's own org" if named_org is None else f"org {org!r}"
         message = f"cannot {action} {where}: {tenancy.refused_because(e)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
