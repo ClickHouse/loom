@@ -88,19 +88,25 @@ def test_a_sync_agent_and_a_datapacks_agent_leave_an_unset_timeout_unset() -> No
     assert _timeouts(spawned, _calls(("memory.redact", None))) == [(PUBLISHER_WAIT_TIMEOUT_S, 60)]
 
 
-def test_the_reference_client_waits_the_longer_of_its_own_and_the_declared_timeout() -> None:
+def _reference_timeouts(**kw: Any) -> _Sent:
+    """The timeouts a `ReferenceClient` sends `erasure.request` and `memory.get` with."""
     seen: _Sent = []
 
     async def go() -> None:
         async with ReferenceClient(
-            "acme", "support", consumer="t", base_url="http://x", api_key="k", fail_soft=False
+            "acme", "support", consumer="t", base_url="http://x", api_key="k", **kw
         ) as client:
             client._transport._client._transport = _recorder(seen)
             await client.call("erasure.request", {"scope_type": "user_id", "scope_value": "u"})
             await client.call("memory.get", {"memory_key": "k"})
 
     asyncio.run(go())
-    assert seen == [(PUBLISHER_WAIT_TIMEOUT_S,) * 2, (30, 30)]
+    return seen
+
+
+def test_the_reference_client_waits_the_longer_of_its_own_and_the_declared_timeout() -> None:
+    assert _reference_timeouts() == [(PUBLISHER_WAIT_TIMEOUT_S,) * 2, (30, 30)]
+    assert _reference_timeouts(timeout_s=600) == [(600, 600), (600, 600)]
 
 
 def test_the_op_table_carries_every_declared_timeout() -> None:

@@ -40,7 +40,7 @@ from typing import Any, Literal
 
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
-from loom.transport import Transport, _declared_timeout_s, consumer_label
+from loom.transport import Transport, consumer_label
 
 # Traffic classes `namespace.register` accepts as `traffic_class`.
 TRAFFIC_CLASSES: tuple[str, ...] = ("production", "interactive", "bench")
@@ -280,8 +280,12 @@ class ReferenceClient:
         return {"extra_headers": header} if header else {}
 
     def _timeout_for(self, op: str) -> float:
-        """The client's timeout, or the op's declared one where that is longer."""
-        return max(self.timeout_s, _declared_timeout_s(f"/v1/{op}"))
+        """The client's timeout, or the op's declared one where that is longer: one
+        per-call timeout, which httpx applies to the connect as well."""
+        from loom.ops import spec  # generated; imported lazily to keep import time low
+
+        s = spec(op)
+        return max(self.timeout_s, float(s.client_timeout_s) if s is not None else 0.0)
 
     def identity(self, op: str) -> dict[str, Any]:
         """The identity fields every request carries for this op."""

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 
 class ErasureClient:
+    # An export reads every section of the subject in one answer.
     _EXPORT_TIMEOUT_S = 120.0
 
     def __init__(self, agent: Agent) -> None:
