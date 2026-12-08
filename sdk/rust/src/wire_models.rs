@@ -21930,6 +21930,32 @@ pub struct CuratorBudget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorLastReminder {
+    pub task_id: String,
+    pub week: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorStewardship {
+    #[serde(default = "default_curator_stewardship_by_state")]
+    pub by_state: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_curator_stewardship_nobody_to_act")]
+    pub nobody_to_act: Integer,
+    #[serde(default = "default_curator_stewardship_reminder_inbox")]
+    pub reminder_inbox: String,
+    #[serde(default = "default_curator_stewardship_inbox_ok")]
+    pub inbox_ok: bool,
+    #[serde(default = "default_curator_stewardship_last_reminder")]
+    pub last_reminder: Option<CuratorLastReminder>,
+    #[serde(default = "default_curator_stewardship_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -21957,6 +21983,8 @@ pub struct CuratorStatusOutput {
     pub opinions: Option<CuratorOpinions>,
     #[serde(default = "default_curator_status_output_budget")]
     pub budget: Option<CuratorBudget>,
+    #[serde(default = "default_curator_status_output_stewardship")]
+    pub stewardship: Option<CuratorStewardship>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21978,6 +22006,8 @@ pub enum CuratorStatusInputSectionsItem {
     Opinions,
     #[serde(rename = "budget")]
     Budget,
+    #[serde(rename = "stewardship")]
+    Stewardship,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74998,6 +75028,27 @@ fn default_curator_budget_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_budget() -> Option<CuratorBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_stewardship_by_state() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_curator_stewardship_nobody_to_act() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_stewardship_reminder_inbox() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_stewardship_inbox_ok() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_stewardship_last_reminder() -> Option<CuratorLastReminder> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_stewardship_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_stewardship() -> Option<CuratorStewardship> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_category() -> String {
