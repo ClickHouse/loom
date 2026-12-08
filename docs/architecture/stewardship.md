@@ -275,8 +275,9 @@ its week. A post is the task's row, its `created` event and its lease row: a pos
 fails or is cancelled before the lease row takes its row back, and the next pass posts
 the reminder whole. A post whose process was killed after the row leaves a reminder
 with no `created` event, and the next pass that finds something waiting logs it, marked
-`backfilled` in its patch, so the inbox's webhook and `task.history` show it. Naming another inbox in the middle of a week can post once more that week, in
-the new inbox; the earlier task stays in the old inbox until someone closes it.
+`backfilled` in its patch, so the inbox's webhook and `task.history` show it. Naming
+another inbox in the middle of a week can post once more that week, in the new inbox;
+the earlier task stays in the old inbox until someone closes it.
 
 **The task.** `blocked` with `blocked_on` `human`, priority 3, disclosure `internal`,
 titled "Weekly reminder for" and the namespace's name. `task.pull` claims `todo` tasks
