@@ -1011,16 +1011,19 @@ read-only scope, lists any tenancy row the directory does not place.
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
   cell's org answers `isError`, so a batch keeps its other answers). MCP checks two
-  calls earlier, in the gate's order. A call in the token's own org, as
-  `gates.resolve_org` resolves it, or an org-wide token's call naming no org, in the
-  sign-up org, is checked before the caller's defaults are read, since they live in that
-  org. A `loom_search` naming another org and no namespace is checked before its fan-out
-  there, since that org's grants live in its cell. A token whose own org this cell does
-  not hold has no default namespace here, and a platform admin's or org-wide token's
-  defaults read does not ask the cell check, as it places no org; its call in an org this
-  cell holds goes on to the gate. The routes outside the registry check through
-  `check_authorized`, `admit_org` or the check itself, and a middleware checks the
-  verified bearer's own org on those that act in it (the routes the census marks
+  calls earlier, in the gate's order. A call acting in the caller's own org (an org-wide
+  token's sign-up org), which a call naming no org acts in once its defaults fill it in
+  (a code.* call acts in the code plane's org), is checked before the caller's defaults
+  are read, since they live in that org. A `loom_search` naming another org and no
+  namespace is checked before its fan-out there, since that org's grants live in its
+  cell. A token whose own org this cell does not hold has no default namespace here. A
+  platform admin's or org-wide token's defaults read asks only whether this cell holds
+  that org (`tenancy.is_held`), placing and recording nothing, and answers 503 when the
+  row cannot be read; on a recording cell it reads them through the gate, which records
+  the org, as its first call in that org would. That first call is checked as above, and
+  its call in an org this cell holds goes on to the gate. The routes outside the registry
+  check through `check_authorized`, `admit_org` or the check itself, and a middleware
+  checks the verified bearer's own org on those that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to
   it, the sign-up org, checked with no principal, so it is recorded or refused, never
   placed). A principal that may not act in the org (a token of another org) is refused

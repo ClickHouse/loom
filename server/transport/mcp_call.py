@@ -697,16 +697,26 @@ async def _resolve_tool(
     return op
 
 
+def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the caller's, which
+    `_bind_caller_identity` fills into every op but code.* that takes an org, else the
+    op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    if not named_org and not op.name.startswith("code.") and "org" in op.input_model.model_fields:
+        if filled := caller_org(auth):
+            return filled
+    return gates.resolve_org(op, named_org, auth)
+
+
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
-    """A call in the token's own org on a cell that does not hold it answers WRONG_CELL,
-    or the refusal of a new org's name past `cell.ORG_MAX_BYTES`, as a tool error before
-    the caller's defaults are read: they live in that org, so reading them would only
-    find none and refuse the call as a validation failure. So does an org-wide token's
-    call naming no org, in the sign-up org its defaults fill in (`caller_org`), as the
-    HTTP middleware checks it. A call naming another org is the op gate's to check. As at
-    the gate (`gates.authorize`), the subject the token acts for is checked first: a
+    """A call acting in the caller's own org (`caller_org`: an org-wide token's is the
+    sign-up org) on a cell that does not hold it answers WRONG_CELL, or the refusal of a
+    new org's name past `cell.ORG_MAX_BYTES`, as a tool error before the caller's defaults
+    are read: they live in that org, so reading them would only find none and refuse the
+    call as a validation failure. A call acting in another org is the op gate's to check.
+    As at the gate (`gates.authorize`), the subject the token acts for is checked first: a
     refused one gets the gate's refusal, and learns nothing of where the org is placed,
     nor places or records it."""
     from server.settings import settings
@@ -716,13 +726,8 @@ async def _another_cells_org(
     from server.auth import tenancy
     from server.auth.authz import check_acted_for
 
-    # The org the op gate would check (a plane's own org for code.* and tracker.*).
-    org = gates.resolve_org(op, arguments.get("org"), auth)
-    if org is None and auth.org == "*":
-        org = caller_org(auth)
-    elif org != auth.org:
-        return None
-    if not org:
+    org = _acting_org(op, arguments, auth)
+    if not org or org != caller_org(auth):
         return None
     try:
         await check_acted_for(auth, org)

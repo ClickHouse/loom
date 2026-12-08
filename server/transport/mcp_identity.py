@@ -15,6 +15,7 @@ from typing import Any
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
+from server.core import cell
 from server.core.errors import WrongCellError
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
@@ -148,10 +149,17 @@ async def _caller_defaults(
     org = caller_org(auth)
     if org is None:
         return None
-    # A platform admin or org-wide token places no org, so where its own org is not held
-    # the cell check refuses it (WRONG_CELL, or a 503 while a first cell attaches): it has
-    # no default here, and the gate authorizes the org each call acts in.
-    here = auth is None or tenancy.scoped_to(auth, org) or await tenancy.is_held(org)
+    # A platform admin or org-wide token places no org: where an enforced cell does not
+    # hold its own org, the cell check refuses it there (WRONG_CELL, or a 503 while a first
+    # cell attaches), so it has no default here and the gate authorizes the org each call
+    # acts in. A recording cell records the org instead, at its defaults read as at its
+    # first call, and a cell that cannot read the org's row answers 503.
+    here = (
+        auth is None
+        or tenancy.scoped_to(auth, org)
+        or cell.mode() == "recording"
+        or await tenancy.is_held(org, unread_raises=True)
+    )
     namespace, readable = await default_and_readable(auth, org) if here else ("", [])
     on_assistant = assistant_call() if assistant is None else assistant
     if on_assistant and here:

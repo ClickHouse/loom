@@ -1250,12 +1250,14 @@ def _pre_check_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, boo
     return rows
 
 
-def _pre_check(token: AuthInfo, args: dict[str, Any]) -> dict[str, Any] | None:
-    """`_another_cells_org`'s answer to a `memory.set` call."""
+def _pre_check(
+    token: AuthInfo, args: dict[str, Any], op_name: str = "memory.set"
+) -> dict[str, Any] | None:
+    """`_another_cells_org`'s answer to a call of the op named `op_name`."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_call
 
-    op = OPERATIONS_BY_NAME["memory.set"]
+    op = OPERATIONS_BY_NAME[op_name]
     return asyncio.run(mcp_call._another_cells_org(1, op, args, token))
 
 
@@ -1288,6 +1290,24 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
     assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """A tracker call naming no org acts in the caller's org, which its defaults fill in
+    (`_fill_identity_defaults`), not the tracker plane's: that is the org checked."""
+    monkeypatch.setattr(settings, "tracker_org", "held")
+    rows = _pre_check_rows(monkeypatch)
+    args = {"namespace": "tracker-held", "numbers": [1]}
+    answer = _pre_check(_auth(token_org), args, "tracker.item")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+    assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
+    assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
     assert len(rows) == 1
 
 

@@ -860,6 +860,92 @@ def test_the_assistant_primer_renders_when_the_tokens_own_org_is_elsewhere(
     assert "name the org and the namespace on each call" in primer
 
 
+def test_an_org_scoped_token_whose_org_is_elsewhere_gets_a_primer_and_the_gates_refusal(
+    monkeypatch: pytest.MonkeyPatch, admin_of_org_elsewhere: Any
+) -> None:
+    # Its claims are its own org's, which reads none here: the assistant primer renders,
+    # and a code read in the code plane's org is the gate's to refuse.
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    member = principal(Role.VIEWER, org="o", namespaces=("team",), service_account=False)
+    primer = asyncio.run(mcp_primer._loom_primer_text(member, toolset="assistant"))
+    assert "This token has no default namespace and can read no namespace." in primer
+    ran = _fake_handler(monkeypatch, "code.search")
+    result = _call_as(member, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    assert result["isError"] is True and ran == []
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "acme/code-repo" in result["content"][0]["text"] and "us-1" not in str(result)
+
+
+def _recording_cell(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """`_admin_of_unheld_org`'s cell, recording new orgs: the orgs its Postgres holds."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import tenancy
+    from server.core import cell, cell_router, pg
+
+    recorded = {"acme"}
+
+    async def _fetchval(sql: str, org: str) -> bool:
+        if sql == tenancy._RECORD:
+            recorded.add(org)
+            return True
+        assert sql == tenancy._HOLDS
+        return org in recorded
+
+    monkeypatch.setattr(cell, "mode", lambda: "recording")
+    monkeypatch.setattr(cell_router, "directory_answer", AsyncMock(return_value="attaching"))
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    return recorded
+
+
+@pytest.mark.parametrize("org_wide", [False, True])
+def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_default(
+    monkeypatch: pytest.MonkeyPatch, org_wide: bool
+) -> None:
+    # A platform admin, or an org-wide token whose sign-up org is `o`: its defaults read
+    # records `o`, as its first call there would, so `initialize` names its default and a
+    # call naming no org runs in it.
+    import dataclasses
+
+    from server.operations.base import Role
+
+    admin = _admin_of_unheld_org(monkeypatch)
+    if org_wide:
+        monkeypatch.setattr(settings, "self_signup_org", "o")
+        admin = dataclasses.replace(admin, org="*", roles=(Role.WRITER,))
+    recorded = _recording_cell(monkeypatch)
+    text = asyncio.run(mcp_primer._initialize_instructions(admin, toolset="assistant"))
+    assert "reads `alice`, the person's default" in text, text
+    assert "o" in recorded
+    ran = _fake_handler(monkeypatch, "memory.search")
+    result = _call_as(admin, "memory.search", {"query": "q"}, "assistant")
+    assert result["isError"] is False, result
+    assert ran == [("o", "alice")]
+
+
+def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The cell cannot tell whether it holds `o`, so the defaults read answers a 503, as
+    # the gate would: never that the token has no default there.
+    from server.core import errors, pg
+
+    admin = _admin_of_unheld_org(monkeypatch)
+
+    async def _down(sql: str, org: str) -> None:
+        raise ConnectionError("postgres is down")
+
+    monkeypatch.setattr(pg, "fetchval", _down)
+    with pytest.raises(errors.BackendUnavailableError):
+        asyncio.run(mcp_primer._loom_primer_text(admin, toolset="assistant"))
+    ran = _fake_handler(monkeypatch, "code.search")
+    with pytest.raises(errors.BackendUnavailableError):
+        _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    assert ran == []
+
+
 @pytest.mark.parametrize(
     ("toolset", "schema_profile"),
     [*((t, None) for t in MCP_TOOLSETS), ("coding", "plugin")],
