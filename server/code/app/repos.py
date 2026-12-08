@@ -182,7 +182,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         # the class rides every row (readable or not): the view's pill and
         # request copy read it, never the viewer's own standing
         restricted = _is_restricted(state.restricted_rows, cfg.org, cfg.namespace)
-        # Fail-open — a failed grants read (maintained is
+        # Fail-open — a failed directory read (maintained is
         # None) says "maintained" so the page never offers adopt on a guess.
         has_maintainer = state.maintained is None or key in state.maintained
         if readable:
@@ -317,7 +317,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
     request-only (name, branch, rule, own standing; no counts, no freshness), None
     hidden. The grants were read once for the whole listing (`_repo_directory_state`);
     the gate takes that answer instead of one grants read per repository. A failed
-    grants read leaves the gate to its own."""
+    directory read (`maintained` None) leaves the gate to its own."""
     from server.auth.authz import check_authorized
 
     if auth is None:
@@ -363,7 +363,7 @@ def _known_grant_kw(
     """The `known_grant` argument for the gate: the principal's role on `key` as the
     listing read it (its own active grant, a delegated token's creator's, or an inheriting
     account's creator's), or None where it found none; nothing (the gate reads for itself)
-    when the grants or grant-map read failed."""
+    when any directory read but the account row's failed (`maintained` None)."""
     from server.auth.authz import grant_role
 
     if not grants_read:
