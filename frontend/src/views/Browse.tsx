@@ -5,9 +5,9 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { browseNamespaces, joinNamespace, type BrowseEntry, type MyNamespaceEntry } from "../api";
+import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { leaveMembership, rememberPending, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
@@ -189,21 +189,25 @@ export function Browse() {
     });
   };
 
+  // Another org's standing is not this one's; a Retry keeps it, as a failed membership read does.
+  useEffect(() => {
+    setMineRows(null);
+    setMine(new Set());
+    setMyRole(new Map());
+    setPending(new Set());
+    setAdminNs([]);
+  }, [identity.org]);
+
   // Another org's list is not this one's: start from the skeleton.
   useAbortableEffect(
     (signal, live) => {
       setRows(null);
       setError(null);
       setShowAll(false);
-      // Nothing of the last org's page, search or standing stays: its answer is not this org's.
+      // Nothing of the last org's page or search stays: its answer is not this org's.
       setFull(false);
       setSearched(null);
       setBrowseRepos([]);
-      setMineRows(null);
-      setMine(new Set());
-      setMyRole(new Map());
-      setPending(new Set());
-      setAdminNs([]);
       load(signal, live);
     },
     [identity.org, reads],
@@ -212,7 +216,7 @@ export function Browse() {
   const onJoin = async (ns: string, role: JoinRole) => {
     setJoining(ns);
     try {
-      const r = await joinNamespace(identity.org, ns, { role });
+      const r = await joinMembership(identity.org, ns, { role });
       invalidateShared("mine:");
       load();
       const isPending = r.status === "pending";
@@ -223,9 +227,6 @@ export function Browse() {
         // itself, which holds no role until an admin approves it.
         const line = `${asked} request on ${ns} is awaiting approval from ${admins}.`;
         toast(r.role !== asked ? `You keep your ${r.role} access; your ${line}` : `Your ${line}`, "ok");
-        // The next dashboard bootstrap diffs the waiting list against the membership list
-        // and says how the request was decided, even if the person never comes back here.
-        rememberPending(identity.org, ns, asked);
       } else if (r.joined) {
         toast(`Joined ${ns} as ${role}`, "ok");
       } else {
@@ -1140,7 +1141,7 @@ function RequestAccessCard({
     setBusy(true);
     setError(null);
     try {
-      const r = await joinNamespace(org, typedName, { role });
+      const r = await joinMembership(org, typedName, { role });
       invalidateShared("mine:");
       if (r.status === "pending") {
         const admins =
@@ -1149,7 +1150,6 @@ function RequestAccessCard({
           `Requested ${r.requested_role || r.role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`,
           "ok",
         );
-        rememberPending(org, typedName, r.requested_role || r.role);
       } else {
         toast(`Joined ${typedName} as ${r.role}.`, "ok");
       }

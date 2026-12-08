@@ -66,7 +66,6 @@ import {
   codeIndexErrors,
   codeRecentCommits,
   listCostRollup,
-  joinNamespace,
   approveGrant,
   reregisterNamespace,
   addCodeRepo,
@@ -93,7 +92,7 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
-import { leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
@@ -285,7 +284,7 @@ function useJoinActions(onChanged: () => void) {
       failed = 0;
     for (const b of plan.join) {
       try {
-        const res = await joinNamespace(b.org, b.namespace, { role: "viewer" });
+        const res = await joinMembership(b.org, b.namespace, { role: "viewer" });
         if (res.status === "pending") requested++;
         else joined++;
       } catch {

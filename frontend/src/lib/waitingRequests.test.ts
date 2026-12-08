@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./state";
-import { leaveMembership, pendingKey, rememberPending, withdrawRequest } from "./waitingRequests";
+import { joinMembership, leaveMembership, pendingKey, withdrawRequest } from "./waitingRequests";
+
+// A request that waits; a member's keeps the role they hold beside the role it asks.
+const joinNamespace = vi.fn<typeof import("../api").joinNamespace>(async (_org, ns, opts) => ({
+  joined: false,
+  namespace: ns,
+  role: "viewer",
+  status: "pending",
+  requested_role: opts?.role,
+  joined_at: "",
+}));
 
 const cancelNamespaceRequest = vi.fn<typeof import("../api").cancelNamespaceRequest>(async (_org, ns) => ({
   cancelled: true,
@@ -14,6 +24,8 @@ const leaveNamespace = vi.fn<typeof import("../api").leaveNamespace>(async (_org
 }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  joinNamespace: (org: string, ns: string, opts?: { role?: "viewer" | "writer" | "admin" }) =>
+    joinNamespace(org, ns, opts),
   cancelNamespaceRequest: (org: string, ns: string) => cancelNamespaceRequest(org, ns),
   leaveNamespace: (org: string, ns: string) => leaveNamespace(org, ns),
 }));
@@ -34,22 +46,37 @@ describe("pendingKey", () => {
 
 describe("the waiting list", () => {
   const saved = () => JSON.parse(localStorage.getItem(pendingKey("alice", "acme")) || "null");
+  const request = (ns: string, role: "writer" | "admin") => joinMembership("acme", ns, { role });
   beforeEach(() => {
     localStorage.clear();
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme" } });
   });
   afterEach(() => useStore.setState({ whoami: null }));
 
-  it("keeps one request per namespace, as the server does", () => {
-    rememberPending("acme", "alpha", "writer");
-    rememberPending("acme", "beta", "writer");
-    rememberPending("acme", "alpha", "admin");
+  it("records a join that waits, one request per namespace, as the server does", async () => {
+    await request("alpha", "writer");
+    await request("beta", "writer");
+    await request("alpha", "admin");
+    expect(joinNamespace).toHaveBeenLastCalledWith("acme", "alpha", { role: "admin" });
     expect(saved()).toEqual(["beta::writer", "alpha::admin"]);
   });
+  it("records nothing for a join that admits the caller or fails", async () => {
+    joinNamespace.mockResolvedValueOnce({
+      joined: true,
+      namespace: "alpha",
+      role: "writer",
+      status: "active",
+      joined_at: "",
+    });
+    await request("alpha", "writer");
+    joinNamespace.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(request("beta", "writer")).rejects.toThrow("unavailable");
+    expect(saved()).toBeNull();
+  });
   it("drops a request the server withdrew, and keeps one it did not", async () => {
-    rememberPending("acme", "alpha", "writer");
-    rememberPending("acme", "beta", "writer");
-    rememberPending("acme", "gamma", "writer");
+    await request("alpha", "writer");
+    await request("beta", "writer");
+    await request("gamma", "writer");
     await withdrawRequest("acme", "alpha");
     expect(cancelNamespaceRequest).toHaveBeenCalledWith("acme", "alpha");
     expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
@@ -66,8 +93,8 @@ describe("the waiting list", () => {
     expect(saved()).toEqual(["beta::writer", "gamma::writer"]);
   });
   it("drops the request a leave ends, and keeps one with no grant to leave", async () => {
-    rememberPending("acme", "alpha", "admin"); // a member's request for a higher role
-    rememberPending("acme", "beta", "writer");
+    await request("alpha", "admin"); // a member's request for a higher role
+    await request("beta", "writer");
     await leaveMembership("acme", "alpha");
     expect(leaveNamespace).toHaveBeenCalledWith("acme", "alpha");
     expect(saved()).toEqual(["beta::writer"]);

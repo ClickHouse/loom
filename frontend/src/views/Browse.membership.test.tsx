@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowseEntry, JoinResponse, MyNamespaceEntry } from "../api";
+import { browseNamespaces, type BrowseEntry, type JoinResponse, type MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
@@ -101,6 +101,20 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
     } finally {
       browse.pop();
     }
+  });
+
+  it("keeps the standing it read through a Retry whose membership read fails", async () => {
+    vi.mocked(browseNamespaces).mockRejectedValueOnce(new Error("unavailable"));
+    listMine.mockResolvedValueOnce([entry("active")]).mockRejectedValue(new Error("unavailable"));
+    const user = userEvent.setup();
+    render(<Browse />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    // The membership the failed page read has expired by the time Retry is pressed.
+    invalidateShared();
+    await user.click(retry);
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
+    expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
   });
 
   it("drops a join's read that answers after the org changed", async () => {
