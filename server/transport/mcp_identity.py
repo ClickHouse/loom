@@ -14,15 +14,14 @@ from typing import Any
 
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
-from server.auth.context import readable_named_claims
 from server.core import cell, cell_router
-from server.core.errors import WrongCellError
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
     caller_org,
     default_and_readable,
     home_subject,
 )
+from server.operations.base import Role
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -142,9 +141,9 @@ async def _caller_defaults(
     identified — falls back to handler-level validation errors.
 
     On the assistant toolset (`assistant`, the call's own connection when None) the
-    namespace is the first the token names and may read: an answer's token names the
-    one it was minted for, and the assistant writes nothing, so the first namespace the
-    token may write (its subject's personal one, say) is not where it reads.
+    namespace is the first the token names and may read, from the same view of the gate
+    as the default (`default_and_readable`), whose handler answers an org another cell
+    holds with no default.
     """
     org = caller_org(auth)
     if org is None:
@@ -163,17 +162,10 @@ async def _caller_defaults(
         )
         or await tenancy.is_held(org, unread_raises=True)
     )
-    namespace, readable = await default_and_readable(auth, org) if here else ("", [])
     on_assistant = assistant_call() if assistant is None else assistant
-    if on_assistant and here:
-        try:
-            claimed = await readable_named_claims(auth, org)
-        except WrongCellError:
-            # The token's own org is not held here, so none of its claims reads here (as
-            # in default_and_readable); the gate authorizes the org the call acts in.
-            claimed = []
-        if claimed:
-            namespace = claimed[0]
+    namespace, readable = (
+        await default_and_readable(auth, org, assistant=on_assistant) if here else ("", [])
+    )
     defaults: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
@@ -184,6 +176,9 @@ async def _caller_defaults(
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
+        if here and not readable and auth is not None and auth.has_role(Role.PLATFORM_ADMIN):
+            # Its own claims and grants open none here, and the gate admits it by name.
+            defaults["names_any"] = True
     return defaults
 
 
@@ -195,9 +190,13 @@ def other_orgs_note(defaults: dict[str, Any]) -> str:
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls. One that may act in other
-    orgs and reads nothing in its own (not held here, say) names the org too."""
+    """What a token with no default namespace names on its calls. A platform admin whose
+    own reach opens none in its org names a namespace there (`names_any`); another token
+    that may act in other orgs and reads nothing in its own (not held here, say) names the
+    org too."""
     readable = defaults.get("readable") or []
+    if not readable and defaults.get("names_any"):
+        return "This token has no default namespace: name a namespace on each call."
     if not readable and defaults.get("crosses_orgs"):
         return (
             "This token has no default namespace and can read no namespace of its own org "

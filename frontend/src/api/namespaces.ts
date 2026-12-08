@@ -50,6 +50,8 @@ export async function saveNamespaceGuide(
   return post<GuideSaveResult>("/v1/namespace.guide_set", { org, namespace, ...edit });
 }
 
+/** Join a namespace, or ask to: the reply says whether the caller is in or waits. Every join
+ *  goes through `joinMembership`. */
 export async function joinNamespace(
   org: string,
   namespace: string,
@@ -60,8 +62,9 @@ export async function joinNamespace(
   return post<JoinResponse>("/v1/namespace.join", body);
 }
 
-/** Withdraw the caller's own pending elevation request. Keeps their
- *  base grant (typically viewer) intact; only clears pending_role. */
+/** Withdraw the caller's own pending request. A member's request for a higher role clears
+ *  pending_role and keeps their grant; a request with no grant beside it revokes the row.
+ *  Every withdraw goes through `withdrawRequest`. */
 export async function cancelNamespaceRequest(
   org: string,
   namespace: string,
@@ -70,7 +73,7 @@ export async function cancelNamespaceRequest(
 }
 
 /** Give up the caller's own membership of a namespace (their grant is
- *  revoked; nothing else changes). Used by the Code view's Leave. */
+ *  revoked; nothing else changes). Every leave goes through `leaveMembership`. */
 export async function leaveNamespace(org: string, namespace: string): Promise<{ left: boolean; namespace: string }> {
   return post("/v1/namespace.leave", { org, namespace });
 }

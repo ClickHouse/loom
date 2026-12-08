@@ -800,6 +800,244 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
         ]
 
 
+# The platform-admin reads that read every org when their body names none (`fleet.cost`
+# names none ever): each one's input model, and the orgs its answer shows rows of (each
+# org's rows are named after it).
+_EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
+    "admin_audit_summary": (
+        "AuditSummaryInput",
+        lambda out: {r["event_type"].split(".")[0] for r in out["rows"]},
+    ),
+    "admin_budget_violations": (
+        "BudgetViolationsInput",
+        lambda out: {r["namespace"].split("-")[0] for r in out["rows"]},
+    ),
+    "admin_consumers": (
+        "ConsumersInput",
+        lambda out: {
+            org
+            for w in out["windows"]
+            for org in (
+                *(r["consumer"].split("-")[0] for r in w["rows"]),
+                *(t["org"] for t in w["tagging"]),
+            )
+        },
+    ),
+    "admin_events_tail": ("EventsTailInput", lambda out: {r["org"] for r in out["rows"]}),
+    "admin_fleet_cost": (
+        "FleetCostInput",
+        lambda out: {r["key"].split("-")[0] for r in out["rows"]},
+    ),
+}
+# The reads above that read the orgs of their window before their own statements.
+_ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+
+
+class _Counted:
+    """A client that keeps each statement it is sent, then runs it."""
+
+    def __init__(self, ch: Any) -> None:
+        self.ch = ch
+        self.statements: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        self.statements.append(sql)
+        return await self.ch.query_all(sql, params)
+
+
+def _rows_of_two_orgs(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:
+    """The admin store over clickhouse-local holding one row of `acme` and one of `beta` in
+    each table these reads read; the statements the reads send."""
+    from server.insights.store import admin as admin_repo
+    from tests.unit.clickhouse_local import KeptCH, ddl
+
+    violation = json.dumps({"operation": "memory.get"})
+    rows = [
+        stmt
+        for org in ("acme", "beta")
+        for stmt in (
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, operation, kind, consumer)"
+            f" VALUES (now64(3), '{org}', '{org}-ns', '{org}-agent', 'memory.get', 'request',"
+            f" '{org}-bot')",
+            "INSERT INTO loom.audit_log (ts, org, namespace, event_type)"
+            f" VALUES (now64(3), '{org}', '{org}-ns', '{org}.event')",
+            "INSERT INTO loom.events (kind, org, namespace, payload)"
+            f" VALUES ('budget_violation', '{org}', '{org}-ns', '{violation}')",
+            "INSERT INTO loom.code_search_outcome (ts, org, namespace, source, action)"
+            f" VALUES (now(), '{org}', '{org}-ns', '{org}-bot', 'opened_file')",
+        )
+    ]
+    tables = ("agent_events", "agent_events_private", "audit_log", "events", "code_search_outcome")
+    counted = _Counted(KeptCH(tmp_path, *(ddl(t) for t in tables), *rows))
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: counted)
+    return counted.statements
+
+
+def _scim_refuses_in(monkeypatch: pytest.MonkeyPatch, *refused: str) -> list[str | None]:
+    """SCIM provisioning refusing the admin in `refused` alone; the orgs it is asked."""
+    asked: list[str | None] = []
+
+    async def _refuses(auth: Any, *, org: str | None = None) -> bool:
+        asked.append(org)
+        return org in refused
+
+    monkeypatch.setattr(scim, "refuses_auth", _refuses)
+    return asked
+
+
+def _read_every_org(route: str, org: str | None = None, **body: Any) -> Any:
+    from server.insights.app import admin_routes
+
+    model, _ = _EVERY_ORG_READS[route]
+    named = getattr(admin_routes, model)(**body, **({"org": org} if org else {}))
+    return getattr(admin_routes, route)(named, _auth("ops", Role.PLATFORM_ADMIN))
+
+
+@pytest.mark.parametrize("route", sorted(_EVERY_ORG_READS))
+def test_a_platform_admin_read_naming_no_org_leaves_out_an_org_that_refuses_the_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, route: str
+) -> None:
+    """A platform admin SCIM deactivated in `beta`, not in its own org, gets a 403 naming
+    `beta` (where the read takes an org); naming no org, it reads `acme`'s rows and none
+    of `beta`'s, as if `beta` held none. Each org is checked once, however many windows
+    read it."""
+    from fastapi import HTTPException
+
+    from server.insights.app import admin_routes
+    from tests.unit.clickhouse_local import CLICKHOUSE
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    _rows_of_two_orgs(monkeypatch, tmp_path)
+    asked = _scim_refuses_in(monkeypatch, "beta")
+    if "org" in getattr(admin_routes, _EVERY_ORG_READS[route][0]).model_fields:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(_read_every_org(route, "beta"))
+        assert refused.value.status_code == 403
+        asked.clear()
+    out = asyncio.run(_read_every_org(route))
+    assert _EVERY_ORG_READS[route][1](out.model_dump()) == {"acme"}
+    assert asked == ["acme", "beta"]
+
+
+@pytest.mark.parametrize("route", sorted(_EVERY_ORG_READS))
+def test_a_platform_admin_read_naming_no_org_answers_503_when_one_orgs_check_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, route: str
+) -> None:
+    """SCIM provisioning that cannot be read in one org refuses the whole read for a retry,
+    never an answer with that org's rows left out or kept."""
+    from server.auth import login
+    from tests.unit.clickhouse_local import CLICKHOUSE
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    _rows_of_two_orgs(monkeypatch, tmp_path)
+
+    async def _unreadable_in_beta(auth: Any, *, org: str | None = None) -> bool:
+        if org == "beta":
+            raise login.SignInUnavailable("provisioning is unavailable")
+        return False
+
+    monkeypatch.setattr(scim, "refuses_auth", _unreadable_in_beta)
+    with pytest.raises(errors.BackendUnavailableError) as unreadable:
+        asyncio.run(_read_every_org(route))
+    assert unreadable.value.status_code == 503
+
+
+@pytest.mark.parametrize("group_by", ["org", "agent"])
+def test_a_fleet_cost_grouped_by_org_or_agent_leaves_out_an_org_that_refuses_the_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, group_by: str
+) -> None:
+    """Every grouping keys its rows by names of one org's data (the org, its agents, its
+    namespaces), so each leaves the refused org's events out before it groups."""
+    from tests.unit.clickhouse_local import CLICKHOUSE
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    _rows_of_two_orgs(monkeypatch, tmp_path)
+    _scim_refuses_in(monkeypatch, "beta")
+    out = asyncio.run(_read_every_org("admin_fleet_cost", group_by=group_by))
+    assert [(r.key, r.total_calls) for r in out.rows] == [
+        ("acme" if group_by == "org" else "acme-agent", 1)
+    ]
+
+
+@pytest.mark.parametrize("route", _ORGS_READ_FIRST)
+def test_a_platform_admin_refused_in_every_org_reads_nothing_past_the_orgs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, route: str
+) -> None:
+    """With no org admitted, the answer is empty and no statement runs after the read of
+    the window's orgs."""
+    from tests.unit.clickhouse_local import CLICKHOUSE
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    statements = _rows_of_two_orgs(monkeypatch, tmp_path)
+    _scim_refuses_in(monkeypatch, "acme", "beta")
+    out = asyncio.run(_read_every_org(route))
+    assert _EVERY_ORG_READS[route][1](out.model_dump()) == set()
+    assert len(statements) == 1 and "SELECT DISTINCT org" in statements[0]
+
+
+def test_the_checks_of_an_org_less_read_run_side_by_side_under_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each org's subject check is a few statements on a cold memo: one read checks
+    `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    from server.insights.app import admin_routes
+
+    running = peak = 0
+
+    async def _check(auth: Any, *, org: str | None = None) -> bool:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return False
+
+    monkeypatch.setattr(scim, "refuses_auth", _check)
+    orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    assert asyncio.run(admin_routes.admitted_orgs(admin, orgs)) == orgs
+    assert peak == admin_routes._ORG_CHECKS_AT_ONCE
+
+
+def test_an_unreadable_check_ends_the_other_checks_of_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first check that cannot be read fails the read with its 503 and cancels the
+    checks still running, which would otherwise go on reading for an answer nobody gets."""
+    from server.auth import login
+    from server.insights.app import admin_routes
+
+    waiting: list[str | None] = []
+    cancelled: list[str | None] = []
+
+    async def _check(auth: Any, *, org: str | None = None) -> bool:
+        if org == "a-unreadable":
+            raise login.SignInUnavailable("provisioning is unavailable")
+        waiting.append(org)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(org)
+            raise
+        return False
+
+    monkeypatch.setattr(scim, "refuses_auth", _check)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+
+    async def _read() -> None:
+        with pytest.raises(errors.BackendUnavailableError):
+            await admin_routes.admitted_orgs(_auth("ops", Role.PLATFORM_ADMIN), orgs)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert waiting and cancelled == waiting
+
+    asyncio.run(_read())
+
+
 @pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
 def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
@@ -901,6 +1139,8 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            and calls no cell check of its own, or, on a route with no verified
 #            principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held with
 #            none, or a fail-closed is_held);
+#   "every org": it names no org and reads the rows of every org, keeping to the orgs
+#            in which `admitted_orgs` passes the subject the token acts for;
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -956,7 +1196,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/claim_release POST": "named",
     "/v1/admin/consumers POST": "named",
     "/v1/admin/events.tail POST": "named",
-    "/v1/admin/fleet.cost POST": "the cell's own fleet cost",
+    "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
     "/v1/admin/models POST": "the cell's model configuration",
     "/v1/admin/models/reset POST": "the cell's model configuration",
@@ -1013,14 +1253,6 @@ _NO_PRINCIPAL = {
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
-}
-# The "named" platform-admin reads that, with no org named, read every org this cell
-# holds rows of, checking the subject the token acts for in none of them.
-_EVERY_ORG_UNNAMED = {
-    "/v1/admin/audit.summary POST": "every org's audit counts, no subject check per org",
-    "/v1/admin/budget.violations POST": "every org's budget violations, no subject check per org",
-    "/v1/admin/consumers POST": "every org's consumer aggregates, no subject check per org",
-    "/v1/admin/events.tail POST": "every org's recent events, no subject check per org",
 }
 
 
@@ -1111,7 +1343,6 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert not drift, f"the middleware and the census disagree on: {drift}"
     named = {key for key, how in ROUTES.items() if how == "named"}
     assert not set(_NO_PRINCIPAL) - named, f"not named routes: {set(_NO_PRINCIPAL) - named}"
-    assert not set(_EVERY_ORG_UNNAMED) - named, f"not named: {set(_EVERY_ORG_UNNAMED) - named}"
     endpoints = {key: ep for key, ep in _endpoints(app.routes)}
     gated = sorted(named - set(_NO_PRINCIPAL))
     missing = [key for key in sorted(_NO_PRINCIPAL) if not _checks(endpoints[key], _CELL_CHECKS)]
@@ -1120,6 +1351,9 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
         f"principal, {sorted(_CELL_CHECKS)}): {missing}"
     )
+    every = sorted(key for key, how in ROUTES.items() if how == "every org")
+    unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
+    assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
     # The cell check, called beside a gate check, could run before the subject check.
     bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
     assert not bare, (
