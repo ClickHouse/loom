@@ -899,7 +899,8 @@ shows the same namespace.
   reaches, and that such a restricted namespace also needs a grant and a token that names
   it. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick no claim or grant reaches, and opens it when found.
+  way for a saved pick that neither a claim nor a `namespace.list_mine` row names, and
+  opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the

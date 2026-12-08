@@ -30,18 +30,18 @@ export async function reachAtBoot(org: string, linked: string | null, saved: str
   let readable = false;
   // The role can go while namespace.get is out (another tab's sign-in): then nothing opens.
   const stillAdmin = () => hasPlatformAdminClaim(useStore.getState().whoami);
-  const reachRow = async (ns: string) => {
+  const opens = async (ns: string) => {
     const row = await platformReachRow(org, ns);
     if (row) useStore.getState().addReachedNamespace(row);
     return row !== null && stillAdmin();
   };
   if (linked !== null) {
     // fail-quiet: the server answers each read of the link
-    readable = await reachRow(linked).catch(stillAdmin);
+    readable = await opens(linked).catch(stillAdmin);
     if (!readable) useStore.getState().setReachRefused(linked);
   }
   if (!readable && saved && saved !== linked && stillAdmin()) {
-    await reachRow(saved).catch(() => undefined); // a saved pick without a row is passed over
+    await opens(saved).catch(() => undefined); // a saved pick without a row is passed over
   }
   return readable;
 }

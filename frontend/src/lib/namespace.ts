@@ -74,8 +74,9 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
   return isReachableNamespace(m) && !isReferenceKind(m.kind) && !isCollectionName(m.namespace);
 }
 
-/** The server's `kind` for `namespace`, from the list_mine rows the app
- *  holds; undefined when the rows do not name it (or were never loaded). */
+/** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
+ *  plus the rows platform reach added); undefined when the rows do not name it (or were
+ *  never loaded). */
 export function kindOf(
   namespace: string,
   mine: readonly MyNamespaceEntry[] | null,
@@ -85,7 +86,7 @@ export function kindOf(
 
 /** True when `namespace` is a name a memory view may read from: non-empty
  *  and not a code or tracker namespace, nor a collection (the Library shows those). An
- *  unknown kind (no list_mine row, or list_mine failed) reads as memory. */
+ *  unknown kind (no membership row, or list_mine failed) reads as memory. */
 export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceEntry[] | null): boolean {
   return (
     namespace !== "" &&
