@@ -386,34 +386,39 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("ceiling", "grant_fails", "inherit_fails", "unverified"),
+    ("ceiling", "fails", "unverified"),
     [
-        pytest.param(Role.VIEWER, True, False, False, id="ceiling-creator-grant"),
-        pytest.param(Role.VIEWER, False, True, False, id="ceiling-inheritance"),
-        pytest.param(Role.WRITER, False, True, False, id="no-grant-inheritance"),
+        pytest.param(Role.VIEWER, "creator-grant", False, id="ceiling-creator-grant"),
+        pytest.param(Role.VIEWER, "inheritance", False, id="ceiling-inheritance"),
+        pytest.param(Role.VIEWER, "subject-grant", False, id="ceiling-subject-grant"),
+        pytest.param(Role.WRITER, "inheritance", False, id="no-grant-inheritance"),
         # The creator's grant decides the call here: its failed read is the server's.
-        pytest.param(Role.WRITER, True, False, True, id="no-grant-creator-grant"),
+        pytest.param(Role.WRITER, "creator-grant", True, id="no-grant-creator-grant"),
     ],
 )
 async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
-    plane,
-    monkeypatch: pytest.MonkeyPatch,
-    ceiling: Role,
-    grant_fails: bool,
-    inherit_fails: bool,
-    unverified: bool,
+    plane, monkeypatch: pytest.MonkeyPatch, ceiling: Role, fails: str, unverified: bool
 ) -> None:
     """A delegated token's member write refused by its ceiling, or by its creator's grant
     read as none, stays a verified refusal when a read made only for its hint fails; a
     failed read of the grant that decides the call marks it unverified."""
     from server.auth.fail_closed import note_unreadable
 
+    subject_reads = 0
+
     async def _grant(*_a: object, **_k: object) -> None:
-        if grant_fails:
+        if fails == "creator-grant":
             note_unreadable()
 
     async def _inherits(*_a: object, **_k: object) -> None:
-        if inherit_fails:
+        if fails == "inheritance":
+            note_unreadable()
+
+    async def _subject_grant(*_a: object, **_k: object) -> None:
+        nonlocal subject_reads
+        subject_reads += 1
+        # The hint's read fails; the member rule's own read of the subject's grant lands.
+        if fails == "subject-grant" and subject_reads == 1:
             note_unreadable()
 
     async def _none(*_a: object, **_k: object) -> None:
@@ -421,6 +426,7 @@ async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
 
     monkeypatch.setattr(authz, "_creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
     auth = AuthInfo(
         subject="sa:bot",
@@ -433,6 +439,7 @@ async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert getattr(ei.value, "unverified", False) is unverified
+    assert subject_reads == 2
 
 
 def _delegated(namespaces: tuple[str, ...] = (CODE_NS,), subject: str = "sa:bot") -> AuthInfo:
@@ -1159,7 +1166,8 @@ async def test_a_refusal_below_the_role_reads_no_grant(
         is_service_account=True,
     )
     assert not await authz.CachedGate(auth, ORG).admits(MEMORY_NS, Role.WRITER)
-    # The gate reads the inheritance to pick the map; the refusal reads nothing more.
+    # The listing's gate reads only the inheritance, for a subject with no map of its own.
+    assert reads == ([("inheriting_creator", "sa:bot")] if subject == "sa:bot" else [])
     reads.clear()
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(
