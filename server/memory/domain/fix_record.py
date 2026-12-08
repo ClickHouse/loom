@@ -107,8 +107,11 @@ _SUMMARY = re.compile(
 # sleep 9; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
+# The words a command may stand under: those of a loop's body or a condition, and a time
+# limit.
+_UNDER = r"do|if|then|else|elif|!|timeout\s+\S+"
 _SHOWS = re.compile(
-    r"\s*(?:\{\s+)?(?:(?:until|while|do|if|then|else|elif|!|timeout\s+\S+)\s+)*"
+    rf"\s*(?:\{{\s+)?(?:(?:until|while|{_UNDER})\s+)*"
     r"(?:(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
     r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)(?:\s|$)"
     r"|(?:do|then|else|\{)\s*$)"
@@ -122,7 +125,7 @@ _STASH = re.compile(r"\bgit[ \t]+(?:(?>-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?
 # Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
 # away, one that stashes a part of it (`--keep-index`, a path) too.
 _STASH_BACK = frozenset({"pop", "apply", "branch"})
-_STASH_IDLE = frozenset({"list", "show", "drop", "clear", "create", "store"})
+_STASH_IDLE = frozenset({"list", "show", "drop", "clear", "create", "store", "export", "import"})
 # Where a pipeline ends. Its stages, which `|` joins, run once, together.
 _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 # A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
@@ -137,9 +140,10 @@ _HANDED = re.compile(
     r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
 )
 _ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
-# A part that opens a loop, whose body runs once for each of its items, with the group
-# it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
-_LOOP = re.compile(r"\s*(?:[{(]\s*)*(?:for|while|until)\s")
+# A part that opens a loop, whose body runs once for each of its items, with the group it
+# may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`) and the words it
+# may stand under (`if [ -d tests ]; then for t in a b; do pytest $t; done; fi`).
+_LOOP = re.compile(rf"\s*(?:[{{(]\s*|(?:{_UNDER})\s+)*(?:for|while|until)\s")
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
 # may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.

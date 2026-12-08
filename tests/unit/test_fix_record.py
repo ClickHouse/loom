@@ -361,10 +361,17 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "for t in tests/a.py tests/b.py; do pytest $t -q; done",
                 "{ for t in tests/a.py tests/b.py; do pytest $t -q; done; } 2>&1 | tail -5",
                 "(for t in tests/a.py tests/b.py; do pytest $t -q; done) | tail -5",
+                # a loop under a condition word, and one in a script handed to a shell
+                # under a time limit
+                "if [ -d tests ]; then for t in a.py b.py; do pytest $t -q; done; fi",
+                "timeout 900 bash -c 'for t in a.py b.py; do pytest $t -q; done'",
                 'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
                 # no runner is named: either part may be the run
                 "bin/test sympy/core; bin/test sympy/solvers",
                 "{ bin/test sympy/core; bin/test sympy/solvers; } 2>&1 | tail -5",
+                # nor in these loops, under a condition word and under a time limit
+                "if [ -d sympy ]; then for t in core solvers; do bin/test $t; done; fi",
+                "timeout 900 sh -c 'while true; do bin/test core && break; done'",
                 # a runner named in quoted text alone is counted the same way
                 'python -c "import pytest; run(1)"; python -c "import pytest; run(2)"',
             )
@@ -1545,6 +1552,8 @@ _BROUGHT_BACK_OR_KEPT = (
     "clear",
     "create",
     "store x",
+    "export --print",
+    "import abc123",
 )
 
 

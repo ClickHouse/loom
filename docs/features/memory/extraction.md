@@ -293,9 +293,9 @@ A run made with the change stashed is not a run of it: between `git stash` and
 before a runner decides. It is read in a script handed to a shell as well, and in quoted
 text that holds the run, where the command names no runner outside it
 (`echo "$(git stash; pytest -q; git stash pop)"`). `pop`, `apply` and `branch` bring the
-change back, and `list`, `show`, `drop`, `clear`, `create` and `store` leave the tree as
-it is. Any other is read as putting the change away, including a stash of a part of it
-(`--keep-index`, a path).
+change back, and `list`, `show`, `drop`, `clear`, `create`, `store`, `export` and `import`
+leave the tree as it is. Any other is read as putting the change away, including a stash
+of a part of it (`--keep-index`, a path).
 
 A command whose every runner follows a stash that put the change away lists no command and
 is no run. One with a runner on the change and another off it
