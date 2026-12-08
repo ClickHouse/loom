@@ -21,6 +21,7 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
 from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
+from server.operations.registry import ALL_OPERATIONS
 
 MEMORY_ID = "11111111-1111-4111-8111-111111111111"
 SHA = "a" * 64
@@ -176,8 +177,9 @@ def test_a_target_of_another_form_or_type_is_refused() -> None:
         _item(conflicting=[f"run:r{n}" for n in range(rules.MAX_ITEM_REFS + 1)]),
     ]
     for item in bad:
-        with pytest.raises(CorrectionRefused):
+        with pytest.raises(CorrectionRefused) as refused:
             rules.check_items([item], 50)
+        assert refused.value.item == item["item"]
     for unsupported in (
         _add("a", "k", memory_type="definition"),
         _add("a", "k", memory_type="procedural"),
@@ -296,6 +298,22 @@ def test_a_resolves_entry_is_held_to_a_report_ids_length() -> None:
     CorrectionPlanItem(**item, resolves=["r" * MAX_REPORT_ID_CHARS])
     with pytest.raises(pydantic.ValidationError):
         CorrectionPlanItem(**item, resolves=["r" * (MAX_REPORT_ID_CHARS + 1)])
+
+
+def test_every_op_that_answers_a_correction_prices_the_plan_it_serves() -> None:
+    """Fails when an op whose answer holds a correction, which is served with its plan
+    and that plan's quote check, declares no budget for the shape that check notes."""
+    serving = [op for op in ALL_OPERATIONS if "correction" in op.output_model.model_fields]
+    assert sorted(op.name.rsplit(".", 1)[1] for op in serving) == [
+        "cancel",
+        "checkpoint",
+        "close",
+        "get",
+        "open",
+    ]
+    for op in serving:
+        assert set(op.shape_budgets_p99_ms) == {plans.PLAN_SHAPE}, op.name
+        assert op.shape_budgets_p99_ms[plans.PLAN_SHAPE] > op.budget_p99_ms, op.name
 
 
 def test_a_passage_is_cut_at_word_boundaries_and_its_span_selects_the_quote() -> None:

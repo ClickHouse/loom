@@ -73,11 +73,12 @@ class Submitted(NamedTuple):
     checks: list[list[citation_passage.Passage]]
 
 
-def _refused(e: CorrectionRefused, **named: Any) -> ValidationError:
-    """The 422 of a plan the rules refuse, with the rule's reason code when it has one,
-    the name of the item it is about when it is about one, and what `named` adds."""
-    told = {k: v for k, v in (("reason", e.reason), ("item", e.item)) if v}
-    return ValidationError(str(e), **told, **named)
+def _refused(e: CorrectionRefused) -> ValidationError:
+    """The 422 of a plan the rules refuse, with the rule's reason code when it has one
+    and the name of the item it is about when it is about one."""
+    return ValidationError(
+        str(e), **{k: v for k, v in (("reason", e.reason), ("item", e.item)) if v}
+    )
 
 
 def asked(org: str, namespace: str, plan: Sequence[CorrectionPlanItem]) -> Asked:
