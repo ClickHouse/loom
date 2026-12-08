@@ -944,6 +944,9 @@ type CuratorFindings = wire.CuratorFindings
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
 
+// CuratorLastReminder is a model used by Loom operations.
+type CuratorLastReminder = wire.CuratorLastReminder
+
 // CuratorOpinion is a model used by Loom operations.
 type CuratorOpinion = wire.CuratorOpinion
 
@@ -967,6 +970,9 @@ type CuratorStatusInput = wire.CuratorStatusInput
 
 // CuratorStatusOutput is the response from curator.status.
 type CuratorStatusOutput = wire.CuratorStatusOutput
+
+// CuratorStewardship is a model used by Loom operations.
+type CuratorStewardship = wire.CuratorStewardship
 
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut

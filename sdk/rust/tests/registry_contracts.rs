@@ -14180,6 +14180,11 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:budget"
     );
+    assert_eq!(
+        encoded["stewardship"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:stewardship"
+    );
 }
 #[test]
 fn skill_check() {

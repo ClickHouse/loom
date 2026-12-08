@@ -18,11 +18,11 @@ The operation needs the admin role on the namespace it addresses. A caller below
 
 ## Input
 
-| Field        | Meaning                                                                                                                                                                                                                                             |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sections`   | Which of `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions` and `budget` to compute. Empty, the default, computes all of them. A section that was not asked for is `null` and makes no read. Another name is a validation error. |
-| `limit`      | The most findings one section lists, 1 to 50, default 20.                                                                                                                                                                                           |
-| `memory_ids` | At most 100 proposal ids. The `opinions` section then returns the opinion of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals.                                              |
+| Field        | Meaning                                                                                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sections`   | Which of `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget` and `stewardship` to compute. Empty, the default, computes all of them. A section that was not asked for is `null` and makes no read. Another name is a validation error. |
+| `limit`      | The most findings one section lists, 1 to 50, default 20.                                                                                                                                                                                                          |
+| `memory_ids` | At most 100 proposal ids. The `opinions` section then returns the opinion of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals.                                                             |
 
 A server on a build without a section refuses its name. A client that wants every section sends the empty list, which every build accepts, and reads a section missing from the answer as not computed.
 
@@ -143,6 +143,24 @@ Pinned facts, read as for the `primer`.
 
 The list holds the pins with no label in those 30 days, in key order. Then, while the tokens of the pins left are more than `pinned_budget_tokens`, it holds the least used of them first, until the rest fit. It is cut at `limit`. A namespace with no pinned fact answers an empty list and asks nothing about its labels.
 
+### `stewardship`
+
+The namespace's [items under stewardship](stewardship.md) in counts, and where its [weekly reminder](stewardship.md#reminders) goes.
+
+| Field            | Meaning                                                                                                                                                                                                                                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `by_state`       | Items for each state; a state with no item is left out. Exactly `counts.by_state` of `stewardship.list`.                                                                                                                                                                                                              |
+| `nobody_to_act`  | Items that have a state and name nobody who can act: `counts.nobody_to_act` of `stewardship.list`.                                                                                                                                                                                                                    |
+| `reminder_inbox` | The task inbox the namespace named for its reminder, "" when it named none.                                                                                                                                                                                                                                           |
+| `inbox_ok`       | True when an inbox is named and is still a task inbox the namespace owns, which is what a post checks. False when none is named; `reminder_inbox` tells the two apart.                                                                                                                                                |
+| `last_reminder`  | The newest reminder task of the namespace in that inbox, whatever its status: `task_id`, `week`, `status` and `created_at`. Null when no inbox is named or none was posted.                                                                                                                                           |
+| `unavailable`    | `too_large` when the namespace holds more rows than one derivation reads: no count is computed, and the three reminder fields are. `unreadable` when a read of the section failed: no field is filled, and the answer says so in `degraded` (`curator.status: stewardship_unread`). "" when the section was computed. |
+
+1. The inbox: one row of `loom.namespaces` by its key.
+2. Then, side by side: the derivation `stewardship.list` makes, as of the call; whether the namespace owns the inbox; and the newest reminder, one row of the task list's statement, which names the namespace as well as the inbox. A namespace that named no inbox reads no inbox row and no task, so a reminder left in an inbox the admin cleared is not shown.
+
+The section is in the default set and is read beside the other sections. A failure inside it leaves the other sections served. It holds counts, an inbox name and one task's id, week and status: no key, no account and no content. A scheduled pass does not count it. What else waits for a decision in the namespace, the pending proposals, open reports and pending drafts, is counted in the weekly task and not here.
+
 ## Findings
 
 A finding carries the fact's `memory_id` and `memory_key`, a `code`, the code's `title`, a `count`, a `ref` and the write that applies it in `apply`. The titles are in `server/memory/domain/curator.py` (`FINDING_TITLES`), so every surface prints the same words.
@@ -226,12 +244,13 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 | Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call.                                                      |
 | The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend. |
 | The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                 |
+| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 22 ClickHouse connections at its widest, so two hold 44 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`). |
 
 A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer.
 
 `loom.memory_usage_events` keeps every event and has no TTL. No statement here reads it without the ids and the 30-day bound, and the question whether anybody labels usage is asked of the totals.
 
-A failed statement fails the call. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
+A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 44 connections are those of two calls that are computing. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
 
 ## Limits
 
@@ -592,10 +611,10 @@ A row whose metadata is not a JSON object answers with the row's columns, an emp
 
 The state costs two reads, the registry row and the namespace's newest pass row, beside the reads of [`setup`](#what-the-curator-needs), whose `deployment_on` and `fleet_ready` entries decide `deployment_off`. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
 
-| Surface      | What it shows                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command line | `loom curator status` prints the state line first, then one line for each unmet entry of `setup` the namespace's mode needs, then the last pass, the model line and the questions line of a pass in `assist` mode and the budget line of a namespace in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key. |
-| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings, with the unmet entries under the state ([the dashboard tab](#the-dashboard-tab)).                                                                                                                                                                                                                         |
+| Surface      | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command line | `loom curator status` prints the state line first, then one line for each unmet entry of `setup` the namespace's mode needs, then the last pass, the model line and the questions line of a pass in `assist` mode and the budget line of a namespace in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key, then the [stewardship](#stewardship) lines: the items that wait by state, the reminder's inbox and the newest reminder. |
+| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings, with the unmet entries under the state ([the dashboard tab](#the-dashboard-tab)).                                                                                                                                                                                                                                                                                                                                                 |
 
 A server on a build without these fields sends none of them. The command line and the tab then show the findings alone, and an answer without `setup` or `budget` lists no entry and no amount.
 

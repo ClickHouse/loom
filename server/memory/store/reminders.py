@@ -1,4 +1,5 @@
-"""The reminder worker's selection: the namespaces that named a reminder inbox."""
+"""The reminder worker's selection, the namespaces that named a reminder inbox, and one
+namespace's inbox as `curator.status` reads it."""
 
 from __future__ import annotations
 
@@ -25,3 +26,21 @@ async def named_inboxes(
         _NAMED_INBOXES_SQL, params={"o": after[0], "n": after[1], "lim": limit}
     )
     return [(str(r["org"]), str(r["namespace"]), str(r["reminder_inbox"])) for r in rows]
+
+
+# One row by the table's sort key.
+_INBOX_SQL = """
+    SELECT reminder_inbox
+    FROM loom.namespaces FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+    LIMIT 1
+"""
+
+
+async def reminder_inbox(org: str, namespace: str, *, ch: _CHClient | None = None) -> str:
+    """The reminder inbox the namespace's registry row holds; '' when it names none or
+    has no row."""
+    row = await (ch or _default_client()).query_one(
+        _INBOX_SQL, params={"org": org, "ns": namespace}
+    )
+    return str(row["reminder_inbox"]) if row else ""
