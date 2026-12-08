@@ -419,13 +419,13 @@ def _wire_inheriting_account(
     monkeypatch, *, map_fails: bool = False, account_fails: bool = False
 ) -> list[str]:
     """Configured entries and a fake directory for an inheriting account `sa:bot` whose
-    row lives in ORG and whose creator `ann` holds viewer on every ORG entry. The account
-    holds a writer grant on BRANCH, a request on MASTER, a viewer grant on LOWER (where
-    the creator holds writer) and nothing on DOCS; the creator holds no live grant on
-    UNHELD or ABSENT. PRIVATE's directory row and the classification snapshot (on `snap`)
-    restrict. With
-    `account_fails`, the account-row read itself fails. Returns the orgs the account row
-    is read in."""
+    row lives in ORG. The account holds a writer grant on BRANCH, a request on MASTER, a
+    viewer grant on LOWER and nothing on DOCS. Its creator `ann` holds writer on LOWER, no
+    live grant on UNHELD (ranked 0) or ABSENT (no key), and viewer on every other ORG
+    entry, among them PRIVATE, whose directory row restricts it, `snap`, which the
+    classification snapshot restricts, and a namespace of ORG named like the other org's
+    entry. With `map_fails` the creator's grant-map read fails; with `account_fails` the
+    account-row read fails. Returns the orgs the account row is read in."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     import server.core.grant_cache as grant_cache
@@ -591,7 +591,7 @@ async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
 async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) -> None:
     """A failed read of the account row reads as no inheritance
     (`service_accounts.sa_creator`), as the gate's own read does: the listing keeps the
-    grants it read (`maintained` set), and the account's own grant and request stand
+    grants it read (`maintained` set), and the account's own grants and request stand
     alone."""
     asked = _wire_inheriting_account(monkeypatch, account_fails=True)
     state = await repos_mod._repo_directory_state(_sa_token())

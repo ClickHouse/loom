@@ -137,8 +137,8 @@ export type RepoRow = Pick<CodeRepoSummary, "org" | "namespace" | "my_role" | "m
 /**
  * Whether the caller may call `op` on the namespace of one `code.repos` row, by the rule
  * `server/auth/authz.py::check_authorized` applies, from the token's claims and the
- * row's `my_role` (the caller's grant there, else an inheriting service account's
- * creator's, never on a restricted row) and `my_status` (from the caller's own rows):
+ * row's `my_role` (the caller's grant there, else, off a restricted row, an inheriting
+ * service account's creator's) and `my_status` (from the caller's own rows):
  * - auth off with no bearer: the server checks nothing. With a stored token or the
  *   proxy's header, or before whoami has loaded, the claims are unknown here, so only
  *   the grant counts and a restricted namespace offers nothing;
