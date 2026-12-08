@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -85,6 +86,15 @@ class DateRangeEmptyError(ValidationError):
     status_code = 422
 
 
+class PastTimeUnsupportedError(ValidationError):
+    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
+    op cannot honour, or combines one with an argument that only today's state answers.
+    The message names the field and the op. Nothing was read at another time."""
+
+    code = "PAST_TIME_UNSUPPORTED"
+    status_code = 422
+
+
 class OrderRecentNeedsLexicalError(ValidationError):
     """422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector
     leg: set `search_mode` to `"lexical"`."""
@@ -109,11 +119,55 @@ class OrderRecentNeedsAWordError(ValidationError):
     status_code = 422
 
 
+class CursorInvalidError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued:
+    start again without a cursor."""
+
+    code = "CURSOR_INVALID"
+    status_code = 422
+
+
+class CursorVersionUnknownError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued in a form this build does
+    not read: start again without a cursor."""
+
+    code = "CURSOR_VERSION_UNKNOWN"
+    status_code = 422
+
+
+class CursorFiltersChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.search` was issued for another query or other
+    filters: send the ones it was made with, or start again without it."""
+
+    code = "CURSOR_FILTERS_CHANGED"
+    status_code = 422
+
+
+class CursorNeedsOrderRecentError(ValidationError):
+    """422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a
+    search ordered by date is paged."""
+
+    code = "CURSOR_NEEDS_ORDER_RECENT"
+    status_code = 422
+
+
+class CursorOrderChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
+    again without a cursor to change the order."""
+
+    code = "CURSOR_ORDER_CHANGED"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
-    while the transport receives the stable structured error code.
+    while the transport receives the stable structured error code. A knowledge report
+    or a correction answers it when the directory ties the token to two accounts: the
+    record needs one person. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it to an admin of the namespace who did not open
+    the correction: its opener records the stages and the result.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -174,7 +228,17 @@ class PreconditionFailedError(LoomServerError):
     and approve that, never resend the returned hash unseen. An allow of two definitions
     (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first."""
+    rule first. A category register's refusal carries no hash: list the categories again.
+    `knowledge.corrections.open` answers it with `reason:
+    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    correction on another set of inputs. `knowledge.corrections.cancel` answers it with
+    `reason: "state"` and the `state` of a correction that is closed: only an open
+    correction is cancelled. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it with `reason: "state"` and the `state` of a
+    correction that is not open, a closed one's `result` beside it: open the same inputs
+    again for the next attempt. A checkpoint also answers it with `reason:
+    "stage_differs"` when the stage's name is stored with other content: record the
+    stage under another name."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -185,10 +249,91 @@ class PreconditionFailedError(LoomServerError):
         *,
         current_sha256: str = "",
         peer_current_sha256: str | None = None,
+        **extra: Any,
     ) -> None:
-        super().__init__(message, current_sha256=current_sha256)
+        super().__init__(message, current_sha256=current_sha256, **extra)
         if peer_current_sha256 is not None:
             self.extra["peer_current_sha256"] = peer_current_sha256
+
+
+class ChecksRequiredError(LoomServerError):
+    """409 — a write holds new served text under a memory key a required regression suite
+    covers, and the suite holds no satisfied checks for that exact text at its current
+    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
+    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    `held_total` counts every held key. An administrator of the namespace records passing
+    results for each hash with `knowledge.suites.submit_results`; the same write then
+    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    `content_sha256` is '' for a row graded `high` whose value the request did not carry:
+    read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
+    key's newest version with `memory.history`. Resending the write alone changes
+    nothing."""
+
+    code = "CHECKS_REQUIRED"
+    status_code = 409
+    # The entries `detail.held` serves; the error keeps every one in `held`.
+    WIRE_MAX = 50
+    # The read the message names for the hash of a `high` row the request did not carry.
+    # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
+    LIVE_ROW_READ = "the row with memory.get_by_id"
+    DELETED_ROW_READ = "the key's newest version with memory.history"
+
+    def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
+        super().__init__("")
+        # Each entry answers `wire(narrowed=..., value_carried=...)` with its served shape
+        # (`server.memory.domain.suite_gate.Held`).
+        self.held = list(held)
+        self.narrowed = narrowed
+        self.value_carried = False
+        self.hash_read = self.LIVE_ROW_READ
+        self._render()
+
+    def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
+        """Say whether the request carried the held values, which decides whether the
+        hash of a row graded `high` is served. Returns the error, to raise."""
+        self.value_carried = carried
+        self._render()
+        return self
+
+    def mark_hash_read(self, read: str) -> ChecksRequiredError:
+        """Name the read that serves the hash of a held `high` row, as the message
+        words it (`LIVE_ROW_READ` unless told). Returns the error, to raise."""
+        self.hash_read = read
+        self._render()
+        return self
+
+    def _render(self) -> None:
+        wire = [
+            entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
+            for entry in self.held
+        ]
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
+        self.message = _checks_required_message(wire, self.hash_read)
+        self.args = (self.message,)
+
+
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+    first = wire[0]
+    state = f", {first['state']}" if first["state"] else ""
+    if first["content_sha256"]:
+        act = (
+            "an administrator of the namespace records passing results for content hash "
+            f"{first['content_sha256']} with knowledge.suites.submit_results, then send "
+            "the same write again"
+        )
+    else:
+        act = (
+            f"read {hash_read} for its content hash; an administrator of the namespace "
+            "records passing results for it with knowledge.suites.submit_results, then "
+            "send the same write again"
+        )
+    more = len(wire) - 1
+    rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""
+    return (
+        f"'{first['memory_key']}' is held by required regression suite '{first['suite']}' "
+        f"(revision {first['revision']}{state}): {act}{rest}."
+    )
 
 
 class CollectionNameTakenError(LoomServerError):
@@ -339,7 +484,10 @@ class ClaimLostError(LoomServerError):
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the
-    namespace's sources. Retry once the erasure finishes (`erasure.status`)."""
+    namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
+    report or a correction is refused the same way while an erasure that reaches the row,
+    its namespace's or one of the people it names, is unfinished or finished after the
+    request began."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -394,7 +542,10 @@ class OverloadedError(LoomServerError):
     kept landing; insights.query while its replica's probe has no answer from
     ClickHouse; a document source a build without items cannot read, while such a build
     may still serve; a source another write changed during an update's or a rotate's
-    probe. Safe to resend on an idempotent op, or when it came before the handler ran;
+    probe; `knowledge.corrections.open` while a live replica lacks the corrections table
+    (`retry_after_s` 30) or while another open of the same inputs by the same opener
+    holds their claim, and a checkpoint, a close or a cancel of a correction likewise.
+    Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
@@ -473,7 +624,11 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), or a credit retraction's mutation check or a session-protection
-    proof that was not read asks for 5 s.
+    proof that was not read asks for 5 s. A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call. A list at another time answers
+    it when each of its three readings of a page met an erasure the reading before it
+    lacked: resend once the erasures have landed.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -702,6 +857,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    # Passing results for the held text end it; resending the same write alone does not.
+    "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
     "PUBLICATION_PENDING": ("dependency", False),
     # Only an operator's fix ends these; resending changes nothing.

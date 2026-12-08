@@ -968,7 +968,8 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
             or "Act on the cause above; the server log names what it refers to. Where "
             "it names a write the analyst user needs, give LOOM_CH_USER access management (the "
             "bundled ClickHouse's loom user has it), which the next probe uses, or run "
-            "`loom ch-setup --apply-analyst-sql` with existing access-management credentials.",
+            "`loom ch-setup --apply-analyst-sql` in a server's environment with LOOM_CH_USER and "
+            "LOOM_CH_PASSWORD set to a user with access management.",
             source="runtime",
         )
     ]

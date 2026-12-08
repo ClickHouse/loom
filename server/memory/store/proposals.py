@@ -16,7 +16,7 @@ trace on every row adds up to 12.4 MB.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
@@ -109,22 +109,32 @@ async def locate_pending(
     )
 
 
+class Preview(NamedTuple):
+    """What the listing reads of a returned row: the first 400 bytes of its value, and
+    its `grounding` and `evidence` columns, which hold a citing proposal's references."""
+
+    text: str
+    grounding: str
+    evidence: str
+
+
 async def fetch_previews(
     ch: _CHClient,
     org: str,
     namespace: str,
     pairs: list[tuple[str, int]],
     scope: ReadFilters,
-) -> dict[tuple[str, int], str]:
-    """The first 400 bytes of the value of each located (memory_id, version) in `pairs`,
-    read without FINAL. No pair, no statement. A `high` row answers nothing even when it
-    is named: its value is readable by key only, so the caller leaves it out."""
+) -> dict[tuple[str, int], Preview]:
+    """The `Preview` of each located (memory_id, version) in `pairs`, read without
+    FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
+    its value is readable by key only, so the caller leaves it out."""
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview
+        SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
+               grounding, evidence
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -134,4 +144,9 @@ async def fetch_previews(
         """,
         params=params,
     )
-    return {(str(r["mid"]), int(r["version"])): str(r.get("preview") or "") for r in rows}
+    return {
+        (str(r["mid"]), int(r["version"])): Preview(
+            str(r.get("preview") or ""), str(r.get("grounding") or ""), str(r.get("evidence") or "")
+        )
+        for r in rows
+    }

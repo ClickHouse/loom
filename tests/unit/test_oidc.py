@@ -785,7 +785,7 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
         granted.append((namespace, subject))
 
     async def exchange(**_k: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"email": "bob@acme.com", "email_verified": True}
@@ -843,7 +843,7 @@ async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
     signed_in: dict[str, Any] = {}
 
     async def exchange(**_k: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"email": "bob@acme.com", "email_verified": True, "groups": groups}

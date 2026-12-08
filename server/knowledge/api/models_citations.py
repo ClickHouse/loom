@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.api.models_query import MAX_LIST_BYTES
@@ -167,6 +167,13 @@ class CitationAnswer(BaseModel):
             "it as `ref.sha256`."
         ),
     )
+    # Not on the wire: the `content_sha256` of the document row a `found` answer was
+    # compared with, for a caller inside the server that keeps a reference to it.
+    _doc_sha256: str = PrivateAttr(default="")
+    # Not on the wire: the text around the quote and the quote's place in it, set on a
+    # `found` answer only for a caller inside the server that asked for passages.
+    _passage: str = PrivateAttr(default="")
+    _quote_spans: list[list[int]] = PrivateAttr(default_factory=list)
 
 
 class KnowledgeCitationsCheckOutput(BaseModel):

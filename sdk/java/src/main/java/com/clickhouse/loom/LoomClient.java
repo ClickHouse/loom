@@ -20,6 +20,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -31,7 +35,8 @@ import java.util.UUID;
  *
  * <p>Every op is {@code POST <baseUrl>/v1/<op>} with a JSON body and, when a token is set,
  * {@code Authorization: Bearer <token>}. The identity {@code (org, namespace, agent)} is bound
- * once and stamped on every call. A non-2xx answer throws {@link LoomException}.
+ * once and stamped on every call. A non-2xx answer throws {@link LoomException}. Any other op is
+ * reached through {@link #call(String, Map)}.
  *
  * <pre>{@code
  * LoomClient loom = LoomClient.builder().baseUrl("http://localhost:7777")
@@ -42,6 +47,20 @@ import java.util.UUID;
 public final class LoomClient {
   static final String USER_AGENT = "loom-java/0.1.0";
   private static final ObjectMapper JSON = new ObjectMapper();
+
+  /** The {@link LoomException#code()} of an answer for another time that carries no coverage. */
+  public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
+
+  /**
+   * Each op whose answer carries the {@code coverage} block, with the request fields that ask it
+   * for another time.
+   */
+  private static final Map<String, List<String>> PAST_TIME_OPS =
+      Map.of(
+          "memory.get", List.of("known_as_of", "as_of", "version"),
+          "memory.get_by_id", List.of("known_as_of", "as_of"),
+          "memory.bulk_get", List.of("known_as_of", "as_of"),
+          "memory.list", List.of("known_as_of", "as_of"));
 
   private final URI baseUrl;
   private final String token;
@@ -138,6 +157,36 @@ public final class LoomClient {
     ObjectNode body = body(extra);
     body.put("memory_key", Objects.requireNonNull(memoryKey, "memoryKey"));
     return GetResult.of(call("memory.get", body));
+  }
+
+  /**
+   * Read what {@code memoryKey} held at another time: {@code knownAsOf} is the record time (what
+   * a read at that instant would have returned), {@code asOf} the world time (what held on that
+   * date); either may be null, not both. The answer's {@code raw()} carries the {@code verdict}
+   * and the {@code coverage} block. An answer without the block throws {@link LoomException}
+   * with code {@link #PAST_TIME_NOT_ANSWERED}: that server served today's state.
+   */
+  public GetResult get(String memoryKey, Instant knownAsOf, Instant asOf) {
+    if (knownAsOf == null && asOf == null) {
+      throw new IllegalArgumentException("knownAsOf or asOf is required");
+    }
+    Map<String, Object> extra = new LinkedHashMap<>();
+    if (knownAsOf != null) {
+      extra.put("known_as_of", knownAsOf.toString());
+    }
+    if (asOf != null) {
+      extra.put("as_of", asOf.toString());
+    }
+    return get(memoryKey, extra);
+  }
+
+  /**
+   * Call any op by name: {@code input} holds the op's input fields, named as its page under
+   * docs/reference/operations/ names them, over the bound identity. The answer is the op's JSON
+   * object. This is how to reach an op this client has no typed method for.
+   */
+  public JsonNode call(String op, Map<String, ?> input) {
+    return call(Objects.requireNonNull(op, "op"), body(Objects.requireNonNull(input, "input")));
   }
 
   /** Semantic search over the namespace's memories; at most {@code topK} hits. */
@@ -318,7 +367,30 @@ public final class LoomClient {
           op, res.statusCode(), "BAD_RESPONSE", op + ": the answer is not a JSON object",
           "internal", false, null, echoed, null, null);
     }
+    requireCoverage(op, body, parsed, echoed);
     return parsed;
+  }
+
+  /**
+   * Throws when the request asked the op for another time and the answer has no coverage block:
+   * a server that did not read the time field served today's state.
+   */
+  private static void requireCoverage(String op, ObjectNode body, JsonNode answer, String requestId) {
+    List<String> sent = new ArrayList<>();
+    for (String field : PAST_TIME_OPS.getOrDefault(op, List.of())) {
+      if (body.hasNonNull(field)) {
+        sent.add(field);
+      }
+    }
+    if (sent.isEmpty() || answer.hasNonNull("coverage")) {
+      return;
+    }
+    String message =
+        op + " was sent " + String.join(", ", sent) + " and its answer carries no coverage: the"
+            + " server that answered did not read the time field and served today's state. Send"
+            + " the request again; during a rolling upgrade an older build answers this way.";
+    throw new LoomException(
+        op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
   }
 
   private static LoomException noAnswer(

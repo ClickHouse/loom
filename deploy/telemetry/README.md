@@ -1,6 +1,6 @@
 # Adoption telemetry collector
 
-Self-hosted servers send a snapshot of each day's domain activity every five minutes
+Self-hosted servers send a snapshot of each day's domain activity every 30 minutes
 and an installation report per completed 12-hour UTC window. Both use
 `POST https://loom.clickhouse.com/api/v1/adoption`. The collector validates the payload
 and acknowledges the installation UUID and snapshot timestamp or window start after

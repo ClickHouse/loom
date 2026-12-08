@@ -20,9 +20,9 @@ _SET_COLUMNS = ("case_ids", "candidate", "baseline", "config", "runner", "record
 # hides a failing one stored in the same millisecond.
 _DECIDES = "(recorded_at, has(candidate, 'fail'), has(candidate, 'unavailable'))"
 _NEWEST = f"argMax(({', '.join(_SET_COLUMNS)}), {_DECIDES})"
-# The groups `newest_counts` reads for one slice of keys. A group is one content of a
-# key at one revision: a page of 500 keys reaches the bound past 40 groups a key.
-_MAX_GROUPS = 20_000  # not a setting: a read past it is refused, never cut
+# The groups `newest_counts` reads in one statement. A group is one content of a key
+# at one revision: a page of 500 keys reaches the bound past 40 groups a key.
+_MAX_GROUPS = 20_000  # not a setting: a statement past it is read again in halves
 # The deciding set's outcomes alone: no case id, no baseline, no `config`.
 _COUNTS = (
     "SELECT memory_key, suite, content_sha256, suite_revision, sets, "
@@ -51,6 +51,10 @@ _SETS = (
     "ORDER BY content_sha256 = {sha:String} AND suite_revision = {rev:UInt32} DESC "
     "LIMIT 2)"
 )
+
+
+class GroupBoundError(RuntimeError):
+    """One memory key holds more groups of result sets than one statement reads."""
 
 
 async def insert_set(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -104,14 +108,22 @@ async def newest_counts(
     revision: how many sets the group holds (`sets`) and its newest set's cases by
     outcome (`passed`, `failed`, `unavailable`), the set `sets_for` takes. The keys are
     bound a slice at a time, each under the field limit. A slice with more groups than
-    one statement reads raises: a cut read could drop the group that decides a state."""
+    one statement reads is read again in two halves, and one key with more raises: a
+    cut read could drop the group that decides a state."""
     ch = ch or _default_client()
     out: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted(set(keys))):
+    # The slices still to read, the next one last.
+    slices = list(ch_params.chunks(sorted(set(keys))))[::-1]
+    while slices:
+        part = slices.pop()
         rows: list[dict[str, Any]] = await ch.query_all(
             _COUNTS, params={"org": org, "ns": namespace, "keys": part, "lim": _MAX_GROUPS + 1}
         )
-        if len(rows) > _MAX_GROUPS:
-            raise RuntimeError(f"more than {_MAX_GROUPS} groups of result sets for one slice")
-        out += rows
+        if len(rows) <= _MAX_GROUPS:
+            out += rows
+        elif len(part) == 1:
+            raise GroupBoundError(f"more than {_MAX_GROUPS} groups of result sets for one key")
+        else:
+            half = len(part) // 2
+            slices += [part[half:], part[:half]]
     return out

@@ -320,10 +320,11 @@ What a client gets with and without a plugin is in
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
-  names its own run, `code.*`, which acts as the deployment's code identity, and
+  names its own run, `code.*`, which acts as the deployment's code identity,
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row), and reads are labelled with it but not filtered, the reads that write a
-  read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
+  row, and `knowledge.reports.submit` in a namespace other than the run's, which
+  [checks its run there](../features/runs.md#mcp-sessions)), and reads are
+  labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
   reads filed under the session's run while it is open are tied to it. The session's run closes on
@@ -477,7 +478,9 @@ when and how to list one.
 `structuredContent` (and the JSON in `content[0].text`) is the op's output,
 trimmed to the answer (`server/transport/lean_results.py`): hits with their
 key, content, namespace, dates, similarity, source and status, plus counts,
-paging and abstain fields. Score components, explanations, retrieval plans and
+paging and abstain fields. The text of an answer that carries a `coverage` block (a read at
+another time) starts with the block's `summary` sentence, on its own line before
+the JSON. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
@@ -560,9 +563,12 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A
-  `namespace.worklist` runs with `limit: 5`, whatever the call sends, and its listing
-  offers no `limit`: it answers five rows of each kind with the kind's `total`, where the
-  op over HTTP lists up to 100. `memory.search` and `knowledge.search`, which the other
+  `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
+  a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
+  A call that names no kind answers every kind's `total` and no rows, a call that names
+  one kind adds five of its rows, and a call that names two is refused with
+  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
+  `memory.search` and `knowledge.search`, which the other
   listings leave to `loom_search`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
@@ -592,7 +598,7 @@ arguments."` followed by each field error, every unknown key with the field
   memory_key: Field required [missing]
   unknown 'key' — did you mean 'memory_key'?
   required: memory_key
-  optional: if_version, include_recall_breakdown, as_of, fields, follow
+  optional: if_version, include_recall_breakdown, known_as_of, as_of, fields, follow
   example: {"memory_key": "deploy_window"}
   ```
 

@@ -133,6 +133,11 @@ def current() -> PassContext | None:
     return _current.get()
 
 
+def of(context: contextvars.Context) -> PassContext | None:
+    """The pass a task's context is bound to (`Task.get_context()`)."""
+    return context.get(_current)
+
+
 def clear() -> None:
     _current.set(None)
 

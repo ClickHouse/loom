@@ -226,6 +226,7 @@ def registry_row(
         "budget_alert_inbox": _set_or_stored(
             input.budget_alert_inbox, existing, "budget_alert_inbox", ""
         ),
+        "reminder_inbox": _set_or_stored(input.reminder_inbox, existing, "reminder_inbox", ""),
         # Same tri-state rule: an explicit null inherits LOOM_CONFLICT_THRESHOLD.
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
@@ -418,6 +419,20 @@ def refuse_unwritable_name(namespace: str) -> None:
         raise ValidationError(RESERVED_REFUSED)
 
 
+async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
+    """Refuse an inbox setting that names anything but a task inbox this namespace owns:
+    whoever reads the inbox reads what the namespace sends there. An ownership read that
+    fails raises, so an inbox that cannot be checked is not stored."""
+    from server.tasks.app.budget_notifications import inbox_owned_by
+
+    for field in ("budget_alert_inbox", "reminder_inbox"):
+        inbox = getattr(input, field)
+        if inbox and not await inbox_owned_by(input.org, input.namespace, inbox):
+            raise ValidationError(
+                f"{field} must name an existing task inbox owned by this namespace"
+            )
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -452,13 +467,7 @@ async def handle_namespace_register(
             if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
                 raise registration.not_admin_error(input.org, input.namespace, caller)
 
-        if input.budget_alert_inbox:
-            from server.tasks.app.budget_notifications import inbox_owned_by
-
-            if not await inbox_owned_by(input.org, input.namespace, input.budget_alert_inbox):
-                raise ValidationError(
-                    "budget_alert_inbox must name an existing task inbox owned by this namespace"
-                )
+        await _refuse_foreign_inboxes(input)
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
         if row["default_conflict_policy"] != "manual_review":
@@ -568,6 +577,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                coverage_sweep,
                consolidation_enabled,
                daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+               reminder_inbox,
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
@@ -593,6 +603,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 daily_cost_cap_usd=float(r.get("daily_cost_cap_usd") or 0.0),
                 daily_user_cost_cap_usd=float(r.get("daily_user_cost_cap_usd") or 0.0),
                 budget_alert_inbox=str(r.get("budget_alert_inbox") or ""),
+                reminder_inbox=str(r.get("reminder_inbox") or ""),
                 conflict_threshold=(
                     float(r["conflict_threshold"]) if r["conflict_threshold"] is not None else None
                 ),
@@ -618,6 +629,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                coverage_sweep,
                consolidation_enabled,
                daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+               reminder_inbox,
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
@@ -681,6 +693,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
         daily_user_cost_cap_usd=float(row.get("daily_user_cost_cap_usd") or 0.0),
         budget_alert_inbox=str(row.get("budget_alert_inbox") or ""),
+        reminder_inbox=str(row.get("reminder_inbox") or ""),
         conflict_threshold=(
             float(row["conflict_threshold"]) if row["conflict_threshold"] is not None else None
         ),
@@ -831,30 +844,39 @@ def _guide_shown(
     return row.get("visibility") == "public" or standing[0] == "member"
 
 
+# `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
+# row that is not public or asks for approval.
+_APPROVAL_SQL = (
+    "(toString(n.join_policy) = 'approval' OR (toString(n.join_policy) = 'inherit' "
+    "AND NOT (toString(n.visibility) = 'public' AND NOT n.requires_approval)))"
+)
+
+
 async def handle_namespace_browse(
     input: NamespaceBrowseInput,
 ) -> NamespaceBrowseOutput:
     """List the namespaces of an org a person may join — the directory users
     page through.
 
-    Discoverable rows are `visibility = public` plus every standard code
-    namespace (a code index is joined, not inherited, so it must be findable even where an
-    operator left the row private). A `closed` row is omitted unless `include_closed`; a
-    restricted row is never listed (its existence is part of what is kept). Each row
-    carries the resolved join policy and the caller's standing on
-    it, so a client can render Join / Request / Pending without a second
-    call. Member counts come from a LEFT JOIN against `namespace_grants
-    FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    Discoverable rows are `visibility = public` plus every standard code namespace (a code
+    index is joined, not inherited, so it must be findable even where an operator left the
+    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
+    listed (its existence is part of what is kept), except a restricted repository whose
+    rule resolves to approval, which a person may find and ask for. Each row carries the
+    resolved join policy and the caller's standing on it, so a client can render Join /
+    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
         "n.active = true",
         "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
-        # Restricted rows stay out of the directory, except a restricted *repository* whose
-        # rule is approval, so a person can find it and ask — its contents stay behind the
-        # grant.
+        # A restricted row stays out of the directory, as the join answers a stranger there,
+        # except a restricted *repository* whose rule resolves to approval
+        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # contents stay behind the grant.
         "(toString(n.classification) != 'restricted' "
-        "OR (ifNull(n.kind, 'memory') = 'code' AND toString(n.join_policy) = 'approval'))",
+        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
     ]
 
     # A collection is never joined (its grants open it), so it is not in the directory.

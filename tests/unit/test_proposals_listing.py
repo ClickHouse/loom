@@ -221,6 +221,8 @@ def _answer(
         "checks": None,
         "copied_from": "",
         "copy_rule": "",
+        # No row of the fixture cites a document.
+        "citation_check": None,
     } | fields
 
 
@@ -566,11 +568,16 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     assert (_SECRET, 1) in pairs and (_SECRET, 1) not in previews
     new = [
         {k: v for k, v in r.items() if k != "version"}
-        | {"preview": previews.get((r["mid"], int(r["version"])), "")}
+        | {
+            "preview": previews[at].text
+            if (at := (r["mid"], int(r["version"]))) in previews
+            else ""
+        }
         for r in located
     ]
     assert [r["memory_key"] for r in old] == list(_ANSWERS)
     assert new == old
     # The table holds the draft beside the located version, and a pair reads its own text.
     draft = await store.fetch_previews(ch, "o", "n", [(_DEPLOY, 2)], WHOLE_NAMESPACE)
-    assert draft == {(_DEPLOY, 2): "an earlier draft"}
+    # With the text come the two columns that hold a citing proposal's references.
+    assert draft == {(_DEPLOY, 2): store.Preview("an earlier draft", "", "")}

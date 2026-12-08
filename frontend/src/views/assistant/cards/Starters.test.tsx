@@ -15,7 +15,9 @@ import type {
   WhoAmI,
 } from "../../../api";
 import { ConfirmViewport } from "../../../components/ConfirmDialog";
+import { ToastViewport } from "../../../components/Toast";
 import { useDock } from "../../../lib/assistantDock";
+import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
 import { axeViolations } from "../../../test/axe";
@@ -84,10 +86,17 @@ const draft = (over: Partial<TuneProposal>): TuneProposal => ({
   apply: {
     op: "namespace.register_category",
     via: "op",
-    args: { org: "dev", namespace: "team", name: "billing", description: "Memories tagged billing." },
+    args: {
+      org: "dev",
+      namespace: "team",
+      name: "billing",
+      description: "Memories tagged billing.",
+      if_match_sha256: "absent",
+    },
     args_complete: true,
     required_role: "writer",
-    guard: "",
+    guard:
+      "The name must still be unregistered: a category of this name registered since the draft was read refuses the write.",
   },
   ...over,
 });
@@ -157,7 +166,12 @@ vi.mock("../../../api", async (importOriginal) => {
     getNamespaceGuide: () => getNamespaceGuide(),
   };
 });
-const registerCategory = vi.fn(async () => ({ category_id: "c", embedded: true }));
+const registerCategory = vi.fn(
+  async (): Promise<{ category_id: string; embedded: boolean; written?: boolean; ignored_args?: string[] }> => ({
+    category_id: "c",
+    embedded: true,
+  }),
+);
 vi.mock("../../../api/structure", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../api/structure")>()),
   registerCategory: (...a: unknown[]) => registerCategory(...(a as [])),
@@ -805,15 +819,28 @@ describe("a card of another namespace than the header's", () => {
 
 describe("the tune card's actions", () => {
   async function openTune() {
-    render(<Panel cannotAnswer="model calls are off" />);
+    render(
+      <>
+        <Panel cannotAnswer="model calls are off" />
+        <ToastViewport />
+      </>,
+    );
     await userEvent.click(await screen.findByRole("button", { name: TUNE_STARTER }));
     return screen.findByTestId("assistant-review");
+  }
+  /** Clicks the category draft's control and confirms. */
+  async function register(review: HTMLElement) {
+    await userEvent.click(within(review).getByRole("button", { name: "Register this category" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Register" }));
   }
 
   it("registers a category on the person's click, after a confirmation", async () => {
     const review = await openTune();
     await userEvent.click(within(review).getByRole("button", { name: "Register this category" }));
     expect(await screen.findByText(/Register the category billing\?/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/A category of this name registered since the drafts were read is not replaced\./),
+    ).toBeInTheDocument();
     expect(registerCategory).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Register" }));
     await waitFor(() =>
@@ -821,8 +848,63 @@ describe("the tune card's actions", () => {
         { org: "dev", namespace: "team" },
         "billing",
         "Memories tagged billing.",
+        "absent",
       ),
     );
+  });
+
+  it("sends no guard for a draft that carries none, and says the name is replaced", async () => {
+    const args = { org: "dev", namespace: "team", name: "billing", description: "Memories tagged billing." };
+    const unguarded = draft({ id: "cat", title: "Register billing" });
+    tuneNamespace.mockResolvedValueOnce({
+      ...TUNE,
+      proposals: [{ ...unguarded, apply: { ...unguarded.apply, args, guard: "" } }],
+    });
+    const review = await openTune();
+    await userEvent.click(within(review).getByRole("button", { name: "Register this category" }));
+    expect(await screen.findByText(/Registering a name that exists replaces its description\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Register" }));
+    await waitFor(() =>
+      expect(registerCategory).toHaveBeenCalledWith(
+        { org: "dev", namespace: "team" },
+        "billing",
+        "Memories tagged billing.",
+        undefined,
+      ),
+    );
+  });
+
+  it("says the category was registered since the drafts were read", async () => {
+    registerCategory.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "category 'billing' is already registered; read the categories again",
+      }),
+    );
+    await register(await openTune());
+    expect(
+      await screen.findByText("This category was registered since the drafts were read. Refresh the drafts."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Registering the category failed/)).toBeNull();
+  });
+
+  it("says a category that already holds the draft's description is registered", async () => {
+    registerCategory.mockResolvedValueOnce({ category_id: "c", embedded: true, written: false });
+    await register(await openTune());
+    expect(await screen.findByText("Already registered: billing")).toBeInTheDocument();
+  });
+
+  it("says an older server did not check the draft's guard", async () => {
+    // The confirmation said an existing category is kept; a server that predates the guard
+    // names it in ignored_args and replaces the category.
+    registerCategory.mockResolvedValueOnce({ category_id: "c", embedded: true, ignored_args: ["if_match_sha256"] });
+    await register(await openTune());
+    expect(
+      await screen.findByText(
+        "Registered billing. The server that answered is older and did not check for an existing category.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("puts each draft's heading one level under the card's", async () => {

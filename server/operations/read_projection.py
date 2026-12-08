@@ -22,6 +22,10 @@ from server.core.errors import ValidationError
 # `resolved_from` too: an answer given by another row (a followed redirect, a chunk id's
 # parent) says so whatever the projection; it is absent on every other answer.
 GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from"})
+# An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
+# what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
+# has no text) and `since` (`deleted` on a served text whose key was deleted after it).
+GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
 # `sensitivity` comes with every list entry rather than by name: a reader that asked for it
 # by name would get a 422 from a replica still on a build without the field.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset({"memory_key", "sensitivity"})

@@ -346,6 +346,7 @@ async def test_restore_owns_raw_backend_before_initialization(
     import argparse
     import asyncio
     import time
+    from types import SimpleNamespace
 
     import asyncpg
     import httpx
@@ -375,6 +376,25 @@ async def test_restore_owns_raw_backend_before_initialization(
     monkeypatch.setattr(pg, "close_owned", public_close)
     seconds = 0.3 if ending == "deadline" else 1.0
     budget = cell_restore.Budget(seconds)
+    sleeping = asyncio.Event()
+    first_wait = True
+
+    async def wait_for_opening(tasks, **options):
+        nonlocal first_wait
+        if first_wait:
+            first_wait = False
+            waiting_since = time.monotonic()
+            await sleeping.wait()
+            budget.end += time.monotonic() - waiting_since
+        return await asyncio.wait(tasks, **options)
+
+    if ending == "deadline":
+        # The deadline starts once the stand-in query is blocked, so a slow connect cannot spend it.
+        monkeypatch.setattr(
+            cell_restore,
+            "asyncio",
+            SimpleNamespace(create_task=asyncio.create_task, wait=wait_for_opening),
+        )
     task = asyncio.create_task(
         cell_restore.Restore(
             argparse.Namespace(cell="first", wait=seconds),
@@ -394,6 +414,7 @@ async def test_restore_owns_raw_backend_before_initialization(
             else:
                 pytest.fail("raw initialization never reached its actual sleeping query")
         before = time.monotonic()
+        sleeping.set()
         if ending != "deadline":
             task.cancel("first initialization cancellation")
         if ending == "second_cancel":

@@ -232,3 +232,34 @@ def decide[R: HeldVersion](
     # An unread version below the caller's bound may decide; below a delete none can.
     cut = truncated and last_delete is None
     return Decision("no_recorded_assertion", cut=cut, last_delete=last_delete)
+
+
+# Every value of the `status` column.
+_STATUSES = (
+    "active",
+    "conflicted",
+    "tombstoned",
+    "duplicate",
+    "superseded",
+    "rejected",
+    "proposed",
+)
+
+
+def list_served_statuses(
+    *,
+    include_duplicates: bool = False,
+    include_superseded: bool = False,
+    include_proposed: bool = False,
+) -> tuple[str, ...]:
+    """The statuses `memory.list` serves: every status but `rejected`, less `duplicate`,
+    `superseded` and `proposed` unless its flag asks for it. The list's statement and
+    the rule both take this set."""
+    hidden = {"rejected"}
+    if not include_duplicates:
+        hidden.add("duplicate")
+    if not include_superseded:
+        hidden.add("superseded")
+    if not include_proposed:
+        hidden.add("proposed")
+    return tuple(s for s in _STATUSES if s not in hidden)

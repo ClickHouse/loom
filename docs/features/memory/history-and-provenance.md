@@ -84,8 +84,22 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 ```
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists. For point-in-time reads of current state, use `as_of` on
-`memory.get`, `memory.search` and `memory.ask`
+reverse an automatic tombstone within 14 days when no permanent refusal exists.
+
+`memory.history` lists a revision, a delete aside, only where a read of that version
+would serve it or answer with its marker, and returns its text only where that read
+would. A key with no row today, a key an unfinished erasure may reach, a key
+past the namespace's retention window and a key labelled `high` in any version whose
+row is past its expiry list no revisions. Neither does a key whose newest write has not
+reached the version history yet: a read of one of its versions answers `pending` until
+it has. A key deleted and written again lists no revision of the earlier life once the
+retention window has removed that life. Every revision of a key an expiry anonymized is
+listed as its redaction marker, with no text or hash. A revision whose text matches a
+deletion is listed with `withheld: "refused"` and no text.
+
+To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
+`memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
+For search over another time, use `as_of` on `memory.search` and `memory.ask`
 ([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
 
 ### Bringing an earlier version back
@@ -148,6 +162,15 @@ on every row from the token and the operation. The `source_class` values are in
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
+
+A row that an accepted [correction plan](../../architecture/corrections.md#the-published-row)
+published carries the trace `correction:<correction_id>:<item>`, the reviewer as
+`actor`, the class `derived`, the first cited document as `source_resource_id`, and the
+grade `cited` with the references to the cited revisions. A `memory.update` that keeps
+the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
+holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
+starts with `memory.delete_version:`, `copy_rule:` or `correction:`: a caller's write
+that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -416,7 +439,11 @@ steward cannot act:
 `responsible` names who should act: the steward, or the fallback steward when the
 steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
 and `mine` (the items the caller is responsible for) as filters; its `counts` cover
-every item whatever the filters.
+every item whatever the filters. `counts.nobody_to_act` is the number of items that
+have a state and nobody responsible: no steward that can act and no fallback steward
+that can. A namespace that named a reminder inbox gets a
+[weekly reminder task](../../architecture/stewardship.md#reminders) while an item
+waits.
 
 An item reads `missing` when its memory was deleted or renamed, was superseded,
 rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,

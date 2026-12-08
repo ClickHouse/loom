@@ -24,7 +24,7 @@ from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import knowledge_search as ks
 from server.knowledge.app import pg_serving, source_ranking, source_search
 from server.knowledge.app import search as search_app
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.date_range import DateRange
@@ -38,7 +38,9 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 MODEL = "embed-a"
 ORDER = "ORDER BY dated_at DESC, namespace DESC, source_uri DESC, doc_version DESC, chunk_idx ASC"
-CUT = "LIMIT 1 BY namespace, source_uri, doc_version"
+# The order statement's one-row-per-version cut, to its line end: the read of answered
+# documents cuts by the revision too.
+CUT = "LIMIT 1 BY namespace, source_uri, doc_version\n"
 MIRROR = "acl-" + "1" * 24  # the namespace that holds a mirrored source's copies
 SID = "11111111-1111-4111-8111-111111111111"
 
@@ -297,7 +299,7 @@ async def test_the_order_statement_reads_no_wide_column() -> None:
         block_types=["paragraph"],
         shared_only=True,
     )
-    assert await lexical_search(q, ch=ch) == []
+    assert (await recent_page(q, ch=ch)).hits == []
     [order] = ch.calls
     names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", order.sql))
     assert not names & {"embedding", "content", "context", "cosineDistance", "keys"}
@@ -338,7 +340,7 @@ async def test_the_fetch_runs_through_source_candidates_chunks(
     ch = RecordingCH()
     ch.on(CUT, [{**row, "namespace": "ns"} for row in page])
     ch.on("IN {keys:Array(Tuple(String, String, UInt32, UInt64, UInt64))}", _keyed)
-    hits = await lexical_search(_q(top_k=70), ch=ch)
+    hits = (await recent_page(_q(top_k=70), ch=ch)).hits
 
     assert [(org, model, len(keys), mirrored) for org, model, keys, mirrored in asked] == [
         ("o", MODEL, 64, False),
@@ -417,7 +419,7 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
     assert not plan.failed
     [(sql, bound)] = opened
     ordinary = RecordingCH().on(CUT, [])
-    await lexical_search(_q(), ch=ordinary)
+    await recent_page(_q(), ch=ordinary)
     for statement in (sql, ordinary.calls[0].sql):
         assert ORDER in statement and CUT in statement
         assert "cosineDistance" not in statement and "bm25" not in statement.lower()
@@ -499,7 +501,7 @@ def test_the_statement_orders_cuts_and_limits_on_the_real_table() -> None:
         _chunk("off-topic", 27, content="The keeper trims the lamp."),
         _chunk("elsewhere", 31, namespace="other"),
     ]
-    hits = asyncio.run(lexical_search(_q(top_k=20), ch=LocalCH(*setup)))
+    hits = asyncio.run(recent_page(_q(top_k=20), ch=LocalCH(*setup))).hits
     assert [(h.source_uri, h.doc_version, h.chunk_idx) for h in hits] == [
         ("newest", 1, 1),
         ("twice-live", 2, 0),
@@ -512,5 +514,5 @@ def test_the_statement_orders_cuts_and_limits_on_the_real_table() -> None:
     assert hits[0].dated_at == datetime(2024, 3, 28, 9) and "harbour" in hits[0].content
     assert hits[-1].dated_at == datetime(2021, 6, 1)
     # The limit applies after the order and the cut: the two newest documents.
-    page = asyncio.run(lexical_search(_q(top_k=2), ch=LocalCH(*setup)))
+    page = asyncio.run(recent_page(_q(top_k=2), ch=LocalCH(*setup))).hits
     assert [(h.source_uri, h.doc_version) for h in page] == [("newest", 1), ("twice-live", 2)]

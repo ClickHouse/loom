@@ -37,9 +37,16 @@ from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.knowledge.domain import search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.search_order import UNSCORED_SOURCE, check_recent, newest_first
+from server.knowledge.domain.search_cursor import PageEdge, Position
+from server.knowledge.domain.search_order import (
+    UNSCORED_SOURCE,
+    check_recent,
+    copy_position,
+    newest_first,
+)
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -48,6 +55,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The edge of a page whose every read reached its end: no document follows it.
+_READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -76,21 +85,28 @@ class _SearchRenderer:
     skipped: list[str]
     marked: bool
     document_fields: bool
+    # Where the ordinary pass of a search ordered by date stopped: the edge of a render
+    # that is given none, as the fallback without the mirrored copies is.
+    ordinary_edge: PageEdge = _READ_TO_THE_END
 
     async def render(
         self,
         rows: list[tuple[str, list[ChunkHit]]],
         dropped: int,
         proofs: SearchProofs | None = None,
+        edge: PageEdge | None = None,
     ) -> KnowledgeSearchOutput:
+        """`edge` is where the reads behind `rows` stopped, for a search ordered by date;
+        None for the ordinary pass's own."""
         with private_work() if self.marked else nullcontext():
-            return await self._render(rows, dropped, proofs)
+            return await self._render(rows, dropped, proofs, edge or self.ordinary_edge)
 
     async def _render(
         self,
         rows: list[tuple[str, list[ChunkHit]]],
         dropped: int,
         proofs: SearchProofs | None,
+        edge: PageEdge,
     ) -> KnowledgeSearchOutput:
         if self.input.order == "recent":
             all_hits = _newest_first([_as_search_hits([group]) for group in rows])
@@ -107,7 +123,7 @@ class _SearchRenderer:
             reranked_by = self.endpoint if reranked else ""
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
-        top = noise_last(all_hits)[: self.input.top_k]
+        top, next_cursor = _page(self.input, noise_last(all_hits), edge)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         if self.document_fields:
@@ -126,13 +142,18 @@ class _SearchRenderer:
                 namespace=self.input.namespace,
                 query=self.input.query,
             )
-        return KnowledgeSearchOutput(
+        output = KnowledgeSearchOutput(
             results=top,
             embedding_model=self.embedder.model_name,
             namespaces_skipped=self.skipped,
             reranked_by=reranked_by,
             stale_dropped=dropped,
         )
+        if self.input.order == "recent":
+            # Set, null included, only by a search ordered by date: the answer of a
+            # ranked search, which is not paged, carries no such key.
+            output.next_cursor = next_cursor
+        return output
 
 
 @dataclasses.dataclass
@@ -222,6 +243,8 @@ class SearchRequest:
     # (`hit_documents`). A caller that serves no hit turns it off: the search then
     # reads no document.
     document_fields: bool = True
+    # The position the request's `cursor` names; None for a first page.
+    after: Position | None = None
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -358,6 +381,8 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.gateway import is_end_user
 
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    if input.cursor is not None:
+        search_cursor.check_order(input.order)
     if input.order == "recent":
         from server.knowledge.app import bm25 as knowledge_bm25
 
@@ -372,6 +397,11 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
         # An end user's search reads what it names (`namespaces`), not every
         # collection the user reaches: another agent's files stay out of it.
         input = input.model_copy(update={"namespace_scope": "this"})
+    # Refused before any read. The cursor names a position only: the namespaces below
+    # come from the token on every page.
+    after = None
+    if input.cursor is not None:
+        after = search_cursor.decode(input.cursor, _cursor_digest(input))
 
     skipped: list[str] = []
     if input.namespaces:
@@ -384,7 +414,7 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
             cap=settings.knowledge_search_max_namespaces,
             kinds=settings.knowledge_search_fanout_kinds,
         )
-    return SearchRequest(input, tuple(namespaces), tuple(skipped))
+    return SearchRequest(input, tuple(namespaces), tuple(skipped), after=after)
 
 
 async def checked_knowledge_search(input: KnowledgeSearchInput) -> CheckedSearch:
@@ -420,21 +450,37 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = settings.knowledge_search_rerank_top if endpoint else 0
     dropped = _Dropped()
-    search = _namespaces_search(input, embedder, query_vec, pool, dropped, checked=checked)
+    search = _namespaces_search(
+        input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
+    )
     if checked is not None:
         results_per_ns, ordinary, ordinary_dropped = await _search_marked(
             input, namespaces, search, checked, dropped
         )
         proofs: SearchProofs | None = checked.proofs if checked.proofs.mirrored else None
+        if recent:
+            # The fused list is cut at the leg's width, like each pass behind it.
+            cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
+            dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
     else:
         results_per_ns = await _search_private_first(input, namespaces, search)
         ordinary, ordinary_dropped, proofs = results_per_ns, dropped.count, None
     renderer = _SearchRenderer(
-        input, embedder, query_vec, endpoint, pool, skipped, plan.marked, request.document_fields
+        input,
+        embedder,
+        query_vec,
+        endpoint,
+        pool,
+        skipped,
+        plan.marked,
+        request.document_fields,
+        dropped.ordinary,
     )
     lost = False
     try:
-        output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))
+        output, noted = await _attempt(
+            renderer.render(results_per_ns, dropped.count, proofs, dropped.served)
+        )
     except LostCorpus:
         output, noted = await _attempt(renderer.render(ordinary, ordinary_dropped))
         proofs, lost = None, True
@@ -489,8 +535,11 @@ def _missed(
     none an exact-key match, and in lexical mode none at all (its hits are BM25's,
     whatever their cosine). A fan-out that stopped short, or hits the authority dropped,
     is no gap, and neither is a request that names live sources: what they answer is
-    not stored."""
+    not stored. A later page of a search ordered by date is no gap either: its first
+    page held the hits."""
     if not settings.knowledge_gaps_enabled or skipped or dropped or input.live_sources:
+        return False
+    if input.cursor is not None:
         return False
     if gaps_app.filtered(input, _HARD_FILTERS):
         return False
@@ -601,9 +650,74 @@ async def _rerank(
 
 @dataclasses.dataclass
 class _Dropped:
-    """The candidates a search dropped as not served (`pg_serving`)."""
+    """The candidates a search dropped as not served (`pg_serving`). For a search
+    ordered by date it also records where the page's reads stopped: the ordinary pass
+    alone, and what is served."""
 
     count: int = 0
+    ordinary: PageEdge = _READ_TO_THE_END
+    served: PageEdge = _READ_TO_THE_END
+
+
+def _cursor_digest(input: KnowledgeSearchInput) -> str:
+    """The digest a cursor of this request carries: the query's tokens, the scope the
+    request names and every filter on the stored chunks. `top_k` and `live_sources` are
+    not in it: a later page may change its size and leave the live sources out."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+
+    scope = ("org", "namespace", "namespace_scope", "namespaces")
+    filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
+    kinds = ("session_ids", "source_classes", "formats", "block_types")
+    return search_cursor.filters_digest(
+        {
+            "tokens": knowledge_bm25.tokenize(input.query),
+            **{name: getattr(input, name) for name in (*scope, *filters, *kinds)},
+        }
+    )
+
+
+def _position(hit: _SearchHit) -> Position:
+    """A served hit's place in a search ordered by date, under the namespace and address
+    it is served at: the row of the chunk it serves, or for a mirrored copy the place of
+    every copy of that address and second."""
+    if hit._stored_at is not None:
+        return copy_position(hit._dated_at, hit.namespace, hit.source_uri)
+    return newest_first(hit._dated_at, hit.namespace, hit.source_uri, hit._doc_version)
+
+
+def _page(
+    input: KnowledgeSearchInput, hits: list[_SearchHit], edge: PageEdge
+) -> tuple[list[_SearchHit], str | None]:
+    """The `top_k` hits served and, for a search ordered by date, the cursor of the next
+    page (`search_cursor.cut_page`); None when no document follows, and in relevance
+    order."""
+    if input.order != "recent":
+        return hits[: input.top_k], None
+    top, position = search_cursor.cut_page(hits, input.top_k, edge, _position)
+    if position is None:
+        return top, None
+    return top, search_cursor.encode(position, _cursor_digest(input))
+
+
+async def _unanswered(org: str, legs: LegPools, hits: list[ChunkHit]) -> list[ChunkHit]:
+    """`hits` of a later page without the documents an earlier page answered: those
+    that hold a matching version the head check serves at or before the position
+    (`search.answered_before`). The leg's pool loses them too, so none shadows a
+    mirrored copy. `hits` as given on a first page."""
+    from server.knowledge.app import pg_serving
+    from server.knowledge.app.search import answered_before
+
+    addresses = list(dict.fromkeys((h.namespace, h.source_uri) for h in hits))
+    earlier = await answered_before(legs.query, addresses)
+    if not earlier:
+        return hits
+    served, _gone = await pg_serving.keep_served(org, earlier)
+    answered = {(h.namespace, h.source_uri) for h in served}
+    legs.pools = {
+        leg: [h for h in pool if (h.namespace, h.source_uri) not in answered]
+        for leg, pool in legs.pools.items()
+    }
+    return [h for h in hits if (h.namespace, h.source_uri) not in answered]
 
 
 def _namespaces_search(
@@ -614,12 +728,15 @@ def _namespaces_search(
     dropped: _Dropped,
     *,
     checked: SearchPasses | None = None,
+    after: Position | None = None,
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
     """A search over several namespaces in the requested mode, one statement per leg
     whatever their number: the vector leg alone (semantic), the lexical leg alone
     (lexical), or in hybrid mode the vector, lexical and exact-key legs fused. The hits
     come back grouped per namespace, each one its source's head serves
-    (`pg_serving.served_search`), and what is left out is counted in `dropped`."""
+    (`pg_serving.served_search`), and what is left out is counted in `dropped`. A search
+    ordered by date reads after the position `after`, the one its cursor names, and
+    records in `dropped` where its order statement stopped."""
     from server.knowledge.app import bm25 as knowledge_bm25
     from server.knowledge.app import pg_serving
     from server.knowledge.app.search import HybridSearchQuery
@@ -661,6 +778,7 @@ def _namespaces_search(
             tokens=tokens,
             keys=keys,
             recent=recent,
+            after=after if recent else None,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 
@@ -674,6 +792,10 @@ def _namespaces_search(
 
         hits, gone = await pg_serving.served_search(input.org, fetch, page_k)
         dropped.count += gone
+        if recent:
+            hits = await _unanswered(input.org, captured[0], hits)
+            cut_at = captured[0].cut_at
+            dropped.ordinary = dropped.served = PageEdge(more=cut_at is not None, resume=cut_at)
         if checked is not None:
             legs = captured[0]
             serving, fallback = await legs.serving(hits)
@@ -797,6 +919,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
             hit._dated_at = h.dated_at
+            hit._doc_version = h.doc_version
             all_hits.append(hit)
     return all_hits
 
@@ -812,9 +935,7 @@ def _newest_first(pages: list[list[_SearchHit]]) -> list[_SearchHit]:
     (`UNSCORED_SOURCE`)."""
     seen: set[tuple[str, str]] = set()
     out: list[_SearchHit] = []
-    for hit in heapq.merge(
-        *pages, key=lambda h: newest_first(h._dated_at, h.namespace, h.source_uri), reverse=True
-    ):
+    for hit in heapq.merge(*pages, key=_position, reverse=True):
         if (address := (hit.namespace, hit.source_uri)) not in seen:
             seen.add(address)
             hit.source = UNSCORED_SOURCE

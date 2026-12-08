@@ -514,6 +514,10 @@ binds the row), and a read is labelled with it: its receipts, its request
 ledger row and its exposure row are filed under it.
 [Reading the table](../architecture/read-receipts.md#reading-the-table) names
 the calls that are filed otherwise, and those that begin no run.
+`knowledge.reports.submit` reads its run in the report's namespace, so a report
+about another namespace's item is filed without the session's run, and a report
+in the default namespace waits for the run's row inside its latency budget and
+is filed without the run when the row is not written by then.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,

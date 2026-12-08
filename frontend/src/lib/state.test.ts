@@ -1,11 +1,12 @@
 import { renderHook } from "../test/rtl";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
   navigationHref,
   pathnameView,
   pathToView,
+  savePick,
   setViewParam,
   useIdentity,
   useStore,
@@ -569,5 +570,115 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().bootIdentity({ org: "dev", namespace: "joined", agent: "loom-ui" });
     useStore.getState().bootView("memories");
     expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "k", inspectedAgent: "bot" });
+  });
+});
+
+describe("savePick: a pick only platform reach opens stays in the browser", () => {
+  const row = (namespace: string, status = "active", role = "writer") => ({ namespace, role, status, kind: "memory" });
+  const as = (roles: string[]) => ({
+    authenticated: true,
+    subject: "ada",
+    org: "dev",
+    namespaces: ["own", "outlived"],
+    roles,
+  });
+  // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
+  const serve = (listed: unknown[] | "failing") => {
+    const posted: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) {
+          reads++;
+          if (listed === "failing") return new Response("{}", { status: 500 });
+        }
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    return { posted, reads: () => reads };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const here = { org: "dev", namespace: "own", agent: "loom-ui" };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+  });
+
+  it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
+    const seen = serve([]);
+    useStore.setState({ whoami: as(["ADMIN"]) as never, identity: here });
+    savePick("unlisted");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([
+      "unlisted",
+      ["unlisted"],
+      0,
+    ]);
+  });
+
+  it("saves a platform admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
+    // "own" is a live claim (a token row); "outlived" a claim whose grant went, so list_mine omits it.
+    const seen = serve([row("own", "active", "jwt"), row("joined"), row("waiting", "pending")]);
+    useStore.setState({
+      whoami: as(["PLATFORM_ADMIN"]) as never,
+      identity: here,
+      // Read at boot: the grant on "left" has since been left or revoked.
+      myNamespaces: [row("left")] as never,
+    });
+    for (const ns of ["own", "joined", "waiting", "unlisted", "left", "outlived"]) {
+      savePick(ns);
+      await settle();
+      expect(localStorage.getItem("loom_namespace_v1")).toBe(ns);
+    }
+    expect(seen.posted).toEqual(["own", "joined"]);
+    // A later pick before list_mine answers: the earlier one is not posted.
+    savePick("joined");
+    savePick("unlisted");
+    await settle();
+    expect(seen.posted).toEqual(["own", "joined"]);
+  });
+
+  it("saves and asks nothing in auth-off mode, whose whoami holds the role", async () => {
+    const seen = serve([row("own", "active", "jwt")]);
+    window.__LOOM_AUTH_DISABLED = true;
+    vi.resetModules(); // api.ts reads the flag as it loads
+    try {
+      const fresh = await import("./state");
+      fresh.useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+      fresh.savePick("own");
+      await settle();
+      expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([null, [], 0]);
+    } finally {
+      delete window.__LOOM_AUTH_DISABLED;
+      vi.resetModules();
+    }
+  });
+
+  it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
+    const seen = serve("failing");
+    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+    savePick("own");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
+  });
+});
+
+describe("losing the platform admin role", () => {
+  it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
+    const own = { namespace: "own", role: "admin", status: "active" } as never;
+    const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
+    const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
+    const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
+    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.getState().addReachedNamespace(reached);
+    // A grant arrived since: list_mine now names group-b, so its own row stands.
+    useStore.getState().setMyNamespaces([own, grant]);
+    useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
+    expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
+    useStore.setState({ whoami: null, myNamespaces: null });
   });
 });
