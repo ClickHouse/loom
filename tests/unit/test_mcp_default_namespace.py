@@ -429,6 +429,63 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
 
 
+def _tracker_call(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """A `tracker.item` call over MCP from `_platform_admin`, whose default is `o/alice`,
+    on a deployment whose tracker org is `acme`: its result, and the (org, namespace) its
+    handler ran in."""
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    op = OPERATIONS_BY_NAME["tracker.item"]
+    ran: list[tuple[str, str]] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append((inp.org, inp.namespace))
+        return op.output_model(items=[], unknown=[])
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    params = {"name": op.mcp_tool_name, "arguments": arguments}
+    answer = asyncio.run(mcp_call._call_tool(1, params, auth=_platform_admin()))
+    return answer["result"], ran
+
+
+def test_a_tracker_call_naming_no_org_runs_in_the_tracker_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As over HTTP (`gates.org_for_op`): no default fills in the caller's org."""
+    result, ran = _tracker_call(monkeypatch, {"namespace": "tracker-acme", "numbers": [1]})
+    assert result["isError"] is False, result
+    assert ran == [("acme", "tracker-acme")]
+
+
+def test_a_tracker_call_acting_in_another_org_gets_no_default_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default is a namespace of the caller's org, and a tracker call naming no org acts
+    in the tracker org: one naming no namespace fails validation naming it, as over HTTP."""
+    result, ran = _tracker_call(monkeypatch, {"numbers": [1]})
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
 @pytest.mark.parametrize("org", ["acme", " acme "])
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(

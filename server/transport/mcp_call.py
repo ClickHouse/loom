@@ -56,6 +56,7 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
+from server.transport.access_refusal import is_plane_op
 from server.transport.arg_check import (
     IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
@@ -274,13 +275,21 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:
-    """Whether the call acts in the caller's own org: it names none, or the defaults'.
-    The default namespace is one of that org's, so a call naming another org gets none.
+def _in_home_org(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
+) -> bool:
+    """Whether the call acts in the caller's own org: the org it names, else a code or
+    tracker call's plane org (`_fills_caller_org`), is none or the defaults'. The default
+    namespace is one of that org's, so a call acting in another org gets none.
     A call with no token (a single-user server) is always home: no platform authority
     reaches another org's namesake, and HTTP fills the install's namespace whatever org
     the call names (`gates.with_single_user_identity`)."""
-    return auth is None or present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+    if auth is None:
+        return True
+    org = present(arguments.get("org"))
+    if org is None and is_plane_op(op.name):
+        org = gates.resolve_org(op, None, auth)
+    return org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -707,8 +716,9 @@ async def _resolve_tool(
 
 def _fills_caller_org(op: Operation) -> bool:
     """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
-    every op that takes an org but code.*, which acts in the code plane's."""
-    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
+    every op that takes an org but the code and tracker ones, which act in their plane's
+    org (`gates.org_for_op`), as over HTTP."""
+    return not is_plane_op(op.name) and "org" in op.input_model.model_fields
 
 
 def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
@@ -741,7 +751,9 @@ async def _another_cells_org(
     if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.acted_for_and_held(org, auth)
+        # The sign-up org, served to an org-wide or org-less token, is checked with no
+        # principal, as the middleware checks it: recorded or refused, never placed.
+        await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
@@ -789,7 +801,8 @@ async def _bind_caller_identity(
     # org and namespace (`with_resolved_org` and `with_target` fill an absent
     # one, the handler a missing org), whereas the caller's MEMORY namespace
     # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain.
+    # empty index, so the tool would always abstain. A tracker.* call gets no
+    # org either: it acts in the tracker org (`_fills_caller_org`).
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -801,7 +814,7 @@ async def _bind_caller_identity(
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(arguments, defaults, auth)
+    in_home_org = _in_home_org(op, arguments, defaults, auth)
     unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
     if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
@@ -816,7 +829,7 @@ async def _bind_caller_identity(
         and takes_default_ns
         and not op.name.startswith("code.")
     )
-    if defaults and not op.name.startswith("code."):
+    if defaults:
         _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
@@ -861,18 +874,18 @@ def _fill_identity_defaults(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the namespace only where the call takes the default one."""
+    place): the org where `_fills_caller_org`, the org the cell pre-check checks
+    (`_acting_org`); on every op but code.* the namespace, only where the call takes the
+    default one, and the rest."""
+    # A blank or "-" org names none, as the gates read it.
+    if defaults["org"] and _fills_caller_org(op) and not present(arguments.get("org")):
+        arguments["org"] = defaults["org"]
+    if op.name.startswith("code."):
+        return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
-        # A blank or "-" org names none, as the gates read it.
-        if k == "namespace":
-            missing = takes_default_ns
-        elif k == "org":
-            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
-            missing = not present(arguments.get(k))
-        else:
-            missing = not arguments.get(k)
-        if v and k in field_names and missing:
+        missing = takes_default_ns if k == "namespace" else not arguments.get(k)
+        if v and k != "org" and k in field_names and missing:
             arguments[k] = v
 
 

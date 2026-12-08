@@ -275,9 +275,10 @@ What a client gets with and without a plugin is in
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP. `code.*` calls resolve to the code plane
-  instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
-  follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
+  HTTP. `code.*` calls resolve to the code plane instead. A `tracker.*` call that names
+  no `org` acts in the tracker org (`LOOM_TRACKER_ORG`), as over HTTP, so it takes the
+  default namespace only when that org is the caller's. On the `assistant` toolset a
+  read that names no `namespace` or no `agent` follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
   own org, an org-wide (`*`) token or a platform admin in any org, the same rule as
   over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other

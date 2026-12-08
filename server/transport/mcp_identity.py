@@ -15,7 +15,6 @@ from typing import Any
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
-from server.core import cell, cell_router
 from server.core.errors import WrongCellError
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
@@ -151,16 +150,13 @@ async def _caller_defaults(
         return None
     # A platform admin or org-wide token places no org: where the cell does not hold its
     # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
-    # here and the gate authorizes the org each call acts in. A cell recording new orgs (in
-    # `recording`, its directory answering `attaching`) records the org instead, at its
-    # defaults read as at its first call; one that cannot read the org's row answers 503.
+    # here and the gate authorizes the org each call acts in. A cell that records new orgs
+    # (`tenancy.records_new_orgs`) records the org instead, at its defaults read as at its
+    # first call; one that cannot read the org's row answers 503.
     here = (
         auth is None
         or tenancy.scoped_to(auth, org)
-        or (
-            cell.mode() == "recording"
-            and await cell_router.directory_answer() == cell_router.ATTACHING
-        )
+        or await tenancy.records_new_orgs()
         or await tenancy.is_held(org, unread_raises=True)
     )
     namespace, readable = await default_and_readable(auth, org) if here else ("", [])
