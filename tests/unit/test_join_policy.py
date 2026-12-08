@@ -276,15 +276,17 @@ _SHAPES = [
     ("code-plain", "code", "private", "open", 0, "standard"),
     ("mem-public", "memory", "public", "inherit", 0, "standard"),
 ]
-_ENTRIES = {"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed"}
+_ENTRIES = frozenset({"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed"})
 
 
+@pytest.mark.parametrize("named", [_ENTRIES, frozenset()], ids=["entries", "no-entries"])
 def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, named: frozenset[str]
 ) -> None:
     """Browse decides in SQL, before the LIMIT, what the join decides in Python: for each
     shape it lists the row exactly where `listed_when_restricted` holds over the resolved
-    rule, and a page as long as the listed rows holds every one of them."""
+    rule, and a page as long as the listed rows holds every one of them, with repository
+    entries that restrict their rows and with none (an empty list in the statement)."""
     import asyncio
     from types import SimpleNamespace
 
@@ -315,23 +317,32 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
     for target in ("server.core.ch", "server.identity.app.namespace"):
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
     # The repository entries every reader of a classification reads.
-    entries = [SimpleNamespace(org="o", namespace=n, classification="restricted") for n in _ENTRIES]
+    entries = [SimpleNamespace(org="o", namespace=n, classification="restricted") for n in named]
     monkeypatch.setattr("server.code.domain.index.repos.config_entries", lambda: entries)
     monkeypatch.setattr(ns_app, "_restricted_names", _none)
     monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
     monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
 
-    def joinable(name: str, kind: str, vis: str, policy: str, asks: int, cls: str) -> bool:
-        row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
-        restricted = cls == "restricted" or name in _ENTRIES
-        return not restricted or jp.listed_when_restricted(kind, jp.effective_join_policy(row))
+    def listed(include_closed: bool) -> list[str]:
+        shown = []
+        for name, kind, vis, policy, asks, cls in _SHAPES:
+            row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
+            rule = jp.effective_join_policy(row)
+            if cls == "restricted" or name in named:
+                ok = jp.listed_when_restricted(kind, rule)
+            else:
+                ok = include_closed or rule != "closed"
+            if ok:
+                shown.append(name)
+        return sorted(shown)
 
-    listed = sorted(s[0] for s in _SHAPES if joinable(*s))
-    # A restricted `closed` repository is hidden with `include_closed` too.
-    for limit, include_closed in ((100, False), (len(listed), False), (100, True)):
+    # A restricted `closed` repository is hidden with `include_closed` too. The page as long
+    # as the listed rows asks for closed ones too: a standard closed row is dropped after the
+    # LIMIT.
+    for limit, include_closed in ((100, False), (100, True), (len(listed(True)), True)):
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
         out = asyncio.run(ns_app.handle_namespace_browse(body))
-        assert sorted(r.namespace for r in out.rows) == listed
+        assert sorted(r.namespace for r in out.rows) == listed(include_closed)
 
 
 @pytest.mark.asyncio

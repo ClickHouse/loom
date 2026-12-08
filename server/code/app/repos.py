@@ -140,7 +140,6 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # The directory's join policy and the caller's standing
     # ride every row so the Code view can offer Join / Request / Cancel.
     state = await _repo_directory_state(auth)
-    policies, _kinds, standing, roles, maintained = state
     from server.identity.app.namespace_classification import is_restricted_cached
 
     entries = list(configured_repos())
@@ -186,7 +185,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         restricted = is_restricted_cached(cfg.org, cfg.namespace)
         # Fail-open — a failed grants read (maintained is
         # None) says "maintained" so the page never offers adopt on a guess.
-        has_maintainer = maintained is None or key in maintained
+        has_maintainer = state.maintained is None or key in state.maintained
         if readable:
             st = await _repo_status_cached(cfg)
             stage = st.state.get(STAGE_KEY) or {}
@@ -211,10 +210,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     indexed_at=(st.state.get("git_head") or {}).get("updated_at", ""),
                     last_refresh_at=st.last_refresh_at,
                     counts=st.counts,
-                    join_policy=policies.get((cfg.org, cfg.namespace), "approval"),
+                    join_policy=state.policies.get(key, "approval"),
                     classification="restricted" if restricted else "standard",
-                    my_status=standing.get((cfg.org, cfg.namespace), "none"),
-                    my_role=roles.get((cfg.org, cfg.namespace), ""),
+                    my_status=state.standing.get(key, "none"),
+                    my_role=state.roles.get(key, ""),
                     source=cfg.source,
                     stage=_s(stage.get("value")),
                     stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
@@ -227,7 +226,9 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     primary_namespace=trunk_ns,
                     # The links as they are, said only to the maintainer
                     bound_trackers=(
-                        bound(cfg.org, cfg.namespace) if roles.get(key, "") == "admin" else None
+                        bound(cfg.org, cfg.namespace)
+                        if state.roles.get(key, "") == "admin"
+                        else None
                     ),
                 )
             )
@@ -239,13 +240,15 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=cfg.repo,
                     branch=cfg.git_branch,
                     readable=False,
-                    join_policy=policies[key],
+                    join_policy=state.policies[key],
                     classification="restricted" if restricted else "standard",
-                    my_status=standing.get(key, "none"),
-                    my_role=roles.get(key, ""),
+                    my_status=state.standing.get(key, "none"),
+                    my_role=state.roles.get(key, ""),
                     source=cfg.source,
                     has_maintainer=has_maintainer,
-                    unreadable_reason=_unreadable_reason(auth, cfg, restricted, roles.get(key, "")),
+                    unreadable_reason=_unreadable_reason(
+                        auth, cfg, restricted, state.roles.get(key, "")
+                    ),
                 )
             )
     return out
@@ -360,9 +363,11 @@ def _known_grant_kw(
 
 async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
-    still active (a deleted namespace's row reads as none). Three statements. A failed
-    policies or maintainers read (they run together) lists only what the caller reads; a
-    failed grants read leaves the gate its own read; the listing fails on none of them."""
+    still active (a deleted namespace's row reads as none). Up to four statements: the
+    policies, the maintainers and, on a cache miss, the caller's aliases together, then the
+    caller's grants. A failed policies or maintainers read lists only what the caller
+    reads; a failed grants read leaves the gate its own read; the listing fails on none of
+    them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client

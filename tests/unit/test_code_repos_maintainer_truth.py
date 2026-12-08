@@ -173,9 +173,10 @@ async def test_failed_grants_read_fails_open_to_maintained(plane) -> None:
 
 @pytest.mark.asyncio
 async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
-    """A namespace deleted from the directory (`active` false) has no rule and no kind
-    there, as the join and namespace.browse read it: the gate lists it to nobody it
-    refuses, where it offered a join that answers as for an absent name."""
+    """A namespace deleted from the directory (a newer version with `active` false over
+    its active row) has no rule and no kind there, as the join and namespace.browse read
+    it: the gate lists it to nobody it refuses, where it offered a join that answers as
+    for an absent name."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -184,8 +185,8 @@ async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
         pytest.skip("clickhouse binary not installed")
     monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
     rows = ", ".join(
-        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, 'standard', {live}, now(), now())"
-        for ns, live in ((MASTER, 1), (BRANCH, 0))
+        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, 'standard', {live}, now(), {at})"
+        for ns, live, at in ((MASTER, 1, "now()"), (BRANCH, 1, "now() - 60"), (BRANCH, 0, "now()"))
     )
     ch = LocalCH(
         ddl("namespaces"),
