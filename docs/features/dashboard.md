@@ -1228,16 +1228,15 @@ routes serve the dashboard; they are not an integration surface.
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
-  saved. A platform admin's pick of a namespace no claim or active grant names is saved
-  in the browser alone: the server-side default, which steers the person's agent calls
-  that name no namespace, keeps the last pick saved there. Whether a claim or grant names
-  it is read from `namespace.list_mine` as the pick is made. Staying on a link's namespace
-  after the question about unsent work saves the pick made before the switch, if any.
-  When that question or a tracker's Back puts back a namespace that is not saved
-  server-side (a link's namespace with no earlier pick, or a platform admin's namespace no
-  claim or grant names), the server-side default keeps what the switch saved there: the
-  namespace switched to, or, when that is a platform admin's namespace no claim or grant
-  names, the default from before the switch.
+  saved.
+- A platform admin's pick of a namespace no claim or active grant names is saved in this
+  browser only. The server-side default, which steers the person's agent calls that name
+  no namespace, keeps the last pick saved there. `namespace.list_mine`, read as the pick
+  is made, says whether a claim or grant names it.
+- Staying on a link's namespace after the question about unsent work puts back the pick
+  made before the switch, if any.
+- When that question or a tracker's Back returns to a link's namespace or to such a pick,
+  nothing is saved server-side, so the default stays where the switch left it.
 - Boot trusts the token's claims, as for every account: a platform admin's link to a
   namespace a claim still names after its grant went opens without `namespace.get`, and
   its pages treat it as a memory namespace.
