@@ -14,6 +14,7 @@ from typing import Any
 
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
+from server.core.errors import WrongCellError
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
     caller_org,
@@ -149,7 +150,14 @@ async def _caller_defaults(
     namespace, readable = await default_and_readable(auth, org)
     on_assistant = assistant_call() if assistant is None else assistant
     if on_assistant:
-        claimed = await readable_named_claims(auth, org)
+        try:
+            claimed = await readable_named_claims(auth, org)
+        except WrongCellError:
+            # The token's org is placed in another cell, so no claim of it reads here, as
+            # it has no default here (`default_and_readable`). A call in that org was
+            # answered WRONG_CELL before this (`mcp_call._another_cells_org`); one in an org
+            # this cell holds is the gate's to authorize there.
+            claimed = []
         if claimed:
             namespace = claimed[0]
     defaults: dict[str, Any] = {

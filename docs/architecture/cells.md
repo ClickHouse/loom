@@ -1010,11 +1010,13 @@ read-only scope, lists any tenancy row the directory does not place.
   (`gates.authorize`) checks the org the transport resolves (`gates.resolve_org`, with
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
-  cell's org answers `isError`, so a batch keeps its other answers; a call in the
-  token's own org, as `gates.resolve_org` resolves it, is checked before the caller's
-  defaults are read, since they live in that org, and a `loom_search` naming another org
-  and no namespace before its fan-out there, in the gate's order, since that org's
-  grants live in its cell). The routes outside the registry check through
+  cell's org answers `isError`, so a batch keeps its other answers; in the gate's order,
+  a call in the token's own org, as `gates.resolve_org` resolves it, is checked before
+  the caller's defaults are read, since they live in that org, and a `loom_search`
+  naming another org and no namespace before its fan-out there, since that org's grants
+  live in its cell; a token whose own org another cell holds has no default namespace
+  here on any toolset, so its call in an org this cell holds goes on to the gate). The
+  routes outside the registry check through
   `check_authorized`, `admit_org` or the check itself, and a middleware checks the
   verified bearer's own org on those that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to

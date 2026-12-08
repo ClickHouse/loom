@@ -733,6 +733,85 @@ def test_an_assistant_tool_call_naming_no_namespace_is_filled_with_the_tokens(
     assert arguments["org"] == "acme" and arguments["namespace"] == "acme-handbook"
 
 
+# Per op: a call acting in an org this cell holds, one in the token's own org, the output.
+_HELD_ORG_CALLS: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {
+    "memory.search": (
+        {"org": "acme", "namespace": "team", "query": "q"},
+        {"namespace": "team", "query": "q"},
+        {"results": [], "embedding_model": "fake"},
+    ),
+    # Naming no org, a code read acts in the code plane's org.
+    "code.search": (
+        {"namespace": "code-repo", "query": "q"},
+        {"org": "o", "namespace": "code-repo", "query": "q"},
+        {"results": [], "route": "hybrid"},
+    ),
+}
+
+
+@pytest.fixture
+def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A platform admin of org `o`, which another cell holds, on cell `eu-1`, which holds
+    `acme` (the code plane's org too)."""
+    from server.auth import tenancy
+    from server.operations.base import Role
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.principals import principal
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "code_org", "acme")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(tenancy, "_held", {"acme"})
+    monkeypatch.setattr(tenancy, "_not_held", {})
+    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    RecordingCH(strict=False).install(monkeypatch)
+    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+
+
+@pytest.mark.parametrize("op_name", sorted(_HELD_ORG_CALLS))
+def test_an_assistant_call_in_a_held_org_runs_when_the_tokens_own_org_is_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, admin_of_org_elsewhere: Any, op_name: str
+) -> None:
+    # The defaults read finds no claim the token may read here, as every other toolset's
+    # does, and the gate authorizes the call where it acts. A call in the token's own org
+    # still answers WRONG_CELL.
+    import dataclasses
+
+    held_call, own_call, output = _HELD_ORG_CALLS[op_name]
+    ran: list[tuple[str, str]] = []
+    base = OPERATIONS_BY_NAME[op_name]
+
+    async def _handler(inp: Any) -> Any:
+        ran.append((inp.org, inp.namespace))
+        return base.output_model(**output)
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, dataclasses.replace(base, handler=_handler)
+    )
+    admin = admin_of_org_elsewhere
+
+    def _call_as_admin(args: dict[str, Any]) -> dict[str, Any]:
+        params = {"name": base.mcp_tool_name, "arguments": dict(args)}
+        return asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "assistant"))["result"]
+
+    result = _call_as_admin(held_call)
+    assert result["isError"] is False, result
+    assert ran == [("acme", held_call["namespace"])]
+    refused = _call_as_admin(own_call)
+    assert refused["isError"] is True and len(ran) == 1
+    assert refused["structuredContent"]["code"] == "WRONG_CELL"
+    assert "'o'" in refused["content"][0]["text"]
+
+
+def test_the_assistant_primer_renders_when_the_tokens_own_org_is_elsewhere(
+    admin_of_org_elsewhere: Any,
+) -> None:
+    # The `initialize` instructions and the `loom` prompt read the same defaults.
+    primer = asyncio.run(mcp_primer._loom_primer_text(admin_of_org_elsewhere, toolset="assistant"))
+    assert "no default namespace" in primer
+
+
 @pytest.mark.parametrize(("on_assistant", "run"), [(True, "chatcmpl-1"), (False, "")])
 def test_an_assistant_tool_call_is_ledgered_under_its_answer(on_assistant: bool, run: str) -> None:
     # The agent's MCP server sends the answer's id as X-Loom-Run-Id; only an assistant
