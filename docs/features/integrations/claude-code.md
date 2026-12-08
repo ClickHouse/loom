@@ -1244,8 +1244,8 @@ also gets the lines of two memory rows of the checkout's repository: the test co
 (`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code
 index, so the switches act as follows:
 
-- `prompt_pack` off removes only the pointer block. The lines still come, and the
-  session's shell commands are still counted for the conventions;
+- `prompt_pack` off leaves the lines: they still come, and the session's shell commands
+  are still counted for the conventions;
 - `mode=memory` keeps the lines, as does a checkout that no index holds;
 - `prompt_context` off removes the lines too, and with them the count;
 - `test_report` off removes the lines and leaves the two lookups as they are.

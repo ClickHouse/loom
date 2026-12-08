@@ -307,10 +307,9 @@ hand-wired client) sets the variable.
 A prompt that reads as a bug report also gets the lines of two memory rows
 of the checkout's repository, the test cost line and the command conventions
 lines (**loom-prompt-rows**, below). Their script sends no prompt text and
-needs the memory plane alone. `prompt_pack` off removes only the pointer
-block: the lines still come, as they do in memory mode and in a checkout no
-index holds. `prompt_context` off removes the lines too, and so does
-`test_report` off.
+needs the memory plane alone. With `prompt_pack` off the lines still come,
+as they do in memory mode and in a checkout no index holds. `prompt_context`
+off removes the lines too, and so does `test_report` off.
 
 `prompt_pack` and `prompt_recall` are free text at install. `true`, `yes`
 and `1` read as `on`, as for every other switch. Any other value that is not
@@ -1150,8 +1149,8 @@ in.
   and the session's end writes to the key of the row kept. A read that
   failed, or had not answered within its bound, keeps nothing and is asked
   again at the next bug report. The Codex plugin and `hooks.generic.json` do
-  not wire the script: a client wired by hand that got the lines from
-  `loom-prompt-pack` adds it at UserPromptSubmit.
+  not wire the script: a client wired by hand wires it at UserPromptSubmit
+  to get the lines.
   **The test cost line.** The first line, where an earlier session stored
   what a whole run of a slow test file costs in the repository
   (**loom-test-report**, below, **The cost of a run**):
@@ -1195,15 +1194,16 @@ they had already run; none had the flag on its first <program> run.` The
   a tenth or more of the sessions that ran the program. The counts start at
   the first session that converged on the pair, and the line says so. The
   two pairs with the most converged sessions are printed. The line gives
-  counts and no instruction. The row is the second `memory.get` by key, and
-  the two reads share one resolution of the checkout's scope. The line is
-  made of the row's program, flag and counts and never of its text: a value
-  that is not the stored sentence prints nothing. namespace.audit leaves
-  reads of the row's key out of its exact-key count (`exact_key_store` from
-  rule version 4) and the mentor out of the agent's exact-key reads, as with
-  the test cost row (`HOOK_READ_KEYS`); a server of an earlier release
-  counts it in both, one a session and checkout. The lines need a Claude
-  Code session on a POSIX host, with or without the test report.
+  counts and no instruction. The row is a `memory.get` by key of its own,
+  and the two reads share one resolution of the checkout's scope. The line
+  is made of the row's program, flag and counts and never of its text: a
+  value that is not the stored sentence prints nothing. namespace.audit
+  leaves reads of the row's key out of its exact-key count
+  (`exact_key_store` from rule version 4) and the mentor out of the agent's
+  exact-key reads, as with the test cost row (`HOOK_READ_KEYS`); a server of
+  an earlier release counts it in both, one a session and checkout. The
+  lines need a Claude Code session on a POSIX host, with or without the test
+  report.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
