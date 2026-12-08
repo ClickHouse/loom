@@ -21,6 +21,7 @@ from server.knowledge.store import mirror_latch
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from tests.unit.clock_fake import ManualClock
+from tests.unit.mirror_latch_fake import HeldHeads
 
 # What the gate answers for a proof that was not read, on every transport.
 UNREADABLE = {
@@ -396,37 +397,20 @@ async def test_a_kept_proof_that_decides_after_the_kept_wait_still_answers(
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     world = mirror_latch_world
-    query_one, held = world.query_one, []
-
-    async def held_head(sql, params=None):
-        # Every proof's head read waits for its own release.
-        if sql == mirror_latch._HEAD:
-            release = asyncio.Event()
-            held.append(release)
-            await release.wait()
-        return await query_one(sql, params)
-
-    async def heads_held(count):
-        for _ in range(500):
-            if len(held) == count:
-                return
-            await asyncio.sleep(0.001)
-        raise AssertionError(f"{len(held)} proofs began, not {count}")
-
-    monkeypatch.setattr(world, "query_one", held_head)
+    heads = HeldHeads(monkeypatch, world, 2)
     op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
         first = asyncio.create_task(gates.session_content(op, None))
-        await heads_held(1)
+        await heads.began(1)
         clock.advance(0.5)
         waiting = asyncio.create_task(gates.session_content(op, None))
         # Its own proof began after the kept wait; the kept proof answers first.
-        await heads_held(2)
-        held[0].set()
+        await heads.began(2)
+        heads.releases[0].set()
         await asyncio.wait_for(waiting, 1)
         await first
         assert world.counts["head"] == 1
-        held[1].set()
+        heads.releases[1].set()
         await asyncio.gather(*world.proof_tasks)
     assert world.counts["head"] == 2 and not world.leases
 

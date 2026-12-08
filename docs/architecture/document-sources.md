@@ -1564,11 +1564,12 @@ its own as above.
 With this window, the requests of a process start at most one proof in 5 seconds
 whatever their rate, and more only after a refused proof or one that runs past 1 second.
 A request that waits on a running proof is answered by whichever decides first, that
-proof or, from 1 second on, its own: a stalled proof costs it 1 second and a proof of
-its own, and a slow one no more than that proof takes. A process with the switch on
-writes the latch for its requests at most once in 5 seconds, a refused write aside, and
-on every heartbeat whatever it read. A proof that reads the latch absent sends five
-statements with two KeeperMap writes; the window bounds them per process.
+proof or, from 1 second on, its own, which began later and wins when both have decided:
+a stalled proof costs it 1 second and a proof of its own, and a slow one no more than
+that proof takes. A process with the switch on writes the latch for its requests at most
+once in 5 seconds, a refused write aside, and on every heartbeat whatever it read. A
+proof that reads the latch absent sends five statements with two KeeperMap writes; the
+window bounds them per process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses

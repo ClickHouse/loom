@@ -480,9 +480,9 @@ same 5-second terms; otherwise the request runs `ensure`.
 `members` counts the requests still waiting when the proof decided. A request that
 stopped waiting first, at its own 5-second deadline or because its client disconnected,
 is not counted, so a proof that outlived every request records 0. The proofs a process
-runs are the count of this histogram; its sum over that count is the requests a proof
-serves. A request that takes the answer of a proof that began before it arrived is in
-no sample, so a drop in `members` is not a drop in traffic.
+runs are the count of this histogram; its sum over that count is the requests that
+waited for a proof when it decided. A request that takes the answer of a proof that began
+before it arrived is in no sample, so a drop in `members` is not a drop in traffic.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a

@@ -344,7 +344,7 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
             # No kept proof, one still running, or a kept absence, which `ensure` must
             # still turn into the write: the request's own proof answers, or the kept
             # proof if it decides first.
-            if outcome is None or (outcome == "absent" and proof == "ensure"):
+            if outcome is None or (outcome == "absent" and not _decides(proof, outcome)):
                 outcome = await _answer(ch, proof, arrived, kept)
             # A refusal, the kept proof's or this request's own, gets one more proof.
             if outcome in ("unreadable", "unavailable"):
@@ -374,12 +374,9 @@ def _kept(ch: CHClient, arrived: float) -> _Group | None:
 async def _kept_answer(kept: _Group) -> str | None:
     """The kept proof's answer, or None while it is still running after
     `KEPT_WAIT_SECONDS`."""
-    try:
-        async with asyncio.timeout(KEPT_WAIT_SECONDS):
-            # Shielded: the kept proof answers other requests too.
-            return await asyncio.shield(kept.answer)
-    except TimeoutError:
-        return None
+    # `asyncio.wait` does not cancel the kept answer, which other requests share.
+    done, _ = await asyncio.wait((kept.answer,), timeout=KEPT_WAIT_SECONDS)
+    return kept.answer.result() if done else None
 
 
 def _decides(proof: str, outcome: str) -> bool:
@@ -387,7 +384,7 @@ def _decides(proof: str, outcome: str) -> bool:
     return outcome == "set" or (outcome == "absent" and proof == "enabled")
 
 
-async def _answer(ch: CHClient, proof: str, arrived: float, kept: _Group | None = None) -> str:
+async def _answer(ch: CHClient, proof: str, arrived: float, kept: _Group | None) -> str:
     """Join the group whose proof has not started, starting one where none waits, and
     wait for its outcome, or for the `kept` proof's if that decides first. A request
     that stops waiting leaves the proof to the others."""
@@ -398,8 +395,10 @@ async def _answer(ch: CHClient, proof: str, arrived: float, kept: _Group | None 
         if kept is not None:
             # `asyncio.wait` cancels neither answer when it returns or is cancelled.
             await asyncio.wait((group.answer, kept.answer), return_when=asyncio.FIRST_COMPLETED)
-            if kept.answer.done() and _decides(proof, kept.answer.result()):
-                return kept.answer.result()
+            # The request's own proof began later: when both have decided, its answer wins.
+            for answer in (group.answer, kept.answer):
+                if answer.done() and _decides(proof, answer.result()):
+                    return answer.result()
         # Shielded: a request that is cancelled must not cancel the answer of the others.
         return await asyncio.shield(group.answer)
     finally:

@@ -25,7 +25,7 @@ from server.core.ch import (
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock, idle_time
-from tests.unit.mirror_latch_fake import A, B, KeeperWorld, one_proof_a_request
+from tests.unit.mirror_latch_fake import A, B, HeldHeads, KeeperWorld, one_proof_a_request
 
 
 @pytest.fixture(autouse=True)
@@ -542,6 +542,43 @@ async def test_ensure_takes_only_a_kept_set():
     await store.ensure(ch=world, recent=True)
     assert await store.enabled(ch=world, recent=True)
     assert world.counts["set"] == 1 and world.counts["barrier"] == 1 and not world.leases
+
+
+async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch):
+    """Fails when `ensure` takes the absence of a kept proof that answers after the kept
+    wait, while the request's own proof still runs: it would admit with the latch
+    unwritten."""
+    monkeypatch.setattr(store, "KEPT_WAIT_SECONDS", 0.01)
+    world = KeeperWorld()
+    heads = HeldHeads(monkeypatch, world, 2)
+    kept = asyncio.create_task(store.enabled(ch=world, recent=True))
+    await heads.began(1)
+    ensured = asyncio.create_task(store.ensure(ch=world, recent=True))
+    await heads.began(2)
+    heads.releases[0].set()
+    assert not await kept
+    await asyncio.wait((ensured,), timeout=0.05)
+    assert not ensured.done() and not world.enabled
+    heads.releases[1].set()
+    await ensured
+    assert world.enabled and world.counts["set"] == 1 and not world.leases
+
+
+async def test_the_own_proof_answers_when_it_and_the_kept_one_decide_together(monkeypatch):
+    """Fails when a request whose own proof and kept proof have both decided by the time
+    it resumes takes the kept answer: its own proof began later and read the newer state."""
+    world = KeeperWorld()
+    heads = HeldHeads(monkeypatch, world, 1)
+    kept = store._Group()
+    request = asyncio.create_task(store._answer(world, "enabled", store.monotonic(), kept))
+    await heads.began(1)
+    own = world.latch_proof
+    own.answer.set_result("set")
+    kept.answer.set_result("absent")
+    assert await request == "set"
+    own.task.cancel()
+    await asyncio.gather(own.task, return_exceptions=True)
+    assert not world.leases
 
 
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():

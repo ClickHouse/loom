@@ -189,7 +189,7 @@ def one_proof_a_request(monkeypatch):
     does then sees one proof's statements, log line and timings."""
     real, refused = mirror_latch._answer, {}
 
-    async def answer(ch, proof, arrived, kept=None):
+    async def answer(ch, proof, arrived, kept):
         request = asyncio.current_task()
         if request in refused:
             return refused.pop(request)
@@ -199,3 +199,29 @@ def one_proof_a_request(monkeypatch):
         return outcome
 
     monkeypatch.setattr(mirror_latch, "_answer", answer)
+
+
+class HeldHeads:
+    """Holds the first `limit` head reads of `world`, each until its own event in
+    `releases` is set."""
+
+    def __init__(self, monkeypatch, world, limit):
+        self.releases = []
+        self.changed = asyncio.Condition()
+        query_one = world.query_one
+
+        async def held_head(sql, params=None):
+            if sql == mirror_latch._HEAD and len(self.releases) < limit:
+                release = asyncio.Event()
+                async with self.changed:
+                    self.releases.append(release)
+                    self.changed.notify_all()
+                await release.wait()
+            return await query_one(sql, params)
+
+        monkeypatch.setattr(world, "query_one", held_head)
+
+    async def began(self, count):
+        """Returns once `count` head reads are held."""
+        async with self.changed:
+            await self.changed.wait_for(lambda: len(self.releases) == count)
