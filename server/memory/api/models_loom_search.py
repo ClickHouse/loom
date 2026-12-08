@@ -9,6 +9,7 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -25,6 +26,7 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
+from server.core.past_time import Coverage
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -52,9 +54,14 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace; `all_mine` (default) adds readable memory-kind namespaces.
-    # Tracker search independently reads authorized tracker namespaces.
-    namespace_scope: Literal["this", "all_mine"] = "all_mine"
+    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # `this` with a time field. Tracker search independently reads authorized tracker
+    # namespaces.
+    namespace_scope: Literal["this", "all_mine"] | None = None
+    # ISO time: answer from what was recorded by then.
+    known_as_of: datetime | None = None
+    # ISO date: answer about what held on that date.
+    as_of: datetime | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
@@ -129,11 +136,14 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "withheld", "live"):
+        for key in ("tracker", "withheld", "live", "coverage"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
 
+    # What an answer for another time covers and what it may leave out: only memory of
+    # the addressed namespace is searched then. Absent without a time field.
+    coverage: Coverage | None = None
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
     # absent for empty general search or an unavailable, failed or timed-out leg. A match

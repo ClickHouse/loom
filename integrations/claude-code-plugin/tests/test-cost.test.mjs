@@ -2207,6 +2207,7 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `python - <<'E'\nprint("edit")\nE\npython -m pytest -x "${FILE}" > /tmp/out.txt 2>&1`,
     `timeout 500 .venv/bin/pytest -q ${FILE}`,
     `python -m pytest -q 2>&1 ${FILE} | tail -3`,
+    `python -m pytest --ignore tests/other.py -n 8 ${FILE}`,
   ]) {
     assert.equal(runsWhole(command, FILE), true, command);
   }

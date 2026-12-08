@@ -517,7 +517,7 @@ async def ask(
             prior_result = await _reuse_precedent(run, precedent_key, precedent_shape)
             if prior_result is not None:
                 return prior_result
-            timeline_text, temporal_question, as_of = _read_time(run)
+            timeline_text, temporal_question = _read_time(run)
             omitted = _omitted_rows(run)
 
             answer_chars = _answer_chars(
@@ -534,7 +534,6 @@ async def ask(
                 llm_cheap=llm_cheap,
                 llm_mid=llm_mid,
                 hedge_ident=hedge_ident,
-                as_of=as_of,
                 budget_ratio=budget_ratio,
                 route_prior=route_prior,
                 route_prior_max_cheap=route_prior_max_cheap,
@@ -548,7 +547,6 @@ async def ask(
                 question=question,
                 answer_chars=answer_chars,
                 hedge_ident=hedge_ident,
-                as_of=as_of,
                 stage=stage,
                 recent_block=recent_block,
                 presupposition=presupposition,

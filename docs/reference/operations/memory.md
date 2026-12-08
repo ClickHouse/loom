@@ -157,8 +157,10 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `summary_cap` | `int \| None` | `None` | Digest rows admitted to the synthesis window; None = the deployment setting, 0 = unbounded. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | Forwarded to memory.search only when pinned. |
 | `personalization` | `Literal['full', 'none']` | `'full'` | Same semantics as memory.search.personalization; the retrieval leg of an ask runs with it so the answer can be compared with and without priors. |
-| `as_of` | `datetime \| None` | `None` | As-of temporal anchor. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default) = state true as of the anchor; "knowledge_time" = only what loom had learned by the anchor (created_at cutoff, incremental-ingest knowledge-cutoff semantics). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: answer from the text that was recorded at that instant, searched as memory.search searches it with the same field, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), answer from those whose content held on that date, and synthesis treats that date as "now". |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
@@ -188,6 +190,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
@@ -2141,12 +2144,15 @@ Semantic search over the agent's own memory.
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2274,8 +2280,10 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -1197,11 +1197,13 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   that spells the runner `py.test` (the handler starts for the text
   `pytest`), a run that stands after a `docker`, `podman`, `kubectl`
   or `ssh` command, a run under a launcher the reader does not know
-  (`time`, `coverage run -m`, `uv run -m`, `pipenv run`) and a run inside
-  a shell construct (`if …; then pytest <file>; fi`). What it reads too
+  (`time`, `coverage run -m`, `uv run -m`, `pipenv run`) and a run after
+  a shell keyword or in a brace group (`if …; then pytest <file>; fi`,
+  `{ pytest <file>; }`). What it reads too
   widely costs that call a longer timeout and nothing else: quotes and
   heredocs are not read, so a command that only holds the run's text is
-  given the timeout, as is one whose selection is in `PYTEST_ADDOPTS`;
+  given the timeout, as is one whose selection is in `PYTEST_ADDOPTS`
+  or that leaves the file out with `--ignore-glob`;
   the file is matched by the end of its path, so a run after a `cd` into
   another folder, or of a file with the same path in a checkout below
   this one, is taken for the row's file. The answer carries the call's

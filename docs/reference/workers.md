@@ -155,13 +155,13 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   http://localhost:7777/v1/admin/workers.status | jq
 ```
 
-`GET /v1/admin/workers.status` (an `admin` token) lists every registered
+`GET /v1/admin/workers.status` (a platform admin's token) lists every registered
 worker, disabled ones included, with `enabled`, its interval and, for a disabled
 worker, `disabled_reason: disabled_by_setting`. It merges this process's
 in-process registry with the latest `loom.worker_status` row per worker, so a
 web-only container still reports the passes the workers container ran; its
 `store` block says how many rows came from the table and which instances
-reported them. The dashboard's admin **Health** view shows the same data, and
+reported them. The dashboard's **Health** view shows the same to a platform admin, and
 `/v1/health?include=workers` adds the supervisor's view of the process it asks.
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.

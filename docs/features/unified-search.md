@@ -215,16 +215,28 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5})
 ```
 
+### At another time
+
+`known_as_of` (a record time) and `as_of` (a date in the world) make `loom_search` and
+`search.query` answer from what memory had recorded then. The search reads the
+addressed namespace alone and returns the memory section alone: `coverage`, at the top
+of the answer, names documents, conversations, tracker records and shared copies as not
+read at another time, and says what is today's (the ranking, the vectors and the access
+check). The text of the result starts with that block's sentence. `namespace_scope:
+"all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
+([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+
 ## `loom_search` or `memory.search`
 
-| You need                                        | Call                                                                          |
-| ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| An agent answering a user's question            | `loom_search`                                                                 |
-| One namespace, one plane, explicit filters      | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
-| Ranking knobs (`search_mode`, weights, `as_of`) | `memory.search`, with `explain=true` for each hit's breakdown                 |
-| An answer written from memory, with citations   | `memory.ask`                                                                  |
-| Code                                            | `code.search` and the other [code tools](./code-index/overview.md)            |
-| The all-plane search from HTTP or an SDK        | `search.query`                                                                |
+| You need                                      | Call                                                                          |
+| --------------------------------------------- | ----------------------------------------------------------------------------- |
+| An agent answering a user's question          | `loom_search`                                                                 |
+| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
+| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                 |
+| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                |
+| An answer written from memory, with citations | `memory.ask`                                                                  |
+| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
+| The all-plane search from HTTP or an SDK      | `search.query`                                                                |
 
 `memory.search`, `knowledge.search` and `conversation.search` are hidden from MCP: neither listed nor callable through
 `loom_op`. Call them over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`.

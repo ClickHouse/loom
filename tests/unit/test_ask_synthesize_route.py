@@ -102,16 +102,12 @@ async def test_handler_routes_only_when_flag_on_and_documents_concentrate(monkey
     # The route counts hits per document and serves none: its search reads no document.
     assert document_fields == [False]
 
-    # Memories only, or an as-of replay: the route never runs.
+    # Memories only: the route never runs.
     calls.clear()
     no_synth = MemoryAskInput(
         org="o", namespace="n", query="summarize the report", allow_synthesis=False
     )
     assert await h._maybe_route_to_synthesize(no_synth, await route_scope(no_synth)) is None
-    replay = MemoryAskInput(
-        org="o", namespace="n", query="summarize the report", as_of="2026-01-01T00:00:00Z"
-    )
-    assert await h._maybe_route_to_synthesize(replay, await route_scope(replay)) is None
     assert calls == []
 
     # A needle question never reaches the knowledge plane.
