@@ -263,8 +263,9 @@ def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> No
 
     cfg = repo_config(scip_producer="typescript", source="registry")
     assert index_status._unselected_tier_note("scip-go", "go", cfg) == (
-        "scip-go is detected for this tree but not selected; the entry names typescript "
-        "as its compiler producer, and clearing it lets the tree select the tiers."
+        "scip-go is detected for this tree but not selected; the repository was added "
+        "with typescript as its compiler producer, and removing it and adding it again "
+        "with none lets the tree select the tiers."
     )
 
 
