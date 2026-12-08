@@ -455,19 +455,20 @@ describe("boot order", () => {
     expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
   });
 
-  it("finds the caller's grant on a later page and under another spelling", async () => {
-    const read = bootWith(
-      [member("lab", "writer"), member("ops", "writer")],
-      {
-        lab: { role: "writer", by: "ann", later: true },
-        // alice's own join, stored in another case: hers, so no approval.
-        ops: { role: "writer", by: "Alice", as: "ALICE" },
-      },
-      ["lab::writer", "ops::writer"],
+  it("finds the caller's grant on a later page of grants.list", async () => {
+    bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann", later: true } }, ["lab::writer"]);
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+  });
+
+  it("knows the caller's own join stored under another spelling", async () => {
+    bootWith(
+      [member("ops", "writer"), member("lab", "writer")],
+      // alice's own join, stored in another case: hers, so no approval. lab is decided after
+      // it, so its toast means ops was decided too.
+      { ops: { role: "writer", by: "Alice", as: "ALICE" }, lab: { role: "writer", by: "ann" } },
+      ["ops::writer", "lab::writer"],
     );
     expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
-    await until(() => grantsRead(read, "ops"));
-    await settle();
     expect(screen.queryByText(/ on ops\b/)).toBeNull();
   });
 

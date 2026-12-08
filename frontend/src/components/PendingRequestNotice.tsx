@@ -25,8 +25,9 @@ export function PendingRequestNotice({
 }) {
   const [dismissed, setDismissed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  // No grant caps a platform admin's platform authority, which reads every namespace.
-  const named = useStore((s) => (hasPlatformAdminClaim(s.whoami) ? undefined : s.whoami?.namespaces));
+  // No grant caps a platform admin's platform authority.
+  const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
+  const named = useStore((s) => s.whoami?.namespaces);
 
   if (dismissed) return null;
 
@@ -42,7 +43,7 @@ export function PendingRequestNotice({
     if (
       !(await confirmAction({
         title: `Withdraw your ${requested} request on ${entry.namespace}?`,
-        message: withdrawWords({ held, claimed: !!named?.includes(entry.namespace), kind: entry.kind }),
+        message: withdrawWords({ held, claimed: !platform && !!named?.includes(entry.namespace), kind: entry.kind }),
         confirmLabel: "Withdraw",
       }))
     )
@@ -74,7 +75,9 @@ export function PendingRequestNotice({
               awaiting approval.{" "}
               {held
                 ? `You keep your ${word(entry.role)} access meanwhile.`
-                : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
+                : platform
+                  ? "You keep your current access meanwhile."
+                  : `The request itself gives no access until ${admin === "admin" ? "an" : "a"} ${admin} approves it.`}
             </p>
             {admins.length > 0 && (
               <p className="text-xs mt-1">

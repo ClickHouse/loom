@@ -101,9 +101,9 @@ describe("PendingRequestBanner", () => {
       ["alerts"],
     ],
     [
-      "a platform admin's request beside the token's claim says nothing of a cap: no grant caps their authority",
+      "a platform admin's request beside the token's claim says they keep their access: no grant caps their authority",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "The request itself gives no access until an admin approves it.",
+      "You keep your current access meanwhile.",
       "The admins stop seeing it. You can ask again any time.",
       ["alerts"],
       ["platform_admin"],

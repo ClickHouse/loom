@@ -1021,7 +1021,9 @@ function JoinDialog({
   onConfirm: (role: JoinRole) => void;
 }) {
   const holdsGrant = currentRole === "viewer" || currentRole === "writer";
-  const capped = useStore((s) => currentRole === "jwt" && !hasPlatformAdminClaim(s.whoami));
+  // No grant caps a platform admin's platform authority: a request leaves them their access.
+  const platform = useStore((s) => hasPlatformAdminClaim(s.whoami));
+  const capped = currentRole === "jwt" && !platform;
   const defaultRole: JoinRole = currentRole === "writer" ? "admin" : "writer";
   const [role, setRole] = useState<JoinRole>(defaultRole);
   // Reset to the right default whenever a new namespace dialog opens.
@@ -1074,7 +1076,7 @@ function JoinDialog({
               approved.
               {/* A capped claim's holder reads what a request does to it in the notice below. */}
               {!capped &&
-                (holdsGrant || currentRole === "jwt"
+                (holdsGrant || platform
                   ? " You keep your current access meanwhile."
                   : " The request itself gives no access until an admin approves it.")}
             </>

@@ -303,6 +303,20 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     expect(dialog).not.toHaveTextContent("a grant here caps it");
   });
 
+  it("tells a platform admin with no row that a request keeps their access", async () => {
+    browse[0].requires_approval = true;
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"] } });
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
+    expect(dialog).toHaveTextContent("You keep your current access meanwhile.");
+    expect(dialog).not.toHaveTextContent("The request itself gives no access");
+  });
+
   it("offers no Leave where the caller's access is the token's claim", async () => {
     listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
     const user = userEvent.setup();
